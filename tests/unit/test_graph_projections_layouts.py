@@ -176,6 +176,9 @@ class _Postgres:
 
 @pytest.fixture
 def postgres(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     fake = _Postgres()
     monkeypatch.setattr(pg, "execute", fake.execute)
     monkeypatch.setattr(pg, "fetchrow", fake.fetchrow)
@@ -186,7 +189,7 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
 async def test_a_postgres_begin_clears_its_stale_rows_and_inserts_a_token_in_one_statement(
     postgres: _Postgres,
 ) -> None:
-    token = await gp.begin("o", "n", stale_s=15, store=gp.POSTGRES)
+    token = await gp.begin("o", "n", stale_s=15)
     assert token is not None
     [(sql, args)] = postgres.calls
     assert sql.startswith("WITH stale AS ( DELETE FROM loom.graph_inflight")
@@ -201,7 +204,7 @@ async def test_a_failed_postgres_begin_is_uncertain_and_names_its_token(
 ) -> None:
     postgres.fail = ConnectionError("reset")
     with pytest.raises(gp.BeginUncertain) as e:
-        await gp.begin("o", "n", stale_s=15, store=gp.POSTGRES)
+        await gp.begin("o", "n", stale_s=15)
     assert postgres.calls[0][1][2] == uuid.UUID(e.value.token)
 
 
@@ -212,9 +215,9 @@ async def test_a_postgres_end_deletes_its_own_token_even_when_uncertain_or_late(
     # A row's token is fresh, so no other projection can hold it: an uncertain begin
     # (it may have committed) or a long hold still deletes it.
     token = str(uuid.uuid4())
-    await gp.end("o", "n", token, held_s=0.2, stale_s=15, store=gp.POSTGRES)
-    await gp.end("o", "n", token, held_s=14.5, stale_s=15, store=gp.POSTGRES)
-    await gp.end("o", "n", token, held_s=0.2, stale_s=15, certain=False, store=gp.POSTGRES)
+    await gp.end("o", "n", token, held_s=0.2, stale_s=15)
+    await gp.end("o", "n", token, held_s=14.5, stale_s=15)
+    await gp.end("o", "n", token, held_s=0.2, stale_s=15, certain=False)
     delete = "DELETE FROM loom.graph_inflight WHERE org = $1 AND namespace = $2 AND token = $3"
     assert postgres.calls == [(delete, ("o", "n", uuid.UUID(token)))] * 3
 
@@ -223,15 +226,13 @@ async def test_a_postgres_end_deletes_its_own_token_even_when_uncertain_or_late(
 async def test_postgres_writes_raise_each_namespace_once_per_call_in_byte_order(
     postgres: _Postgres,
 ) -> None:
-    await gp.note_writes(
-        [("o", "b"), ("o", "B"), ("o", "b"), ("O", "a"), ("o", "\u00e9")], store=gp.POSTGRES
-    )
+    await gp.note_writes([("o", "b"), ("o", "B"), ("o", "b"), ("O", "a"), ("o", "\u00e9")])
     [(sql, args)] = postgres.calls
     assert args == (["O", "o", "o", "o"], ["a", "B", "b", "\u00e9"])
     assert 'ORDER BY k.org COLLATE "C", k.namespace COLLATE "C"' in sql
     assert "ON CONFLICT (org, namespace) DO UPDATE SET generation = w.generation + 1" in sql
     assert "written_at = greatest(w.written_at, clock_timestamp())" in sql
-    await gp.note_writes([], store=gp.POSTGRES)
+    await gp.note_writes([])
     assert len(postgres.calls) == 1
 
 
@@ -241,7 +242,7 @@ async def test_a_postgres_snapshot_reads_the_clock_the_generation_and_the_live_t
 ) -> None:
     token = uuid.uuid4()
     postgres.row = {"now": NOW, "generation": 7, "written_at": NOW, "busy": [str(token)]}
-    snap = await gp.snapshot("o", "n", stale_s=15, store=gp.POSTGRES)
+    snap = await gp.snapshot("o", "n", stale_s=15)
     assert snap == gp.Snapshot(
         now=NOW.replace(tzinfo=UTC),
         busy=frozenset({str(token)}),
@@ -252,7 +253,7 @@ async def test_a_postgres_snapshot_reads_the_clock_the_generation_and_the_live_t
     assert "i.started_at > clock_timestamp() - make_interval(secs => $3)" in sql
     assert args == ("o", "n", 15.0)
     postgres.row = {"now": NOW, "generation": None, "written_at": None, "busy": []}
-    snap = await gp.snapshot("o", "n", stale_s=15, store=gp.POSTGRES)
+    snap = await gp.snapshot("o", "n", stale_s=15)
     assert (snap.generation, snap.written, snap.busy) == (0, None, frozenset())
 
 
@@ -274,4 +275,28 @@ async def test_under_the_clickhouse_authority_no_postgres_statement_is_sent(
     finally:
         gwm._reset_for_tests()
     assert ch.sql and postgres.calls == []
-    assert (marks.generation, marks.pg_written, marks.pg_now) == (None, None, None)
+    assert marks.generation is None
+
+
+@pytest.mark.asyncio
+async def test_under_the_postgres_authority_no_mark_reaches_clickhouse(
+    monkeypatch: pytest.MonkeyPatch, postgres: _Postgres
+) -> None:
+    """The KeeperMap is neither written nor read: no ClickHouse client is asked for."""
+    from server.memory.app import graph_write_marks as gwm
+
+    def no_clickhouse() -> Any:
+        raise AssertionError("a graph mark reached ClickHouse")
+
+    monkeypatch.setattr(gp, "_default_client", no_clickhouse)
+    postgres.row = {"now": NOW, "generation": 3, "written_at": None, "busy": []}
+    try:
+        await gwm.track("o", "n", None)
+        gwm.note_write("o", "m")
+        await gwm.drain(timeout_s=2.0)
+        marks = await gwm.last_write("o", "n", wait_s=0.0)
+    finally:
+        gwm._reset_for_tests()
+    kinds = [sql.split()[0] for sql, _ in postgres.calls]
+    assert kinds[0] == "WITH" and "DELETE" in kinds and "INSERT" in kinds
+    assert marks.generation == 3 and not marks.write_now

@@ -617,55 +617,7 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
             history = await _shared_versions_left(ch, row, scope_type, scope, cut, resume=resume)
-    suites = (
-        await _suite_rows_left(ch, org, scope_value, resume=resume)
-        if scope_type == "namespace"
-        else 0
-    )
-    return 1 if links or receipts or history or suites else 0
-
-
-async def _suite_rows_left(ch: Any, org: str, scope: str | Sequence[str], *, resume: bool) -> int:
-    """Under the Postgres authority, the Postgres suite rows of the saga's namespaces with
-    no ClickHouse twin of their id (the derived one for a copy): an erasure run by a build
-    that writes ClickHouse alone deleted the twin and left the row, since a build that
-    writes both commits a row only after its ClickHouse insert, and the backfill copies
-    only rows ClickHouse holds. Counted, and with `resume` deleted, each namespace under
-    its suite lock. Refused, as 1, once a build that writes Postgres alone has booted
-    (`pg_only_since`, read under the lock): its rows have no twin. How many are left."""
-    from server.core import pg
-    from server.knowledge.store import pg_suites, suite_copies
-
-    if not pg.enabled() or pg.unstorable(org):
-        return 0
-    names = sorted({scope} if isinstance(scope, str) else set(scope))
-    left = 0
-    for namespace in (n for n in names if not pg.unstorable(n)):
-        async with pg.dedicated(session_class="long") as conn, conn.transaction():
-            await conn.execute(
-                f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
-            )
-            await pg.lock_suites(conn, org, [namespace], exclusive=True)
-            _, pg_only_since = await pg_suites.marker(conn)
-            if pg_only_since is not None:
-                print(
-                    f"    suite rows: refused; a build that writes Postgres alone booted at "
-                    f"{pg_only_since.isoformat()}"
-                )
-                return 1
-            for table, spec in suite_copies.TABLES.items():
-                twins = await suite_copies.twin_ids(table, org, namespace, ch=ch)
-                held = await pg_suites.stored_ids(conn, spec.pg_table, org, namespace)
-                orphans = sorted(held - twins)
-                if orphans and resume:
-                    deleted = await pg_suites.delete_ids(
-                        conn, spec.pg_table, org, namespace, orphans
-                    )
-                    print(f"    {spec.pg_table} in {namespace!r} without a twin: deleted {deleted}")
-                else:
-                    left += len(orphans)
-    print(f"    suite rows without a ClickHouse twin: {left}")
-    return left
+    return 1 if links or receipts or history else 0
 
 
 async def _shared_versions_left(

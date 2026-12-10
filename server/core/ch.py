@@ -42,6 +42,7 @@ from server.core.ch_errors import (
     is_transient_network_error,
     is_unknown_quantized_setting,
     strip_quantized_setting,
+    table_absent,
 )
 from server.core.ch_names import NamedClient, qualify, split_table
 from server.core.ch_request_cost import note_result_summary, request_query_id
@@ -309,9 +310,6 @@ def _reader_auth() -> dict[str, Any]:
 _reader_user_ok: bool | None = None
 _reader_user_error = ""
 
-# How ClickHouse answers a read of loom.memory before migrations created it.
-BEFORE_MIGRATIONS_CODES = frozenset({60, 81})  # UNKNOWN_TABLE, UNKNOWN_DATABASE
-
 # Reads a loom table under the caller-shaped caps, so a missing grant or a cap
 # above the reader profile's fails the probe as it would fail the reads.
 READER_PROBE_SQL = (
@@ -332,7 +330,7 @@ async def probe_reader_user(client: Any) -> None:
         _reader_user_ok = bool(row) and row["u"] == settings.ch_reader_user
         _reader_user_error = ""
     except Exception as e:  # noqa: BLE001 — a failed probe is reported, never fatal to boot
-        if error_code(e) in BEFORE_MIGRATIONS_CODES:
+        if table_absent(e):
             return  # no loom.memory yet: migrations have not run, nothing to probe
         log.warning("LOOM_CH_READER_USER=%s cannot read: %s", settings.ch_reader_user, e)
         _reader_user_ok = False

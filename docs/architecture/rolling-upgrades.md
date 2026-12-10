@@ -254,12 +254,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     bounded to the versions stamped before that census (rule 158). It touches nothing
     else:
     data written in the scope after the erasure finished, its links included, stays,
-    tombstoned by `memory.delete` or not. Under the Postgres authority, N-1's erasure
-    also leaves N's rows of `loom.suite_revisions`, `loom.suite_result_sets` and
-    `loom.suite_drafts` (rule 161): for a namespace saga the command deletes, under each
-    namespace's suite lock, the Postgres suite rows with no ClickHouse twin of their id,
-    and refuses once a build that writes Postgres alone has booted
-    (`loom.suites_backfill.pg_only_since`).
+    tombstoned by `memory.delete` or not. Under the Postgres authority, an erasure of a
+    build that writes the regression suites to ClickHouse alone also leaves the rows of
+    `loom.suite_revisions`, `loom.suite_result_sets` and `loom.suite_drafts` that the
+    build after it wrote (rule 161): run on that build, for a namespace saga, the command
+    deletes, under each namespace's suite lock, the Postgres suite rows with no
+    ClickHouse twin of their id, and refuses once a build that writes Postgres alone has
+    booted (`loom.suites_backfill.pg_only_since`). The first boot of the Postgres-only
+    build runs the same deletion, before it records `pg_only_since`, in every namespace
+    that holds a Postgres suite row, so a rollout that skips the command still removes
+    those rows, however long ago the erasure ran.
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
     conflict resolver's queue lives on `memory_embeddings.conflict_checked_at`, where an
     N-1 with the per-write judge on reads the epoch itself as a judgement it owes and
@@ -2993,14 +2997,17 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      after the wait, or one waited out before) is a flag, never a stamp. A failure in
      either store is non-fatal, as before: a begin that failed in one store counts as a
      write in both before the `memory.set` answers. Under the ClickHouse authority N
-     writes and reads the KeeperMap alone, as N-1 does. The release that deletes the
-     ClickHouse authority reads and writes Postgres alone, and the release after it drops
-     `loom.graph_projections` (rule 8). A rollback needs no step: the KeeperMap stays
-     written throughout N.
-     `tests/unit/test_traverse_reads_own_graph_writes.py` checks a write recorded in each
-     store alone and a projection in flight in each store alone, and
-     `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts on
-     one Postgres; the mixed-version gate does not check this rule.
+     writes and reads the KeeperMap alone, as N-1 does. N+1, the release that deletes
+     the ClickHouse authority, records and reads the marks in Postgres alone: N beside it
+     reads and writes Postgres too, so each sees the other's projections and writes,
+     while N-1 beside N+1 would see neither, so N+1 rolls out only after N. N+1 serves a
+     remembered walk only while the generation is unchanged and no write counts at the
+     walk. The release after N+1 drops `loom.graph_projections` (rule 8). A rollback from
+     N+1 to N needs no step: N reads Postgres.
+     `tests/unit/test_traverse_reads_own_graph_writes.py` checks the Postgres-alone memo,
+     and `tests/integration/test_graph_marks_postgres.py` checks another process's
+     projection and write on one Postgres; the mixed-version gate does not check this
+     rule.
 
 161. **The regression suites in Postgres** (`loom.suite_revisions`,
      `loom.suite_result_sets`, `loom.suite_drafts`, `loom.suites_backfill` and
@@ -3019,14 +3026,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      row before it deletes, so a write that ended without its commit cannot land a row
      in an erased namespace. An erasure N-1 runs leaves N's Postgres rows (rule 14).
      Under the ClickHouse authority N writes and reads ClickHouse alone, as N-1 does.
-     The release after N, which ships with the deletion of the ClickHouse authority,
-     reads and writes Postgres alone; the release after it drops the three ClickHouse
-     tables (rule 8), and the one after that the marker and send-row tables. A rollback
-     needs no step: ClickHouse stays written throughout N.
-     `tests/unit/test_suite_stores.py` checks the reads, writes and erasure, and
-     `tests/integration/test_suites_postgres.py` checks a write on N read by a
-     ClickHouse-only reader and an erasure racing a send; the mixed-version gate does
-     not check this rule.
+     N+1, which ships with the deletion of the ClickHouse authority, reads and writes
+     Postgres alone, each write one transaction under the namespace's suite lock, with no
+     claim, no send row and no ClickHouse insert; its publish numbers a revision one
+     above the Postgres head. Before it serves, an N+1 process refuses to start while a
+     build below migration 169 serves in any deployment sharing the ClickHouse, waits
+     until the newest such process's last beat or stop is older than the live window
+     plus a send's bound, copies N-1's rows stamped since the marker less an hour (every
+     one with no marker), deletes on the first boot the Postgres rows an erasure of N-1
+     left (rule 14) and records `pg_only_since` in the transaction that moves the
+     marker. N beside N+1 reads N+1's rows from Postgres and N+1 reads N's, and N+1's
+     erasure still deletes the ClickHouse rows and waits out N's send rows, counting a
+     ClickHouse suite table that is gone as empty. The release after N+1 drops the three
+     ClickHouse tables (rule 8), and the one after that the marker and send-row tables. A
+     rollback from N needs no step: ClickHouse stays written throughout N; from N+1 to N
+     neither, since N reads Postgres.
+     `tests/unit/test_suite_stores.py` checks the reads, writes and erasure,
+     `tests/unit/test_suites_boot.py` the copy at boot and its deletion of what an N-1
+     erasure left, and `tests/integration/test_suites_postgres.py` the writes, both of
+     those and an erasure that waits out a send row; the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

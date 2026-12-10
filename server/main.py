@@ -229,6 +229,11 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         )
     await boot.require_keeper(ch)
     await boot.require_storage_authority(ch)
+    # The regression suites a ClickHouse-only build left, copied before this process
+    # serves them from Postgres alone.
+    from server.knowledge.app import suites_boot
+
+    await suites_boot.copy_at_boot(ch)
     await boot.require_session_protection(ch)
     # The deployment's cell state, before the first heartbeat reports this process
     # serving and before the lease is decided on it.

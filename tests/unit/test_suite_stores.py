@@ -1,8 +1,8 @@
-"""A namespace's regression suites under the Postgres authority, while a build that
-writes ClickHouse alone may serve: every write commits to both stores in one Postgres
-transaction under the namespace's lock, with a committed send row before each
-ClickHouse insert; every read adds Postgres's rows to the ClickHouse tail's; the
-erasure waits out live send rows (docs/architecture/rolling-upgrades.md, rule 161)."""
+"""A namespace's regression suites under the Postgres authority: every read and write
+is Postgres's alone, each write one transaction under the namespace's lock with no
+KeeperMap claim and no ClickHouse insert, and the erasure still deletes the ClickHouse
+rows and waits out the send rows of the build before this one, counting a ClickHouse
+table that is gone as empty (docs/architecture/rolling-upgrades.md, rule 161)."""
 
 from __future__ import annotations
 
@@ -10,15 +10,15 @@ import asyncio
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 import asyncpg
 import pytest
 
-from server.core import pg, rmt_carry
+from server.core import pg
 from server.core.errors import BackendUnavailableError, OverloadedError
-from server.erasure.store import steps_ledgers, steps_pg
+from server.erasure.store import census, steps_ledgers, steps_pg
 from server.knowledge.api.models_suites import (
     KnowledgeSuitesAddDraftInput,
     KnowledgeSuitesDismissDraftsInput,
@@ -56,24 +56,26 @@ def _head(revision: int, **fields: Any) -> dict[str, Any]:
     }
 
 
+def _no_clickhouse(*a: Any, **k: Any) -> Any:
+    raise AssertionError("a suite statement reached ClickHouse")
+
+
 # --- the write's transaction ----------------------------------------------------------
 
 
 class _T:
-    """A dedicated session: records each statement in `log`; `lost` ends the backend,
-    so the next statement on it fails; `busy` refuses the lock past lock_timeout."""
+    """A dedicated session: records each statement in `log`; `busy` refuses the lock
+    past lock_timeout."""
 
     def __init__(self, log: list[str]) -> None:
         self.log = log
-        self.lost = False
         self.busy = False
         self.timeouts: list[float | None] = []
         self.settings: tuple[Any, ...] = ()
+        self.after_insert: Any = None
 
     async def execute(self, sql: str, *args: Any, **kw: Any) -> str:
         self.timeouts.append(kw.get("timeout"))
-        if self.lost:
-            raise asyncpg.ConnectionDoesNotExistError("connection was closed")
         if "set_config" in sql:
             self.settings = args
             self.log.append("pg: SET LOCAL")
@@ -83,47 +85,31 @@ class _T:
             self.log.append("pg: lock shared" if "_shared" in sql else "pg: lock")
         elif sql.startswith("INSERT INTO loom.suite_"):
             self.log.append("pg: INSERT " + sql.split()[2])
-        elif sql.startswith("DELETE FROM loom.suite_sends"):
-            self.log.append("pg: DELETE send row")
+            if self.after_insert:
+                await self.after_insert()
         else:
             self.log.append("pg: " + sql)
         return "OK"
 
     async def fetch(self, sql: str, *args: Any, **kw: Any) -> list[Any]:
         self.timeouts.append(kw.get("timeout"))
-        if self.lost:
-            raise asyncpg.ConnectionDoesNotExistError("connection was closed")
         return [{"k": 1}]
 
 
 class _Stores:
-    """Both stores as a write sees them: the session, the pool's send rows, the reads
-    of `suite_stores` and the ClickHouse inserts, all in one `log`."""
+    """The store a write sees: the session and the reads of `suite_stores`, in one
+    `log`; every ClickHouse suite insert and the KeeperMap claim raise."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.log: list[str] = []
         self.conn = _T(self.log)
         self.classes: list[str] = []
-        self.sends: list[tuple[str, str, float]] = []
-        self.inserted: list[dict[str, Any]] = []
         self.heads: list[dict[str, Any]] = []
-        self.ch_top = 0
-        self.ch_fails: BaseException | None = None
-        self.after_send: Any = None
-        self.after_ch: Any = None
 
         @asynccontextmanager
         async def dedicated(*, session_class: str = "short", **_: Any) -> AsyncIterator[Any]:
             self.classes.append(session_class)
             yield self.conn
-
-        async def execute(sql: str, *args: Any) -> str:
-            assert sql.startswith("WITH gone AS (DELETE FROM loom.suite_sends"), sql
-            self.sends.append((args[0], args[1], args[3]))
-            self.log.append("pool: send row")
-            if self.after_send:
-                self.after_send()
-            return "INSERT 0 1"
 
         async def read(*a: Any, **k: Any) -> Any:
             self.log.append("read")
@@ -132,9 +118,6 @@ class _Stores:
         async def head(*a: Any, **k: Any) -> Any:
             self.log.append("read")
             return self.heads[-1] if self.heads else None
-
-        async def top(*a: Any, **k: Any) -> int:
-            return self.ch_top
 
         async def nothing(*a: Any, **k: Any) -> Any:
             return []
@@ -146,26 +129,11 @@ class _Stores:
             self.log.append("read")
             return list(case_ids)
 
-        async def ch_insert(row_or_rows: Any) -> None:
-            self.log.append("ch: insert")
-            if self.ch_fails is not None:
-                raise self.ch_fails
-            rows = row_or_rows if isinstance(row_or_rows, list) else [row_or_rows]
-            self.inserted += rows
-            if self.after_ch:
-                await self.after_ch()
-
-        @asynccontextmanager
-        async def claim(*a: Any, **k: Any) -> AsyncIterator[bool]:
-            self.log.append("claim")
-            yield True
-
         async def fleet(*a: Any, **k: Any) -> bool:
             return True
 
         monkeypatch.setattr(pg, "enabled", lambda: True)
         monkeypatch.setattr(pg, "dedicated", dedicated)
-        monkeypatch.setattr(pg, "execute", execute)
         monkeypatch.setattr(pg, "is_outage", lambda e: False)
         for name in ("heads", "heads_with_ids", "selections"):
             monkeypatch.setattr(suite_stores, name, read)
@@ -173,11 +141,10 @@ class _Stores:
         monkeypatch.setattr(suite_stores, "pending", nothing)
         monkeypatch.setattr(suite_stores, "pending_counts", counts)
         monkeypatch.setattr(suite_stores, "pending_ids", ids)
-        monkeypatch.setattr(suites_repo, "max_revision", top)
-        monkeypatch.setattr(suites_repo, "insert_row", ch_insert)
-        monkeypatch.setattr(suite_results, "insert_set", ch_insert)
-        monkeypatch.setattr(suite_drafts, "insert_rows", ch_insert)
-        monkeypatch.setattr(suites_app.leases, "holding", claim)
+        monkeypatch.setattr(suites_repo, "insert_row", _no_clickhouse)
+        monkeypatch.setattr(suite_results, "insert_set", _no_clickhouse)
+        monkeypatch.setattr(suite_drafts, "insert_rows", _no_clickhouse)
+        monkeypatch.setattr(suites_app.leases, "holding", _no_clickhouse)
         monkeypatch.setattr(suites_app.machines, "fleet_at", fleet)
         monkeypatch.setattr(suites_app, "get_client", lambda: object())
         monkeypatch.setattr(results_app, "get_client", lambda: object())
@@ -204,8 +171,8 @@ def _publish(expected: int = 0) -> Any:
         return asyncio.run(suites_app.handle_knowledge_suites_publish(body))
 
 
-def _submit() -> Any:
-    body = KnowledgeSuitesSubmitResultsInput(
+def _submit_body() -> KnowledgeSuitesSubmitResultsInput:
+    return KnowledgeSuitesSubmitResultsInput(
         org="o",
         namespace="ns",
         suite="billing",
@@ -215,8 +182,11 @@ def _submit() -> Any:
         outcomes=[{"case_id": "refund-window", "candidate": "pass"}],
         config={"model": "m"},
     )
+
+
+def _submit() -> Any:
     with acting_as(ADMIN):
-        return asyncio.run(results_app.handle_knowledge_suites_submit_results(body))
+        return asyncio.run(results_app.handle_knowledge_suites_submit_results(_submit_body()))
 
 
 def _add_draft() -> Any:
@@ -238,14 +208,11 @@ def _dismiss() -> Any:
         return asyncio.run(drafts_app.handle_knowledge_suites_dismiss_drafts(body))
 
 
-_TAIL = ["pool: send row", "pg: INSERT", "ch: insert", "pg: DELETE send row", "pg: COMMIT"]
-
-
 def _shape(log: list[str]) -> list[str]:
     return [line.rsplit(" loom.", 1)[0] for line in log]
 
 
-def test_a_publish_runs_its_steps_in_order_on_a_short_session(both: _Stores) -> None:
+def test_a_publish_takes_no_claim_and_writes_postgres_alone(both: _Stores) -> None:
     out = _publish()
     assert (out.written, out.revision) == (True, 1)
     assert both.classes == ["short"]
@@ -253,33 +220,35 @@ def test_a_publish_runs_its_steps_in_order_on_a_short_session(both: _Stores) -> 
         "pg: BEGIN",
         "pg: SET LOCAL",
         "pg: lock",
-        "claim",
         "read",
         "read",
-        *_TAIL,
+        "pg: INSERT",
+        "pg: COMMIT",
     ]
     assert "pg: INSERT loom.suite_revisions" in both.log
-    # one id, the same in both stores
-    assert len(both.inserted) == 1 and both.inserted[0]["id"]
+
+
+def test_a_publish_numbers_its_revision_above_the_postgres_head(both: _Stores) -> None:
+    both.heads = [_head(2)]
+    out = _publish(expected=2)
+    assert (out.written, out.revision) == (True, 3)
+    assert _publish(expected=1).conflict is True
 
 
 @pytest.mark.parametrize("write", [_submit, _add_draft, _dismiss])
-def test_results_and_drafts_send_only_after_a_statement_on_the_transaction(
-    both: _Stores, write: Any
-) -> None:
+def test_results_and_drafts_take_the_lock_before_their_insert(both: _Stores, write: Any) -> None:
     both.heads = [_head(1)]
     write()
     assert both.classes == ["short"]
     # shared: writes of these kinds to one namespace do not wait for each other
-    assert _shape(both.log)[:3] == ["pg: BEGIN", "pg: SET LOCAL", "pg: lock shared"]
-    assert _shape(both.log)[-5:] == _TAIL
-    assert "claim" not in both.log
+    shape = _shape(both.log)
+    assert shape[:3] == ["pg: BEGIN", "pg: SET LOCAL", "pg: lock shared"]
+    assert shape[-2:] == ["pg: INSERT", "pg: COMMIT"]
 
 
 def test_the_transaction_sets_its_bounds(both: _Stores) -> None:
     _publish()
-    idle, lock, statement = both.conn.settings
-    assert idle == f"{pg.idle_across_ch_write_ms()}ms"
+    lock, statement = both.conn.settings
     assert lock == f"{pg_suites.SUITES_LOCK_WAIT_MS}ms"
     assert statement == f"{pg_suites.SUITES_LOCK_WAIT_MS + 1000}ms"
     # every statement on the session has a client bound past the server's
@@ -289,74 +258,15 @@ def test_the_transaction_sets_its_bounds(both: _Stores) -> None:
     )
 
 
-def test_the_idle_bound_outlasts_a_ch_read_and_an_insert() -> None:
-    assert pg.idle_across_ch_write_ms() >= pg.idle_across_ch_read_ms()
-    assert pg.idle_across_ch_write_ms() >= rmt_carry.send_bound_s() * 1000
-
-
-def test_the_send_row_deadline_counts_the_insert_bound_it_runs_under(
-    both: _Stores, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("write", [_publish, _submit, _add_draft, _dismiss])
+def test_a_lock_wait_past_its_bound_answers_503_and_writes_nothing(
+    both: _Stores, write: Any
 ) -> None:
-    bounds: list[float] = []
-    real = rmt_carry.send_bound_s
-
-    def seen() -> float:
-        bounds.append(real())
-        return bounds[-1]
-
-    monkeypatch.setattr(rmt_carry, "send_bound_s", seen)
-    _publish()
-    ((org, ns, until_s),) = both.sends
-    assert (org, ns) == ("o", "ns")
-    assert until_s == pytest.approx(pg_suites.SEND_START_S + bounds[-1])
-
-
-def test_a_reset_after_the_send_row_sends_nothing(both: _Stores) -> None:
-    """The backend ended (its lock freed) after the send row committed: the INSERT on
-    the transaction fails, nothing reaches ClickHouse, the send row stays to expire."""
-
-    def reset() -> None:
-        both.conn.lost = True
-
-    both.after_send = reset
-    with pytest.raises(asyncpg.ConnectionDoesNotExistError):
-        _submit_with_head(both)
-    assert "ch: insert" not in both.log and both.sends
-    assert "pg: COMMIT" not in both.log
-
-
-def _submit_with_head(both: _Stores) -> Any:
     both.heads = [_head(1)]
-    return _submit()
-
-
-def test_a_lock_wait_past_its_bound_answers_503_before_the_claim(both: _Stores) -> None:
     both.conn.busy = True
     with pytest.raises(OverloadedError):
-        _publish()
-    assert "claim" not in both.log and not both.sends
-
-
-def test_a_write_past_its_start_bound_rolls_back_unsent(
-    both: _Stores, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    real = time.monotonic
-
-    def late() -> None:
-        monkeypatch.setattr(pg_suites.time, "monotonic", lambda: real() + 60)
-
-    both.after_send = late
-    with pytest.raises(OverloadedError):
-        _submit_with_head(both)
-    assert "ch: insert" not in both.log and "pg: COMMIT" not in both.log
-
-
-def test_a_failed_insert_rolls_back_and_leaves_the_send_row(both: _Stores) -> None:
-    both.ch_fails = BackendUnavailableError("down")
-    with pytest.raises(BackendUnavailableError):
-        _submit_with_head(both)
-    assert both.sends and "pg: DELETE send row" not in both.log
-    assert "pg: COMMIT" not in both.log
+        write()
+    assert not any(line.startswith("pg: INSERT") for line in both.log)
 
 
 def test_a_request_cancelled_after_its_insert_still_commits(both: _Stores) -> None:
@@ -369,19 +279,11 @@ def test_a_request_cancelled_after_its_insert_still_commits(both: _Stores) -> No
             started.set()
             await asyncio.sleep(0.05)
 
-        both.after_ch = hold
-        body = KnowledgeSuitesSubmitResultsInput(
-            org="o",
-            namespace="ns",
-            suite="billing",
-            revision=1,
-            memory_key=KEY,
-            content_sha256=SHA,
-            outcomes=[{"case_id": "refund-window", "candidate": "pass"}],
-            config={"model": "m"},
-        )
+        both.conn.after_insert = hold
         with acting_as(ADMIN):
-            task = asyncio.create_task(results_app.handle_knowledge_suites_submit_results(body))
+            task = asyncio.create_task(
+                results_app.handle_knowledge_suites_submit_results(_submit_body())
+            )
             await started.wait()
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -391,29 +293,32 @@ def test_a_request_cancelled_after_its_insert_still_commits(both: _Stores) -> No
     assert both.log[-1] == "pg: COMMIT"
 
 
-def test_a_publish_numbers_above_every_clickhouse_revision(both: _Stores) -> None:
-    # the served head is 2; a lost commit left revision 3 in ClickHouse with an id
-    both.heads = [_head(2, case_ids=["refund-window"])]
-    both.ch_top = 3
-    out = _publish(expected=2)
-    assert (out.written, out.revision) == (True, 4)
-    # the CAS compares with the served head, not with the unserved row
-    assert _publish(expected=3).conflict is True
-
-
 def test_the_clickhouse_authority_writes_as_before(
     both: _Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    inserted: list[Any] = []
+
+    @asynccontextmanager
+    async def claim(*a: Any, **k: Any) -> AsyncIterator[bool]:
+        both.log.append("claim")
+        yield True
+
+    async def ch_insert(row: Any) -> None:
+        both.log.append("ch: insert")
+        inserted.append(row)
+
     monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(suites_app.leases, "holding", claim)
+    monkeypatch.setattr(suites_repo, "insert_row", ch_insert)
     _publish()
     assert both.log == ["claim", "read", "read", "ch: insert"]
-    assert "id" not in both.inserted[0]
+    assert "id" not in inserted[0]
 
 
 # --- the session class ----------------------------------------------------------------
 
 
-def test_a_fourth_suite_write_with_three_places_answers_503_and_sends_nothing(
+def test_a_fourth_suite_write_with_three_places_answers_503(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.settings import settings
@@ -432,15 +337,8 @@ def test_a_fourth_suite_write_with_three_places_answers_503_and_sends_nothing(
     async def close(conn: Any) -> None:
         return None
 
-    sent: list[str] = []
-
-    async def send(*a: Any) -> str:
-        sent.append("send")
-        return "INSERT 0 1"
-
     monkeypatch.setattr(pg, "connect_dedicated", connect)
     monkeypatch.setattr(pg, "_close", close)
-    monkeypatch.setattr(pg, "execute", send)
 
     async def held() -> None:
         async with pg_suites.writing("o", "ns", exclusive=False):
@@ -452,186 +350,104 @@ def test_a_fourth_suite_write_with_three_places_answers_503_and_sends_nothing(
         began = time.monotonic()
         with pytest.raises(pg.PgSessionBusyError):
             async with pg_suites.writing("o", "ns", exclusive=False):
-                await pg_suites.open_send("o", "ns", 1.0)
+                pass
         took = time.monotonic() - began
         release.set()
         await asyncio.gather(*writers, return_exceptions=True)
         return took
 
     took = asyncio.run(run())
-    assert took < 0.25 + 0.1 and len(opened) == 3 and not sent
+    assert took < 0.25 + 0.1 and len(opened) == 3
 
 
 # --- the reads ------------------------------------------------------------------------
 
 
-def test_heads_merge_by_revision_and_by_the_revision_that_states_the_requirement() -> None:
-    mine = [_head(3, required=1, required_revision=2, written_at=AT.replace(tzinfo=UTC))]
-    theirs = [_head(4, required=0, required_revision=0, memory_keys=["other"])]
-    (merged,) = suite_stores.merge_heads(mine, theirs)
-    assert (merged["revision"], merged["memory_keys"], merged["required"]) == (4, ["other"], 1)
-    # a revision stated only in ClickHouse (N-1) wins when it is the higher one
-    (merged,) = suite_stores.merge_heads(mine, [_head(5, required=0, required_revision=5)])
-    assert (merged["revision"], merged["required"]) == (5, 0)
-    assert merged["written_at"].tzinfo is None
-
-
-def test_result_sets_add_across_the_sides_and_the_greater_set_decides() -> None:
-    group = {"memory_key": KEY, "suite": "billing", "content_sha256": SHA, "suite_revision": 1}
-    mine = [{**group, "sets": 2, "passed": 1, "failed": 0, "unavailable": 0, "newest_at": AT}]
-    theirs = [{**group, "sets": 1, "passed": 0, "failed": 1, "unavailable": 0, "newest_at": AT}]
-    (merged,) = suite_stores.merge_counts(mine, theirs)
-    # a failing set wins a tie
-    assert (merged["sets"], merged["failed"]) == (3, 1)
-    later = [{**theirs[0], "newest_at": AT - timedelta(seconds=1)}]
-    (merged,) = suite_stores.merge_counts(mine, later)
-    assert (merged["sets"], merged["failed"], merged["passed"]) == (3, 0, 1)
-
-
-def test_one_group_adds_its_sets_and_failed_sets() -> None:
-    a = {"sets": 2, "failed_sets": 1, "failed": 0, "unavailable": 0, "recorded_at": AT}
-    b = {"sets": 1, "failed_sets": 1, "failed": 1, "unavailable": 0, "recorded_at": AT}
-    merged = suite_stores.merge_group(a, b)
-    assert merged is not None and (merged["sets"], merged["failed_sets"], merged["failed"]) == (
-        3,
-        2,
-        1,
-    )
-    assert suite_stores.merge_group(None, b) == b and suite_stores.merge_group(None, None) is None
-
-
-class _Sides:
-    """Postgres's side and the ClickHouse tail's of one namespace's suites, each a list
-    of rows as its store answers them: the tail's carry `id` ('' for N-1)."""
+class _Postgres:
+    """The Postgres suite reads of one namespace, over rows the test sets; every
+    ClickHouse suite read raises."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.pg_heads: list[dict[str, Any]] = []
-        self.ch_rows: list[dict[str, Any]] = []
-        self.pg_drafts: list[dict[str, Any]] = []
-        self.ch_drafts: list[dict[str, Any]] = []
+        self.heads: list[dict[str, Any]] = []
+        self.counts: list[dict[str, Any]] = []
+        self.drafts: list[dict[str, Any]] = []
+        self.asked: list[tuple[str, tuple[Any, ...]]] = []
         monkeypatch.setattr(pg, "enabled", lambda: True)
 
-        async def edge(conn: Any = None) -> Any:
-            return None
+        async def heads(org: str, ns: str, columns: Any, **k: Any) -> Any:
+            self.asked.append(("heads", (k.get("suite", ""), k.get("revision", 0))))
+            return list(self.heads)
 
-        async def pg_heads(*a: Any, **k: Any) -> list[dict[str, Any]]:
-            return list(self.pg_heads)
+        async def newest_counts(org: str, ns: str, keys: Any, lim: int, **k: Any) -> Any:
+            self.asked.append(("counts", tuple(keys)))
+            return [r for r in self.counts if r["memory_key"] in keys]
 
-        async def ch_selections(org: str, ns: str, *, tail: Any = None, ch: Any = None) -> Any:
-            assert tail is not None
-            tail_rows = [r for r in self.ch_rows if r["id"] == ""]
-            return suite_stores.merge_heads(
-                [{k: v for k, v in r.items() if k != "id"} for r in tail_rows]
-            )
+        async def pending(org: str, ns: str, suite: str, lim: int, ids: Any = None, **k: Any):
+            self.asked.append(("pending", (suite, lim)))
+            rows = [r for r in self.drafts if ids is None or r["case_id"] in ids]
+            return rows[:lim]
 
-        monkeypatch.setattr(pg_suites, "boundary", edge)
-        monkeypatch.setattr(pg_suites, "heads", pg_heads)
-        monkeypatch.setattr(suites_repo, "selections", ch_selections)
+        async def pending_counts(org: str, ns: str, suite: str, **k: Any) -> Any:
+            return {"billing": len(self.drafts)}
 
-        def dismissed(rows: list[dict[str, Any]]) -> set[str]:
-            return {r["case_id"] for r in rows if not r["content"]}
-
-        def taken(rows: list[dict[str, Any]]) -> set[str]:
-            return {i for r in rows for i in r.get("case_ids", ())}
-
-        async def tail_marks(
-            org: str, ns: str, suite: str, tail: Any, ids: Any = None, **k: Any
-        ) -> Any:
-            marks = dismissed(self.ch_drafts) | taken(self.ch_rows)
-            return [(suite, i) for i in sorted(marks) if ids is None or i in ids]
-
-        async def tail_pending(
-            org: str, ns: str, suite: str, tail: Any, ids: Any = None, **k: Any
-        ) -> Any:
-            gone = dismissed(self.ch_drafts) | taken(self.ch_rows)
-            return [
-                {"suite": suite, **r}
-                for r in self.ch_drafts
-                if r["content"]
-                and r["case_id"] not in gone
-                and (ids is None or r["case_id"] in ids)
-            ]
-
-        async def checked(org: str, ns: str, edge: Any, pairs: Any, **k: Any) -> Any:
-            gone = dismissed(self.pg_drafts) | taken(self.pg_heads)
-            return {p for p in pairs if p[1] in gone}
-
-        async def pg_pending(
-            org: str,
-            ns: str,
-            edge: Any,
-            suite: str,
-            marks: Any,
-            lim: int,
-            ids: Any = None,
-            **k: Any,
-        ) -> Any:
-            gone = dismissed(self.pg_drafts) | taken(self.pg_heads) | {m[1] for m in marks}
-            rows = [r for r in self.pg_drafts if r["content"] and r["case_id"] not in gone]
-            return [{"suite": suite, **r} for r in rows if ids is None or r["case_id"] in ids][:lim]
-
-        monkeypatch.setattr(suite_drafts, "tail_marks", tail_marks)
-        monkeypatch.setattr(suite_drafts, "tail_pending", tail_pending)
-        monkeypatch.setattr(pg_suites, "taken_or_dismissed", checked)
-        monkeypatch.setattr(pg_suites, "pending", pg_pending)
+        monkeypatch.setattr(pg_suites, "heads", heads)
+        monkeypatch.setattr(pg_suites, "newest_counts", newest_counts)
+        monkeypatch.setattr(pg_suites, "pending", pending)
+        monkeypatch.setattr(pg_suites, "pending_counts", pending_counts)
+        for name in ("heads", "selections", "heads_with_ids", "head"):
+            monkeypatch.setattr(suites_repo, name, _no_clickhouse)
+        for name in ("newest_counts", "sets_for"):
+            monkeypatch.setattr(suite_results, name, _no_clickhouse)
+        for name in ("pending", "pending_counts", "pending_ids"):
+            monkeypatch.setattr(suite_drafts, name, _no_clickhouse)
 
 
 @pytest.fixture
-def sides(monkeypatch: pytest.MonkeyPatch) -> _Sides:
-    return _Sides(monkeypatch)
+def postgres(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
+    return _Postgres(monkeypatch)
 
 
-def test_a_required_suite_in_either_store_holds_its_keys(sides: _Sides) -> None:
+def test_the_required_suite_read_is_postgres_alone(postgres: _Postgres) -> None:
     from server.knowledge.app import suite_checks
+    from server.memory.app import suite_holds
 
-    # N-1's required suite, only in ClickHouse
-    sides.ch_rows = [{**_head(1, required=1), "id": ""}]
-    cover = asyncio.run(suite_checks.required_cover("o", "ns"))
-    assert cover.covers(KEY)
-    # N's, only in Postgres
-    sides.ch_rows, sides.pg_heads = [], [_head(1, required=1)]
+    postgres.heads = [_head(1, required=1)]
+    postgres.counts = [
+        {
+            "memory_key": KEY,
+            "suite": "billing",
+            "content_sha256": SHA,
+            "suite_revision": 1,
+            "sets": 1,
+            "passed": 1,
+            "failed": 0,
+            "unavailable": 0,
+        }
+    ]
     assert asyncio.run(suite_checks.required_cover("o", "ns")).covers(KEY)
-    # a ClickHouse row with an id (its Postgres commit was lost) holds nothing
-    sides.ch_rows, sides.pg_heads = [{**_head(1, required=1), "id": "x"}], []
-    assert not asyncio.run(suite_checks.required_cover("o", "ns"))
+    answer = asyncio.run(suite_holds.read_required("o", "ns", [(KEY, SHA)], ch=None))
+    (check,) = answer.checks.values()
+    assert (check.suite, check.revision, check.passed) == ("billing", 1, 1)
+    assert [name for name, _ in postgres.asked] == ["heads", "heads", "counts"]
 
 
-def _draft(case_id: str, content: str = '{"kind":"expect"}', at: int = 0) -> dict[str, Any]:
-    return {
-        "case_id": case_id,
-        "content": content,
-        "drafted_by": "agent:a",
-        "drafted_at": AT + timedelta(seconds=at),
-    }
+def test_a_head_at_a_revision_postgres_does_not_hold_is_none(postgres: _Postgres) -> None:
+    postgres.heads = [_head(2)]
+    assert asyncio.run(suite_stores.head("o", "ns", "billing", 3)) is None
+    assert asyncio.run(suite_stores.head("o", "ns", "billing", 2))["revision"] == 2
 
 
-def test_a_draft_taken_or_dismissed_on_the_other_side_is_not_pending(sides: _Sides) -> None:
-    # a draft only in ClickHouse that a revision only in Postgres takes
-    sides.ch_drafts = [_draft("draft-a")]
-    sides.pg_heads = [_head(2, case_ids=["draft-a"])]
-    assert asyncio.run(suite_stores.pending("o", "ns", "billing")) == []
-    # and the reverse
-    sides.ch_drafts, sides.pg_heads = [], []
-    sides.pg_drafts = [_draft("draft-b")]
-    sides.ch_rows = [{**_head(2, case_ids=["draft-b"]), "id": ""}]
-    assert asyncio.run(suite_stores.pending("o", "ns", "billing")) == []
-    # a dismissal on the other side, both ways
-    sides.ch_rows = []
-    sides.ch_drafts = [_draft("draft-b", content="")]
-    assert asyncio.run(suite_stores.pending("o", "ns", "billing")) == []
-    sides.ch_drafts = [_draft("draft-c", at=1)]
-    sides.pg_drafts = [_draft("draft-b"), _draft("draft-c", content="")]
-    pending = asyncio.run(suite_stores.pending("o", "ns", "billing"))
-    assert [r["case_id"] for r in pending] == ["draft-b"]
-
-
-def test_pending_drafts_merge_oldest_first_and_count_once(sides: _Sides) -> None:
-    sides.pg_drafts = [_draft("draft-a", at=2)]
-    sides.ch_drafts = [_draft("draft-b", at=1)]
-    pending = asyncio.run(suite_stores.pending("o", "ns", "billing"))
-    assert [r["case_id"] for r in pending] == ["draft-b", "draft-a"]
-    ids = asyncio.run(suite_stores.pending_ids("o", "ns", "billing", ["draft-a", "draft-z"]))
-    assert ids == ["draft-a"]
+def test_pending_drafts_are_one_bounded_postgres_read(postgres: _Postgres) -> None:
+    postgres.drafts = [
+        {"suite": "billing", "case_id": f"draft-{i}", "content": "{}", "drafted_at": AT}
+        for i in range(3)
+    ]
+    rows = asyncio.run(suite_stores.pending("o", "ns", "billing"))
+    assert [r["case_id"] for r in rows] == ["draft-0", "draft-1", "draft-2"]
+    assert postgres.asked == [("pending", ("billing", suite_drafts.MAX_SERVED))]
+    ids = asyncio.run(suite_stores.pending_ids("o", "ns", "billing", ["draft-1", "draft-z"]))
+    assert ids == ["draft-1"]
+    assert asyncio.run(suite_stores.pending_counts("o", "ns")) == {"billing": 3}
 
 
 # --- the erasure ----------------------------------------------------------------------
@@ -782,6 +598,71 @@ def test_the_clickhouse_authority_erases_clickhouse_alone(monkeypatch: pytest.Mo
         "ch delete loom.knowledge_suite_results",
         "ch delete loom.knowledge_suite_drafts",
     ]
+
+
+@pytest.mark.parametrize("code", [60, 81])
+def test_a_dropped_clickhouse_suite_table_erases_as_empty(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    log = _erasure(monkeypatch, [])
+
+    async def gone(table: str, **k: Any) -> int:
+        log.append("ch delete " + table)
+        raise RuntimeError(f"Code: {code}. DB::Exception: Table {table} does not exist")
+
+    monkeypatch.setattr(steps_ledgers, "delete_scoped", gone)
+    removed = asyncio.run(steps_ledgers.delete_knowledge_suites_by_namespace("o", "a"))
+    assert removed == 3 * 2 and log[-1] == "commit"
+
+
+def test_any_other_clickhouse_error_fails_the_suites_erasure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = _erasure(monkeypatch, [])
+
+    async def fails(table: str, **k: Any) -> int:
+        raise RuntimeError("Code: 159. DB::Exception: Timeout exceeded")
+
+    monkeypatch.setattr(steps_ledgers, "delete_scoped", fails)
+    with pytest.raises(RuntimeError, match="Code: 159"):
+        asyncio.run(steps_ledgers.delete_knowledge_suites_by_namespace("o", "a"))
+    assert log[-1] == "rollback"
+
+
+class _CensusCH:
+    def __init__(self, missing: str, code: int = 60) -> None:
+        self.missing = missing
+        self.code = code
+
+    async def query_one(self, sql: str, params: Any = None) -> dict[str, int]:
+        if f"FROM {self.missing} " in sql:
+            raise RuntimeError(f"Code: {self.code}. DB::Exception: Table does not exist")
+        return {"n": 0}
+
+
+def test_the_census_counts_a_dropped_suite_table_as_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def no_copies(*a: Any, **k: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(census, "copy_residue", no_copies)
+    for table in (
+        "loom.knowledge_suites",
+        "loom.knowledge_suite_results",
+        "loom.knowledge_suite_drafts",
+    ):
+        out = asyncio.run(census.table_residue("o", "namespace", "a", ch=_CensusCH(table)))
+        assert out[table] == 0
+    # a code 60 on any other table, and any other error on a suite table, still fail
+    with pytest.raises(RuntimeError, match="Code: 60"):
+        asyncio.run(census.table_residue("o", "namespace", "a", ch=_CensusCH("loom.skills")))
+    with pytest.raises(RuntimeError, match="Code: 159"):
+        asyncio.run(
+            census.table_residue(
+                "o", "namespace", "a", ch=_CensusCH("loom.knowledge_suites", code=159)
+            )
+        )
 
 
 def test_a_namespace_census_counts_the_postgres_suite_tables() -> None:

@@ -651,7 +651,7 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.suites_backfill": (
-        "the suites backfill's last walk, the walk in progress with the last (org, "
+        "the suites copy's marker, the walk the release before keeps with the last (org, "
         "namespace) it copied, and when a Postgres-only build first booted; no content."
     ),
     "loom.suite_sends": (

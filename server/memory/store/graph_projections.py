@@ -1,22 +1,21 @@
 """The graph projections in flight and each namespace's last graph write, read by every
-process, in each store `stores()` names.
+process.
 
-`loom.graph_projections` (`KeeperLayout`), always: every stamp is the ClickHouse
-server's clock (`now64(3)`), so no Loom host's clock decides when a walk is stale or
-when a row goes stale. The table is a KeeperMap: a projection holds one of `SLOTS`
-keys of its namespace, claimed by a strict INSERT and deleted at its end, or left to go
-stale when its begin is uncertain; one more key holds the namespace's last graph write,
-raised by a version-checked UPDATE. A walk reads only its namespace's keys, by primary
-key, from the one Keeper every replica shares (read-after-write across replicas needs
-the Keeper's `quorum_reads`: docs/architecture/clickhouse.md).
+`loom.graph_inflight` and `loom.graph_writes` (`PostgresLayout`), under the Postgres
+authority: a projection is a row keyed by a random token, deleted at its end whatever its
+begin answered, and a namespace's writes raise its `generation` by one, stamped by the
+Postgres clock. The release before this one writes and reads these tables beside the
+KeeperMap, so each build sees the other's projections and writes
+(docs/architecture/rolling-upgrades.md, "The entity graph's marks in Postgres").
 
-`loom.graph_inflight` and `loom.graph_writes` (`PostgresLayout`), beside it under the
-Postgres authority: a projection is a row keyed by a random token, deleted at its end
-whatever its begin answered, and a namespace's writes raise its `generation` by one,
-stamped by the Postgres clock. A build that knows only the KeeperMap still serves beside
-this one, so both are written and both are read (docs/architecture/rolling-upgrades.md,
-"The entity graph's marks in Postgres"). A stamp is compared only with its own store's
-clock.
+`loom.graph_projections` (`KeeperLayout`), under the ClickHouse authority: every stamp is
+the ClickHouse server's clock (`now64(3)`), so no Loom host's clock decides when a walk
+is stale or when a row goes stale. The table is a KeeperMap: a projection holds one of
+`SLOTS` keys of its namespace, claimed by a strict INSERT and deleted at its end, or left
+to go stale when its begin is uncertain; one more key holds the namespace's last graph
+write, raised by a version-checked UPDATE. A walk reads only its namespace's keys, by
+primary key, from the one Keeper every replica shares (read-after-write across replicas
+needs the Keeper's `quorum_reads`: docs/architecture/clickhouse.md).
 """
 
 from __future__ import annotations
@@ -26,7 +25,7 @@ import random
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
 from server.core import pg
 from server.core.datetimes import as_aware_utc
@@ -34,9 +33,6 @@ from server.core.leases import key_exists, lost_race
 from server.core.repo_base import _CHClient, _default_client
 
 TABLE = "loom.graph_projections"
-Store = Literal["keeper", "postgres"]
-KEEPER: Store = "keeper"
-POSTGRES: Store = "postgres"
 
 # Projections of one namespace recorded at once; one more is not
 # waited on by walks of other processes.
@@ -48,20 +44,14 @@ _SEP = "\x1f"
 
 @dataclass(frozen=True)
 class Snapshot:
-    """One read of a namespace in one store: its clock at the read, the projections in
-    flight (begun in the last `stale_s`), the last graph write recorded, and in Postgres
-    the namespace's write generation (0 before its first write)."""
+    """One read of a namespace: the store's clock at the read, the projections in flight
+    (begun in the last `stale_s`), the last graph write recorded, and in Postgres the
+    namespace's write generation (0 before its first write)."""
 
     now: datetime
     busy: frozenset[str]
     written: datetime | None
     generation: int | None = None
-
-
-def stores() -> tuple[Store, ...]:
-    """The stores the marks are kept in: the KeeperMap, and Postgres beside it under the
-    Postgres authority."""
-    return (KEEPER, POSTGRES) if pg.enabled() else (KEEPER,)
 
 
 class BeginUncertain(Exception):
@@ -327,16 +317,11 @@ _pg_layout = PostgresLayout()
 
 
 async def begin(
-    org: str,
-    namespace: str,
-    *,
-    stale_s: float,
-    store: Store = KEEPER,
-    ch: _CHClient | None = None,
+    org: str, namespace: str, *, stale_s: float, ch: _CHClient | None = None
 ) -> str | None:
-    """Record a projection of (org, namespace) in flight in `store`; its token, or None
-    when none was recorded. Raises `BeginUncertain` when it may have been."""
-    if store == POSTGRES:
+    """Record a projection of (org, namespace) in flight; its token, or None when none
+    was recorded. Raises `BeginUncertain` when it may have been."""
+    if pg.enabled():
         return await _pg_layout.begin(org, namespace, stale_s=stale_s)
     return await _layout.begin(ch or _default_client(), org, namespace, stale_s=stale_s)
 
@@ -349,38 +334,30 @@ async def end(
     held_s: float,
     stale_s: float,
     certain: bool = True,
-    store: Store = KEEPER,
     ch: _CHClient | None = None,
 ) -> None:
-    """The projection `token` of `store` ended `held_s` after its begin (`certain`: the
-    begin is known to have committed; both matter only to the KeeperMap, whose slots are
-    reused). The caller records its write first (`note_writes`)."""
-    if store == POSTGRES:
+    """The projection `token` ended `held_s` after its begin (`certain`: the begin is
+    known to have committed; both matter only to the KeeperMap, whose slots are reused).
+    The caller records its write first (`note_writes`)."""
+    if pg.enabled():
         await _pg_layout.end(org, namespace, token)
         return
     ch = ch or _default_client()
     await _layout.end(ch, org, namespace, token, held_s=held_s, stale_s=stale_s, certain=certain)
 
 
-async def note_writes(
-    keys: list[tuple[str, str]], *, store: Store = KEEPER, ch: _CHClient | None = None
-) -> None:
-    """Each (org, namespace) in `keys` was written to now (`store`'s clock)."""
-    if store == POSTGRES:
+async def note_writes(keys: list[tuple[str, str]], *, ch: _CHClient | None = None) -> None:
+    """Each (org, namespace) in `keys` was written to now (the store's clock)."""
+    if pg.enabled():
         await _pg_layout.note_writes(keys)
         return
     await _layout.note_writes(ch or _default_client(), keys)
 
 
 async def snapshot(
-    org: str,
-    namespace: str,
-    *,
-    stale_s: float,
-    store: Store = KEEPER,
-    ch: _CHClient | None = None,
+    org: str, namespace: str, *, stale_s: float, ch: _CHClient | None = None
 ) -> Snapshot:
-    if store == POSTGRES:
+    if pg.enabled():
         return await _pg_layout.snapshot(org, namespace, stale_s=stale_s)
     return await _layout.snapshot(ch or _default_client(), org, namespace, stale_s=stale_s)
 

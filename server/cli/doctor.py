@@ -449,12 +449,11 @@ def _doctor_reader_probe(settings: Any) -> tuple[str, str]:
     import httpx
 
     from server.core.ch import (
-        BEFORE_MIGRATIONS_CODES,
         READER_PROBE_SQL,
         caller_shaped,
         statement_settings,
     )
-    from server.core.ch_errors import error_code
+    from server.core.ch_errors import table_absent
 
     if not settings.ch_reader_user or not settings.ch_host:
         return "not_probed", ""
@@ -468,7 +467,7 @@ def _doctor_reader_probe(settings: Any) -> tuple[str, str]:
     except httpx.HTTPError:
         return "not_probed", ""
     if r.status_code != 200:
-        if error_code(r.text) in BEFORE_MIGRATIONS_CODES:
+        if table_absent(r.text):
             return "not_probed", "reader user not probed: loom.memory missing"
         return "failing", r.text.strip()
     if r.text.split("\t")[0] != settings.ch_reader_user:
@@ -601,8 +600,9 @@ def _problem_checks(problems: list[Any]) -> list[tuple[str, str, str]]:
 
 
 def _doctor_suites_backfill_check() -> tuple[str, str, str]:
-    """Whether the suites backfill has run (`loom.suites_backfill`), and since when a
-    build that writes Postgres alone has booted."""
+    """How far the regression suite rows of a ClickHouse-only build were copied into
+    Postgres (`loom.suites_backfill`), and since when a build that writes Postgres alone
+    has booted."""
     import asyncio
 
     from server.core import pg
@@ -616,7 +616,7 @@ def _doctor_suites_backfill_check() -> tuple[str, str, str]:
         through, pg_only_since = asyncio.run(read())
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return ("suites_backfill", WARN, f"not read: {type(e).__name__}: {e}")
-    detail = "no pass yet" if through is None else f"copied through {through.isoformat()}"
+    detail = "no copy yet" if through is None else f"copied through {through.isoformat()}"
     if pg_only_since is not None:
         detail += f"; Postgres-only build since {pg_only_since.isoformat()}"
     return ("suites_backfill", PASS, detail)
@@ -729,7 +729,7 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
 
         checks += doctor_cell.cell_checks(allowed_roles)
 
-    # 4d. The suites backfill's marker (the Postgres authority only).
+    # 4d. The suites copy's marker (the Postgres authority only).
     if settings_ok and settings.storage_authority == "postgres":
         checks.append(_doctor_suites_backfill_check())
 

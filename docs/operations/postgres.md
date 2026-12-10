@@ -98,9 +98,8 @@ migrate` pre-copy take short ones. The pass holds its lock on a long place, so t
 still open under a short cap of 1.
 
 A regression suite write holds its short place for its namespace lock's wait (2 s at
-most), one ClickHouse read and one ClickHouse insert, so a slow ClickHouse holds it
-longer; the chart's three short places fit a document source write and two suite writes
-at once, and a fourth suite write answers 503 `OVERLOADED` and sends nothing.
+most) and one Postgres transaction; the chart's three short places fit a document source
+write and two suite writes at once, and a fourth suite write answers 503 `OVERLOADED`.
 
 `loom.pg.overloaded_total` counts each wait that ran out by `kind`: `pool` and a class
 name for requests and background work, and `proof` for a retirement proof that waited
