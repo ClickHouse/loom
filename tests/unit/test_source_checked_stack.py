@@ -390,9 +390,10 @@ def test_a_hit_that_did_not_fit_carries_no_item():
 async def test_a_discarded_mirrored_stack_leaves_no_note_beside_the_ordinary_passage(world, stored):
     """A mirrored copy and the ordinary copy at its address share a revision and differ in
     stored version. The mirrored stack is rendered under private work, where no note is
-    kept, and so is the stack that replaces it once its document is lost. The notes then
-    hold nothing of either, and a render outside private work notes the ordinary passage
-    at its own stored version: neither a disagreement of two nor the mirrored copy's."""
+    kept, and so is the stack that replaces it once its document is lost: the notes hold
+    nothing of either. The render outside private work is the control that notes were
+    open: it notes the ordinary passage at its own stored version. No served request
+    makes it: a marked plan renders under private work and its request has no receipt."""
     from server.memory.app import read_receipts as rr
     from server.memory.domain.read_receipts import DOCUMENT, Item, Noted, receipts
 
