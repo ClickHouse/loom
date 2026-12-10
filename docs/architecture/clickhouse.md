@@ -1828,7 +1828,7 @@ adds `select_sequential_consistency = 1` where it matters:
   `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`; an empty pool
   re-runs the search that way (`LOOM_CH_READ_YOUR_WRITES`). Under the Postgres authority
   the search barrier's statement reads the write stamp of each namespace searched, which
-  every publication and direct write raises on the Postgres clock
+  every searched publication and direct write raises on the Postgres clock
   ([storage authority](storage-authority.md#search)). A write is also known through
   `loom.namespace_write_keys`, one Keeper key per namespace that a write sets, stamped by
   the server's clock, before it answers.

@@ -21,12 +21,13 @@ from server.observability import degradations
 log = logging.getLogger(__package__)
 
 
-async def _written_elsewhere(
+async def _written_within_window(
     org: str, namespace: str, *, already_sequential: bool, enabled: bool, window_s: float
 ) -> bool:
     """Read-your-writes up front: the namespace's write key, which a write sets before it
-    answers (where the server has a Keeper), is within the replication window. A failed
-    read is no evidence either way: False."""
+    answers (where the server has a Keeper), is within the replication window, or this
+    process holds a write to it not flushed yet. A failed read is no evidence either way:
+    False."""
     if already_sequential or not enabled or window_s <= 0 or not org or not namespace:
         return False
     from server.core import namespace_write_marks
@@ -91,8 +92,6 @@ async def _fresh_namespace_reread(input: MemorySearchInput) -> MemorySearchOutpu
     """Phase 2: read-your-writes up front. A namespace whose write key is within
     the replication window is searched again under sequential consistency; the
     caller returns that result. None = carry on."""
-    # A namespace whose write key is within the window is read with sequential consistency
-    # from the first statement.
     from server.memory.app.search import handle_memory_search
     from server.memory.store import read_your_writes_enabled
     from server.settings import settings as _rw_settings
@@ -100,7 +99,7 @@ async def _fresh_namespace_reread(input: MemorySearchInput) -> MemorySearchOutpu
     org, ns = str(input.org or ""), str(input.namespace or "")
     window_s = float(_rw_settings.ch_read_your_writes_window_s)
     already, enabled = sequential_reads_active(), read_your_writes_enabled()
-    if await _written_elsewhere(
+    if await _written_within_window(
         org, ns, already_sequential=already, enabled=enabled, window_s=window_s
     ):
         log.info(

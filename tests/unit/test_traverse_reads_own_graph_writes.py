@@ -21,7 +21,7 @@ import pytest
 
 from server.core import ch as ch_mod
 from server.memory.api.models_facts import FactsTraverseInput, FactsTraverseOutput
-from server.memory.app import after_write, recent_writes
+from server.memory.app import after_write
 from server.memory.app import facts as facts_handler
 from server.memory.app import graph_write_marks as gwm
 from server.memory.store import graph_projections as gp
@@ -223,7 +223,7 @@ async def test_a_projection_is_in_flight_from_before_the_write_answers_until_it_
 @pytest.mark.asyncio
 async def test_a_projections_own_inserts_are_recorded_once_by_its_end(server: _Server) -> None:
     async def projection() -> None:
-        recent_writes.observe_insert("loom.entity_edges", [{"org": "o", "namespace": "n"}])
+        gwm.observe_insert("loom.entity_edges", [{"org": "o", "namespace": "n"}])
         await asyncio.sleep(0.1)  # past the flush delay
 
     task = after_write.schedule(projection(), name="t-projection", scope=("o", "n"))
@@ -231,7 +231,7 @@ async def test_a_projections_own_inserts_are_recorded_once_by_its_end(server: _S
     await task
     await gwm.drain(timeout_s=2.0)
     assert server.log == ["write", "end"]
-    recent_writes.observe_insert("loom.entity_edges", [{"org": "o", "namespace": "n"}])
+    gwm.observe_insert("loom.entity_edges", [{"org": "o", "namespace": "n"}])
     await gwm.drain(timeout_s=2.0)
     assert server.log == ["write", "end", "write"], "a write after the projection is recorded"
 
@@ -475,9 +475,9 @@ async def test_settle_is_bounded() -> None:
 
 def test_graph_table_inserts_mark_the_namespace_and_memory_tables_do_not() -> None:
     rows = [{"org": "o", "namespace": "n", "src": "a", "dst": "b"}]
-    assert recent_writes.namespaces_of_rows("loom.entity_edges", rows) == {("o", "n")}
-    assert recent_writes.namespaces_of_rows("loom.entity_triples", rows) == {("o", "n")}
-    assert recent_writes.namespaces_of_rows("loom.memory", rows) == set()
+    assert gwm.namespaces_of_rows("loom.entity_edges", rows) == {("o", "n")}
+    assert gwm.namespaces_of_rows("loom.entity_triples", rows) == {("o", "n")}
+    assert gwm.namespaces_of_rows("loom.memory", rows) == set()
 
 
 @pytest.mark.asyncio

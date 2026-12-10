@@ -571,7 +571,6 @@ async def barrier(
     )
     if window_s > 0:
         args.append(float(window_s + write_stamps.SLACK_S))
-        # The fresh stamp is the row without a scope.
         sql += (
             " UNION ALL SELECT NULL, NULL WHERE EXISTS ("
             f"  SELECT 1 FROM {write_stamps.TABLE} s WHERE s.org = $1{stamped}"
@@ -579,7 +578,7 @@ async def barrier(
         )
     rows = await pg.fetch(sql, *args)
     behind = {r["scope"]: int(r["generation"]) for r in rows if r["scope"] is not None}
-    return Barrier(behind, fresh=len(behind) < len(rows))
+    return Barrier(behind, fresh=any(r["scope"] is None for r in rows))
 
 
 # Evidence expires by age, so a refusal never waits on the sweep, which only reclaims it.

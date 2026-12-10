@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from server.core import pg, write_stamps
-from server.core.ch import query_settings, sequential_reads_active
+from server.core.ch import query_settings, sequential_reads, sequential_reads_active
 from server.memory.app.search import pg_validation
 from server.memory.store import pg_memory
 from server.settings import settings
@@ -74,8 +74,8 @@ async def test_the_owed_deliveries_and_the_stamps_are_read_in_one_statement(
 async def test_a_search_over_two_namespaces_reads_the_stamp_of_each(
     fake: _PG, waits: list[tuple[str, int]]
 ) -> None:
-    """Only b's stamp is fresh: reading the addressed namespace's stamp alone would miss
-    it."""
+    """The stamps clause filters by the same namespace array as the owed probe, so a fresh
+    stamp on b counts."""
     fake.rows = [FRESH]
     assert await pg_validation.admit("o", ["a", "b"]) is True
     assert waits == []  # nothing owed, nothing waited for
@@ -112,22 +112,70 @@ async def test_without_a_window_the_statement_reads_no_stamps_and_owed_still_wai
     assert all(write_stamps.TABLE not in sql and len(args) == 3 for sql, args in fake.calls)
 
 
+class _Stopped(Exception):
+    """Ends the caller once its barrier ran."""
+
+
+def _callers() -> dict[str, Any]:
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
+    from server.memory.app import (
+        blacklist_sweep,
+        definition_disputes,
+        namespace_rollback,
+        past_time,
+        query,
+    )
+
+    return {
+        "memory.list": lambda: query.handle_memory_list(
+            MemoryListInput(org="o", namespace="n", agent="a")
+        ),
+        "definitions.disputes": lambda: definition_disputes.handle_memory_definitions_disputes(
+            MemoryDefinitionsDisputesInput(org="o", namespace="n")
+        ),
+        "rollback": lambda: namespace_rollback.wait_published("o", "n", documents=True),
+        "past_time": lambda: past_time._admit("o", "n"),
+        "blacklist_sweep": lambda: blacklist_sweep.sweep_pattern(
+            org="o",
+            namespace="n",
+            pattern_id="p",
+            pattern="x",
+            pattern_type="substring",
+            scope="org",
+            ch=object(),
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "caller", ["memory.list", "definitions.disputes", "rollback", "past_time", "blacklist_sweep"]
+)
 @pytest.mark.asyncio
-async def test_every_caller_gets_the_same_decision(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The callers that drop the decision (owed=MEMORY_ROW, no cap) read the stamps with
-    the same window as a search: no argument leaves them out."""
-    windows: list[float] = []
+async def test_a_caller_that_reads_sequentially_anyway_reads_no_stamps(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch, caller: str
+) -> None:
+    """These callers read sequentially whatever the barrier says, so the stamps would be
+    a Postgres probe nobody reads."""
 
-    async def _barrier(org: str, namespaces: Any, owed: int, window_s: float) -> Any:
-        windows.append(window_s)
-        return pg_memory.Barrier({}, True)
+    async def _fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        fake.calls.append((sql, args))
+        raise _Stopped
 
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(settings, "ch_read_your_writes_window_s", 20.0)
-    monkeypatch.setattr(pg_memory, "barrier", _barrier)
-    assert await pg_validation.admit("o", ["n"]) is True
-    assert await pg_validation.admit("o", ["n"], owed=pg_memory.MEMORY_ROW) is True
-    assert windows == [20.0, 20.0]
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    with pytest.raises(_Stopped):
+        await _callers()[caller]()
+    ((sql, _),) = fake.calls
+    assert "loom.memory_deliveries" in sql and write_stamps.TABLE not in sql
+
+
+@pytest.mark.asyncio
+async def test_a_pass_already_reading_sequentially_reads_no_stamps(fake: _PG) -> None:
+    """A re-read pass runs inside its parent's `sequential_reads()`."""
+    with sequential_reads():
+        assert await pg_validation.admit("o", ["n"]) is False
+    ((sql, _),) = fake.calls
+    assert write_stamps.TABLE not in sql
 
 
 def _fresh_stamp(monkeypatch: pytest.MonkeyPatch, fresh: bool = True) -> None:
@@ -243,22 +291,6 @@ async def test_a_report_and_history_read_sequentially_on_a_fresh_stamp(
     assert seen == [True]
 
 
-def test_the_process_local_write_registry_is_gone() -> None:
-    from server.memory.app import recent_writes
-    from server.memory.app.search import consistency
-
-    for name in (
-        "written_recently",
-        "note_recent_write",
-        "_RECENT_WRITES",
-        "_RECENT_WRITES_MAX",
-        "_MEMORY_TABLES_PREFIX",
-    ):
-        assert not hasattr(recent_writes, name), name
-    assert not hasattr(consistency, "_fresh_namespace_read")
-    assert not hasattr(pg_memory, "unsearchable_through")
-
-
 @pytest.mark.asyncio
 async def test_under_clickhouse_a_write_of_this_process_reads_sequentially_before_its_flush(
     monkeypatch: pytest.MonkeyPatch,
@@ -274,7 +306,7 @@ async def test_under_clickhouse_a_write_of_this_process_reads_sequentially_befor
     namespace_write_marks._reset_for_tests()
     try:
         namespace_write_marks.observe_insert("loom.memory", [{"org": "o", "namespace": "n"}])
-        assert await consistency._written_elsewhere(
+        assert await consistency._written_within_window(
             "o", "n", already_sequential=False, enabled=True, window_s=20.0
         )
     finally:

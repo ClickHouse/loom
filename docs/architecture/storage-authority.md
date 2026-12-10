@@ -789,21 +789,23 @@ ClickHouse retrieves and ranks; Postgres says what is current
   claiming its namespace's due deliveries through the same index, within
   `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces together, then answers 503
   `PROJECTION_BEHIND`. The same statement, so the same snapshot, reads the write stamps
-  (below) of every namespace the search reads, all the org's when it reads them all, by
+  (below) of every namespace the barrier captures, all the org's when it reads them all, by
   their primary key. The search reads ClickHouse with sequential consistency when a delivery
   was owed or a stamp is within `LOOM_CH_READ_YOUR_WRITES_WINDOW_S` plus the second a stamp
-  may trail its write, and every leg launched after the barrier inherits that. A statement
-  Postgres does not answer fails the search with 503 `POSTGRES_UNAVAILABLE`, with no plain
-  read in its place. A stamp read in a statement of its own could miss a delivery cleared
-  between the two, and a search over several namespaces that read only the addressed one's
-  stamp would miss a write to another (`tests/unit/test_search_barrier.py`). A
-  `memory.search` with `namespace_scope: taken_up` captures the addressed namespace alone: a
-  revision of a taken-up namespace that is not yet published is not found. A taken-up hit is
-  judged by the validation rule below, and one that fails it is dropped with no refill and
-  no count in `stale_dropped`. Writes committed after the capture do not move the barrier:
-  it promises coverage through it, not a snapshot across the two stores. A
-  `memory.delete_version` check waits the same way for its own key's rows alone
-  ([lifecycle](memory-architecture.md#lifecycle)): one pass over the namespace's owed
+  may trail its write, and every leg launched after the barrier inherits that. A read that
+  goes sequentially anyway, such as `memory.list` or a search re-read under sequential
+  consistency, leaves the stamps out of the statement. A statement Postgres does not answer
+  fails the search with 503 `POSTGRES_UNAVAILABLE`, with no plain read in its place. A stamp
+  read in a statement of its own could miss a delivery cleared between the two, and a search
+  over several namespaces that read only the addressed one's stamp would miss a write to
+  another (`tests/unit/test_search_barrier.py`). A `memory.search` with `namespace_scope:
+  taken_up` captures the addressed namespace alone: a revision of a taken-up namespace that
+  is not yet published is not found, and a write stamp of one does not make the search read
+  sequentially. A taken-up hit is judged by the validation rule below, and one that fails it
+  is dropped with no refill and no count in `stale_dropped`. Writes committed after the
+  capture do not move the barrier: it promises coverage through it, not a snapshot across
+  the two stores. A `memory.delete_version` check waits the same way for its own key's rows
+  alone ([lifecycle](memory-architecture.md#lifecycle)): one pass over the namespace's owed
   deliveries through the same index, each matched to its revision by primary key, lists the
   key's owed revisions; the wait then reads and claims only those, by primary key.
 - **Write stamp.** `loom.namespace_write_stamps` holds, per namespace, when it last

@@ -18,7 +18,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg
-from server.core.ch import sequential_reads
+from server.core.ch import sequential_reads, sequential_reads_active
 from server.memory.app.pg_admission import ProjectionBehindError, wait_searchable
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
@@ -36,16 +36,22 @@ async def admit(
     namespaces: Sequence[str] | None,
     cap_s: float | None = None,
     owed: int = pg_memory.SEARCHED,
+    *,
+    stamps: bool = True,
 ) -> bool:
     """Whether the rest of the read goes sequentially, which the barrier's one statement
     decides: a revision of these namespaces (all the org's when None) still owes ClickHouse
     one of the `owed` targets, or one of them has a write stamp within
     LOOM_CH_READ_YOUR_WRITES_WINDOW_S. What is owed is waited for first, no longer than
     LOOM_PG_PROJECTION_WAIT_MS (and `cap_s`, a re-entrant pass's time left). A wait is
-    recorded in `loom.pg.search_wait_ms` under the op the request invoked."""
+    recorded in `loom.pg.search_wait_ms` under the op the request invoked. The stamps are
+    not read for a caller that reads sequentially anyway (`stamps=False`) or inside
+    `sequential_reads()`."""
     if not pg.enabled():
         return False
-    window_s = settings.ch_read_your_writes_window_s if read_your_writes_enabled() else 0.0
+    window_s = 0.0
+    if stamps and read_your_writes_enabled() and not sequential_reads_active():
+        window_s = settings.ch_read_your_writes_window_s
     seen = await pg_memory.barrier(org, namespaces, owed, window_s)
     if not seen.behind:
         return seen.fresh

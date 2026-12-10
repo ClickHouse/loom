@@ -6213,8 +6213,8 @@ async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
     admitted: list[Any] = []
     parked: list[Any] = []
 
-    async def _admit(org: str, namespaces: list[str] | None, *, owed: int) -> bool:
-        admitted.append((namespaces, owed))
+    async def _admit(org: str, namespaces: list[str] | None, *, owed: int, stamps: bool) -> bool:
+        admitted.append((namespaces, owed, stamps))
         return False
 
     async def _parked(org: str, ns: str | None, *, after: Any, limit: int) -> list[Any]:
@@ -6237,7 +6237,7 @@ async def test_a_sweep_waits_for_the_memory_rows_of_its_scope(
         scope=scope,
         ch=_CH(),
     )
-    assert admitted == [(waited, pg_memory.MEMORY_ROW)]
+    assert admitted == [(waited, pg_memory.MEMORY_ROW, False)]
     assert parked == [None if waited is None else "n"]
 
 
