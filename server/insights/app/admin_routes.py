@@ -55,6 +55,10 @@ from server.insights.app.admin_models import (
     SettingsHistoryOutput,
     SettingsListInput,
     SettingsListOutput,
+    TenantInflightSetInput,
+    TenantInflightSetOutput,
+    TenantQuotaSetInput,
+    TenantQuotaSetOutput,
     TokenMintInput,
     TokenMintOutput,
     WorkersStatusOutput,
@@ -109,6 +113,7 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
                 "message": unwielded_note(
                     f"this admin endpoint requires the {needed.name} role",
                     authz.wielding_admits(info),
+                    info,
                 ),
             },
         )
@@ -699,6 +704,73 @@ async def admin_ratelimit_set(
     )
 
 
+@admin_router.post("/v1/admin/tenant_quota.set")
+async def admin_tenant_quota_set(
+    input: TenantQuotaSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> TenantQuotaSetOutput:
+    """Set or clear an org's own limit on what it holds (docs/architecture/org-quotas.md).
+
+    Body shapes:
+      {org, unit, limit}        — install: the org is held to `limit` in `unit`
+      {org, unit, clear: true}  — remove: the deployment's default applies again
+    """
+    from server.core import org_quota
+    from server.core import runtime_overrides as ro
+    from server.core.errors import PreconditionFailedError
+
+    set_query_tag("admin.tenant_quota_set")
+    await admit_org(info, input.org, "set a quota for")
+    if input.unit in org_quota.COUNTED_UNITS and not org_quota.counted():
+        raise PreconditionFailedError(
+            f"the {input.unit} limit is not enforced under the Postgres authority yet; "
+            "nothing was stored",
+            reason="quota_not_enforced",
+        )
+    key = (input.org, input.unit)
+    # The stored row, not this process's view: another process may have changed it.
+    stored = (await ro.load()).get(ro.TENANT_QUOTA, {}).get(key)
+    previous = stored.get("limit") if isinstance(stored, dict) else None
+    if input.limit is None:  # clear: true
+        await ro.clear(ro.TENANT_QUOTA, key)
+        org_quota.clear_limit(*key)
+    else:
+        await ro.put(ro.TENANT_QUOTA, key, {"limit": input.limit})
+        org_quota.set_limit(*key, input.limit)
+    return TenantQuotaSetOutput(
+        ok=True, org=input.org, unit=input.unit, limit=input.limit, previous=previous
+    )
+
+
+@admin_router.post("/v1/admin/tenant_inflight.set")
+async def admin_tenant_inflight_set(
+    input: TenantInflightSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> TenantInflightSetOutput:
+    """Set or clear an org's own in-flight request cap on every server process.
+
+    Body shapes:
+      {org, per_process}   — install: at most `per_process` of the org's requests run at
+                             once on each process
+      {org, clear: true}   — remove: the deployment's formula applies again
+    """
+    from server.core import runtime_overrides as ro
+    from server.core import tenant_slots
+
+    set_query_tag("admin.tenant_inflight_set")
+    await admit_org(info, input.org, "set an in-flight cap for")
+    # The stored row, not this process's view: another process may have changed it.
+    stored = (await ro.load()).get(ro.TENANT_INFLIGHT, {}).get((input.org,))
+    previous = stored.get("per_process") if isinstance(stored, dict) else None
+    if input.per_process is None:  # clear: true
+        await ro.clear(ro.TENANT_INFLIGHT, (input.org,))
+        tenant_slots.clear_inflight_cap(input.org)
+    else:
+        await ro.put(ro.TENANT_INFLIGHT, (input.org,), {"per_process": input.per_process})
+        tenant_slots.set_inflight_cap(input.org, input.per_process)
+    return TenantInflightSetOutput(
+        ok=True, org=input.org, per_process=input.per_process, previous=previous
+    )
+
+
 @admin_router.post("/v1/admin/settings.list")
 async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
     """Every setting with its value in force in this process, its default, where
@@ -1175,6 +1247,7 @@ def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:
                 "message": unwielded_note(
                     f"cannot {action} org {org!r} from org {info.org!r}",
                     authz.wielding_admits(info),
+                    info,
                 ),
             },
         )

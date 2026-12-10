@@ -427,9 +427,11 @@ class AuthSettings(BaseModel):
     # cells' own host labels, that only a platform admin's org.create may take; read by
     # the router. "" = the built-in list alone.
     org_reserved_names: Annotated[str, LIVE] = ""
-    # The parent host of org hosts (`orgs.example.com`): the router sends
-    # `<org>.orgs.example.com` to the cell the org is placed on, once that cell's
-    # fingerprint carries the same suffix; read by the router. "" = no org hosts.
+    # The parent host of org hosts (`orgs.example.com`): a request to `<org>.orgs.example.com`
+    # acts in that org alone. The router sends it to the cell the org is placed on, once that
+    # cell's fingerprint carries the same suffix; a server with no router takes the org from
+    # the host. Needs auth on every transport and LOOM_PUBLIC_BASE_URL outside the suffix.
+    # "" = no org hosts.
     org_host_suffix: str = ""
     # The router's directory, its own Postgres database (`loom router serve` and
     # `loom router migrate`); "" = none. Never a cell's memory authority database.
@@ -559,6 +561,17 @@ class AuthSettings(BaseModel):
     # Hours an org's owner claim stays redeemable, from 1 to 720 (30 days); a platform
     # admin reissues an expired one (org.update reissue_owner_claim).
     org_owner_claim_ttl_hours: Annotated[int, LIVE] = Field(default=72, ge=1, le=720)
+    # Live memories one org may hold; 0 = no limit. A per-org limit set through
+    # /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set.
+    org_default_max_memories: Annotated[int, LIVE] = Field(default=0, ge=0)
+    # Live knowledge sources one org may hold, each at most knowledge_ingest_max_chunks
+    # chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it.
+    org_default_max_documents: Annotated[int, LIVE] = Field(default=0, ge=0)
+    # Seconds between counts of every org's live memories and sources, with no router
+    # under the ClickHouse authority; counted only while a limit is set. At least 60.
+    org_usage_measure_interval_s: int = Field(default=300, ge=60)
+    # Seconds between each process's reads of those counts, at least 5.
+    org_usage_refresh_s: int = Field(default=30, ge=5)
 
     # The mail server Loom's emails go through (invitations, notices, and join requests to a
     # namespace's admins): `smtps://user:password@host:465`, or `smtp://` on 587 with STARTTLS.
@@ -4173,8 +4186,8 @@ class MemorySearchSettings(BaseModel):
     # Upper bound on the first-stage pool size; a caller's top_k above it raises the bound to
     # top_k.
     memory_search_max_pool_top_k: Annotated[int, LIVE] = 150
-    # Pool widening factor for a quality-filtered search (loom_search,
-    # context.pack), applied before junk is dropped.
+    # Pool widening factor for a quality-filtered search (loom_search, context.pack) and
+    # for a `reviewed_only` search, applied before junk or unreviewed rows are dropped.
     memory_search_quality_pool_multiplier: Annotated[int, LIVE] = 3
 
     # Boost for any preference-typed/tagged row on any query; 0.0 makes it
@@ -5877,6 +5890,12 @@ class RateLimitSettings(BaseModel):
     # fraction of the namespace limit. 1.0 = no actor bucket; 0.6 leaves a
     # second credential budget while one sweeps.
     ratelimit_actor_fraction: float = 1.0
+    # Per-credential rate-limit bucket, keyed (org, the token's own subject or its
+    # end-user issuer), as a fraction of the org limit, drawn before any gate work with
+    # the org bucket. A refused call gets its org token back but not this one, so a
+    # token that earns only refusals empties its own bucket, not its org's. 1.0 = the
+    # org bucket's size; a trusted caller draws none.
+    ratelimit_subject_fraction: Annotated[float, LIVE] = Field(default=1.0, gt=0, le=1)
     # Share rate buckets across one server's web workers via a memory-mapped
     # file, so a keep-alive client pinned to one worker sees the full cap.
     # auto = when web_workers > 1; on = always; off = per-process buckets
@@ -5895,9 +5914,20 @@ class RateLimitSettings(BaseModel):
     # hint, else interactive. Absent class = 1.0 (base bucket).
     ratelimit_class_fractions: Annotated[str, JsonObject] = '{"bench": 0.5}'
     # Requests one org may have in flight at once, deployment-wide. Each
-    # process holds its share (divided by replicas × web workers, at least 1);
-    # a call over it gets 429 RATE_LIMITED. 0 = no cap.
+    # process holds its share (divided by replicas × web workers), never below
+    # tenant_min_in_flight_per_process; a call over it gets 429 RATE_LIMITED.
+    # 0 = no cap. An org's own cap (/v1/admin/tenant_inflight.set) replaces it.
     tenant_max_concurrent_requests: int = Field(default=256, ge=0)
+    # The fewest requests one org may have in flight in each process, whatever
+    # the share of tenant_max_concurrent_requests comes to. An org's own cap
+    # (/v1/admin/tenant_inflight.set) may be lower.
+    tenant_min_in_flight_per_process: Annotated[int, LIVE] = Field(default=16, ge=1)
+    # Held calls (task.watch, knowledge.download, assistant answers and moved
+    # task.pull / task.updates long-polls) one org may have in flight at once,
+    # deployment-wide; each process holds its share, at least 1. A long-poll or a
+    # watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a
+    # request and a stream gets 429 RATE_LIMITED. 0 = no cap.
+    tenant_max_concurrent_held: Annotated[int, LIVE] = Field(default=256, ge=0)
 
 
 # ===== Runtime ================================================================
@@ -6144,7 +6174,9 @@ class StorageSettings(BaseModel):
 
     # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
-    # rows older than that many days.
+    # rows older than that many days, at the first TTL merge of their partition after
+    # they expire. A partition takes one at most every merge_with_ttl_timeout: a day on
+    # agent_events and agent_events_private, 4 hours by default elsewhere.
     # ---- retention ----
     # Days `loom.audit_log` rows are kept; 0 = forever, independent of namespace retention.
     # A person's Undo of a retirement holds by its record there: one aged out stops
@@ -6987,6 +7019,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
+    # Side by side, the eight prerequisites of a request; then the namespace's newest
+    # request row; the guide; the chosen rows; and, side by side, the two lookback
+    # ranges of the stored opinions and the cut texts. Filing adds the namespace's
+    # lease, two sequential reads, one insert and the audit row.
+    "curator.opinions_request": 1000,
     # Up to twenty-four reads, and one more for each further slice of a list of ids or
     # keys. Side by side: the three proposal counts; a GROUP BY over the namespace's
     # usage totals and one over its failed runs with the rows they name; the stale links

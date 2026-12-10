@@ -1277,6 +1277,13 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
     monkeypatch.setattr(attempts.Attempts, "blocked", no_failed)
     monkeypatch.setattr(settings, "self_signup_new_org", True)
     monkeypatch.setattr(settings, "smtp_url", "")
+    # Every org it signs up is held to the default limits: both must be set.
+    monkeypatch.setattr(settings, "org_default_max_memories", 1000)
+    monkeypatch.setattr(settings, "org_default_max_documents", 0)
+    signup = _client().post("/v1/auth/org-signup", json={"org": "acme", "email": "a@x.com"})
+    assert signup.status_code == 503
+    assert signup.json()["detail"]["code"] == "ORG_SIGNUP_NEEDS_QUOTA"
+    monkeypatch.setattr(settings, "org_default_max_documents", 100)
     signup = _client().post("/v1/auth/org-signup", json={"org": "acme", "email": "a@x.com"})
     assert signup.json()["detail"]["code"] == "MAIL_UNAVAILABLE"  # served, not 404
     # A verified link's page carries the claim in a form posting to this host's landing.

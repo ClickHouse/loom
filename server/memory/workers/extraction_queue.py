@@ -35,8 +35,8 @@ from typing import Any
 
 import httpx
 
-from server.core import org_registry
-from server.core.errors import caller_text
+from server.core import org_quota, org_registry
+from server.core.errors import QuotaExceededError, caller_text
 from server.llm.anthropic import CacheTtl, cache_ttl
 from server.llm.gateway import GatewayUnavailable
 from server.memory.app import extraction_queue as q
@@ -201,6 +201,20 @@ def _config_from_settings() -> ExtractionQueueConfig:
     )
 
 
+class _NoRoom(QuotaExceededError):
+    """QUOTA_EXCEEDED before the model call: the row is held with no attempt spent. A
+    refusal after it (the extraction found more facts than the org has room for) spends
+    an attempt like any other failure."""
+
+
+async def _replay(row: dict[str, Any]) -> int:
+    try:
+        org_quota.check(str(row.get("org") or ""), org_quota.MEMORIES, 1)
+    except QuotaExceededError as e:
+        raise _NoRoom(**e.extra) from e
+    return await q.replay_row(row)
+
+
 async def _claim(
     cfg: ExtractionQueueConfig, ch: Any, off: frozenset[str]
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -230,13 +244,14 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
     result = ExtractionQueueResult()
     ch = get_client()
     # What holds a replay with no attempt spent: switched off after the claim, the
-    # switch unread, or the enqueuer's identity refused, asked to wait or unread. Not
-    # `HOLDS`: a request naming no customer never will, so it spends its attempts.
-    held: tuple[type[Exception], ...] = (customer.SwitchUnread, *customer.GROUP_HOLDS)
+    # switch unread, the enqueuer's identity refused, asked to wait or unread, or its org
+    # with no room for a memory. Not `HOLDS`: a request naming no customer never will,
+    # so it spends its attempts.
+    held: tuple[type[Exception], ...] = (customer.SwitchUnread, *customer.GROUP_HOLDS, _NoRoom)
 
     async def _replay_one(row: dict[str, Any]) -> None:
         try:
-            written = await q.replay_row(row)
+            written = await _replay(row)
         except asyncio.CancelledError:
             # A replay cancelled mid-way (the pass deadline, a shutdown) on a local model
             # server spends an attempt, so a capture too long for the machine ends
@@ -247,8 +262,9 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
                 )
             raise
         except held as e:
-            # Held until the org is back on, the switch or identity is read, or the
-            # gateway's hold is over; the other rows, and other identities', go on.
+            # Held until the org is back on, the switch or identity is read, the
+            # gateway's hold is over or a count shows room; the other rows, and other
+            # identities', go on.
             await q.mark_held(row, reason=caller_text(e), seconds=hold_seconds(e), ch=ch)
             result.skipped += 1
             return

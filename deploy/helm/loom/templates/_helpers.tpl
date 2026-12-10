@@ -258,6 +258,21 @@ LOOM_OAUTH_ISSUER: {{ .Values.publicBaseUrl | quote }}
 {{- fail "ingress.enabled needs trustedProxies: the ingress controller's or balancer's source range, or every client shares one sign-in limit" }}
 {{- end }}
 LOOM_TRUSTED_PROXIES: {{ .Values.trustedProxies | quote }}
+{{- with dig "suffix" "" (.Values.orgHost | default dict) }}
+{{- /* Set anywhere else too, the later value would win over the ingress's wildcard rule. */}}
+{{- $name := "LOOM_ORG_HOST_SUFFIX" }}
+{{- $elsewhere := or (hasKey $.Values.env $name) (hasKey $.Values.secrets.extra $name) }}
+{{- range $.Values.extraEnv }}
+{{- if eq .name $name }}{{ $elsewhere = true }}{{ end }}
+{{- end }}
+{{- range $k, $_ := $.Values.settingsFile | default dict }}
+{{- if eq (printf "LOOM_%s" (upper $k)) $name }}{{ $elsewhere = true }}{{ end }}
+{{- end }}
+{{- if $elsewhere }}
+{{- fail "set LOOM_ORG_HOST_SUFFIX through orgHost.suffix alone" }}
+{{- end }}
+LOOM_ORG_HOST_SUFFIX: {{ . | quote }}
+{{- end }}
 LOOM_CH_HOST: {{ include "loom.chHost" . | quote }}
 LOOM_CH_PORT: {{ ternary 8123 .Values.clickhouse.port $dev | quote }}
 LOOM_CH_SECURE: {{ ternary false .Values.clickhouse.secure $dev | quote }}

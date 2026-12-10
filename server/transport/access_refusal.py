@@ -76,7 +76,7 @@ def refusal(
             f"{_ways_in(subject, namespace)}."
         )
     return {
-        "error": unwielded_note(msg, noted),
+        "error": unwielded_note(msg, noted, auth),
         "code": AuthInsufficientError.code,
         **reason_fields(namespace),
     }

@@ -760,6 +760,11 @@ module ClickHouse
       CODE = "ORG_SIGNUP_DISABLED"
     end
 
+    # `ORG_SIGNUP_NEEDS_QUOTA`: Server code
+    class OrgSignupNeedsQuota < Error
+      CODE = "ORG_SIGNUP_NEEDS_QUOTA"
+    end
+
     # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry").
     class OrgSuspended < Error
       CODE = "ORG_SUSPENDED"
@@ -855,6 +860,11 @@ module ClickHouse
       CODE = "PUBLICATION_PENDING"
     end
 
+    # `QUOTA_EXCEEDED`: HTTP 409. 409 — the write would take its org past its limit on what it holds: `unit` (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the count taken at `measured_at` (UTC; null…
+    class QuotaExceeded < Error
+      CODE = "QUOTA_EXCEEDED"
+    end
+
     # `RATE_LIMITED`: HTTP 429. 429 — the caller is over one of its admission limits (for example the org's in-flight requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's retry layer honours.
     class RateLimited < Error
       CODE = "RATE_LIMITED"
@@ -890,7 +900,7 @@ module ClickHouse
       CODE = "REPO_NOT_INDEXED"
     end
 
-    # `REPO_QUOTA`: Server code
+    # `REPO_QUOTA`: HTTP 409. 409 — the org holds as many repository indexes as its limit (`limit`): an org's own limit set through `/v1/admin/tenant_quota.set`, else `code_self_service_max_repos`.
     class RepoQuota < Error
       CODE = "REPO_QUOTA"
     end
@@ -1190,7 +1200,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (237 codes); a code not
+    # The Error subclass for each server code (239 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1344,6 +1354,7 @@ module ClickHouse
       "ORG_NOT_PLACED" => OrgNotPlaced,
       "ORG_REGISTRY_UNAVAILABLE" => OrgRegistryUnavailable,
       "ORG_SIGNUP_DISABLED" => OrgSignupDisabled,
+      "ORG_SIGNUP_NEEDS_QUOTA" => OrgSignupNeedsQuota,
       "ORG_SUSPENDED" => OrgSuspended,
       "ORG_TOO_LONG" => OrgTooLong,
       "OVERLOADED" => Overloaded,
@@ -1363,6 +1374,7 @@ module ClickHouse
       "PROCESS_STOPPING" => ProcessStopping,
       "PROJECTION_BEHIND" => ProjectionBehind,
       "PUBLICATION_PENDING" => PublicationPending,
+      "QUOTA_EXCEEDED" => QuotaExceeded,
       "RATE_LIMITED" => RateLimited,
       "READS_LLM_FREE" => ReadsLlmFree,
       "RECALL_REQUIRES_FILTER" => RecallRequiresFilter,

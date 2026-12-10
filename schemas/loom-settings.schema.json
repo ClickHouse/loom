@@ -5737,7 +5737,7 @@
         "memory_search_quality_pool_multiplier": {
           "default": 3,
           "type": "integer",
-          "description": "Pool widening factor for a quality-filtered search (loom_search, context.pack), applied before junk is dropped."
+          "description": "Pool widening factor for a quality-filtered search (loom_search, context.pack) and for a `reviewed_only` search, applied before junk or unreviewed rows are dropped."
         },
         "memory_search_query_rewrite_threshold": {
           "default": 0.38,
@@ -6396,10 +6396,22 @@
           "type": "integer",
           "description": "Days the `procedure_plane` check of ops.health reads: it warns when ≥ `ops_procedure_plane_min_packs` packs flowed and none showed a procedure while procedures exist, or when success retention over ≥ `ops_procedure_plane_min_pairs` pairs is below `ops_procedure_plane_retention_warn`."
         },
+        "org_default_max_documents": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Live knowledge sources one org may hold, each at most knowledge_ingest_max_chunks chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it."
+        },
+        "org_default_max_memories": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Live memories one org may hold; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set."
+        },
         "org_host_suffix": {
           "default": "",
           "type": "string",
-          "description": "The parent host of org hosts (`orgs.example.com`): the router sends `<org>.orgs.example.com` to the cell the org is placed on, once that cell's fingerprint carries the same suffix; read by the router. \"\" = no org hosts."
+          "description": "The parent host of org hosts (`orgs.example.com`): a request to `<org>.orgs.example.com` acts in that org alone. The router sends it to the cell the org is placed on, once that cell's fingerprint carries the same suffix; a server with no router takes the org from the host. Needs auth on every transport and LOOM_PUBLIC_BASE_URL outside the suffix. \"\" = no org hosts."
         },
         "org_owner_claim_ttl_hours": {
           "default": 72,
@@ -6417,6 +6429,18 @@
           "default": "",
           "type": "string",
           "description": "Comma-separated org names, beside the built-in list (www, api, admin, ...) and the cells' own host labels, that only a platform admin's org.create may take; read by the router. \"\" = the built-in list alone."
+        },
+        "org_usage_measure_interval_s": {
+          "default": 300,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between counts of every org's live memories and sources, with no router under the ClickHouse authority; counted only while a limit is set. At least 60."
+        },
+        "org_usage_refresh_s": {
+          "default": 30,
+          "minimum": 5,
+          "type": "integer",
+          "description": "Seconds between each process's reads of those counts, at least 5."
         },
         "orphan_vector_reconcile_enabled": {
           "default": true,
@@ -6883,6 +6907,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Table slots (32 bytes each). Every process of a server must agree; a mismatch falls back to per-process buckets and shows in /v1/health."
+        },
+        "ratelimit_subject_fraction": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "Per-credential rate-limit bucket, keyed (org, the token's own subject or its end-user issuer), as a fraction of the org limit, drawn before any gate work with the org bucket. A refused call gets its org token back but not this one, so a token that earns only refusals empties its own bucket, not its org's. 1.0 = the org bucket's size; a trusted caller draws none."
         },
         "read_receipts_enabled": {
           "default": true,
@@ -7446,11 +7477,23 @@
           "type": "number",
           "description": "Seconds (at least 1) between reads of the cell state rows once the first read landed (every second until then), in every process that reads them under the Postgres authority, and before an org read as not held is read again; also the most a first cell's server process waits between reads of the router's state route (with LOOM_INSTANCE_HEARTBEAT_SECONDS) and the window of a process that reads it on demand. LOOM_JWT_REVOCATION_MAX_STALE_SECONDS must be at least three times this."
         },
+        "tenant_max_concurrent_held": {
+          "default": 256,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Held calls (task.watch, knowledge.download, assistant answers and moved task.pull / task.updates long-polls) one org may have in flight at once, deployment-wide; each process holds its share, at least 1. A long-poll or a watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream gets 429 RATE_LIMITED. 0 = no cap."
+        },
         "tenant_max_concurrent_requests": {
           "default": 256,
           "minimum": 0,
           "type": "integer",
-          "description": "Requests one org may have in flight at once, deployment-wide. Each process holds its share (divided by replicas × web workers, at least 1); a call over it gets 429 RATE_LIMITED. 0 = no cap."
+          "description": "Requests one org may have in flight at once, deployment-wide. Each process holds its share (divided by replicas × web workers), never below tenant_min_in_flight_per_process; a call over it gets 429 RATE_LIMITED. 0 = no cap. An org's own cap (/v1/admin/tenant_inflight.set) replaces it."
+        },
+        "tenant_min_in_flight_per_process": {
+          "default": 16,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The fewest requests one org may have in flight in each process, whatever the share of tenant_max_concurrent_requests comes to. An org's own cap (/v1/admin/tenant_inflight.set) may be lower."
         },
         "tiering_agent_events_warm_days": {
           "default": 0,

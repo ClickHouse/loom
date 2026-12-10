@@ -21,13 +21,15 @@ from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, VECTOR, run
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 
-def _row(session: str, key: str = "user_task_worktree", scope: str = "private") -> str:
+def _row(
+    session: str, key: str = "user_task_worktree", scope: str = "private", *, verified: int = 0
+) -> str:
     return (
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
         " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
-        " embedding_model, embedding_dim, version) VALUES ('o', 'n', 'a', 'u',"
+        " embedding_model, embedding_dim, version, verified) VALUES ('o', 'n', 'a', 'u',"
         f" '{session}', '{key}', 'semantic', '{scope}', 'the worktree', {VECTOR},"
-        f" {VECTOR}, 'm', 3072, 1)"
+        f" {VECTOR}, 'm', 3072, 1, {verified})"
     )
 
 
@@ -157,3 +159,30 @@ def test_a_key_is_weighed_by_its_stems_inverse_frequency_in_both_statements(tmp_
     pooled = run([], component, {**params, "pool_keys": list(_KEYS)}, path=tmp_path)
     assert wide == expected
     assert {r["memory_key"]: r["strength"] for r in pooled} == expected
+
+
+def test_both_statements_run_the_arms_own_where_under_reviewed_only() -> None:
+    """The arm's where-builder names columns of the alias `e`, and the component statement
+    reads a column list: a column the builder names and the list leaves out fails here."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.sql import _key_match_where
+
+    setup = _setup(_row("s1", verified=1), _row("s2", "worktree_task_user"))
+    params = {**_params(per_key=3, limit=10), "model": "m"}
+    request = MemorySearchInput(org="o", namespace="n", query="q", reviewed_only=True)
+    where = " AND ".join(_key_match_where(request, params))
+    assert "e.verified = 1" in where
+    pool = {**params, "pool_keys": ["user_task_worktree", "worktree_task_user"]}
+    assert [r["memory_key"] for r in run(setup, key_match_sql(where), params)] == [
+        "user_task_worktree"
+    ]
+    assert [r["memory_key"] for r in run(setup, key_match_component_sql(where), pool)] == [
+        "user_task_worktree"
+    ]
+    # without the field both keys are scored: the predicate did the narrowing
+    plain = " AND ".join(
+        _key_match_where(request.model_copy(update={"reviewed_only": False}), params)
+    )
+    both = ["user_task_worktree", "worktree_task_user"]
+    assert [r["memory_key"] for r in run(setup, key_match_sql(plain), params)] == both
+    assert [r["memory_key"] for r in run(setup, key_match_component_sql(plain), pool)] == both

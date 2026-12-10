@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, TypeAdapter
 
-from server.core import admission
+from server.core import admission, tenant_slots
 from server.core.errors import register_exception_handler
 from server.memory.api.models_import import MemoryImportInput
 from server.settings import LITE_DEFAULTS, settings
@@ -459,8 +459,8 @@ async def test_a_long_poll_moves_to_the_held_pool_once_its_input_validates() -> 
 
 
 def test_every_op_that_waits_is_a_long_poll() -> None:
-    """`hold_long_poll` moves an op whose input has `wait_seconds`: task.pull and
-    task.updates, on their validated input."""
+    """`tenant_slots.hold_long_poll` moves an op whose input has `wait_seconds`:
+    task.pull and task.updates, on their validated input."""
     from server.operations.registry import ALL_OPERATIONS
 
     waits = {op.name for op in ALL_OPERATIONS if "wait_seconds" in op.input_model.model_fields}
@@ -473,7 +473,7 @@ def test_every_op_that_waits_is_a_long_poll() -> None:
             payload = pull.input_model.model_validate(
                 {"org": "o", "namespace": "n", "inbox": "i", "wait_seconds": value}
             )
-            admission.hold_long_poll(pull, payload)
+            tenant_slots.hold_long_poll(pull, payload)
             assert held.slot == (admission.HELD if moves else admission.REQUESTS)
 
 
@@ -588,9 +588,7 @@ async def test_a_nested_request_takes_no_slot_and_reserves_no_bytes() -> None:
 
 
 def test_a_nested_request_takes_no_tenant_slot(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.core import tenant_slots
-
-    monkeypatch.setattr(tenant_slots, "inflight_cap", lambda: 1)
+    monkeypatch.setattr(tenant_slots, "inflight_cap", lambda org: 1)
     with tenant_slots.hold("acme"):
         # The answer's tool call, which the middleware marks nested: not refused.
         with admission.admitted(admission.Admission(nested=True)), tenant_slots.hold("acme"):

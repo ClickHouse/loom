@@ -773,6 +773,21 @@ again. Run `loom sso adopt` (see the SSO page) from one pod, after the rollout:
 kubectl -n loom exec deploy/loom -- loom sso adopt --domain example.com
 ```
 
+### Org hosts
+
+With `orgHost.suffix` set, the chart sets `LOOM_ORG_HOST_SUFFIX` and the Ingress routes
+`*.<suffix>` to the web pods beside `ingress.hosts`; `orgHost.tlsSecret` names the Secret of
+a wildcard certificate for `*.<suffix>`. Each org then has a host of its own that acts in
+that org alone ([org hosts](../architecture/cells.md#org-hosts)). Roll the chart's build out
+to every pod first, then set `orgHost.suffix`, then add the wildcard DNS name: an older pod
+answers an org host as the deployment's own host.
+
+```yaml
+orgHost:
+  suffix: orgs.example.com
+  tlsSecret: orgs-example-com-wildcard
+```
+
 ## Model calls through an inference gateway
 
 To send Loom's own model calls through a gateway that takes a workload token instead

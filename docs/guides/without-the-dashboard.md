@@ -108,6 +108,7 @@ are on `agent.account` and `agent.deployment`.
 | Activity, audit log               | `profile.activity`, `audit.list`, `agents.connected`, `mentor.brief`, `memory.exposure_summary`, `memory.owner_report`                                                                                                           | `agent.audit.list(...)`, `agent.profile.*`                                                                                                               |
 | Cost and budgets                  | `cost.summary`, `cost.budget_status`                                                                                                                                                                                             | `agent.cost.summary(...)`                                                                                                                                |
 | Runs                              | `run.list`, `run.get`, `loom call run.reliance run_id=<id> namespaces:='["<other>"]'`, `loom call run.revision_runs key=<key> run_namespaces:='["<other>"]'`                                                                     | `agent.run.*`                                                                                                                                            |
+| Runs: from a problem report       | `loom call run.revision_runs namespace=<ns> report_id=<id>` ([problem reports on a revision](../features/runs.md#problem-reports-on-a-revision))                                                                                 | `agent.run.revision_runs(report_id=...)`                                                                                                                 |
 | Skills: list, read, check         | `loom skill list`, `loom skill show <name> --builtin`, `loom skill check <dir>` ([skills](../features/skills.md))                                                                                                                | `agent.client.skill.list(...)`, `.get(...)`, `.check(...)`                                                                                               |
 | Skills: save a draft, delete      | `loom skill save <dir>`, `loom skill delete <namespace>/<name>` ([skills](../features/skills.md))                                                                                                                                | `agent.client.skill.save(...)`, `.delete(...)`                                                                                                           |
 | Skills: fork another namespace's  | `loom skill fork <namespace>/<name> --namespace <ns>` ([skills](../features/skills.md#fork-a-skill-to-another-namespace))                                                                                                        | `agent.client.skill.fork(...)`                                                                                                                           |
@@ -439,6 +440,22 @@ signed in as a person ([drafted answers](../architecture/curator.md#the-review))
 
 In Python the report is `await agent.client.curator.status()`.
 [Curator status](../architecture/curator.md) describes what each section reads.
+
+In `assist` mode a namespace admin asks for the model's opinion on chosen proposals
+without waiting for the next pass. The first call prints the plan and sends nothing: the
+proposals that would be asked about, the ids passed over with why, and the estimated
+cost. The same call with `dry_run:=false` files the request, which cannot be withdrawn:
+
+```console
+$ loom call curator.opinions_request namespace=support memory_ids:='["<memory_id>"]'
+$ loom call curator.opinions_request namespace=support memory_ids:='["<memory_id>"]' dry_run:=false
+```
+
+To file no more than the plan listed, send the ids it answered under `asked`.
+
+The curator's worker serves the request at its next check, within 5 minutes, and
+`loom curator status --json` then reports it under `opinions.request` beside the
+opinions ([filing a request](../architecture/curator.md#filing-a-request)).
 
 `loom curator mode` sets whether the curator's scheduled pass reads a namespace you
 administer: `off`, `findings`, under which the pass reports what `loom curator status`

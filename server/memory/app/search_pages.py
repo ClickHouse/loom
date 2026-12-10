@@ -145,9 +145,11 @@ def encode_page(
     namespaces_skipped: list[str],
     first_page: Sequence[Any] = (),
     degraded: Sequence[str] = (),
+    reviewed_only: bool = False,
 ) -> str:
     """`degraded`: the notes of the ranking and of the read that recorded the tail's
-    heads, which each page names."""
+    heads, which each page names. `reviewed_only`: the search kept reviewed rows only, so
+    every page of it checks its rows again; the key is written only then."""
     hits = [_parked(h) for h in tail]
     page: dict[str, Any] = {
         "v": PAGE_VERSION,
@@ -167,6 +169,8 @@ def encode_page(
     ]
     if degraded:
         page["degraded"] = list(degraded)
+    if reviewed_only:
+        page["reviewed_only"] = True
     return json.dumps(
         page,
         ensure_ascii=False,

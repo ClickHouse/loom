@@ -271,7 +271,12 @@ class PreconditionFailedError(LoomServerError):
     is the sentence `knowledge.vector_search_status` answers as `refusal`.
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
     (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
-    contributor saves the revision again without those entries."""
+    contributor saves the revision again without those entries.
+    `curator.opinions_request` answers it for a prerequisite of the curator that does
+    not hold, with `gate`, `title` and `changed_by` as `curator.status` lists it under
+    `setup`: the role named changes it; and while the namespace's newest request is
+    open, with its `request_id` and `state` (`queued` or `running`): ask again once
+    `curator.status` reports it closed."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -461,6 +466,48 @@ class WrongCellError(LoomServerError):
                 "request with a token of that org."
             )
         super().__init__(message, org=org, cell=cell)
+
+
+class QuotaExceededError(LoomServerError):
+    """409 — the write would take its org past its limit on what it holds: `unit`
+    (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the
+    count taken at `measured_at` (UTC; null before the first). `adding` is what the write
+    adds. Nothing was written. Revisions of live memories and sources, deletes and erasure
+    stay open: delete what the org no longer needs, or ask a platform admin to raise the
+    org's limit (`/v1/admin/tenant_quota.set`)."""
+
+    code = "QUOTA_EXCEEDED"
+    status_code = 409
+
+    def __init__(
+        self, unit: str, limit: int, usage: int, adding: int, measured_at: str | None
+    ) -> None:
+        super().__init__(
+            f"this org holds {usage} live {unit}, and adding {adding} would pass its limit "
+            f"of {limit}: delete some, or ask a platform admin to raise the limit",
+            unit=unit,
+            limit=limit,
+            usage=usage,
+            adding=adding,
+            measured_at=measured_at,
+        )
+
+
+class RepoQuotaError(LoomServerError):
+    """409 — the org holds as many repository indexes as its limit (`limit`): an
+    org's own limit set through `/v1/admin/tenant_quota.set`, else
+    `code_self_service_max_repos`. Nothing was added; remove one (`code.repo.remove`) or ask
+    a platform admin to raise the limit."""
+
+    code = "REPO_QUOTA"
+    status_code = 409
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(
+            f"this org already holds {limit} repository indexes; remove one or ask a "
+            "platform admin to raise the limit",
+            limit=limit,
+        )
 
 
 class OrgSuspendedError(LoomServerError):
@@ -1032,6 +1079,9 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "ANALYSIS_UNAVAILABLE": ("configuration", False),
     "ORG_REGISTRY_UNAVAILABLE": ("configuration", False),
     "CELL_FULL": ("configuration", False),
+    # The org holds its limit: a delete or a raised limit ends it, not a resend.
+    "QUOTA_EXCEEDED": ("capacity", False),
+    "REPO_QUOTA": ("capacity", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),

@@ -123,9 +123,9 @@ from server.code.domain.index.repos import (
     repo_members,
     require_registry_read,
 )
-from server.core import leases, org_registry
+from server.core import leases, org_quota, org_registry
 from server.core.ch import sequential_reads
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import OverloadedError, QuotaExceededError, ValidationError
 from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
@@ -136,6 +136,10 @@ from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import access_list, convert, source_fields, transcripts
 from server.knowledge.domain.mcp_worker_source import worker_copied
 from server.knowledge.domain.sources import (
+    CUT_DOCUMENTS,
+    CUT_RATE_LIMITED,
+    CUT_READER_BOUND,
+    CUT_TIME,
     GDRIVE_MIME_TYPES,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -282,8 +286,8 @@ class SourceTally:
             pass_context.note_failure(SourcesFailed(f"{msg} (most often {kind})"), leg)
 
 
-# Why a turn stopped short: they lead its error text, and the dashboard reads a note that
-# starts with one as "Incomplete" (frontend/src/lib/knowledgeSources.ts, CUT_SHORT).
+# Why a turn stopped short: the marks lead its error text, and `TurnResult.cut_reason` is
+# what a reader is shown.
 class TurnMark(StrEnum):
     PASS_BOUND = "pass bound reached"
     INCOMPLETE_SEARCH = "listing: incomplete search"
@@ -303,8 +307,11 @@ class TurnResult:
     skipped: int = 0
     error: str = ""
     # Why the turn stopped short (the pass bound, an incomplete listing, a lost item),
-    # each once; they lead the error text, so the dashboard tells a cut turn from a note.
+    # each once; they lead the error text.
     marks: list[TurnMark] = field(default_factory=list)
+    # Which of the pass's bounds stopped the turn (CUT_DOCUMENTS or CUT_TIME), the first
+    # one it met; '' when none did.
+    pass_bound: str = ""
     # What else a turn that did not fail noted: an item or file it could not read. With
     # the marks and the held-back count, shown as the error when there is none.
     note: str = ""
@@ -315,6 +322,8 @@ class TurnResult:
     bound: int = 0
     # New files held back past the room.
     held: int = 0
+    # New files held back because the org holds its documents limit.
+    quota_held: int = 0
     # Why files were unconverted: reason -> count.
     reasons: dict[str, int] = field(default_factory=dict)
     # Files waiting on a failure that may pass: id -> [revision, passes, reason].
@@ -347,10 +356,13 @@ class TurnResult:
         if not self.error or status != "failed":
             self.status, self.error = status, error
 
-    def mark(self, why: TurnMark) -> None:
+    def mark(self, why: TurnMark, *, bound: str = "") -> None:
         """Record why the turn stopped short, once: it keeps its stamp and retires
-        nothing more. The pass bound goes first."""
+        nothing more. The pass bound goes first, with which of the pass's two bounds
+        it was (`bound`); the first one given stays."""
         self.complete = False
+        if why is TurnMark.PASS_BOUND:
+            self.pass_bound = self.pass_bound or bound
         if why in self.marks:
             return
         if why is TurnMark.PASS_BOUND:
@@ -364,10 +376,28 @@ class TurnResult:
         return TurnMark.PASS_BOUND in self.marks
 
     @property
+    def cut_reason(self) -> str:
+        """Which bound cut the turn short, one of `CUT_REASONS`; '' when it ran to its
+        end. The pass bound leads, as it leads the error text: a listing mark is set
+        before any document is handled, so it would otherwise hide every pass cut."""
+        if self.pass_bound:
+            return self.pass_bound
+        if self.status == "rate_limited":
+            return CUT_RATE_LIMITED
+        if any(mark is not TurnMark.PASS_BOUND for mark in self.marks):
+            return CUT_READER_BOUND
+        return ""
+
+    @property
     def state_error(self) -> str:
         """The marks, then the held-back count and the notes, cut to 200 characters."""
         held = f"too_many_documents: {self.held} new files past {self.bound}" if self.held else ""
-        return "; ".join([*self.marks, *filter(None, [held, self.note])])[:200]
+        full = (
+            f"quota_exceeded: {self.quota_held} new files past the org's documents limit"
+            if self.quota_held
+            else ""
+        )
+        return "; ".join([*self.marks, *filter(None, [held, full, self.note])])[:200]
 
     def unconverted_for(self, reason: str) -> None:
         self.unconverted += 1
@@ -411,9 +441,16 @@ class PassResult:
     # the documents it stored before, say).
     refused_orgs: set[str] = field(default_factory=set)
     # The pass bound stopped the pass before every source, or every file of one, was
-    # handled.
+    # handled; `cut_reason` is which of its two bounds did first (CUT_DOCUMENTS or
+    # CUT_TIME). Set by `cut_on` alone.
     cut: bool = False
+    cut_reason: str = ""
     errors: list[str] = field(default_factory=list)
+
+    def cut_on(self, bound: str) -> None:
+        """The pass stopped short at `bound`; the first bound given stays."""
+        self.cut = True
+        self.cut_reason = self.cut_reason or bound
 
 
 @dataclass
@@ -426,8 +463,17 @@ class Pass:
     left: int
     formats: dict[str, bool | None] = field(default_factory=dict)
 
+    def cut_by(self) -> str:
+        """Which of the pass's bounds is reached: the document bound before the time
+        budget; '' while neither is."""
+        if self.left <= 0:
+            return CUT_DOCUMENTS
+        if self.budget.exhausted():
+            return CUT_TIME
+        return ""
+
     def spent(self) -> bool:
-        return self.left <= 0 or self.budget.exhausted()
+        return bool(self.cut_by())
 
 
 def _now_iso() -> str:
@@ -490,9 +536,9 @@ async def run_sync(
     order = asked + rotate_to(rest, pass_context.resume_cursor(), key=_cursor_of)
     result.sources = len(order) + len(mirrored)
     for i, src in enumerate(order):
-        if run.spent():
+        if bound := run.cut_by():
             pass_context.set_cursor(_cursor_of(src))
-            result.cut = True
+            result.cut_on(bound)
             break
         # A pass cancelled inside this source resumes at the next one.
         nxt = order[i + 1] if i + 1 < len(order) else (rest or order)[0]
@@ -775,7 +821,8 @@ def _tally(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> None:
     result.removed += turn.removed
     result.unconverted += turn.unconverted
     result.skipped += turn.skipped
-    result.cut |= turn.cut
+    if turn.cut:
+        result.cut_on(turn.pass_bound)
     failed = turn.status != "ok" and not (
         turn.status == "provider_removed"
         and src.kind == "recording"
@@ -990,7 +1037,7 @@ def _note_listing(turn: TurnResult, listing: gdrive_items.Listing) -> None:
     if listing.lost_item:
         turn.mark(TurnMark.ITEM_LOST)
     if listing.ran_out:
-        turn.mark(TurnMark.PASS_BOUND)
+        turn.mark(TurnMark.PASS_BOUND, bound=CUT_TIME)
 
 
 async def stored_copies_with_room(
@@ -1090,7 +1137,7 @@ async def _items_visible(
     checks = list(dict.fromkeys(_visibility_checks(items)))  # each folder once
     for start in range(0, len(checks), _CHECKS_AT_ONCE):
         if out_of_time():
-            turn.mark(TurnMark.PASS_BOUND)
+            turn.mark(TurnMark.PASS_BOUND, bound=CUT_TIME)
             return False
         batch = checks[start : start + _CHECKS_AT_ONCE]
         answers = await asyncio.gather(*(r(token, i) for r, i in batch), return_exceptions=True)
@@ -1128,8 +1175,8 @@ async def retire_absent(
         address = listed.get(doc["file_id"])
         if address == doc["source_uri"]:
             continue
-        if run.spent():
-            turn.mark(TurnMark.PASS_BOUND)
+        if bound := run.cut_by():
+            turn.mark(TurnMark.PASS_BOUND, bound=bound)
             return
         run.left -= 1
         if address is None:
@@ -1250,6 +1297,10 @@ async def sync_item(
     if prior is None and turn.room <= 0:
         turn.held += 1  # past the source's bound: it waits for room, at no read
         return True
+    org_room = org_quota.headroom(src.org, org_quota.DOCUMENTS)
+    if prior is None and org_room is not None and org_room <= 0:
+        turn.quota_held += 1  # the org holds its limit: nothing fetched, at no read
+        return True
     # Before any fetch: an address another writer holds costs nothing.
     if not await _may_write(src, uri):
         turn.waits.pop(file_id, None)
@@ -1257,8 +1308,8 @@ async def sync_item(
         return True
     if before_fetch is not None and not await before_fetch():
         return True
-    if run.spent():
-        turn.mark(TurnMark.PASS_BOUND)
+    if bound := run.cut_by():
+        turn.mark(TurnMark.PASS_BOUND, bound=bound)
         return False
     run.left -= 1
     outcome = await fetch_and_write()
@@ -1423,8 +1474,13 @@ async def _fetch_and_write(
             extra_metadata=extra or None,
             permissions=permissions,
         )
+    except QuotaExceededError:  # the org reached its limit since the item was checked
+        turn.quota_held += 1
+        return "skipped"
     except ValidationError as e:
         # The write refuses this file whatever the pass: it will not go through.
+        if e.extra.get("reason") == "too_large":  # more chunks than one source may hold
+            return give_up(f, turn, "too_large")
         return give_up(f, turn, f"write_refused:{e.to_detail().get('code') or 'invalid'}")
     except Exception as e:  # noqa: BLE001 — one file's write must not stop the others
         if not mirror_synced(src):
@@ -1727,6 +1783,10 @@ async def _write_state(src: KnowledgeSource, read: dict[str, str], turn: TurnRes
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
         _record_turn(detail, turn, now)
+        # With the turn's own stamp, on every turn: a reader is shown the reason of the
+        # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
+        detail["cut_reason"] = turn.cut_reason
+        detail["cut_at"] = now
         stamp = current.get("state_value", "")
         if turn.changed or turn.removed:
             detail.pop("request_idle_at", None)
@@ -1830,8 +1890,8 @@ async def _retire_removed_sources(
             continue
         if not served(src):
             continue  # its documents are in a mirror, which a later build retires
-        if run.spent():
-            result.cut = True
+        if bound := run.cut_by():
+            result.cut_on(bound)
             return
         try:
             async with _source_turn(src):
@@ -1854,8 +1914,8 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
         return
     docs = await store.source_documents(src.org, *home(src))
     for doc in docs:
-        if run.spent():
-            result.cut = True
+        if bound := run.cut_by():
+            result.cut_on(bound)
             return
         run.left -= 1
         if await retire(src, str(doc["source_uri"])):
@@ -1998,7 +2058,9 @@ async def _extract_pending(order: list[KnowledgeSource], run: Pass, result: Pass
         if why:
             if todo:
                 result.extract_deferred += 1
-            result.cut |= why == "pass_bound"
+            if why == "pass_bound":
+                # The leg also stops with too little read time left, before either bound.
+                result.cut_on(run.cut_by() or CUT_TIME)
             try:
                 await _write_mined(src, None, docs, pending=len(todo), waiting=why)
             except Exception as e:  # noqa: BLE001 — one source's failed write must not stop the others
@@ -2128,7 +2190,7 @@ async def _extract_all(
 ) -> None:
     for doc in todo:
         if not _time_for_one(run):
-            result.cut = True
+            result.cut_on(run.cut_by() or CUT_TIME)
             mined.deferred = "pass_bound"
             return
         if await _over_cap(src):

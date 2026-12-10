@@ -686,6 +686,9 @@ def test_a_limiter_that_fails_leaves_the_names_unread(
         def check(self, *args: Any, **kwargs: Any) -> CheckResult:
             raise RuntimeError("the limiter's table cannot be read")
 
+        def check_caller(self, *args: Any, **kwargs: Any) -> None:
+            return None  # the early charge draws nothing, so only the names' draw fails
+
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: Broken())
     noted = fail_open.counts().get("rate_limit", 0)
     assert served.refused(kind, CODE_OP, SEARCH, token("code-a")) == _unread(token)
