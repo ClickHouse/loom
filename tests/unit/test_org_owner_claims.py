@@ -1234,7 +1234,8 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
         if kw["display_name"] is not None:
             row["display_name"] = kw["display_name"]
         if kw["claim"] is not None:
-            row["owner_claim_sha256"], row["owner_claim_version"] = kw["claim"][0].hex(), 2
+            row["owner_claim_sha256"] = kw["claim"][0].hex()
+            row["owner_claim_version"] = kw["claim"][1]
         rows[name] = row
         return row
 

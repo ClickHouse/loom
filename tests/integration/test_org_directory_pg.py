@@ -684,14 +684,14 @@ async def test_a_create_stays_on_the_first_cell_without_any_cell_or_under_an_idp
         with pytest.raises(orgs.OrgRefused) as full:
             await _router_create("closed", any_cell=False)
         assert full.value.code == "CELL_FULL"
-        # Any refusal but DIRECTORY_RECONCILING answers CELL_FULL: a closed first cell
-        # beside a later cell still reading its feed, and a closed first cell alone still
-        # reading its own.
+        # A closed first cell beside a later cell still reading its feed answers
+        # DIRECTORY_RECONCILING, as the later cell opens once it reconciles; a closed
+        # first cell alone still reading its own answers CELL_FULL.
         rotate = "UPDATE loom_router.cells SET mutation_generation = gen_random_uuid()"
         await conn.execute(f"{rotate} WHERE cell = $1", LATER)
-        with pytest.raises(orgs.OrgRefused) as full:
+        with pytest.raises(orgs.OrgRefused) as mixed:
             await _router_create("mixed")
-        assert full.value.code == "CELL_FULL"
+        assert mixed.value.code == "DIRECTORY_RECONCILING" and mixed.value.retry_after_s
         await _reconcile(conn, LATER)
         await conn.execute(f"{rotate} WHERE cell = $1", FIRST)
         with pytest.raises(orgs.OrgRefused) as full:

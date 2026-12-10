@@ -222,8 +222,9 @@ async def _place_new(
     locked, and a refused cell gives way to the next. A refused cell's row stays locked
     until the create commits: creates serialize on the first cell's row and every other
     writer holds one cell row, so that makes no lock cycle, and a live place would refuse
-    that cell too. With no cell left the create answers 409 `CELL_FULL`, or
-    `DIRECTORY_RECONCILING` when every cell refused only for that, and writes nothing."""
+    that cell too. With no cell left the create writes nothing and answers 409
+    `DIRECTORY_RECONCILING` when some cell refused only for that, since that cell opens
+    once it reconciles, or else `CELL_FULL`."""
     later = await conn.fetch(f"{_CELLS} WHERE NOT is_first ORDER BY cell") if any_cell else []
     refused: dict[str, OrgRefused] = {}
     open_cells = []
@@ -247,8 +248,9 @@ async def _place_new(
             refused[cell_name] = _cell_full(e.reason)
             continue
         return cell_name
-    if all(why.code == "DIRECTORY_RECONCILING" for why in refused.values()):
-        raise next(iter(refused.values()))
+    for why in refused.values():
+        if why.code == "DIRECTORY_RECONCILING":
+            raise why
     raise _cell_full("; ".join(why.reason for why in refused.values()))
 
 

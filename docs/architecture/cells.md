@@ -1500,13 +1500,14 @@ Postgres deployment with no router has none, and its org ops answer 503
   of the name answers `ORG_EXISTS`. It then places the org on a cell
   ([where new orgs go](#where-new-orgs-go)) with that cell's closed mark and quota (409
   `CELL_FULL`, nothing written) and writes the row: `active`, origin `admin`, version 1. A
-  cell not reconciled (below) is never chosen (409 `DIRECTORY_RECONCILING` when no other
-  cell refused). `org.update` changes the display name at a version (409
-  `PRECONDITION_FAILED` for a stale one); it has no state in this build, so the directory
-  holds only `active` rows. `org.get` and `org.list` read the directory, and every row they
-  answer carries `host`, the host of the org's cell, which no route takes back. A router
-  replica of the previous build answers the org routes 404, which the first cell answers as
-  503 with a Retry-After.
+  cell not reconciled (below) is never chosen, and a create that no cell takes answers 409
+  `DIRECTORY_RECONCILING` when a cell refused only for that, since that cell opens once it
+  reconciles. `org.update` changes the display name at a version (409 `PRECONDITION_FAILED`
+  for a stale one); it has no state in this build, so the directory holds only `active`
+  rows. `org.get` and `org.list` read the directory, and every row they answer carries
+  `host`, the host of the org's cell, which no route takes back. A router replica of the
+  previous build answers the org routes 404, which the first cell answers as 503 with a
+  Retry-After.
 - **The sync worker.** Every 2 s, each cell reads its feed after the generation and seq it
   stored (`loom.org_sync_state`), 1,000 entries a page, and in one transaction writes each
   listed org's row into `loom.orgs`, its `loom.tenancy` row and the new position. Each
