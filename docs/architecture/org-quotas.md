@@ -34,14 +34,18 @@ and an erasure are never refused: an org at its limit deletes what it no longer 
 platform admin raises the limit. A self-service repository add past `code_repos` answers 409
 `REPO_QUOTA`.
 
-The check is made at the two insert sites, so no writer passes it by another route: the memory
-write fence (`server/memory/store/write_fence.py`), which counts the keys whose newest row turns
-live from its own read of the heads, and the knowledge document insert
-(`server/knowledge/store/documents.py`), whose every caller names how many live sources it adds
-or deletes. `tests/unit/test_org_quota_census.py` fails for a new insert into `loom.memory` or
-`loom.documents` that bypasses both.
+The check is made where heads are written, so no writer passes it by another route. Under the
+ClickHouse authority that is the memory write fence (`server/memory/store/write_fence.py`),
+which counts the keys whose newest row turns live from its own read of the heads, and the
+knowledge document insert (`server/knowledge/store/documents.py`), whose every caller names
+how many live sources it adds or deletes. Under the Postgres authority it is the commit of
+the heads itself ([below](#usage-under-the-postgres-authority)).
+`tests/unit/test_org_quota_census.py` fails for a new insert into `loom.memory` or
+`loom.documents` that bypasses the first two, and for a Postgres statement that writes a
+head with no count.
 
-Writers that would spend work first are refused earlier, at the same rule: `memory.set` before
+Writers that would spend work first are refused earlier, at the same rule (under the Postgres
+authority, for an org the process saw at its limit): `memory.set` before
 it embeds, a bulk write or an import before its first entry, a knowledge write before it stores
 the blob or embeds, `knowledge.ingest` before the job is queued and the job before it
 extracts, and a run that commits in batches (`namespace.restore`, a copy rule run, an instance
@@ -88,21 +92,81 @@ what `loom.org_usage.measure_age_s` reports ([monitoring](../operations/monitori
 
 With no limit set, nothing is counted, measured or read.
 
-## Under the Postgres authority
+## Usage under the Postgres authority
 
-The memories and documents limits are not enforced under the Postgres authority: they wait
-for usage counters kept by Postgres itself, and the ClickHouse-only measure is not used there.
-`tenant_quota.set` for those units answers 409 `PRECONDITION_FAILED` with reason
-`quota_not_enforced` and stores nothing, and a process that finds the defaults set logs one
-warning. `code_repos` is enforced under both authorities.
+Each org's usage is an exact count kept where heads are committed: `loom.org_usage_counts`
+holds 16 shard rows per org and unit, and the count is their sum
+(`server/core/usage_counts.py`). A commit that changes how many live heads an org holds (a
+new key or source, a delete of a live one, a write over a deleted one, an erasure) adds its
+net change to one shard row in its own transaction, picked by its first key, so an org's
+concurrent commits spread over 16 row locks. A revision of a live head changes no count and
+touches no counter row. A commit takes the counter row last, after its head locks.
+
+That statement is the check: it reads the org's sum and, in the same statement, applies the
+change only while the count plus what the commit adds stays within the limit. A commit that
+would pass it writes nothing and answers 409 `QUOTA_EXCEEDED` with the count it read. An org
+whose rows were never counted is admitted and its changes applied, with no check.
+
+The `org_usage_recount` worker counts an org's live heads and the sum of its rows at one
+snapshot and adds the difference to shard 0, which marks the org counted; its limit holds
+from then on. It waits until no process of a build that keeps no counts is live or stopped
+within the margin below, then counts first every org whose rows were never counted (one that
+changed what it holds since the upgrade or the authority migration), then each org every
+`LOOM_ORG_USAGE_RECOUNT_INTERVAL_S` (a week), oldest first. An org's first commit writes its
+shard-0 row, so the worker finds what is due from an index on that row. An older build (a
+rolling upgrade, a rollback) changes heads uncounted, so each pass marks not counted every
+org counted before a process of such a build last beat plus a margin of the live window and
+the shutdown drain budget (40 s), since a stopping process still commits as it drains after
+its stop beat: while one is live that is every org, and after a rollback whose older
+processes all stopped before a newer one started (one replica, a `Recreate` rollout) it is
+every org counted before the rollback ended. ClickHouse keeps the newest beat of each schema
+version for good, so the pass finds it however long ago that was. No limit is checked
+against a sum the older build left off, and each org is counted again. A difference after an
+org's first count means a commit skipped its count; it is corrected and counted in
+`loom.org_usage.recount_drift`. One org's count runs at most
+`LOOM_ORG_USAGE_RECOUNT_TIMEOUT_S` (120 s, at most 300), since its snapshot holds back the
+Postgres vacuum horizon; a count stopped there is counted in
+`loom.org_usage.recount_timeouts`, the org keeps its counters (an org never counted stays
+unchecked), the worker passes it over for `LOOM_ORG_USAGE_RECOUNT_INTERVAL_S` and goes on
+with the other orgs, and `loom org-usage recount --org <org>` counts it with no bound, run
+off-peak. The command refuses while a process of an older build is live or stopped within
+that margin.
+
+A process refuses a write before it spends work only for an org it saw at its limit: its
+own refused commit, or one that left the org at its limit, gives it a hint, and each early
+check of a hinted org reads the org's count first and drops the hint once there is room. So
+a process learns of an org's limit from its first refused commit, which may have spent one
+write's embedding. A connected source's sync reads the count at most once a turn, and a
+run that commits in batches (`namespace.restore`, a copy rule run, an instance import's
+check) reads it at its start whatever the hints. An early check refuses only a counted
+org, as its commits do: an org not counted is admitted and its hint dropped.
+
+### How far usage can pass a limit under Postgres
+
+Commits of one org in flight together each see the committed sum, so the org can pass its
+limit by the new heads of those commits, each at most its batch. Before its first count an
+org is not checked at all. A write that retires heads after it (a consolidation, a move
+without a redirect) is admitted at the limit; one cut off before its retirement leaves the
+org one head higher until it is resent.
 
 ## Self-service sign-up
 
-With no router, org sign-up answers 503 `ORG_SIGNUP_NEEDS_QUOTA` until both default limits are
-set, so every signed-up org is held to a limit ([cells](cells.md#self-service-sign-up)).
+Org sign-up answers 503 `ORG_SIGNUP_NEEDS_QUOTA` until both default limits are set, so every
+signed-up org is held to a limit ([cells](cells.md#self-service-sign-up)).
 
 ## Tables and upgrades
 
-`loom.org_usage` (migration `177_org_usage.sql`) holds counts, no content: erasure has nothing
-to remove in it ([storage layout](storage-layout.md)). A build that predates the limits skips
-the `tenant.quota` overrides and checks nothing; the next count includes what it wrote.
+`loom.org_usage` (ClickHouse migration `177_org_usage.sql`) and `loom.org_usage_counts`
+(Postgres migration `030_org_usage_counts.sql`) hold counts, no content: erasure has nothing
+to remove in them ([storage layout](storage-layout.md)). A build that predates the limits
+skips the `tenant.quota` overrides and checks nothing. Under the ClickHouse authority the
+next count includes what it wrote; under the Postgres authority its commits change heads
+uncounted, so the recount counts an org only while no live process runs a schema below
+ClickHouse migration `182_org_usage_counts_gate.sql`, and unmarks every count taken before
+such a process last beat.
+
+`loom authority migrate` copies no counter row: after the switch every org starts uncounted,
+and its limit holds once the recount has counted it. A Postgres deployment with no router
+refuses to start while `LOOM_SELF_SIGNUP_NEW_ORG` is on, so turn sign-up off before the
+switch. An org moved to another cell takes no counter row and no `tenant.quota` override:
+the target counts the org afresh, and the operator sets its limit there again.

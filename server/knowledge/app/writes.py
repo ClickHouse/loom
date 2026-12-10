@@ -507,7 +507,7 @@ async def handle_knowledge_upsert(
         [{**stamp, "org": input.org, "namespace": input.namespace, "source_uri": input.source_uri}]
     )
     sources_added = documents_repo.new_source(prior)
-    org_quota.check(input.org, org_quota.DOCUMENTS, sources_added)
+    await org_quota.refuse(input.org, org_quota.DOCUMENTS, sources_added)
     chunks = chunk_text(input.content)
     async with commit_guard() if commit_guard is not None else nullcontext():
         blob_path, blob_size, blob_content_type, original_filename = await _resolve_blob(
@@ -721,7 +721,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         [{**author, "org": input.org, "namespace": input.namespace, "source_uri": input.source_uri}]
     )
     sources_added = documents_repo.new_source(prior)
-    org_quota.check(input.org, org_quota.DOCUMENTS, sources_added)
+    await org_quota.refuse(input.org, org_quota.DOCUMENTS, sources_added)
     original = await _resolve_blob(input, _original_of(prior, author), uploader=uploader)
 
     doc_row, rows, version = await _prepare_document_add_rows(
@@ -1219,7 +1219,7 @@ async def handle_knowledge_bulk_add(
     ]
     written = {entry.source_uri for entry, _ in writing}
     sources_added = sum(documents_repo.new_source(priors.get(u)) for u in written)
-    org_quota.check(input.org, org_quota.DOCUMENTS, sources_added)
+    await org_quota.refuse(input.org, org_quota.DOCUMENTS, sources_added)
     # Every entry chunked before any is embedded: one past the chunk cap refuses the batch.
     cut = _chunk_entries([entry for entry, _ in writing])
 
