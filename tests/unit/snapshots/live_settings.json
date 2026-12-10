@@ -397,6 +397,8 @@
  "provider_check_timeout_s",
  "read_receipts_enabled",
  "readiness_check_timeout_s",
+ "repair_slice_rows",
+ "repair_walk_interval_seconds",
  "schema_status_ttl_s",
  "search_scope_ceiling_rows",
  "search_trace_log_enabled",

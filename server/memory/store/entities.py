@@ -14,8 +14,10 @@ from server.core import org_registry
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.domain.repair_walk import KeySlice
 from server.memory.store.embeddings import retire_copies_under_unembedded_heads
 from server.memory.store.inserts import insert_embedding_rows
+from server.memory.store.key_slices import slice_where
 from server.memory.store.lifecycle import insert_versions_over_heads
 from server.memory.store.pg_memory import AdmissionContendedError, MemoryErased
 from server.memory.store.reads import memory_rows_by_identity_keys
@@ -40,7 +42,7 @@ async def find_unentitied_keys(
     org_filter: str | None = None,
     namespace_filter: str | None = None,
     since_seconds: int | None = None,
-    per_namespace: int | None = None,
+    key_slice: KeySlice | None = None,
     exclude_orgs: frozenset[str],
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -49,8 +51,8 @@ async def find_unentitied_keys(
     newest first — the same argMax aggregate the worker runs, without
     the `value` column (70% of a whole-table read that returned keys).
     `since_seconds` narrows it to memories created in that window (the
-    worker's every pass); `None` is the whole table (its slow clock, which
-    fills the backlog queue)."""
+    worker's every pass). `key_slice` narrows it to one slice of an org's keys and
+    returns them in key order (a step of the worker's walk over the older memories)."""
     ch = ch or _default_client()
     extra_where = ""
     params: dict[str, Any] = {"lim": int(batch_size)}
@@ -65,17 +67,12 @@ async def find_unentitied_keys(
     if since_seconds is not None and since_seconds > 0:
         extra_where += " AND m.created_at > now() - toIntervalSecond({since_s:UInt32})"
         params["since_s"] = int(since_seconds)
-    # The whole-table backlog read is fair across namespaces and oldest
-    # first. The windowed read (since_seconds) already takes every pass's new
-    # rows, so newest-first here would only re-read the recent end and leave a
-    # small namespace's old rows behind a large one's indefinitely.
-    # `per_namespace` caps each namespace's share of one refill.
-    order = "DESC"
-    per_ns_sql = ""
-    if per_namespace is not None and per_namespace > 0:
-        order = "ASC"
-        per_ns_sql = "LIMIT {per_ns:UInt32} BY org, namespace"
-        params["per_ns"] = int(per_namespace)
+    # A slice is read whole, in key order, with no share per namespace: the walk moves
+    # past every key of the slice once its keys are queued, so a cap would drop keys.
+    order = "argMax(m.created_at, version) DESC"
+    if key_slice is not None:
+        extra_where += slice_where(key_slice, params, alias="m.")
+        order = "org, namespace, agent, user_id, session_id, memory_key"
     # No FINAL: argMax(..., version) gives the latest-version state without a
     # pre-merge; the worker is idempotent on races. WHERE columns are
     # alias-qualified (m.memory_type) so CH doesn't bind them to the SELECT
@@ -92,8 +89,7 @@ async def find_unentitied_keys(
            AND argMax(m.redacted_at IS NULL, version) = 1
            -- a high value is never sent to the extractor's model
            AND argMax(m.sensitivity, version) != 'high'
-        ORDER BY argMax(m.created_at, version) {order}
-        {per_ns_sql}
+        ORDER BY {order}
         LIMIT {{lim:UInt32}}
         """,
         params=params,

@@ -203,11 +203,12 @@ also queues one whose key holds live embedding rows, none of them the memory's t
 under the served model (a copy over a key that held a vector, whose stub write failed):
 the statement compares the head's content hash with the hash on the served row. The scan
 queues a stub and retires nothing, and a `high` row, a type that is never embedded and
-an empty value get none. Its slower pass over every memory joins on the key alone, so a
+an empty value get none. Its walk over every memory ([repair walks](#repair-walks))
+joins on the key alone, so a
 vector of other text under a memory created before that window stays until the key is
 written again or `memory.reindex` runs with `force`. So does every such vector when no
-pass reads the window (`embedding_worker_orphan_full_scan_seconds` or
-`embedding_worker_orphan_recent_seconds` at 0) or the window is at or below the grace.
+pass reads the window (`embedding_worker_orphan_recent_seconds` at 0) or the window is
+at or below the grace.
 Observation rows are `episodic` and
 are never embedded. `embedding_worker` fills a stub at the stub's version plus one, so a
 later real write still wins. The fill stores and embeds the texts `memory.set` builds
@@ -222,6 +223,34 @@ with no key-axis vector is also given it by `loom reembed --key-only`. A row tha
 failing accrues `embed_attempts` and is
 marked `embed_failed_at` so it cannot stall the batch. Every vector leg filters
 `embedding_dim > 0`.
+
+### Repair walks
+
+The orphan scan of `embedding_worker` and the backlog read of `entity_extractor` find
+the older memories by walking `loom.memory` one org at a time, in slices of
+`repair_slice_rows` rows (50,000) of its sort key, one slice a pass
+(`server/memory/workers/repair_walk.py`). The next org is the first above the last one in
+the table's order, taken only when the org registry admits it: on a cell an org whose
+row is active, off a cell every org that holds rows. An org it does not admit is passed,
+and so is an org whose model calls are switched off for the entity walk. A slice's end is
+the key `repair_slice_rows` rows on, read without `FINAL`, and the repair statements
+name the slice's org and key range written out column by column, which the primary
+index prunes (a tuple comparison is not pruned). The embedding worker reads the slice's
+orphans every pass; the entity extractor queues the slice's unentitied keys when its
+backlog queue is empty and moves past the slice once the queue drains. A read that
+returns a full batch stops at its last key, and the next step starts after it.
+
+Each worker keeps its own cursor in `loom.worker_status`: the walk's start and its org
+and agent, never a user or a memory key, so the cursor holds nothing an erasure of a
+user would have to remove. The process keeps the exact key it reached and goes on from
+it while the stored cursor is the one it left; a process that resumes from the stored
+cursor (a restart, a lease move) reads the agent's slices from the start again, which
+repeats work and skips no key. A cursor it cannot read starts a new walk with a warning.
+When no org follows, the walk ends, and the next starts once
+`repair_walk_interval_seconds` (1800) have passed since it began: a small table is read
+once an interval, and a walk longer than that starts the next at once. The gauge
+`loom.repair.walk_age_seconds{worker}` reports the age of the current walk, or of the
+last one while the next waits.
 
 ## The conflict resolver
 

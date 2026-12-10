@@ -1,12 +1,9 @@
-"""The orphan reconciliation looks at what just arrived on
-every pass, and at everything on a slow clock.
+"""The orphan reconciliation reads what just arrived on every pass, and one slice of
+its walk over every memory.
 
-`find_memories_without_embedding_rows(since_seconds=…)` narrows the anti-join
-to the memories of the window and the embedding keys of their namespaces;
-`None` is the full join. The worker's
-`_orphan_scan_window` hands out `None` on the first pass and whenever the
-slow clock has elapsed, the recent window otherwise, and `None` always when
-the clock is switched off.
+`find_memories_without_embedding_rows(since_seconds=…)` narrows the anti-join to the
+memories of the window and the embedding keys of their namespaces;
+`find_orphans_in_slice` reads one slice of one org's keys on both sides.
 """
 
 from __future__ import annotations
@@ -16,8 +13,10 @@ from typing import Any
 import pytest
 
 from server.memory import store as memory_repo
+from server.memory.domain.repair_walk import KeySlice
 from server.memory.workers import embedding as w
 from server.settings import settings
+from tests.unit.supervisor_fake import Passes
 
 
 class _CH:
@@ -84,59 +83,70 @@ async def test_the_windowed_pass_joins_the_served_slot_on_the_content_hash() -> 
 
 
 @pytest.mark.asyncio
-async def test_no_window_is_the_full_join() -> None:
-    """The full form joins on the identity alone and reads no hash: its read stays the
-    keys of every live embedding row."""
+async def test_a_slice_joins_on_the_identity_within_the_slice_on_both_sides() -> None:
+    """The slice form joins on the identity alone and reads no hash; both sides name the
+    org and the key range column by column, so the primary index prunes them, and its
+    keys come in key order so a full batch can stop at its last key."""
     ch = _CH()
-    await memory_repo.find_memories_without_embedding_rows(
-        batch_size=50, embedding_model="m", ch=ch
-    )
+    key_slice = KeySlice("o", ("n", "a", "u", "s", "k1"), ("n", "b", "u", "s", "k9"))
+    scan = await memory_repo.find_orphans_in_slice(batch_size=50, key_slice=key_slice, ch=ch)
+    assert scan == memory_repo.SliceOrphans([], None)
     sql, params = ch.calls[0]
-    assert "WITH recent" not in sql and "IN recent" not in sql
-    assert "since_s" not in params and "model" not in params
-    assert "FROM loom.memory_embeddings FINAL\n            WHERE tombstoned_at IS NULL\n" in sql
-    assert "content_sha256" not in sql and "embedding_model" not in sql
-
-
-@pytest.mark.asyncio
-async def test_zero_window_means_full_join_too() -> None:
-    ch = _CH()
-    await memory_repo.find_memories_without_embedding_rows(
-        batch_size=50, embedding_model="m", since_seconds=0, ch=ch
+    assert "WITH recent" not in sql and "content_sha256" not in sql
+    right = sql.split("LEFT ANTI JOIN (", 1)[1].split(") AS e", 1)[0]
+    assert "embedding_model" not in right
+    assert " AND org = {slice_org:String}" in right and "m.org = {slice_org:String}" in sql
+    # the embedding side by the first four key columns, both ends included
+    assert "(namespace > {slice_after_0:String} OR (namespace = {slice_after_0:String}" in right
+    assert "session_id >= {slice_after_3:String}" in right
+    assert (
+        "session_id <= {slice_upto_3:String}" in right
+        and "memory_key" not in right.split("WHERE")[1]
     )
-    assert "IN recent" not in ch.calls[0][0]
-
-
-def test_clock_hands_out_full_then_recent_then_full_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "embedding_worker_orphan_full_scan_seconds", 1800)
-    monkeypatch.setattr(settings, "embedding_worker_orphan_recent_seconds", 900)
-    monkeypatch.setattr(w, "_last_full_orphan_scan", 0.0)
-    assert w._orphan_scan_window(now=1000.0) is None  # first pass: full
-    assert w._orphan_scan_window(now=1005.0) == 900  # next passes: recent window
-    assert w._orphan_scan_window(now=2799.0) == 900
-    assert w._orphan_scan_window(now=2800.0) is None  # slow clock elapsed: full
-    assert w._orphan_scan_window(now=2805.0) == 900
-
-
-def test_clock_off_is_the_unwindowed_scan(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "embedding_worker_orphan_full_scan_seconds", 0)
-    monkeypatch.setattr(w, "_last_full_orphan_scan", 0.0)
-    assert w._orphan_scan_window(now=1.0) is None
-    assert w._orphan_scan_window(now=2.0) is None
-    monkeypatch.setattr(settings, "embedding_worker_orphan_full_scan_seconds", 1800)
-    monkeypatch.setattr(settings, "embedding_worker_orphan_recent_seconds", 0)
-    assert w._orphan_scan_window(now=3.0) is None
+    # the memory side by all five, above `after` and up to `upto`
+    left = sql.split(") AS e", 1)[1]
+    assert "m.memory_key > {slice_after_4:String}" in left
+    assert "m.memory_key <= {slice_upto_4:String}" in left
+    assert "(m.namespace, m.agent" not in sql  # a tuple comparison prunes nothing
+    assert params["slice_org"] == "o" and params["slice_upto_1"] == "b"
+    assert "ORDER BY m.namespace, m.agent, m.user_id, m.session_id, m.memory_key" in sql
+    assert params["lim"] == 50
 
 
 @pytest.mark.asyncio
-async def test_run_pass_passes_the_window_to_the_reconciliation(
+async def test_a_full_batch_stops_at_its_last_key() -> None:
+    ch = _TwoPhase()
+    scan = await memory_repo.find_orphans_in_slice(
+        batch_size=1, key_slice=KeySlice("o", None, None), ch=ch
+    )
+    assert scan.stopped_at == ("n", "a", "u", "s", "k")
+    ch = _TwoPhase()
+    scan = await memory_repo.find_orphans_in_slice(
+        batch_size=2, key_slice=KeySlice("o", None, None), ch=ch
+    )
+    assert scan.stopped_at is None
+
+
+@pytest.mark.asyncio
+async def test_run_pass_reads_the_window_and_one_slice_and_no_full_join(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen: list[int | None] = []
+    """A first pass reads the window and one slice of the walk, never every key."""
+    seen: list[Any] = []
 
     async def _orphans(**kw: Any) -> list[dict[str, Any]]:
-        seen.append(kw.get("since_seconds"))
+        seen.append(("window", kw["since_seconds"]))
         return []
+
+    async def _slice(**kw: Any) -> memory_repo.SliceOrphans:
+        seen.append(("slice", kw["key_slice"]))
+        return memory_repo.SliceOrphans([], None)
+
+    async def _org(after: str, **kw: Any) -> str | None:
+        return "o" if after < "o" else None
+
+    async def _end(org: str, after: Any, **kw: Any) -> None:
+        return None
 
     async def _none(**kw: Any) -> list[dict[str, Any]]:
         return []
@@ -146,11 +156,23 @@ async def test_run_pass_passes_the_window_to_the_reconciliation(
         dim = 3
 
     monkeypatch.setattr(memory_repo, "find_memories_without_embedding_rows", _orphans)
+    monkeypatch.setattr(memory_repo, "find_orphans_in_slice", _slice)
+    monkeypatch.setattr(memory_repo, "next_memory_org", _org)
+    monkeypatch.setattr(memory_repo, "slice_end", _end)
     monkeypatch.setattr(memory_repo, "find_embedding_stubs", _none)
     monkeypatch.setattr(w, "get_embedder", lambda: _Embedder())
-    monkeypatch.setattr(w, "_orphan_scan_window", lambda: 900)
-    await w.run_pass()
-    assert seen == [900]
+    monkeypatch.setattr(settings, "embedding_worker_orphan_recent_seconds", 900)
+    passes = Passes("embedding_worker")
+    await passes.run(w.run_pass)
+    assert seen == [("window", 900), ("slice", KeySlice("o", None, None))]
+    # A zero window turns the windowed read off and leaves the walk.
+    seen.clear()
+    monkeypatch.setattr(settings, "embedding_worker_orphan_recent_seconds", 0)
+    monkeypatch.setattr(settings, "repair_walk_interval_seconds", 0)
+    await passes.run(w.run_pass)
+    assert seen == []  # the walk ended after its one org; the next pass starts another
+    await passes.run(w.run_pass)
+    assert seen == [("slice", KeySlice("o", None, None))]
 
 
 @pytest.mark.asyncio
@@ -177,26 +199,35 @@ async def test_phase_two_never_references_the_phase_one_cte() -> None:
     assert "model" not in p2_params  # phase two has no placeholder for it
 
 
+async def _scan(form: str, ch: Any, batch_size: int = 10) -> None:
+    if form == "window":
+        await memory_repo.find_memories_without_embedding_rows(
+            batch_size=batch_size, embedding_model="m", since_seconds=900, ch=ch
+        )
+    else:
+        await memory_repo.find_orphans_in_slice(
+            batch_size=batch_size, key_slice=KeySlice("o", None, None), ch=ch
+        )
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("since", [None, 900])
-async def test_rows_that_are_never_embedded_are_not_orphans(since: int | None) -> None:
+@pytest.mark.parametrize("form", ["window", "slice"])
+async def test_rows_that_are_never_embedded_are_not_orphans(form: str) -> None:
     """memory.set writes no embedding row for an episodic or profile row
     (`is_embedded`), so the reconcile must not stub and embed one either."""
     from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 
     ch = _CH()
-    await memory_repo.find_memories_without_embedding_rows(
-        batch_size=10, embedding_model="m", since_seconds=since, ch=ch
-    )
+    await _scan(form, ch)
     sql, params = ch.calls[0]
     assert "AND m.memory_type NOT IN {unsearchable:Array(String)}" in sql
     assert params["unsearchable"] == sorted(NON_SEARCHABLE_TYPES)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("since", [None, 900])
+@pytest.mark.parametrize("form", ["window", "slice"])
 async def test_the_orphan_scan_skips_heads_younger_than_the_grace(
-    since: int | None, monkeypatch: pytest.MonkeyPatch
+    form: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A write stores its memory rows, then their embedding rows. A head younger than the
     grace may sit between the two: a stub for it lands over the writer's vector, and its
@@ -209,9 +240,7 @@ async def test_the_orphan_scan_skips_heads_younger_than_the_grace(
     monkeypatch.setattr(settings, "orphan_vector_reconcile_grace_seconds", 600)
     monkeypatch.setattr(sweeps, "next_version", lambda: drawn)
     ch = _TwoPhase()
-    await memory_repo.find_memories_without_embedding_rows(
-        batch_size=10, embedding_model="m", since_seconds=since, ch=ch
-    )
+    await _scan(form, ch)
     assert len(ch.calls) == 2
     for sql, params in ch.calls:
         assert "AND m.version <= {cutoff:UInt64}" in sql, sql
@@ -232,7 +261,7 @@ def test_both_repair_scans_draw_one_cutoff(monkeypatch: pytest.MonkeyPatch) -> N
 def test_the_default_window_is_wider_than_the_default_grace() -> None:
     """The windowed pass reads memories created inside its window and takes only heads
     older than the grace. With a window at or below the grace it finds nothing, and
-    only the full scan repairs: the defaults keep the window the wider."""
+    only the walk repairs: the defaults keep the window the wider."""
     from server.settings import Settings
 
     fields = Settings.model_fields

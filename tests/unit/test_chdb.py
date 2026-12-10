@@ -870,3 +870,104 @@ def test_the_embedding_dim_index_is_built_for_the_parts_lite_already_has(engine:
         assert next(x for x in after if x.startswith("Granules:")) == "Granules: 5/98", lines
     finally:
         ch.command("DROP TABLE IF EXISTS loom.memory_embeddings SYNC")
+
+
+class _LiteReads:
+    """The reads the store functions make, over a client of the engine."""
+
+    def __init__(self, client: Any) -> None:
+        self.client = client
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        self.client.command(sql, parameters=params or {})
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        return list(self.client.query(sql, parameters=params or {}).named_results())
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        rows = await self.query_all(sql, params)
+        return rows[0] if rows else None
+
+
+@_REAL_ENGINE
+async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
+    engine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loom Lite runs the walk of the entity extractor over loom.memory with the engine's
+    client: every unentitied key of three orgs is queued once, a slice at a time, and the
+    slice end's range prunes the primary index there too."""
+    from server.memory import store as memory_repo
+    from server.memory.domain.repair_walk import KeySlice
+    from server.memory.store import entities, key_slices
+    from server.memory.workers import entity_extractor
+    from server.workers import pass_context
+
+    chdb.sync_client().command("CREATE DATABASE IF NOT EXISTS loom")
+    client = _LiteReads(chdb.sync_client())
+    await client.execute(
+        "CREATE TABLE loom.memory (org String, namespace String, agent String, "
+        "user_id String, session_id String, memory_key String, memory_type String, "
+        "entities Array(String), sensitivity String, version UInt64, created_at DateTime, "
+        "tombstoned_at Nullable(DateTime64(3)), redacted_at Nullable(DateTime64(3))) "
+        "ENGINE = ReplacingMergeTree(version) "
+        "ORDER BY (org, namespace, agent, user_id, session_id, memory_key) "
+        "SETTINGS index_granularity = 16"
+    )
+    try:
+        await client.execute(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+            "memory_type, entities, version, created_at) SELECT concat('o', toString(number % 3)), "
+            "'n', 'a', '-', '-', leftPad(toString(number), 4, '0'), "
+            "if(number % 10 = 0, 'semantic', 'episodic'), [], 1, now() - INTERVAL 1 DAY "
+            "FROM numbers(600)"
+        )
+
+        async def next_org(after: str, **kw: Any) -> str | None:
+            return await key_slices.next_memory_org(after, ch=client, **kw)
+
+        async def slice_end(org: str, after: Any, **kw: Any) -> Any:
+            return await key_slices.slice_end(org, after, ch=client, **kw)
+
+        async def keys(**kw: Any) -> list[dict[str, Any]]:
+            return await entities.find_unentitied_keys(ch=client, **kw)
+
+        monkeypatch.setattr(memory_repo, "next_memory_org", next_org)
+        monkeypatch.setattr(memory_repo, "slice_end", slice_end)
+        monkeypatch.setattr(memory_repo, "find_unentitied_keys", keys)
+        monkeypatch.setattr(entity_extractor.settings, "repair_slice_rows", 70)
+        queued: list[tuple[str, str]] = []
+        cursor, steps = "", 0
+        while not cursor.startswith("[") or "," in cursor:  # `[started]`: the walk ended
+            ctx = pass_context.begin("entity_extractor", resume_cursor=cursor)
+            try:
+                await entity_extractor._fill_backlog(
+                    entity_extractor.EntityExtractorConfig(), frozenset()
+                )
+            finally:
+                cursor = ctx.cursor or cursor
+                pass_context.clear()
+            queued += [(k["org"], k["memory_key"]) for k in entity_extractor._backlog_keys]
+            entity_extractor._backlog_keys.clear()
+            steps += 1
+            assert steps < 50
+        expected = [(f"o{n % 3}", f"{n:04}") for n in range(0, 600, 10)]
+        assert sorted(queued) == sorted(expected)
+        assert steps == 3 * 3 + 1  # 200 rows an org: slices of 70, 70 and 60; then the end
+
+        params: dict[str, Any] = {}
+        where = key_slices.slice_where(
+            KeySlice("o1", ("n", "a", "-", "-", "0100"), ("n", "a", "-", "-", "0300")),
+            params,
+        )
+        plan = await client.query_all(
+            f"EXPLAIN indexes = 1 SELECT memory_key FROM loom.memory WHERE 1{where}", params
+        )
+        lines = [str(next(iter(r.values()))).strip(" │├└─") for r in plan]
+        granules = lines[lines.index("PrimaryKey") :]
+        selected, total = (
+            next(x for x in granules if x.startswith("Granules:")).split()[1].split("/")
+        )
+        assert int(selected) < int(total) / 3, lines  # within one org's third of the table
+    finally:
+        await client.execute("DROP TABLE IF EXISTS loom.memory SYNC")
+        client.client.close()

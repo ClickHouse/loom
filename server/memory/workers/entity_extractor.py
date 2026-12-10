@@ -24,9 +24,11 @@ from server.llm import customer
 from server.memory.app.drops import record_drop
 from server.memory.domain.entity_sentinels import NONE_SENTINEL, PARSE_FAILED_SENTINEL
 from server.memory.domain.graph_quality import canonical_entity_text
+from server.memory.domain.repair_walk import Key, key_of
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.trust import subject_of
 from server.memory.store.rows import IDENTITY_COLUMNS, identity_key
+from server.memory.workers import repair_walk
 from server.observability.budget import namespaces_over_cap
 from server.observability.genai import staged
 from server.settings import settings
@@ -178,32 +180,17 @@ async def _extract(value_str: str) -> list[str] | None:
     return _parse_entities(result.text)
 
 
-# The candidate read is a queue. Every pass reads the keys
-# of memories created in the last `recent_seconds` (a fresh row written
-# without entities is minutes old; on a quiet store this is a 0.1 MB read)
-# and then draws the rest of its batch from a queue of backlog keys that one
-# whole-table key scan (no value column) refills every `full_scan_seconds`
-# or when it runs dry. Phase two reads type and value for exactly the keys
-# the pass will work on. Module state, like the entity heal's clock
-# and the embedding worker's orphan scan.
+# The candidate read is a queue. Every pass reads the keys of memories created in the
+# last `entity_extract_recent_seconds` (a fresh row written without entities is minutes
+# old; on a quiet store this is a 0.1 MB read) and then draws the rest of its batch from a
+# queue of backlog keys. When the queue is empty, one step of the walk over every memory
+# (`repair_walk`) fills it with the unentitied keys of one slice; the walk moves past the
+# slice once the queue has drained. Phase two reads type and value for exactly the keys
+# the pass will work on. Module state, like the entity heal's clock.
 _backlog_keys: deque[dict[str, Any]] = deque()
-_backlog_filled_at: float = 0.0
-
-
-def _scan_settings() -> tuple[int, int, int]:
-    from server.settings import settings
-
-    return (
-        int(settings.entity_extract_full_scan_seconds),
-        int(settings.entity_extract_recent_seconds),
-        int(settings.entity_extract_full_scan_keys),
-    )
-
-
-def _backlog_per_namespace() -> int:
-    from server.settings import settings
-
-    return int(settings.entity_extract_backlog_per_namespace)
+_walk = repair_walk.Walk("entity_extractor")
+# The step whose keys the queue holds, and the key its read stopped at (None: its end).
+_queued_step: list[tuple[repair_walk.Step, Key | None]] = []
 
 
 def interleave_by_namespace(keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -226,16 +213,6 @@ def interleave_by_namespace(keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _backlog_due(*, now: float | None = None) -> bool:
-    """Whether the whole-table key scan runs this pass: the queue is empty,
-    or the slow clock has elapsed since it was last filled."""
-    full_every, recent, _ = _scan_settings()
-    if full_every <= 0 or recent <= 0:
-        return True  # the clock is off: every pass is a full scan
-    t = time.monotonic() if now is None else now
-    return not _backlog_keys or _backlog_filled_at <= 0.0 or t - _backlog_filled_at >= full_every
-
-
 def _entity_update(r: dict[str, Any], entities: list[str]) -> dict[str, Any]:
     """One row of the pass's batch write: the row's identity, the version and content hash
     read, and its entities."""
@@ -250,44 +227,28 @@ async def _next_candidates(cfg: EntityExtractorConfig, refused: list[str]) -> li
     value deleted, revised or redacted there but not yet in ClickHouse never goes to the
     model. Fresh rows it no longer serves free their slots for backlog keys; a backlog
     key it no longer serves is dropped and its slot goes unused this pass."""
-    global _backlog_filled_at
     import server.memory.store as memory_repo
 
-    full_every, recent, full_keys = _scan_settings()
+    recent = int(settings.entity_extract_recent_seconds)
     # An org whose model calls are switched off, or that is not active, keeps its rows.
     off = await customer.switched_off_orgs() | set(refused)
-    if full_every <= 0 or recent <= 0:
-        return await memory_repo.served_rows(
+    rows: list[dict[str, Any]] = []
+    if recent > 0:
+        rows = await memory_repo.served_rows(
             await memory_repo.find_unentitied_memories(
                 batch_size=cfg.batch_size,
                 org_filter=cfg.org_filter,
                 namespace_filter=cfg.namespace_filter,
+                since_seconds=recent,
                 exclude_orgs=off,
             )
         )
-    rows = await memory_repo.find_unentitied_memories(
-        batch_size=cfg.batch_size,
-        org_filter=cfg.org_filter,
-        namespace_filter=cfg.namespace_filter,
-        since_seconds=recent,
-        exclude_orgs=off,
-    )
-    rows = await memory_repo.served_rows(rows)
     if len(rows) >= cfg.batch_size:
         return rows
     taken = {identity_key(r) for r in rows}
     try:
-        if _backlog_due():
-            scanned = await memory_repo.find_unentitied_keys(
-                batch_size=max(full_keys, cfg.batch_size),
-                org_filter=cfg.org_filter,
-                namespace_filter=cfg.namespace_filter,
-                per_namespace=_backlog_per_namespace(),
-                exclude_orgs=off,
-            )
-            _backlog_keys.clear()
-            _backlog_keys.extend(interleave_by_namespace(scanned))
-            _backlog_filled_at = time.monotonic()
+        if not _backlog_keys:
+            await _fill_backlog(cfg, off)
         keys: list[dict[str, Any]] = []
         while len(rows) + len(keys) < cfg.batch_size and _backlog_keys:
             k = _backlog_keys.popleft()
@@ -299,9 +260,40 @@ async def _next_candidates(cfg: EntityExtractorConfig, refused: list[str]) -> li
         if keys:
             rows += await memory_repo.served_rows(await memory_repo.read_unentitied_rows(keys))
     except Exception as e:  # noqa: BLE001 — the backlog never costs the fresh rows their pass
-        log.warning("entity_extractor: backlog scan skipped this pass: %s", e)
+        log.warning("entity_extractor: backlog read skipped this pass: %s", e)
         pass_context.note_failure(e, "backlog_scan")
     return rows
+
+
+async def _fill_backlog(cfg: EntityExtractorConfig, off: frozenset[str]) -> None:
+    """One step of the walk: move past the slice whose keys the queue held, then queue
+    the unentitied keys of the next slice. An org in `off` (model calls switched off, or
+    not active) is passed over. A slice with no such key is passed at once."""
+    import server.memory.store as memory_repo
+
+    while _queued_step:
+        queued, queued_stop = _queued_step.pop()
+        _walk.finish(queued, stopped_at=queued_stop)
+    step = await _walk.next_slice(
+        passed_over=off, org_filter=cfg.org_filter, namespace_filter=cfg.namespace_filter
+    )
+    if step is None:
+        return
+    limit = int(settings.repair_slice_rows)
+    keys = await memory_repo.find_unentitied_keys(
+        batch_size=limit,
+        key_slice=step.key_slice,
+        namespace_filter=cfg.namespace_filter,
+        exclude_orgs=off,
+    )
+    # A slice holds at most `limit` keys unless rows landed in it since its end was read;
+    # a read cut there goes on after its last key.
+    stopped_at = key_of(keys[-1]) if len(keys) >= limit else None
+    if not keys:
+        _walk.finish(step, stopped_at=stopped_at)
+        return
+    _backlog_keys.extend(interleave_by_namespace(keys))
+    _queued_step.append((step, stopped_at))
 
 
 async def run_pass(

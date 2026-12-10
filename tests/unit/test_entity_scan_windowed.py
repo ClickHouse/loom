@@ -1,9 +1,8 @@
 """The entity extractor's candidate read is a queue — fresh
 keys (memories created in the last `recent_seconds`) on every pass, backlog
-keys from a whole-table key scan that refills once per `full_scan_seconds`
-or when the queue runs dry, and one phase-two read (type + value under FINAL
-with the sort key in PREWHERE, emptiness re-checked) for exactly the keys
-the pass works on."""
+keys from one slice of the walk over every memory when the queue runs dry, and
+one phase-two read (type + value under FINAL with the sort key in PREWHERE,
+emptiness re-checked) for exactly the keys the pass works on."""
 
 from __future__ import annotations
 
@@ -12,8 +11,10 @@ from typing import Any
 import pytest
 
 from server.memory import store as memory_repo
+from server.memory.domain.repair_walk import KeySlice
 from server.memory.workers import entity_extractor as w
 from server.settings import settings
+from tests.unit.supervisor_fake import Passes
 
 
 def _key(i: int, ns: str = "n") -> dict[str, Any]:
@@ -71,33 +72,26 @@ async def test_window_narrows_phase_one_and_no_keys_means_no_phase_two() -> None
     assert len(ch.calls) == 1
 
 
-def _reset_queue(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(w, "_backlog_keys", w.deque())
-    monkeypatch.setattr(w, "_backlog_filled_at", 0.0)
-    monkeypatch.setattr(settings, "entity_extract_full_scan_seconds", 1800)
-    monkeypatch.setattr(settings, "entity_extract_recent_seconds", 7200)
-    monkeypatch.setattr(settings, "entity_extract_full_scan_keys", 5000)
-
-
 class _Repo:
-    """Fake repo: the windowed one-shot read answers with fresh rows, the
-    whole-table key scan with backlog keys, phase two with a value per key."""
+    """Fake repo: the windowed one-shot read answers with fresh rows; the walk sees one
+    org whose slices are `slices` (a list of key lists, a slice each step), and the
+    slice read answers the slice's keys; phase two answers a value per key."""
 
-    def __init__(self, fresh: list[dict[str, Any]], backlog: list[dict[str, Any]]) -> None:
-        self.fresh, self.backlog = fresh, backlog
+    def __init__(self, fresh: list[dict[str, Any]], slices: list[list[dict[str, Any]]]) -> None:
+        self.fresh, self.slices = fresh, slices
         self.key_calls: list[dict[str, Any]] = []
         self.row_calls: list[list[dict[str, Any]]] = []
+        self.ends: list[Any] = []
 
     async def find_unentitied_memories(self, **kw: Any) -> list[dict[str, Any]]:
         self.key_calls.append(kw)
-        src = self.fresh if kw.get("since_seconds") else self.backlog
-        return [
-            {**k, "memory_type": "semantic", "value": "v"} for k in list(src)[: kw["batch_size"]]
-        ]
+        assert kw.get("since_seconds"), "the one-shot read runs only over the window"
+        return [{**k, "memory_type": "semantic", "value": "v"} for k in self.fresh]
 
     async def find_unentitied_keys(self, **kw: Any) -> list[dict[str, Any]]:
         self.key_calls.append(kw)
-        return list(self.backlog)[: kw["batch_size"]]
+        assert kw["key_slice"] is not None, "a backlog read without a slice reads every key"
+        return list(self.slices[len(self.ends) - 1])
 
     async def read_unentitied_rows(
         self, keys: list[dict[str, Any]], **kw: Any
@@ -105,71 +99,111 @@ class _Repo:
         self.row_calls.append(list(keys))
         return [{**k, "memory_type": "semantic", "value": "v"} for k in keys]
 
+    async def next_memory_org(self, after: str, **kw: Any) -> str | None:
+        return "o" if after < "o" else None
+
+    async def slice_end(self, org: str, after: Any, **kw: Any) -> Any:
+        """Each slice ends at a key named after its index; the last runs to the org's end."""
+        self.ends.append(after)
+        i = len(self.ends)
+        return None if i >= len(self.slices) else ("n", "a", "u", "s", f"end{i}")
+
 
 def _patch(monkeypatch: pytest.MonkeyPatch, repo: _Repo) -> None:
     import server.memory.store as memory_repo
 
-    for name in ("find_unentitied_memories", "find_unentitied_keys", "read_unentitied_rows"):
+    names = (
+        "find_unentitied_memories",
+        "find_unentitied_keys",
+        "read_unentitied_rows",
+        "next_memory_org",
+        "slice_end",
+    )
+    for name in names:
         monkeypatch.setattr(memory_repo, name, getattr(repo, name))
+    monkeypatch.setattr(settings, "entity_extract_recent_seconds", 7200)
 
 
 @pytest.mark.asyncio
-async def test_first_pass_reads_fresh_then_fills_the_queue_and_later_passes_drain_it(
+async def test_a_pass_reads_fresh_rows_then_queues_one_slice_and_later_passes_drain_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _reset_queue(monkeypatch)
-    repo = _Repo(fresh=[_key(0, "fresh")], backlog=[_key(i) for i in range(1, 8)])
+    repo = _Repo(fresh=[_key(0, "fresh")], slices=[[_key(i) for i in range(1, 6)], [_key(9)]])
     _patch(monkeypatch, repo)
     cfg = w.EntityExtractorConfig(batch_size=3)
+    passes = Passes("entity_extractor")
 
-    rows = await w._next_candidates(cfg, [])
-    # pass 1: window scan + whole-table scan (queue empty), batch = 1 fresh + 2 backlog
+    rows = await passes.run(lambda: w._next_candidates(cfg, []))
+    # pass 1: the window, then one slice of the walk fills the queue
     assert [k.get("since_seconds") for k in repo.key_calls] == [7200, None]
-    assert repo.key_calls[1]["batch_size"] == 5000
+    assert repo.key_calls[1]["key_slice"] == KeySlice("o", None, ("n", "a", "u", "s", "end1"))
     assert [r["memory_key"] for r in rows] == ["k0", "k1", "k2"]
-    assert len(w._backlog_keys) == 5
+    assert len(w._backlog_keys) == 3
+    assert passes.stored == []  # the walk moves past the slice once the queue drains
 
-    rows = await w._next_candidates(cfg, [])
-    # pass 2: window scan only; the queue supplies the rest, the fresh key is not taken twice
+    rows = await passes.run(lambda: w._next_candidates(cfg, []))
+    # pass 2: the window only; the queue supplies the rest, the fresh key is not taken twice
     assert [k.get("since_seconds") for k in repo.key_calls[2:]] == [7200]
     assert [r["memory_key"] for r in rows] == ["k0", "k3", "k4"]
     assert repo.row_calls[-1] == [_key(3), _key(4)]  # phase two only for the backlog keys
 
-
-@pytest.mark.asyncio
-async def test_queue_refills_when_dry_before_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
-    _reset_queue(monkeypatch)
-    repo = _Repo(fresh=[], backlog=[_key(1), _key(2)])
-    _patch(monkeypatch, repo)
-    cfg = w.EntityExtractorConfig(batch_size=2)
-    assert [r["memory_key"] for r in await w._next_candidates(cfg, [])] == ["k1", "k2"]
-    assert not w._backlog_keys
-    repo.backlog = [_key(3)]
-    assert [r["memory_key"] for r in await w._next_candidates(cfg, [])] == ["k3"]
-    assert [k.get("since_seconds") for k in repo.key_calls] == [7200, None, 7200, None]
-
-
-def test_backlog_due_follows_the_slow_clock(monkeypatch: pytest.MonkeyPatch) -> None:
-    _reset_queue(monkeypatch)
-    assert w._backlog_due(now=10.0)  # empty queue
-    w._backlog_keys.append(_key(1))
-    monkeypatch.setattr(w, "_backlog_filled_at", 10.0)
-    assert not w._backlog_due(now=1809.0)
-    assert w._backlog_due(now=1810.0)
-    monkeypatch.setattr(settings, "entity_extract_full_scan_seconds", 0)
-    assert w._backlog_due(now=11.0)  # clock off: every pass is a full scan
+    await passes.run(lambda: w._next_candidates(cfg, []))
+    await passes.run(lambda: w._next_candidates(cfg, []))
+    # the queue ran dry: the walk moved past the first slice and read the next
+    assert repo.ends == [None, ("n", "a", "u", "s", "end1")]
+    assert repo.key_calls[-1]["key_slice"].after == ("n", "a", "u", "s", "end1")
+    assert passes.stored[0].endswith(',"o","n","a"]')
 
 
 @pytest.mark.asyncio
-async def test_clock_off_reads_every_key_without_a_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    _reset_queue(monkeypatch)
-    monkeypatch.setattr(settings, "entity_extract_full_scan_seconds", 0)
-    repo = _Repo(fresh=[], backlog=[_key(1)])
+async def test_an_empty_slice_moves_the_walk_and_reads_nothing_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo(fresh=[], slices=[[], [_key(1)]])
     _patch(monkeypatch, repo)
-    rows = await w._next_candidates(w.EntityExtractorConfig(batch_size=25), [])
-    assert [k.get("since_seconds") for k in repo.key_calls] == [None]
-    assert repo.key_calls[0]["batch_size"] == 25
+    passes = Passes("entity_extractor")
+    assert (
+        await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(batch_size=2), []))
+        == []
+    )
+    assert len(passes.stored) == 1 and len(repo.ends) == 1
+    rows = await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(batch_size=2), []))
     assert [r["memory_key"] for r in rows] == ["k1"]
+    assert repo.ends == [None, ("n", "a", "u", "s", "end1")]
+
+
+@pytest.mark.asyncio
+async def test_a_zero_window_turns_the_windowed_read_off_and_leaves_the_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo(fresh=[_key(0, "fresh")], slices=[[_key(1)]])
+    _patch(monkeypatch, repo)
+    monkeypatch.setattr(settings, "entity_extract_recent_seconds", 0)
+    rows = await w._next_candidates(w.EntityExtractorConfig(batch_size=25), [])
+    assert [k.get("key_slice") is not None for k in repo.key_calls] == [True]
+    assert [r["memory_key"] for r in rows] == ["k1"]
+
+
+@pytest.mark.asyncio
+async def test_a_switched_off_org_is_passed_over_by_the_entity_walk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.llm import customer
+
+    repo = _Repo(fresh=[], slices=[[_key(1)]])
+    _patch(monkeypatch, repo)
+
+    async def off() -> frozenset[str]:
+        return frozenset({"o"})
+
+    monkeypatch.setattr(customer, "switched_off_orgs", off)
+    passes = Passes("entity_extractor")
+    assert (
+        await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(batch_size=2), []))
+        == []
+    )
+    assert repo.ends == [] and all(k.get("key_slice") is None for k in repo.key_calls)
+    assert len(passes.stored[-1].split(",")) == 1  # past "o", and no org follows: ended
 
 
 @pytest.mark.asyncio
@@ -180,9 +214,8 @@ async def test_fresh_rows_the_authority_no_longer_serves_leave_their_slots_to_th
     parked delivery) takes no slot: the backlog fills the batch."""
     import server.memory.store as memory_repo
 
-    _reset_queue(monkeypatch)
     stale = [_key(i, "stale") for i in range(3)]
-    repo = _Repo(fresh=stale, backlog=[_key(i) for i in range(3, 6)])
+    repo = _Repo(fresh=stale, slices=[[_key(i) for i in range(3, 6)]])
     _patch(monkeypatch, repo)
 
     async def served_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

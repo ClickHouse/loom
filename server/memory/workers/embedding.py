@@ -19,7 +19,6 @@ stall the batch.
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -36,6 +35,7 @@ from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import refusals
+from server.memory.workers import repair_walk
 from server.workers import pass_context
 from server.workers.holds import Held, hold_seconds
 from server.workers.status import record_pass
@@ -468,31 +468,49 @@ def _replacement_rows(
     return rows
 
 
-# The orphan reconciliation looks at what just arrived on
-# every pass and at everything on a slow clock. Module state, like the
-# entity heal's clock: one full scan per interval per
-# process, wherever the supervisor runs the pass.
-_last_full_orphan_scan: float = 0.0
+# The orphan reconciliation reads the memories that just arrived on every pass, and one
+# slice of its walk over every memory (`repair_walk`).
+_walk = repair_walk.Walk("embedding_worker")
 
 
-def _orphan_scan_window(*, now: float | None = None) -> int | None:
-    """`None` when this pass owes the full anti-join (first pass, or the
-    slow clock has elapsed, or the clock is disabled); otherwise the recent
-    window in seconds. Settings: `embedding_worker_orphan_full_scan_seconds`
-    (0 = every pass is full) and
-    `embedding_worker_orphan_recent_seconds`."""
-    global _last_full_orphan_scan
+async def _queue_orphans(
+    cfg: EmbeddingWorkerConfig, model: str, refused: list[str]
+) -> list[dict[str, Any]]:
+    """Queue a stub for each head of the window (`embedding_worker_orphan_recent_seconds`,
+    0 = none) and of the walk's slice that holds no live embedding row of its text,
+    leaving the `refused` orgs' heads; returns the stubs written. The walk passes the
+    `refused` orgs, and moves past the slice once its stubs are queued."""
     from server.settings import settings
 
-    full_every = int(settings.embedding_worker_orphan_full_scan_seconds)
+    orphans: list[dict[str, Any]] = []
     recent = int(settings.embedding_worker_orphan_recent_seconds)
-    if full_every <= 0 or recent <= 0:
-        return None
-    t = time.monotonic() if now is None else now
-    if _last_full_orphan_scan <= 0.0 or t - _last_full_orphan_scan >= full_every:
-        _last_full_orphan_scan = t
-        return None
-    return recent
+    if recent > 0:
+        orphans = await memory_repo.find_memories_without_embedding_rows(
+            batch_size=cfg.batch_size,
+            embedding_model=model,
+            since_seconds=recent,
+            org_filter=cfg.org_filter,
+            namespace_filter=cfg.namespace_filter,
+        )
+    step = await _walk.next_slice(
+        passed_over=frozenset(refused),
+        org_filter=cfg.org_filter,
+        namespace_filter=cfg.namespace_filter,
+    )
+    scan = None
+    if step is not None:
+        scan = await memory_repo.find_orphans_in_slice(
+            batch_size=cfg.batch_size,
+            key_slice=step.key_slice,
+            namespace_filter=cfg.namespace_filter,
+        )
+        seen = {memory_repo.identity_key(o) for o in orphans}
+        orphans += [h for h in scan.heads if memory_repo.identity_key(h) not in seen]
+    orphans = [o for o in orphans if org_registry.takes_work(o["org"], refused)]
+    queued = await memory_repo.queue_heads_for_embedding(orphans, embedding_model=model)
+    if step is not None and scan is not None:
+        _walk.finish(step, stopped_at=scan.stopped_at)
+    return queued
 
 
 def _outcome(result: EmbeddingWorkerResult, *, idle: bool, rows_written: int) -> dict[str, Any]:
@@ -566,8 +584,8 @@ async def _reconcile(
     # This is the repair, not the path: a writer that stores a memory without its
     # vector queues the stub itself (`queue_for_embedding`), and this scan covers a
     # write that failed between its memory insert and its stub and left the key with
-    # no live embedding row or, on a windowed pass, with a served row of other text.
-    # It takes a head only once it is older than the grace (`in_flight_cutoff`): a
+    # no live embedding row or, among the memories of the window, with a served row of
+    # other text. It takes a head only once it is older than the grace (`in_flight_cutoff`): a
     # younger one may be a write between its two inserts, and a stub over that
     # writer's vector is filled without its conflict mark. Under the Postgres
     # authority a head whose search document a delivery still owes is left to that
@@ -576,17 +594,7 @@ async def _reconcile(
     # rule decides each key (`queue_heads_for_embedding`): a head the scan returned
     # whose served slot holds its text by now gets none.
     try:
-        orphans = await memory_repo.find_memories_without_embedding_rows(
-            batch_size=cfg.batch_size,
-            embedding_model=embedder.model_name,
-            org_filter=cfg.org_filter,
-            namespace_filter=cfg.namespace_filter,
-            since_seconds=_orphan_scan_window(),
-        )
-        orphans = [o for o in orphans if org_registry.takes_work(o["org"], refused)]
-        reconciled = await memory_repo.queue_heads_for_embedding(
-            orphans, embedding_model=embedder.model_name
-        )
+        reconciled = await _queue_orphans(cfg, embedder.model_name, refused)
         if reconciled:
             result.reconciled = [
                 {"namespace": o["namespace"], "memory_key": o["memory_key"]} for o in reconciled

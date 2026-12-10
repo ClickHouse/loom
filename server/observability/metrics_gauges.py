@@ -32,6 +32,9 @@ _worker_failure_lock = threading.Lock()
 # Failures a pass noted and survived (`pass_context.note_failure`),
 # per worker, for the most recent completed pass.
 _worker_partial_failures: dict[str, int] = {}
+# When each worker's repair walk over loom.memory began (Unix seconds), set at every step
+# (`server/memory/workers/repair_walk.py`); the gauge reports its age, so a stalled walk shows.
+_repair_walk_started: dict[str, float] = {}
 
 
 class _TTLCache:
@@ -933,6 +936,15 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="1",
     )
 
+    meter.create_observable_gauge(
+        name="loom.repair.walk_age_seconds",
+        callbacks=[_repair_walk_ages],
+        description="Seconds since the current walk of a repair scan over loom.memory "
+        "began, per worker (embedding_worker, entity_extractor). It grows past the "
+        "walk's usual length when the walk stalls.",
+        unit="s",
+    )
+
     # Breaker state needs no CH round-trip, so it gets its own callback.
     def _breaker(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -1247,6 +1259,24 @@ def set_worker_partial_failures(name: str, count: int) -> None:
             _worker_partial_failures[_clamp_ns(name)] = max(0, int(count))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def set_repair_walk_started(worker: str, started: float) -> None:
+    """Publish when a worker's current repair walk began. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _repair_walk_started[_clamp_ns(worker)] = float(started)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _repair_walk_ages(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_repair_walk_started.items())
+    now = time.time()
+    return [Observation(max(0.0, now - t), attributes={"worker": w}) for w, t in items]
 
 
 def worker_partial_failures() -> dict[str, int]:
