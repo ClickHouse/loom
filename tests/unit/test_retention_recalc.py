@@ -208,7 +208,11 @@ async def test_a_ledger_row_carries_every_column_of_the_ledger() -> None:
 async def test_a_table_that_fails_does_not_stop_the_others(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    tables = [t.table for t in retention_overrides.TARGETS if t.table != "loom.audit_log"]
+    tables = [
+        t.table
+        for t in retention_overrides.TARGETS
+        if retention_overrides.namespace_retention_applies(t.table)
+    ]
     reached: list[str] = []
 
     async def due(names: list[str], *, ch: Any = None) -> dict[str, list[Entry]]:
@@ -221,12 +225,11 @@ async def test_a_table_that_fails_does_not_stop_the_others(
         return {"recalc_running": 1}
 
     monkeypatch.setattr(worker, "get_client", lambda: None)
-    monkeypatch.setattr(retention_overrides, "namespace_retention_applies", lambda t: True)
     monkeypatch.setattr(store, "due", due)
     monkeypatch.setattr(worker, "recalculate_table", recalculate_table)
     with pytest.raises(RuntimeError, match="Memory limit"):
         await worker.run_pass()
-    assert reached == [t.table for t in retention_overrides.TARGETS]
+    assert len(tables) > 1 and reached == tables
 
 
 @pytest.mark.asyncio

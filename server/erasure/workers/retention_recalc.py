@@ -88,8 +88,8 @@ async def run_pass() -> dict[str, Any]:
         for table in tables:
             try:
                 outcome[table] = await recalculate_table(ch, table, due.get(table, []))
-            except Exception as e:  # noqa: BLE001 — one table must not stop the others
-                log.error("retention_recalc: %s: %s", table, e)
+            except Exception as e:  # one table must not stop the others
+                log.exception("retention_recalc: %s", table)
                 outcome[table] = {"failed": 1}
                 failed = failed or e
         rec.outcome = outcome

@@ -170,7 +170,8 @@ async def test_a_waiter_reads_for_itself_when_the_leader_is_cancelled() -> None:
     gate.set()
     assert (await waiter)[("o", "a")].retention_days == 30
     assert not retention_stamp._INFLIGHT
-    assert len(ch.statements(NS_READ)) == 1  # the leader's read never got its answer
+    # the cancelled leader never sent its read; this is the waiter's
+    assert len(ch.statements(NS_READ)) == 1
 
 
 @pytest.mark.asyncio
