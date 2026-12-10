@@ -140,29 +140,36 @@ def _ladder_matches(
     items: Sequence[Reliance],
     ladder: dict[str, list[tuple[KeyId, int, str]]],
     shared: Mapping[str, Collection[int]],
-) -> tuple[dict[str, list[Resolved]], dict[str, KeyId], list[tuple[KeyId, int]]]:
+    floors: Mapping[str, int],
+) -> tuple[
+    dict[str, list[Resolved]], dict[str, KeyId], list[tuple[KeyId, int]], list[tuple[KeyId, int]]
+]:
     """Each item's revisions resolved on its key's ladder and the versions the history
-    of shared copies holds of the key (`resolve`), by key; the identity each item's
+    of shared copies holds of the key (`resolve`), by key, with the lowest version
+    listed of each key a list of which is cut (`floors`); the identity each item's
     `now` is judged under (that of its newest matched revision, else the one identity
-    that holds the key); and the (identity, version) pairs to read, a version of 0 for
-    an identity whose guards alone are read."""
+    that holds the key); the (identity, version) pairs to read; and those read for
+    the guards of their key alone: the newest version of a key no revision matched,
+    so its `now` is judged over the key's versions, as a read by key judges it."""
     resolved: dict[str, list[Resolved]] = {}
     identity: dict[str, KeyId] = {}
     asked: list[tuple[KeyId, int]] = []
+    guards: list[tuple[KeyId, int]] = []
     for item in items:
         held = [Held(key_id[:3], version, sha) for key_id, version, sha in ladder.get(item.key, [])]
         copies = shared.get(item.key, ())
-        matches = [resolve(revision, held, copies) for revision in item.revisions]
+        floor = floors.get(item.key, 0)
+        matches = [resolve(revision, held, copies, floor) for revision in item.revisions]
         resolved[item.key] = matches
         found = [(*m.held.identity, item.key) for m in matches if m.held is not None]
         holders = {h.identity for h in held}
         if found:
             identity[item.key] = found[0]
-        elif len(holders) == 1:
+        elif len(holders) == 1 and not any(m.shared for m in matches):
             identity[item.key] = (*next(iter(holders)), item.key)
-            asked.append((identity[item.key], 0))
+            guards.append((identity[item.key], max(h.version for h in held)))
         asked += [((*m.held.identity, item.key), m.held.version) for m in matches if m.held]
-    return resolved, identity, asked
+    return resolved, identity, asked, guards
 
 
 def _not_served(
@@ -330,7 +337,7 @@ async def _memory(
     from server.memory.app import past_time
 
     ladder, cut = await past_time.version_ladder(org, namespace, [item.key for item in items])
-    resolved, _, _ = _ladder_matches(items, ladder, {})
+    resolved, _, _, _ = _ladder_matches(items, ladder, {}, cut)
     # The versions the memory history does not hold: a read of a shared copy leaves
     # the copy's version on its receipt.
     unheld = [
@@ -342,11 +349,16 @@ async def _memory(
     shared = await past_time.shared_versions_served(org, namespace, unheld, started_s)
     if cut or shared.cut:
         content.cut.add("memory")
+    # A version below the lowest one a cut list names may be one the list left out,
+    # in the memory history or in the history of shared copies.
+    floors = {key: max(cut.get(key, 0), shared.cut.get(key, 0)) for key in {*cut, *shared.cut}}
     copies: dict[str, set[int]] = {}
     for key, version in shared.held:
         copies.setdefault(key, set()).add(version)
-    resolved, identity, asked = _ladder_matches(items, ladder, copies)
-    read = await past_time.read_versions(org, namespace, asked, started_s=started_s, admitted=True)
+    resolved, identity, asked, guards = _ladder_matches(items, ladder, copies, floors)
+    read = await past_time.read_versions(
+        org, namespace, asked, started_s=started_s, admitted=True, guards=guards
+    )
     content.retention_days = read.window.days if read.window else None
     now = utc_now()
     # The items whose text changed since, each under the identity its head is read under.

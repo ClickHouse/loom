@@ -720,19 +720,22 @@ was served nothing.
 - **`match` says how the history names a memory revision**, by the first that holds:
   `hash`, a version with the content hash the read held; `version`, the version the
   receipt names, or, when the memory history holds no version there, the namespace's
-  shared copy at that version (`loom.shared_versions`), since the receipt of a read
-  of a shared copy carries the copy's version; `nearest_version`, the newest version
-  at or below it, only when every version of the key at or below it lies under one
-  identity tuple and the history never held the version named; `none` otherwise. A
-  receipt names the namespace and the key and not the writer, so two writers' rows
-  under one key are not told apart by a version the history does not hold, and no
-  text is returned for them. A shared copy is read under the guards of a read of
-  shared copies at a past time
-  ([search and ask](../features/memory/past-time-reads.md#search-and-ask)): a copy
+  shared copy at that version (`loom.shared_versions`), since the receipt of a read of a
+  shared copy carries the copy's version; `nearest_version`, the newest version at or
+  below it, only when every version of the key at or below it lies under one identity
+  tuple and the history never held the version named; `none` otherwise. A receipt names
+  the namespace and the key and not the writer, so two writers' rows under one key are
+  not told apart by a version the history does not hold, and no text is returned for
+  them. The ladder lists the newest 512 versions of a key under each writer, and of its
+  shared copy. Below the lowest version of a list that holds more, only `hash` answers:
+  a version named there may be one the list left out, so it answers `none` and the
+  coverage lists `cut` under memory, never the text of a lower version another list
+  holds. A shared copy is read under the guards of a read of shared copies at a past
+  time ([search and ask](../features/memory/past-time-reads.md#search-and-ask)): a copy
   demoted since is returned, marked `since: "deleted"`, and `now` gives its current
-  version with no text. While an erasure that may reach the shared copies is
-  unfinished, a version the history of shared copies holds answers `match: "none"` with
-  an empty `now`, never the nearest version of a writer's own row under the key.
+  version with no text. While an erasure that may reach the shared copies is unfinished,
+  a version the history of shared copies holds answers `match: "none"` with an empty
+  `now`, never the nearest version of a writer's own row under the key.
 - **A served item whose receipts name no revision** (a chunk hit, or an entry whose
   notes disagree, stored with version 0 and no hash) answers one revision with
   `match: "none"` and no `versions`, counted as `not_recorded` under its kind,
@@ -745,12 +748,15 @@ was served nothing.
   with no `served`, as a revision the history never held does; the window alone is
   listed as a gap, `retention_window`. Their `now` is empty too, whatever a read of
   today still returns until the erasure or the window removes the row: `found: true`
-  would tell such a key from one that never existed. A redacted version is its marker
-  (`redacted_at`, `redaction_reason`, no `value`). A value that matches a refusal has
-  `withheld: "refused"`. A key that ever held a `high` version has `withheld: "high"`
-  on `served` and on `now`: `memory.get` with `version` reads it, checks the role and
-  writes the sensitive-read audit row. The text of a key its writer deleted since is
-  returned, marked `since: "deleted"`. A failed fence read refuses the call with 503.
+  would tell such a key from one that never existed. An item none of whose revisions the
+  history holds, under a key one writer holds, is judged the same way: over the key's
+  versions, as a read by key of its newest version judges them, with no text read. A
+  redacted version is its marker (`redacted_at`, `redaction_reason`, no `value`). A
+  value that matches a refusal has `withheld: "refused"`. A key that ever held a `high`
+  version has `withheld: "high"` on `served` and on `now`: `memory.get` with `version`
+  reads it, checks the role and writes the sensitive-read audit row. The text of a key
+  its writer deleted since is returned, marked `since: "deleted"`. A failed fence read
+  refuses the call with 503.
 - **A document's passages are those of the ingestion the run read.** A passage is
   returned while its ingestion is stored: a chunk an erasure stamped, a document an
   unfinished erasure may cover and a copy withheld from reads are not returned. A

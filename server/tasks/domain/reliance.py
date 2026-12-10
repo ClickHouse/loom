@@ -174,8 +174,10 @@ class Resolved(NamedTuple):
     shared: int = 0
 
 
-def resolve(revision: Revision, held: Sequence[Held], shared: Collection[int] = ()) -> Resolved:
-    """The version of `held` (every version the history holds of the item's key) that
+def resolve(
+    revision: Revision, held: Sequence[Held], shared: Collection[int] = (), floor: int = 0
+) -> Resolved:
+    """The version of `held` (the versions the history lists of the item's key) that
     `revision` names, by the first rung that holds:
 
     1. `hash`: a version with the revision's content hash; among several, the one at a
@@ -191,14 +193,17 @@ def resolve(revision: Revision, held: Sequence[Held], shared: Collection[int] = 
     4. `none`: a revision with no hash and no version too.
 
     A rung never answers with a neighbour of a version the history lost: rung 3 holds
-    only when the history never held the version named."""
+    only when the history never held the version named. `floor` is the lowest version
+    listed of a list of the key that holds more versions than it lists (0 when none
+    does). A version named below it may be one the list left out, so below it only
+    rung 1 answers: a hash names the text whichever version holds it."""
     if revision.sha256:
         same = [h for h in held if h.sha256 == revision.sha256]
         if same:
             at = [h for h in same if h.version in revision.versions]
             return Resolved("hash", max(at or same, key=lambda h: h.version))
     version = max(revision.versions, default=0)
-    if not version:
+    if not version or version < floor:
         return Resolved("none")
     exact = [h for h in held if h.version == version]
     if len(exact) == 1:

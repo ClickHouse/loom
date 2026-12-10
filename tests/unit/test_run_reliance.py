@@ -308,6 +308,24 @@ def test_resolve_reads_the_shared_copy_at_the_receipts_version() -> None:
     assert resolve(Revision("", (V2,)), [], {V3}) == ("none", None, 0)
 
 
+def test_resolve_answers_none_below_the_lowest_version_of_a_cut_list() -> None:
+    """A ladder that lists the newest versions of a key and no more (`floor`: the lowest
+    one it lists) may hold the version a receipt names below them. Fails when a version
+    named below the floor is answered by a neighbour, by another writer's row at that
+    version or by the shared copy: only a content hash names a version there."""
+    held = [Held(_W2, V3, H2), Held(_W1, V1, H1)]
+    # The second writer's list is cut at V3: it may hold V2, so the first writer's V1
+    # is not the nearest version of the key.
+    assert resolve(Revision("", (V2,)), held, floor=V3) == ("none", None, 0)
+    assert resolve(Revision("", (V1,)), held, floor=V3) == ("none", None, 0)
+    assert resolve(Revision("", (V2,)), held[1:], {V2}, floor=V3) == ("none", None, 0)
+    # A hash the history holds is the text itself, whichever list is cut.
+    assert resolve(Revision(H1, (V2,)), held, floor=V3) == ("hash", held[1], 0)
+    # At the floor and above it every version is listed.
+    assert resolve(Revision("", (V3,)), held, floor=V3) == ("version", held[0], 0)
+    assert resolve(Revision("", (V2,)), held, floor=V1) == ("nearest_version", held[1], 0)
+
+
 # ------------------------------------------------------------------- the validator
 
 
@@ -431,8 +449,8 @@ def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, l
     held = {"k": [(("writer-a", "-", "-", "k"), V1, H1)]}
     monkeypatch.setattr(pg_validation, "admit", barrier)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
-    monkeypatch.setattr(store, "ladder", statement("ladder", (held, False)))
-    monkeypatch.setattr(store, "shared_ladder", statement("shared ladder", ({}, False)))
+    monkeypatch.setattr(store, "ladder", statement("ladder", (held, {})))
+    monkeypatch.setattr(store, "shared_ladder", statement("shared ladder", ({}, {})))
     monkeypatch.setattr(store, "versions_naming", statement("versions", {}))
     monkeypatch.setattr(store, "bounds_and_heads", statement("heads", ({}, {}, None)))
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement("ledger", (past_time.Fence(), {})))
@@ -471,9 +489,9 @@ async def test_a_fenced_shared_copy_is_not_answered_by_another_version(
     mine = [(("writer-a", "-", "-", "k"), V1, H1)]
     monkeypatch.setattr(past_time, "_admit", admitted)
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
-    monkeypatch.setattr(store, "ladder", statement("ladder", ({"k": mine}, False)))
+    monkeypatch.setattr(store, "ladder", statement("ladder", ({"k": mine}, {})))
     # The history of shared copies holds the receipt's version, and the copy is current.
-    monkeypatch.setattr(store, "shared_ladder", statement("ladder", ({"k": [(V2, False)]}, False)))
+    monkeypatch.setattr(store, "shared_ladder", statement("ladder", ({"k": [(V2, False)]}, {})))
     monkeypatch.setattr(store, "shared_heads", statement("heads", {"k": (V2, False)}))
     monkeypatch.setattr(store, "shared_rows", statement("shared text", []))
     monkeypatch.setattr(past_time, "shared_fenced", statement("ledger", True))
@@ -495,6 +513,159 @@ async def test_a_fenced_shared_copy_is_not_answered_by_another_version(
     assert "the writer's text" not in sent and content.nearest is False
     assert content.now[(MEMORY, "k")].found is False
     assert content.not_recorded == {"memory": 1}
+
+
+@pytest.mark.parametrize("cut_list", ["memory", "shared"])
+async def test_a_version_below_a_cut_list_is_not_answered_by_a_neighbour(
+    monkeypatch: pytest.MonkeyPatch, cut_list: str
+) -> None:
+    """A key holds more versions than a ladder lists, under a second writer (`memory`)
+    or as the namespace's shared copy (`shared`), and a receipt names a version below
+    the lowest one listed, above a lower version the first writer holds. Fails when the
+    revision is answered with that writer's text as the nearest version: the versions
+    the list left out may hold the one named. The answer is `none`, the cut is listed
+    under memory, and no text is read."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app import past_time
+    from server.memory.store import past_time as store
+    from server.tasks.app import run_as_served
+
+    def statement(answer: Any) -> Any:
+        async def read(*_a: Any, **_k: Any) -> Any:
+            return answer
+
+        return read
+
+    async def admitted(*_a: Any, **_k: Any) -> None:
+        return None
+
+    named: list[tuple[Any, int]] = []
+
+    async def versions_naming(org: str, namespace: str, asked: Any, *_a: Any, **_k: Any) -> dict:
+        named.extend(asked)
+        return {}
+
+    mine = (("writer-a", "-", "-", "k"), V1, H1)
+    theirs = (("writer-b", "-", "-", "k"), V3, H2)
+    if cut_list == "memory":
+        ladder: Any = ({"k": [theirs, mine]}, {"k": V3})
+        shared: Any = ({}, {})
+    else:
+        ladder = ({"k": [mine]}, {})
+        shared = ({"k": [(V3, False)]}, {"k": V3})
+    monkeypatch.setattr(past_time, "_admit", admitted)
+    monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
+    monkeypatch.setattr(store, "ladder", statement(ladder))
+    monkeypatch.setattr(store, "shared_ladder", statement(shared))
+    monkeypatch.setattr(store, "shared_heads", statement({"k": (V3, False)}))
+    monkeypatch.setattr(store, "versions_naming", versions_naming)
+    monkeypatch.setattr(store, "bounds_and_heads", statement(({}, {}, None)))
+    monkeypatch.setattr(past_time, "_fence_and_sizes", statement((past_time.Fence(), {})))
+    monkeypatch.setattr(past_time, "_refused", statement(set()))
+
+    items = reliance([_served("k", [("", V2)])], [], "n")
+    label = runs_store.run_label("r1", (T0, T1))
+    content = await run_as_served.read_content("o", "n", items, label, None, started_s=0)
+
+    [revision] = content.revisions[(MEMORY, "k")]
+    assert (revision.match, revision.served) == ("none", None)
+    assert content.nearest is False and content.cut == {"memory"}
+    # No version is named for its text: a key read for its guards alone names none.
+    assert [(key[0], version) for key, version in named if version] == []
+    assert content.not_recorded == {"memory": 1}
+
+
+@pytest.mark.parametrize("erasure", [True, False], ids=["a user's erasure", "no erasure"])
+async def test_a_key_no_revision_matched_is_judged_over_its_versions(
+    monkeypatch: pytest.MonkeyPatch, erasure: bool
+) -> None:
+    """A run read a version of a key the history no longer holds. One writer holds the
+    key, with a version a consolidation wrote. While a user's erasure is unfinished
+    that version hides the key from a read by key. Fails when the item then shows the
+    row of today: its guards were judged over no version of the key, and the answer
+    tells the key from one that never existed. Fails too when a version is read for
+    its text, or when the key shows no row of today while no erasure is unfinished."""
+    from datetime import UTC
+
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app import past_time
+    from server.memory.store import past_time as store
+    from server.memory.store.rows import MemoryRow
+    from server.tasks.app import run_as_served
+
+    written = T0.replace(tzinfo=UTC)
+    holder = ("writer-a", "-", "-", "k")
+
+    def row(version: int, tags: list[str]) -> MemoryRow:
+        return MemoryRow(
+            memory_id=f"k-{version}",
+            org="o",
+            namespace="n",
+            agent="writer-a",
+            user_id="-",
+            session_id="-",
+            memory_key="k",
+            memory_type="semantic",
+            value="",
+            confidence=1.0,
+            version=version,
+            pinned=False,
+            created_at=written,
+            expires_at=None,
+            tags=tags,
+        )
+
+    history = [row(V3, []), row(V2, ["consolidated"])]
+
+    def statement(answer: Any) -> Any:
+        async def read(*_a: Any, **_k: Any) -> Any:
+            return answer
+
+        return read
+
+    named: list[tuple[Any, int]] = []
+
+    async def versions_naming(
+        org: str, namespace: str, asked: Any, record_ns: int, **_: Any
+    ) -> dict:
+        named.extend(asked)
+        return {holder: [r for r in history if r.version <= record_ns]}
+
+    bounds = store.KeyBounds(
+        newest=V3,
+        last_delete=None,
+        next_above=None,
+        anonymized_through=None,
+        high=False,
+        first_write=written,
+        newest_sha256="",
+        newest_status="active",
+    )
+    heads = {holder: store.Head(V3, None, None, written)}
+    fence = past_time.Fence(users=frozenset({"erased-user"})) if erasure else past_time.Fence()
+    monkeypatch.setattr(past_time, "_admit", statement(None))
+    monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
+    monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
+    monkeypatch.setattr(
+        store, "ladder", statement(({"k": [(holder, V3, H2), (holder, V2, H1)]}, {}))
+    )
+    monkeypatch.setattr(store, "shared_ladder", statement(({}, {})))
+    monkeypatch.setattr(store, "versions_naming", versions_naming)
+    monkeypatch.setattr(store, "bounds_and_heads", statement(({holder: bounds}, heads, None)))
+    monkeypatch.setattr(past_time, "_fence_and_sizes", statement((fence, {})))
+    monkeypatch.setattr(past_time, "_refused", statement(set()))
+
+    # The receipt names a version below every version the history holds of the key.
+    items = reliance([_served("k", [("", V1)])], [], "n")
+    label = runs_store.run_label("r1", (T0, T1))
+    content = await run_as_served.read_content("o", "n", items, label, None, started_s=0)
+
+    [revision] = content.revisions[(MEMORY, "k")]
+    assert (revision.match, revision.served) == ("none", None)
+    today = content.now[(MEMORY, "k")]
+    assert (today.found, today.version) == ((False, "") if erasure else (True, str(V3)))
+    # The key's versions are read with no version named for its text.
+    assert named == [(holder, 0)]
 
 
 def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:

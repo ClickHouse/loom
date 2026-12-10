@@ -262,8 +262,9 @@ async def versions_naming(
 ) -> dict[KeyId, list[MemoryRow]]:
     """The versions at or below `record_ns` of each key `named` names a version of,
     newest first, at most `VERSIONS_PER_KEY` a key, in one read: a version of `named`
-    is whole, with its text, and every other has an empty value. A key with none is
-    absent, and a named version the list does not reach is not in it."""
+    is whole, with its text, and every other has an empty value. A key named at
+    version 0 alone has no version read whole. A key with none is absent, and a named
+    version the list does not reach is not in it."""
     of_key: dict[KeyId, list[int]] = {}
     for key, version in named:
         of_key.setdefault(key, []).append(int(version))
@@ -359,13 +360,15 @@ async def ladder(
     *,
     scope: ReadFilters,
     ch: _CHClient | None = None,
-) -> tuple[dict[str, list[tuple[KeyId, int, str]]], bool]:
+) -> tuple[dict[str, list[tuple[KeyId, int, str]]], dict[str, int]]:
     """The versions the history holds of each of `memory_keys`, newest first, each as
-    its identity, its version stamp and its stored content hash, with no text; and
-    whether any identity's list is cut at `LADDER_VERSIONS`. A key the history holds no
+    its identity, its version stamp and its stored content hash, with no text; and, for
+    each key an identity holds more than `LADDER_VERSIONS` versions of, the lowest
+    version its list names (the highest such, when several identities' lists of the key
+    are cut): a version below it may be held and not listed. A key the history holds no
     version of is absent."""
     if not memory_keys:
-        return {}, False
+        return {}, {}
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -375,15 +378,16 @@ async def ladder(
     }
     sql = _LADDER_SQL.replace(_SCOPE, scope_and(scope, params))
     out: dict[str, list[tuple[KeyId, int, str]]] = {}
-    held: dict[KeyId, int] = {}
-    cut = False
+    listed: dict[KeyId, list[int]] = {}
+    cut: dict[str, int] = {}
     for r in await query_all_sliced(ch, sql, params, "keys"):
         key_id = _key_id(r)
-        held[key_id] = held.get(key_id, 0) + 1
-        if held[key_id] > LADDER_VERSIONS:
-            cut = True
+        versions = listed.setdefault(key_id, [])
+        if len(versions) >= LADDER_VERSIONS:
+            cut[key_id[3]] = max(cut.get(key_id[3], 0), versions[-1])
             continue
-        out.setdefault(key_id[3], []).append((key_id, int(r["version"]), str(r["sha256"])))
+        versions.append(int(r["version"]))
+        out.setdefault(key_id[3], []).append((key_id, versions[-1], str(r["sha256"])))
     return out, cut
 
 
@@ -1392,10 +1396,12 @@ async def shared_heads(
 
 async def shared_ladder(
     org: str, namespace: str, memory_keys: Sequence[str], *, ch: _CHClient | None = None
-) -> tuple[dict[str, list[tuple[int, bool]]], bool]:
+) -> tuple[dict[str, list[tuple[int, bool]]], dict[str, int]]:
     """The versions the history of shared copies holds of each of `memory_keys`, newest
-    first, each with whether it is a demote's row, with no text; and whether any key's
-    list is cut at `LADDER_VERSIONS`. A key the history holds no version of is absent."""
+    first, each with whether it is a demote's row, with no text; and, for each key that
+    holds more than `LADDER_VERSIONS` versions, the lowest version its list names: a
+    version below it may be held and not listed. A key the history holds no version of
+    is absent."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1404,11 +1410,11 @@ async def shared_ladder(
         "per": LADDER_VERSIONS + 1,
     }
     out: dict[str, list[tuple[int, bool]]] = {}
-    cut = False
+    cut: dict[str, int] = {}
     for r in await query_all_sliced(ch, _SHARED_LADDER_SQL, params, "keys"):
         held = out.setdefault(str(r["memory_key"]), [])
         if len(held) >= LADDER_VERSIONS:
-            cut = True
+            cut[str(r["memory_key"])] = held[-1][0]
             continue
         held.append((int(r["version"]), bool(r["retired"])))
     return out, cut

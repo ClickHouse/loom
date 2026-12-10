@@ -2871,6 +2871,65 @@ async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> 
     assert [key for call in ch.calls for key in call.params["ids"]] == [k for k, _ in long[::2]]
 
 
+async def test_a_cut_ladder_names_the_lowest_version_it_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ladder lists the newest `LADDER_VERSIONS` versions of a key under each identity,
+    and of its shared copy. Fails when a list that holds more is not reported with the
+    lowest version it names, below which a version may be held and not listed, or when
+    a list that is whole is reported as cut."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    class _Rows:
+        def __init__(self, rows: list[dict[str, Any]]) -> None:
+            self.rows = rows
+
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+            return self.rows
+
+    def version(agent: str, key: str, stamp: int) -> dict[str, Any]:
+        return {
+            "agent": agent,
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": key,
+            "version": stamp,
+            "sha256": "",
+        }
+
+    monkeypatch.setattr(store, "LADDER_VERSIONS", 2)
+    # Newest first by key, as the statement returns them: three versions under one
+    # writer, two under another, and a second key with one.
+    rows = [
+        version("a", "k", 9),
+        version("a", "k", 8),
+        version("b", "k", 7),
+        version("a", "k", 6),
+        version("b", "k", 5),
+        version("a", "other", 4),
+    ]
+    held, cut = await store.ladder("o", "ns", ["k", "other"], scope=WHOLE_NAMESPACE, ch=_Rows(rows))
+    assert [(key[0], stamp) for key, stamp, _ in held["k"]] == [
+        ("a", 9),
+        ("a", 8),
+        ("b", 7),
+        ("b", 5),
+    ]
+    assert [stamp for _, stamp, _ in held["other"]] == [4]
+    assert cut == {"k": 8}
+
+    copies = [
+        {"memory_key": "k", "version": 9, "retired": 0},
+        {"memory_key": "k", "version": 8, "retired": 0},
+        {"memory_key": "k", "version": 7, "retired": 0},
+        {"memory_key": "other", "version": 3, "retired": 1},
+    ]
+    shared, cut = await store.shared_ladder("o", "ns", ["k", "other"], ch=_Rows(copies))
+    assert shared == {"k": [(9, False), (8, False)], "other": [(3, True)]}
+    assert cut == {"k": 8}
+
+
 async def test_todays_rows_under_the_postgres_authority_keep_the_callers_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

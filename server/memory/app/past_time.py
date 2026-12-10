@@ -1060,7 +1060,7 @@ async def _guarded[K](
     return answers, window, fence
 
 
-# One version of a key: the key, and the version stamp (0 asks for no version).
+# One version of a key: the key, and the version stamp.
 VersionId = tuple[KeyId, int]
 
 
@@ -1068,8 +1068,8 @@ VersionId = tuple[KeyId, int]
 class VersionsRead:
     """What named versions of a namespace's keys answer now."""
 
-    # By the version asked. One asked at version 0 serves nothing: its answer says
-    # whether the guards hide the key.
+    # By the version asked. One asked for the guards of its key alone holds no text:
+    # its answer says whether the guards hide the key.
     answers: dict[VersionId, KeyAnswer]
     # The head of each key that has one, as the head check read it, and what the
     # history holds of each key over its whole range.
@@ -1086,13 +1086,13 @@ async def rows_today(org: str, namespace: str, ids: Sequence[KeyId]) -> dict[Key
 
 async def version_ladder(
     org: str, namespace: str, memory_keys: Sequence[str]
-) -> tuple[dict[str, list[tuple[KeyId, int, str]]], bool]:
+) -> tuple[dict[str, list[tuple[KeyId, int, str]]], dict[str, int]]:
     """The versions the history holds of each key inside the caller's scope, newest
     first, as identity, version stamp and content hash, with no text
-    (`store.ladder`), and whether any list is cut. Under the Postgres authority the
-    read first waits at the barrier a read by key waits at, or answers 503
-    PROJECTION_BEHIND; `read_versions` in the same request then passes
-    `admitted=True`."""
+    (`store.ladder`), and the lowest version listed of each key whose list is cut.
+    Under the Postgres authority the read first waits at the barrier a read by key
+    waits at, or answers 503 PROJECTION_BEHIND; `read_versions` in the same request
+    then passes `admitted=True`."""
     await _admit(org, namespace)
     with sequential_reads():
         return await store.ladder(org, namespace, memory_keys, scope=request_scope())
@@ -1105,6 +1105,7 @@ async def read_versions(
     *,
     started_s: int,
     admitted: bool = False,
+    guards: Sequence[VersionId] = (),
 ) -> VersionsRead:
     """What each named version answers, as a read by key of that exact version answers
     it: under the head check, the erasure fence, the label check and the refusal probe
@@ -1114,21 +1115,28 @@ async def read_versions(
     asked whole and every other with no text (`store.versions_naming`). A version asked
     below the newest of a key's full list of `VERSIONS_PER_KEY` versions is read a
     second time, at that version. A version the history no longer holds, and a key
-    those guards hide, answer as a version that never existed. `started_s` is when the
+    those guards hide, answer as a version that never existed. A version of `guards`
+    is read for the guards of its key alone: it is judged as the others are, over the
+    key's versions at or below it, and its text is not read. `started_s` is when the
     request began reading: an erasure unfinished then, or finished since, fences.
     Nothing is written. A store, a ledger or a probe that fails fails the request."""
     now = utc_now()
-    asked = list(dict.fromkeys(asked))
+    bare = set(guards) - set(asked)
+    asked = list(dict.fromkeys([*asked, *guards]))
     if not admitted:
         await _admit(org, namespace)
     scope = request_scope()
     ids = list(dict.fromkeys(key for key, _ in asked))
-    named = [(key, version) for key, version in asked if version]
-    highest = max((version for _, version in named), default=0)
+    highest = max((version for _, version in asked), default=0)
+
+    def named(targets: Sequence[VersionId]) -> list[VersionId]:
+        # A key read for its guards alone names no version to read whole.
+        return [(key, 0 if (key, version) in bare else version) for key, version in targets]
+
     with sequential_reads():
         versions = (
-            await store.versions_naming(org, namespace, named, highest, scope=scope)
-            if named
+            await store.versions_naming(org, namespace, named(asked), highest, scope=scope)
+            if asked
             else {}
         )
         # A key's list holds its newest `VERSIONS_PER_KEY` versions at or below
@@ -1136,14 +1144,14 @@ async def read_versions(
         # below it that the list left out, so the key is read again at that version:
         # the fence then judges it over the versions a read by key at it holds.
         short: dict[int, set[KeyId]] = {}
-        for key, version in named:
+        for key, version in asked:
             held = versions.get(key, [])
             if len(held) >= store.VERSIONS_PER_KEY and version < held[0].version:
                 short.setdefault(version, set()).add(key)
         for version, keys in short.items():
             # Every version asked of these keys is named again: one this read holds
             # below its bound keeps its text whichever read reaches it first.
-            again = [target for target in named if target[0] in keys]
+            again = named([target for target in asked if target[0] in keys])
             lower = await store.versions_naming(org, namespace, again, version, scope=scope)
             for key, held in lower.items():
                 seen = {r.version for r in versions[key]}
@@ -2055,8 +2063,9 @@ class SharedVersions:
     held: frozenset[tuple[str, int]] = frozenset()
     # The current row of each key asked: its version, and whether it is retired.
     heads: dict[str, tuple[int, bool]] = field(default_factory=dict)
-    # A key holds more versions than the read names: a version may be missing.
-    cut: bool = False
+    # By key: the lowest version the read names of a key that holds more versions than
+    # it names. A version below it may be held and not named.
+    cut: dict[str, int] = field(default_factory=dict)
 
 
 async def shared_versions_served(

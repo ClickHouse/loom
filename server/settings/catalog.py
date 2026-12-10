@@ -7411,8 +7411,13 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "run.get": 300,
     "run.grade": 800,
     "run.list": 200,
-    # One point read and one grouped read by the run_id index of the receipts of the
-    # run's namespace and of the others the call names: up to 101 namespaces.
+    # Without `include_content`: one point read, one keyed read that says whether
+    # receipts were kept when the run began, and one grouped read by the run_id index of
+    # the receipts of the run's namespace and of the others the call names (up to 101
+    # namespaces). With `include_content` the call also reads the text those receipts
+    # name: eight statements for a run of 200 memory items, measured p95 0.9 to 1.4 s on
+    # a host busy with other work. This budget does not price that call, which can emit
+    # `budget.violated`.
     "run.reliance": 300,
     # Reads before the claim, a drain that can wait for an in-flight flush, then under the
     # claim one grouped read (a run's by the run_id index, a window's by the credited_at

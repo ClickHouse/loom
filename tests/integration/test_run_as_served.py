@@ -41,6 +41,8 @@ from tests.integration.test_past_time_documents import (  # noqa: E402
 from tests.integration.test_past_time_documents import _Space as _Documents  # noqa: E402
 from tests.integration.test_past_time_get import (  # noqa: E402
     AGENT,
+    _ledger_row,
+    _ledger_version,
     _now,
     _put,
     _register,
@@ -880,6 +882,76 @@ def _in_by_key(ch: Any, org: str, key: str) -> int:
             parameters={"org": org, "key": key},
         ).result_rows[0][0]
     )
+
+
+async def test_no_revision_held_under_a_users_erasure_shows_no_row_of_today(
+    client: httpx.AsyncClient,  # noqa: F811
+    me: dict[str, str],  # noqa: F811
+    ch_client: Any,
+) -> None:
+    """A receipt names a version the history does not hold, of a key that lies under no
+    user and holds a version a consolidation wrote. While a user's erasure is
+    unfinished a read by key hides such a key. Fails when the item then shows the row
+    of today: the answer tells the key from one the namespace never held."""
+    text = f"merged from two users' notes {uuid.uuid4().hex[:8]}"
+    version = _put(
+        ch_client, me, "merged", text, _now() - timedelta(hours=3), tags=["consolidated"]
+    )
+    run = await _run_with(
+        client, me, ch_client, [("merged", version - 5, ""), ("never_held", 7, "")]
+    )
+    before = _by_key(await _content_of(client, me, run))
+    assert before["merged"]["revisions"][0]["match"] == "none"
+    assert (before["merged"]["now"]["found"], before["merged"]["now"]["version"]) == (
+        True,
+        str(version),
+    )
+
+    erasure_id = _ledger_row(ch_client, me, "user_id", "alice", "in_progress")
+    try:
+        during = _by_key(await _content_of(client, me, run))
+    finally:
+        _ledger_version(ch_client, me, erasure_id, "user_id", "alice", "completed", 2)
+    assert during["merged"]["revisions"][0]["match"] == "none"
+    assert during["merged"]["now"] == during["never_held"]["now"]
+    assert during["merged"]["now"]["found"] is False
+    assert text not in json.dumps(during)
+
+
+async def test_a_fenced_shared_copy_answers_none_and_no_row_of_today(
+    client: httpx.AsyncClient,  # noqa: F811
+    me: dict[str, str],  # noqa: F811
+    ch_client: Any,
+) -> None:
+    """A run was served the namespace's shared copy of a key one writer holds a lower
+    version of. While an erasure that may reach the shared copies is unfinished the
+    copy is not served. Fails when the answer then returns the writer's own text as
+    the nearest version, the copy's text, or the copy of today."""
+    copy = f"the shared runbook {uuid.uuid4().hex[:8]}"
+    own = f"the writer's own draft {uuid.uuid4().hex[:8]}"
+    _put(ch_client, me, "copied", own, _now() - timedelta(hours=5))
+    shared = _share(ch_client, me, "copied", copy, _now() - timedelta(hours=3))
+    run = await _run_with(client, me, ch_client, [("copied", shared, ""), ("never_held", 7, "")])
+    before = _by_key(await _content_of(client, me, run))["copied"]
+    assert before["revisions"][0]["match"] == "version"
+    assert before["revisions"][0]["served"]["value"] == copy
+    assert (before["now"]["found"], before["now"]["version"]) == (True, str(shared))
+
+    erasure_id = _ledger_row(ch_client, me, "user_id", "alice", "in_progress")
+    try:
+        answer = await _content_of(client, me, run)
+    finally:
+        _ledger_version(ch_client, me, erasure_id, "user_id", "alice", "completed", 2)
+    during = _by_key(answer)
+    assert (
+        during["copied"]["revisions"][0]["match"],
+        during["copied"]["revisions"][0]["served"],
+    ) == (
+        "none",
+        None,
+    )
+    assert during["copied"]["now"] == during["never_held"]["now"]
+    assert copy not in json.dumps(answer) and own not in json.dumps(answer)
 
 
 @pytest.mark.parametrize("purge", [False, True], ids=["tombstone", "purge"])
