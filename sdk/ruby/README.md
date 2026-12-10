@@ -101,6 +101,24 @@ every Ruby object has takes a trailing underscore (`memory.inspect` is
 
 `client.search` with no argument is the `search.*` group (`client.search.query(...)`).
 
+### Runs
+
+`client.with_run(run_id)` returns a copy of the client that sends the `X-Loom-Run-Id`
+header on every call it makes, each attempt of a resent call included, so Loom lists what
+the run read. The header adds nothing to a call's body and filters no read: a `run_id` in
+the body of `memory.search` returns only the run's own rows. The copy shares the client's
+settings; the client itself stays unlabelled.
+
+```ruby
+run = client.run.begin(goal: "triage issue 1234")
+labelled = client.with_run(run["run_id"])
+hits = labelled.memory.search(query: "deploy window")
+labelled.run.complete(run_id: run["run_id"], status: "completed")
+```
+
+The id is stripped. An id that is then empty, or that holds a character outside printable
+ASCII, sends no header: the calls run unlabelled, and none fails because of the label.
+
 ### Pagination
 
 `client.paginate` walks a cursor-paginated op (`knowledge.list`, `conversation.list`,

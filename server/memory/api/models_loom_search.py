@@ -9,16 +9,25 @@ and the SDKs the op returns the assembled sections as they are.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from datetime import datetime
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     StrictBool,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
     model_serializer,
+    with_config,
 )
+from typing_extensions import TypedDict
+
+from server.core.past_time import Coverage
+from server.memory.domain.use_guidance import UseGuidance
 
 
 class SearchInput(BaseModel):
@@ -45,9 +54,14 @@ class SearchInput(BaseModel):
     # something other than rank), each group in rank order; empty = rank order.
     kinds_first: list[str] = Field(default_factory=list, max_length=16)
     # Memory, knowledge, profile and conversation scope: `this` reads the addressed
-    # namespace; `all_mine` (default) adds readable memory-kind namespaces.
-    # Tracker search independently reads authorized tracker namespaces.
-    namespace_scope: Literal["this", "all_mine"] = "all_mine"
+    # namespace, `all_mine` adds readable memory-kind namespaces; unset is `all_mine`, or
+    # `this` with a time field. Tracker search independently reads authorized tracker
+    # namespaces.
+    namespace_scope: Literal["this", "all_mine"] | None = None
+    # ISO time: answer from what was recorded by then.
+    known_as_of: datetime | None = None
+    # ISO date: answer about what held on that date.
+    as_of: datetime | None = None
     # Named `memory.search` preset for the memory leg (`fast`, `balanced`, `quality`, ...);
     # empty = the server's defaults.
     recipe: Literal["", "fast", "balanced", "quality", "verbatim", "code", "temporal", "graph"] = ""
@@ -86,6 +100,27 @@ class LiveSearchResults(BaseModel):
     results: list[LiveSearchHit] = Field(default_factory=list, max_length=10)
 
 
+def _preserve_section_order(value: Any, handler: ValidatorFunctionWrapHandler) -> dict[str, Any]:
+    parsed: dict[str, Any] = handler(value)
+    # Match the assembled response's wire order after validating newly typed fields.
+    return {key: parsed[key] for key in value if key in parsed}
+
+
+@with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))
+class SearchSectionHit(TypedDict, total=False):
+    """A plane's hit with guidance for the maintained revision it serves."""
+
+    use_guidance: UseGuidance | None
+
+
+@with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))
+class SearchSection(TypedDict, total=False):
+    """A sparse plane result including its own fields, hits and leg errors."""
+
+    results: list[Annotated[SearchSectionHit, WrapValidator(_preserve_section_order)]]
+    error: str
+
+
 class SearchOutput(BaseModel):
     """The sections, each `{"results": [...], ...}` as its plane's search
     returns it, or `{"error": ..., "results": []}` when that leg failed.
@@ -93,27 +128,37 @@ class SearchOutput(BaseModel):
     defect report; `withheld` counts what the answer-first rules held back
     and why."""
 
+    # The search models of `memory.results`, in their order. A dumped row has lost the
+    # stored version its text came from, which the read receipt records. Private, never
+    # on the wire.
+    _memory_hits: list[Any] = PrivateAttr(default_factory=list)
+
     @model_serializer(mode="wrap")
     def _drop_absent_sections(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
-        for key in ("tracker", "withheld", "live"):
+        for key in ("tracker", "withheld", "live", "coverage"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
 
-    # Cited issue/PR matches, or a duplicate-check verdict for a scoped defect report
-    # even with no matches; absent for empty general search or an unavailable, failed
-    # or timed-out tracker leg.
+    # What an answer for another time covers and what it may leave out: only memory of
+    # the addressed namespace is searched then. Absent without a time field.
+    coverage: Coverage | None = None
+    # Issue/PR matches, less the `duplicate_dropped` rows that a served knowledge hit
+    # names, or a scoped defect report's duplicate-check verdict even with no matches;
+    # absent for empty general search or an unavailable, failed or timed-out leg. A match
+    # is left out when its `url` is the hit's `source_link`; `duplicate_dropped` is absent
+    # when none was.
     tracker: dict[str, Any] | None = None
     # Ephemeral connected-source hits; absent unless the optional live leg answered.
     live: LiveSearchResults | None = None
     # The `memory.search` result plus the scoped repository's decisions, rendered as a
     # reader block, without the hits the calibration flagged below its threshold
     # (unless every hit is flagged).
-    memory: dict[str, Any] = Field(default_factory=dict)
+    memory: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # The `knowledge.search` result plus the scoped repository's documents, hits below
     # the knowledge similarity floor dropped.
-    knowledge: dict[str, Any] = Field(default_factory=dict)
+    knowledge: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # Profile sections whose label or text matches the query words, then by meaning.
     profile: dict[str, Any] = Field(default_factory=dict)
     # The `conversation.search` hits under `results`.

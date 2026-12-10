@@ -12,8 +12,8 @@ write at once, and a busy one sends at most that many inserts a second into each
 Each commit is sent under its own lease (`Committed.deadline`, `COMMIT_TOKEN`), so the
 fencing an erasure or a redaction relies on is the writer's, as when it published alone.
 What ClickHouse refuses is sent again commit by commit; a flush it did not answer, and a
-commit whose lease ran out in the queue, are left to the delivery worker.
-storage-authority.md, "Publication".
+commit whose lease ran out in the queue, are left to the delivery worker, each logged with
+the stage and the cause that left it (`_fail`). storage-authority.md, "Publication".
 """
 
 from __future__ import annotations
@@ -28,13 +28,13 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import pg, pg_lease
+from server.core import lease_writes, pg, pg_lease
 from server.core.ch import set_query_tag
 from server.core.ch_errors import is_connection_failure, is_passing_state
 from server.core.ch_writes import partition_blocks
 from server.core.error_summary import error_summary
 from server.core.repo_base import _CHClient, _default_client
-from server.memory.store import inserts, pg_memory, pg_publish
+from server.memory.store import inserts, pg_memory, pg_publish, refusals
 from server.memory.store.pg_memory import AUDIT_ROW, MEMORY_ROW, SEARCH_DOC, Committed
 from server.memory.store.rows import (
     IdentityKey,
@@ -56,6 +56,7 @@ class _Entry:
     ch: _CHClient
     # Resolved once the entry is published, or with why it is not.
     done: asyncio.Future[None]
+    queued_at: float
     # What an earlier send of this entry already landed: a retry sends only the rest.
     rows_sent: bool = False
     documents_sent: bool = False
@@ -63,6 +64,24 @@ class _Entry:
     stale: list[tuple[str, str, int]] = field(default_factory=list)
     # Why the entry was left to the delivery worker; None: published.
     error: BaseException | None = None
+
+
+@dataclass
+class _Flush:
+    """When a flush started, and its fence admissions so far (`counting_admission`)."""
+
+    started: float
+    admissions: list[tuple[float, str]]
+    ended: float | None = None
+
+    def took_s(self, now: float) -> float:
+        return (now if self.ended is None else self.ended) - self.started
+
+    def fence_wait_s(self) -> float:
+        return sum(seconds for seconds, _ in self.admissions)
+
+    def last_fence(self) -> str:
+        return next((fence for _, fence in reversed(self.admissions) if fence), "")
 
 
 @dataclass
@@ -75,6 +94,9 @@ class _Batch:
     # (`_wait_for_a_start`).
     tokens: float = math.inf  # full: capped at the bucket's size when first counted
     refilled: float = field(default_factory=time.monotonic)
+    # The flush in progress and the one before it, for the hand-off line (`_fail`).
+    flush: _Flush | None = None
+    ahead: _Flush | None = None
 
 
 # One batch per event loop: a flush's task and futures belong to the loop that made them.
@@ -105,7 +127,8 @@ async def submit(
 ) -> None:
     """Queue a commit's publication. With `wait`, return once it is published, or raise
     PublicationPending when it is not by its lease's end. Without, return at once; the
-    request's graph fences wait for it (`own_write_published`)."""
+    request's graph fences that read `loom.memory`, and its entity projection, wait for it
+    (`own_write_published`)."""
     loop = asyncio.get_running_loop()
     entry = _Entry(
         committed,
@@ -113,6 +136,7 @@ async def submit(
         retried,
         ch or _default_client(),
         loop.create_future(),
+        time.monotonic(),
     )
     batch = _batch()
     batch.queue.append(entry)
@@ -134,8 +158,9 @@ async def submit(
 
 async def own_write_published() -> None:
     """Wait until the write this request answered at its commit is published, or its lease
-    runs out: what a read of ClickHouse that must see that write (a graph fence) waits
-    for. With none pending, returns at once; never raises."""
+    runs out: what a read of ClickHouse that must see that write (a graph fence), or an
+    insert that must follow it (its edges), waits for. With none pending, returns at once;
+    never raises."""
     own = _own_write.get()
     if own is None:
         return
@@ -192,14 +217,19 @@ async def _run(batch: _Batch) -> None:
                 await asyncio.sleep(wait)
             batch.sending, batch.queue = batch.queue, []
             batch.tokens -= 1
-            await _flush(batch.sending)
+            with lease_writes.counting_admission() as admissions:
+                flush = _Flush(time.monotonic(), admissions)
+                batch.flush = flush
+                await _flush(batch.sending)
+            flush.ended = time.monotonic()
+            batch.ahead, batch.flush = flush, None
             batch.sending = []
     except BaseException as e:
         # Cancelled (a shutdown), or a bug: nothing queued is left unanswered.
         if not isinstance(e, asyncio.CancelledError):
             log.exception("pg_batch: the flush failed; its commits go to the delivery worker")
         for entry in [*batch.sending, *batch.queue]:
-            _fail(entry, e)
+            _fail(entry, e, "flush_failed")
         batch.sending, batch.queue = [], []
         raise
 
@@ -207,7 +237,10 @@ async def _run(batch: _Batch) -> None:
 def _unanswered(error: BaseException) -> bool:
     """Nothing refused a row: ClickHouse did not answer (a state that clears on its own,
     a connection, a timeout), Postgres did not, or a lease ended. Sent alone, each commit
-    would fail the same way, one deadline after another."""
+    would fail the same way, one deadline after another. An erasure holding a refusal
+    lock refused before any insert, and holds back only its own scope's commits."""
+    if isinstance(error, refusals.RefusalLocked):
+        return False
     return (
         is_passing_state(error)
         or is_connection_failure(error)
@@ -221,7 +254,7 @@ async def _flush(entries: list[_Entry]) -> None:
     """Send the entries whose lease has not run out, grouped by client, together; what
     ClickHouse refused is sent again entry by entry."""
     groups: dict[int, list[_Entry]] = {}
-    for entry in _within_lease(entries):
+    for entry in _within_lease(entries, "queued"):
         groups.setdefault(id(entry.ch), []).append(entry)
 
     async def resend(entry: _Entry) -> None:
@@ -239,12 +272,12 @@ async def _flush(entries: list[_Entry]) -> None:
     await _hand_over(entries)
 
 
-def _within_lease(entries: list[_Entry]) -> list[_Entry]:
+def _within_lease(entries: list[_Entry], stage: str) -> list[_Entry]:
     """The entries whose lease has not run out; the others are failed, the delivery
     worker's to send."""
     for entry in entries:
         if time.monotonic() >= entry.committed.deadline:
-            _fail(entry, TimeoutError("its lease ran out before the flush"))
+            _fail(entry, TimeoutError("its lease ran out before the flush"), stage)
     return [entry for entry in entries if entry.error is None]
 
 
@@ -252,29 +285,32 @@ async def _each_alone(
     entries: list[_Entry],
     error: BaseException,
     send: Callable[[_Entry], Awaitable[None]],
+    stage: str | None = None,
 ) -> None:
-    """After ClickHouse refused `entries` sent together: each one still live sent alone, so
-    one bad row holds back only its own commit. An error ClickHouse did not answer fails
-    them all instead, since each would wait out the same deadline one after another."""
+    """After ClickHouse, or an erasure's refusal lock, refused `entries` sent together:
+    each one still live sent alone, so one bad row or erased scope holds back only its own
+    commit. An error nobody answered fails them all instead, since each would wait out the
+    same deadline one after another. `stage` names what failed in the log line; by
+    default, the error says."""
     live = [entry for entry in entries if entry.error is None]
     if len(live) <= 1 or _unanswered(error):
         for entry in live:
-            _fail(entry, error)
+            _fail(entry, error, stage or ("unanswered" if _unanswered(error) else "refused"))
         return
     log.warning(
-        "pg_batch: ClickHouse refused %d commits together (%s); one at a time",
+        "pg_batch: a send of %d commits together was refused (%s); one at a time",
         len(live),
-        error_summary(error),
+        lease_writes.cause_summary(error),
     )
     for i, entry in enumerate(live):
         try:
             await send(entry)
         except Exception as alone:  # noqa: BLE001 — the delivery worker takes it
             if not _unanswered(alone):
-                _fail(entry, alone)
+                _fail(entry, alone, stage or "refused")
                 continue
             for rest in live[i:]:
-                _fail(rest, alone)
+                _fail(rest, alone, stage or "unanswered")
             return
 
 
@@ -307,12 +343,36 @@ def _not_sent(entry: _Entry) -> list[tuple[str, str, int]]:
     return list(entry.committed.seqs)  # refused
 
 
-def _fail(entry: _Entry, error: BaseException) -> None:
+def _fail(entry: _Entry, error: BaseException, stage: str) -> None:
     """The entry is left to the delivery worker, which takes it once its lease runs out:
-    logged, and its waiting writer told its publication is pending."""
+    logged, and its waiting writer told its publication is pending.
+
+    The line names the stage that left it ('queued' or 'after_read': its lease ran out
+    before its send; 'unanswered' or 'refused' by ClickHouse, a fence or the lease
+    store; 'retirement'; 'flush_failed') and its cause, with the flush's timing. For
+    'queued' that is the flush ahead's, which held the queue, or none when that flush
+    ended before the entry was queued. `flush_size` counts the whole flush's commits."""
+    batch = _batch()
+    now = time.monotonic()
+    flush = batch.flush
+    started = flush.started if flush is not None else now
+    ahead = ""
+    if stage == "queued":
+        flush = batch.ahead
+        if flush is None or flush.ended is None or flush.ended <= entry.queued_at:
+            flush = None  # no flush held this entry in the queue
+        ahead = f" ahead_fence={flush.last_fence() if flush is not None else ''}"
     log.warning(
-        "pg_batch: a commit's publication is left to the delivery worker: %s",
-        error_summary(error),
+        "pg_batch: left to the delivery worker: stage=%s cause=%s flush_size=%d queued_s=%.2f"
+        " lease_left_s=%.2f flush_s=%.2f fence_wait_s=%.2f%s",
+        stage,
+        lease_writes.cause_summary(error),
+        len(batch.sending),
+        now - entry.queued_at,
+        entry.committed.deadline - started,
+        flush.took_s(now) if flush is not None else 0.0,
+        flush.fence_wait_s() if flush is not None else 0.0,
+        ahead,
     )
     entry.error = error
     if not entry.done.done():
@@ -431,26 +491,39 @@ async def _publish(group: list[_Entry]) -> None:
     served = await _served_documents(group)
     # Leases checked again after that read: a commit whose lease ended during it is the
     # delivery worker's, not a reason to send the rest one by one.
-    group = _within_lease(group)
+    group = _within_lease(group, "after_read")
     if not group:
         return
     deadline = min(e.committed.deadline for e in group)
     rows = [r for e in group if not e.rows_sent for r in e.committed.rows]
-    docs = [d for e in group for d in served.get(id(e), {}).values()]
+    # The embedding worker fills a stub by the head ClickHouse holds, so an entry with one
+    # sends its documents only once its rows have landed: else on a resend once they have,
+    # or by the delivery worker.
+    stubbed = {
+        id(e)
+        for e in group
+        if any(d.get("embedding_dim") == 0 for d in served.get(id(e), {}).values())
+    }
     acknowledged: set[tuple[Any, ...]] = set()
     rows_finished = asyncio.Event()
+    rows_landed = False
 
     async def send_rows() -> None:
+        nonlocal rows_landed
         try:
             for block in partition_blocks(rows, created_month):
                 await inserts.insert_memory_versions(block, ch=ch, published=True)
+            rows_landed = True
         finally:
             rows_finished.set()
 
     async def send_documents() -> None:
         # Both sends acquire the same consent fences; competing can split their claims.
         await rows_finished.wait()
-        for block in partition_blocks(docs, created_month):
+        if not rows_landed:
+            served.update((i, {}) for i in stubbed)
+        sent = [d for e in group for d in served.get(id(e), {}).values()]
+        for block in partition_blocks(sent, created_month):
             admitted = await inserts.insert_embedding_rows(block, ch=ch)
             acknowledged.update(_doc_key(row) for row in admitted)
 
@@ -495,7 +568,7 @@ async def _publish(group: list[_Entry]) -> None:
     )
     for e in group:
         e.rows_sent = e.rows_sent or rows_in
-        e.documents_sent = e.documents_sent or documents_in
+        e.documents_sent = e.documents_sent or (documents_in and (rows_in or id(e) not in stubbed))
     failed = [x for x in (rows_error, docs_error) if isinstance(x, BaseException)]
     if failed:
         raise next((x for x in failed if _unanswered(x)), failed[0])
@@ -512,7 +585,9 @@ async def _publish_owed(group: list[_Entry], *, ch: _CHClient) -> None:
         try:
             await _retire(retiring, ch=ch)
         except Exception as e:  # noqa: BLE001 — the rows stand; the retirement stays owed
-            await _each_alone(retiring, e, lambda entry: _retire([entry], ch=ch))
+            await _each_alone(
+                retiring, e, lambda entry: _retire([entry], ch=ch), stage="retirement"
+            )
     records = [
         (e.committed, pg_publish.OwedRecord(row, seq, pg_memory.COMMIT_TOKEN))
         for e in group

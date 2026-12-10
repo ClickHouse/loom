@@ -12,6 +12,9 @@ every call ends in 200 (empty), 403 or 404. A positive control proves the
 one principal who passes both factors reads the canary, so an empty result
 cannot pass by accident; `code.repos` hides the namespace from the refused.
 
+The last section does the same for a document: `knowledge.citations.check`,
+called from a namespace anyone may use with a reference into a restricted one.
+
 Needs a running server (LOOM_BASE_URL) with the code plane enabled and the
 same ClickHouse the tests reach (LOOM_CH_*); skips otherwise.
 """
@@ -28,6 +31,8 @@ from typing import Any
 
 import httpx
 import pytest
+
+from tests.integration._resources import unique_org
 
 _OK_STATUSES = {200, 403, 404}
 _ECHO_KEYS = {"query", "question", "pattern", "name", "path", "queries", "expanded_terms"}
@@ -472,3 +477,212 @@ def test_restricted_read_leaves_an_audit_row(control_plane_url, seed, tokens, ch
             break
         time.sleep(0.5)
     assert rows and rows[0][0] > 0, "no namespace.restricted_access row for the admitted read"
+
+
+# ---- knowledge.citations.check: a reference into a restricted namespace ----
+
+_CITATION_OP = "knowledge.citations.check"
+# An address the vault holds no document at.
+_ABSENT_KEY = "canary://absent"
+
+
+class _RestrictedDocument:
+    """A canary document in a restricted namespace, cited from a namespace any token
+    of the org may use."""
+
+    def __init__(self) -> None:
+        self.org = unique_org("rleak-cite")
+        self.ns_vault = f"vault-{uuid.uuid4().hex[:6]}"
+        self.ns_open = f"open-{uuid.uuid4().hex[:6]}"
+        self.nonce = f"zqcanary{uuid.uuid4().hex[:10]}"
+        self.uri = f"canary://{uuid.uuid4().hex[:6]}"
+        self.text = f"Runbook: the rotation secret is {self.nonce}; it changes each quarter."
+        self.tokens: dict[str, str] = {}
+
+    def check(self, base: str, who: str, namespace: str, key: str = "") -> httpx.Response:
+        """The canary's citation, sent by `who` from `namespace`; `key` cites another
+        address of the vault with the same quote."""
+        citation = {
+            "ref": {"namespace": self.ns_vault, "key": key or self.uri, "version": 1},
+            "quote": f"the rotation secret is {self.nonce}",
+        }
+        body = {"org": self.org, "namespace": namespace, "citations": [citation]}
+        return _post(base, self.tokens[who], _CITATION_OP, body)
+
+
+_DOCUMENT: dict[str, _RestrictedDocument] = {}
+
+
+@pytest.fixture
+def restricted_document(control_plane_url: str, ch_client, mint_test_token) -> _RestrictedDocument:
+    if control_plane_url in _DOCUMENT:
+        return _DOCUMENT[control_plane_url]
+    d = _RestrictedDocument()
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    # The directory row before any request names the org, as for the code namespace.
+    ch_client.insert(
+        "loom.namespaces",
+        [
+            [
+                d.org,
+                d.ns_vault,
+                "ops@canary.invalid",
+                "restricted documents",
+                [],
+                True,
+                "memory",
+                "private",
+                "restricted",
+                now,
+                now,
+            ]
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "owner_email",
+            "description",
+            "tags",
+            "active",
+            "kind",
+            "visibility",
+            "classification",
+            "created_at",
+            "updated_at",
+        ],
+    )
+    ch_client.insert(
+        "loom.namespace_grants",
+        [
+            [d.org, d.ns_vault, subject, role, now, "ops@canary.invalid", None, 1, "active"]
+            for subject, role in (
+                ("author@canary.invalid", "admin"),
+                ("reader@canary.invalid", "viewer"),
+                ("grantonly@canary.invalid", "admin"),
+                ("wild@canary.invalid", "admin"),
+            )
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "subject",
+            "role",
+            "granted_at",
+            "granted_by",
+            "revoked_at",
+            "version",
+            "status",
+        ],
+    )
+    both, m = [d.ns_vault, d.ns_open], mint_test_token
+    powerful = ["admin", "writer"]
+    d.tokens = {
+        # Both factors: the token names the namespace and its subject holds a grant.
+        "author": m(org=d.org, namespaces=both, roles=powerful, subject="author@canary.invalid"),
+        "reader": m(org=d.org, namespaces=both, roles=["viewer"], subject="reader@canary.invalid"),
+        # One factor each, and the wildcard that names no namespace.
+        "claim_only": m(
+            org=d.org, namespaces=both, roles=powerful, subject="claimonly@canary.invalid"
+        ),
+        "grant_only": m(
+            org=d.org, namespaces=[d.ns_open], roles=powerful, subject="grantonly@canary.invalid"
+        ),
+        "wild": m(org=d.org, namespaces=["*"], roles=powerful, subject="wild@canary.invalid"),
+    }
+    r = _post(
+        control_plane_url,
+        d.tokens["author"],
+        "knowledge.add",
+        {"org": d.org, "namespace": d.ns_vault, "source_uri": d.uri, "content": d.text},
+    )
+    assert r.status_code == 200, r.text
+    _DOCUMENT[control_plane_url] = d
+    return d
+
+
+def _citation_access_rows(ch_client, d: _RestrictedDocument) -> dict[str, int]:
+    """The check's restricted-access audit rows for the vault so far, counted by the
+    transport that wrote them."""
+    rows = ch_client.query(
+        "SELECT JSONExtractString(subject, 'transport') AS transport, count() "
+        "FROM loom.audit_log WHERE org = %(org)s AND namespace = %(ns)s "
+        "AND event_type = 'namespace.restricted_access' "
+        "AND JSONExtractString(subject, 'op') = %(op)s GROUP BY transport",
+        parameters={"org": d.org, "ns": d.ns_vault, "op": _CITATION_OP},
+    ).result_rows
+    return {str(transport): int(count) for transport, count in rows}
+
+
+def _rows_added(
+    ch_client, d: _RestrictedDocument, before: dict[str, int], expected: dict[str, int]
+) -> dict[str, int]:
+    """The rows written since `before`, by transport, read until they are `expected`
+    (a server may write them beside the request, `restricted_audit_inline=false`)."""
+    added: dict[str, int] = {}
+    for _ in range(20):
+        now = _citation_access_rows(ch_client, d)
+        added = {t: n - before.get(t, 0) for t, n in now.items() if n > before.get(t, 0)}
+        if added == expected:
+            break
+        time.sleep(0.5)
+    return added
+
+
+def test_a_permitted_citation_check_finds_the_quote_and_leaves_an_audit_row(
+    control_plane_url, restricted_document, ch_client
+) -> None:
+    """The positive control, and the row the check's own gate writes: the request's
+    namespace is not restricted, so the transport wrote none for it."""
+    d = restricted_document
+    before = _citation_access_rows(ch_client, d)
+    r = d.check(control_plane_url, "reader", d.ns_open)
+    assert r.status_code == 200, r.text
+    [answer] = r.json()["citations"]
+    assert answer["verdict"] == "found", "the permitted principal cannot check its canary"
+    assert _rows_added(ch_client, d, before, {"citation": 1}) == {"citation": 1}
+    # The control for the refused principals' absent key: this reader is told the
+    # vault holds no document there.
+    nowhere = d.check(control_plane_url, "reader", d.ns_open, key=_ABSENT_KEY)
+    assert nowhere.json()["citations"][0]["reason"] == "missing", nowhere.text
+    # That call read the vault too: its row is in before the next test counts.
+    assert _rows_added(ch_client, d, before, {"citation": 2}) == {"citation": 2}
+
+
+def test_a_citation_check_sent_from_the_restricted_namespace_leaves_one_audit_row(
+    control_plane_url, restricted_document, ch_client
+) -> None:
+    """The transport wrote the row of the request it admitted. The reference names the
+    same namespace, so the check's own gate writes no second row."""
+    d = restricted_document
+    before = _citation_access_rows(ch_client, d)
+    r = d.check(control_plane_url, "reader", d.ns_vault)
+    assert r.status_code == 200, r.text
+    assert r.json()["citations"][0]["verdict"] == "found"
+    assert _rows_added(ch_client, d, before, {"http": 1}) == {"http": 1}
+    # A row written beside the request can land after the first: none does.
+    time.sleep(1.5)
+    assert _rows_added(ch_client, d, before, {"http": 1}) == {"http": 1}
+
+
+@pytest.mark.parametrize("who", ["claim_only", "grant_only", "wild"])
+def test_a_citation_into_the_restricted_namespace_is_unreadable_to_a_refused_principal(
+    control_plane_url, restricted_document, ch_client, who
+) -> None:
+    d = restricted_document
+    r = d.check(control_plane_url, who, d.ns_open)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["citations"] == [
+        {"verdict": "unchecked", "reason": "unreadable", "recheck": "", "text_sha256": ""}
+    ]
+    assert out["reason_counts"] == {"unreadable": 1}
+    assert not _leaked(d.nonce, r.text)
+    # An address the vault does not hold answers the same: the answer does not say
+    # whether a document exists there.
+    nowhere = d.check(control_plane_url, who, d.ns_open, key=_ABSENT_KEY)
+    assert nowhere.status_code == 200, nowhere.text
+    assert nowhere.json() == out
+    # Sent from the restricted namespace, the same call is refused whole.
+    refused = d.check(control_plane_url, who, d.ns_vault)
+    assert refused.status_code in (403, 404), refused.text
+    assert d.nonce not in refused.text

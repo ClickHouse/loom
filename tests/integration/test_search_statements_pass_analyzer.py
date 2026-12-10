@@ -431,14 +431,15 @@ async def test_llm_response_cache_statements_pass_the_analyzer_and_round_trip(ch
 
 
 class _RecordingCH:
-    """Async stub for the erasure repo: records every statement, counts 0."""
+    """Async stub for the erasure repo: records every statement, counts 0 and answers
+    the pre-copy marker read (`m`) as a deployment with no pre-copy does."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def query_one(self, sql, params=None):
         self.calls.append((sql, params or {}))
-        return {"n": 0}
+        return {"n": 0, "m": []}
 
     async def query_all(self, sql, params=None):
         self.calls.append((sql, params or {}))
@@ -486,35 +487,45 @@ async def test_erasure_census_and_orphan_statements_pass_the_analyzer(ch_client)
 
 
 def test_state_probe_invariants_statement_passes_the_analyzer(ch_client, monkeypatch) -> None:
-    """The slow-clock probe statement with its two invariant subqueries, with the
-    parameters the shared probe client binds."""
+    """The slow-clock probe's slice-end read and its census statement over a bounded
+    slice, with the parameters the shared probe client binds."""
     from server.observability import otel_exporters, otel_probes
     from server.observability.otel_probe_client import _probe_client_reset
 
     captured: list[tuple[str, dict[str, Any]]] = []
 
     class _Rows:
-        result_rows: list[Any] = []
+        def __init__(self, rows: list[Any]) -> None:
+            self.result_rows = rows
 
     class _Sync:
         def query(self, sql: str, **kwargs: Any) -> _Rows:
             captured.append((sql, dict(kwargs.get("parameters") or {})))
-            return _Rows()
+            if sql is otel_probes._SLICE_END_SQL:
+                return _Rows([("m",)])
+            return _Rows([(0, {}, *[0] * 11)])
 
         def close(self) -> None:
             pass
 
     monkeypatch.setattr(otel_exporters, "_make_ch_client_for_otel", lambda: _Sync())
+    monkeypatch.setattr(otel_probes, "_ROTATION", otel_probes._Rotation())
     try:
-        assert otel_probes._probe_invariants() == {}
+        assert otel_probes._probe_invariants() == {
+            "mutations_pending": 0,
+            "graph_facts_unlinked": 0,
+        }
     finally:
         _probe_client_reset()
-    assert len(captured) == 1 and "AS orphan_graph_namespaces" in captured[0][0]
-    sql, params = captured[0]
-    try:
-        ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
-    except Exception as exc:  # pragma: no cover - the assertion message is the point
-        raise AssertionError(f"probe statement rejected by the analyzer: {str(exc)[:300]}") from exc
+    assert len(captured) == 2 and "AS orphan_graph_namespaces" in captured[1][0]
+    assert captured[1][1]["end"] == "m"
+    for sql, params in captured:
+        try:
+            ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)
+        except Exception as exc:  # pragma: no cover - the assertion message is the point
+            raise AssertionError(
+                f"probe statement rejected by the analyzer: {str(exc)[:300]}"
+            ) from exc
 
 
 async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
@@ -536,7 +547,7 @@ async def test_namespace_census_statements_pass_the_analyzer(ch_client) -> None:
     statements = [
         (sql, params)
         for sql, params in ch.query_all_calls
-        if sql.lstrip().upper().startswith("SELECT")
+        if sql.lstrip().upper().startswith(("SELECT", "WITH"))
     ]
     assert len(statements) == 3, [s[:40] for s, _ in statements]
     for sql, params in statements:
@@ -640,11 +651,14 @@ async def test_sensitivity_sweep_and_integrity_statements_pass_the_analyzer(ch_c
     await ir.dim0_with_vector_rows(limit=5, ch=ch)  # type: ignore[arg-type]
     await ir.drift_sample(limit=5, org="o", ch=ch)  # type: ignore[arg-type]
     ch.calls.append((entity_vectors_live_sql(), {"org": "o", "ns": "n", "keys": ["k"]}))
-    # The missing-embedding reconcile excludes `high` rows; both windows.
+    # The missing-embedding reconcile excludes `high` rows: the window and a walk's slice.
     from server.memory import store as memory_repo
+    from server.memory.domain.repair_walk import KeySlice
 
-    await memory_repo.find_memories_without_embedding_rows(batch_size=5, since_seconds=600, ch=ch)  # type: ignore[arg-type]
-    await memory_repo.find_memories_without_embedding_rows(batch_size=5, org_filter="o", ch=ch)  # type: ignore[arg-type]
+    scan = memory_repo.find_memories_without_embedding_rows
+    await scan(batch_size=5, embedding_model="m", since_seconds=600, ch=ch)  # type: ignore[arg-type]
+    key_slice = KeySlice("o", ("n", "a", "-", "-", "k1"), None)
+    await memory_repo.find_orphans_in_slice(batch_size=5, key_slice=key_slice, ch=ch)  # type: ignore[arg-type]
     assert len(ch.calls) == 12
     assert all("sensitivity != 'high'" in sql for sql, _ in ch.calls[-2:])
     for i, (sql, params) in enumerate(ch.calls):
@@ -664,9 +678,9 @@ async def test_consumer_aggregates_and_the_audit_view_pass_the_analyzer(ch_clien
     from server.insights.store import admin as admin_repo
 
     ch = StubCH()
-    await admin_repo.consumers(86_400, 200, org="clickhouse", ch=ch)  # type: ignore[arg-type]
+    await admin_repo.consumers(86_400, 200, orgs=["clickhouse"], ch=ch)  # type: ignore[arg-type]
     await admin_repo.consumers(7 * 86_400, 200, ch=ch)  # type: ignore[arg-type]
-    await admin_repo.consumer_outcomes(86_400, 200, org="clickhouse", ch=ch)  # type: ignore[arg-type]
+    await admin_repo.consumer_outcomes(86_400, 200, orgs=["clickhouse"], ch=ch)  # type: ignore[arg-type]
     assert len(ch.query_all_calls) == 3
     for i, (sql, params) in enumerate(ch.query_all_calls):
         assert "PREWHERE" not in sql.upper()
@@ -906,6 +920,10 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
     from server.insights.store import cost as cost_store
 
     class _CostCH(_RecordingCH):
+        async def query_one(self, sql, params=None):
+            self.calls.append((sql, params or {}))
+            return {"this_month": date(2026, 9, 1), "marks": []}
+
         async def query_all(self, sql, params=None):
             self.calls.append((sql, params or {}))
             return []
@@ -927,14 +945,15 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
         from server.core.ch import get_client as _real_get_client
 
         cost_h.get_client = _real_get_client  # type: ignore[assignment]
-    # Both readouts issue a rollup/live-tail merge and a cache-totals read.
-    # Each reads the ordinary/private source union.
-    assert len(cost_ch.calls) == 4
-    assert [sql.count("UNION ALL") for sql, _ in cost_ch.calls] == [2, 1, 2, 1]
-    assert all("FROM loom.agent_events_private)" in sql for sql, _ in cost_ch.calls)
+    # Both readouts read the rollup's marks, then issue a rollup/live-tail merge
+    # and a cache-totals read, which each read the ordinary/private source union.
+    assert len(cost_ch.calls) == 6
+    assert [sql.count("UNION ALL") for sql, _ in cost_ch.calls] == [0, 2, 1, 0, 2, 1]
+    reads = [sql for sql, _ in cost_ch.calls if "UNION ALL" in sql]
+    assert all("FROM loom.agent_events_private)" in sql for sql in reads)
     assert sum(cost_store.CACHE_SELECT in sql for sql, _ in cost_ch.calls) == 2
     statements += cost_ch.calls
-    assert len(statements) >= 1 + 3 + 2 + 4
+    assert len(statements) >= 1 + 3 + 2 + 6
     for i, (sql, p) in enumerate(statements):
         assert "PREWHERE" not in sql
         try:
@@ -1294,7 +1313,8 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
     statements: list[tuple[str, dict[str, Any]]] = [
         (IDENTITY_STATEMENT, _scope_params([("o", "n", ids[0])])),
         (_AGENT_LABELS_SQL, {"kinds": list(AGENT_LABEL_EVENT_TYPES)}),
-        (_RETENTION_SQL, {"stale": RETENTION_STALE_DAYS}),
+        # One org a statement, as the census sends it.
+        (_RETENTION_SQL, {"org": "o", "stale": RETENTION_STALE_DAYS}),
     ]
     ch = StubCH()
     ch.query_all_returns.append(
@@ -1327,7 +1347,7 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
     assert len(ch.query_all_calls) == 3, "rows, counts, folded reinforcement"
     statements += ch.query_all_calls
     tagging = StubCH()
-    await admin_repo.consumer_tagging(3600, 10, org="o", ch=tagging)  # type: ignore[arg-type]
+    await admin_repo.consumer_tagging(3600, 10, orgs=["o"], ch=tagging)  # type: ignore[arg-type]
     statements += tagging.query_all_calls
     assert len(statements) == 7
     for sql, params in statements:
@@ -1429,7 +1449,7 @@ async def test_uncounted_table_erasure_statements_pass_the_analyzer(ch_client, m
             if "loom._migration_lock" in sql:
                 return await self.leases.query_one(sql, params)
             # `engine` makes the run-claims step see its KeeperMap table and submit its delete.
-            return {"n": 1, "engine": "KeeperMap"}
+            return {"n": 1, "engine": "KeeperMap", "m": []}
 
         async def execute(self, sql, params=None):
             if "loom._migration_lock" in sql:

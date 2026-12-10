@@ -245,7 +245,7 @@ async def _pass() -> Any:
     cursor = QUEUE_START
     while True:
         read = result.queued
-        cursor = await code_links.link_queued(cursor, 10_000, result)
+        cursor = await code_links.link_queued(cursor, 10_000, result, refused=[])
         if result.queued - read < 10_000:
             break
     await code_link_recheck.recheck_all(result)
@@ -930,7 +930,7 @@ async def test_a_refresh_follows_the_links_to_the_head_it_indexed(env, monkeypat
     from server.code.api.models_ingest import CodeRefreshInput
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.code.app.ingest import handle_code_refresh
-    from server.memory.app import code_link_judge, code_link_pass, code_link_recheck
+    from server.memory.app import code_link_judge, code_link_pass
     from server.settings import settings
 
     repo = env
@@ -957,7 +957,7 @@ async def test_a_refresh_follows_the_links_to_the_head_it_indexed(env, monkeypat
     monkeypatch.setattr(ingest_pass, "run_pass", ingest)
     monkeypatch.setattr(code_link_judge, "judge_claim", judge)
     refresh = CodeRefreshInput(org=ORG, namespace=TRUNK, wait=True)
-    async with code_link_pass.repository_locks.lease(code_link_recheck._lock_name(ORG, TRUNK)):
+    async with code_link_pass.repository_locks.lease(code_link_pass.lock_name(ORG, TRUNK)):
         out = await handle_code_refresh(refresh)
     assert (out.triggered, out.head_after) == (True, c2)
     assert [link["state"] for link in await _links(mid)] == ["fresh"]
@@ -1144,14 +1144,14 @@ async def test_a_write_landing_after_later_ones_is_still_linked(env) -> None:
     early_version = memory_repo.next_version()  # a writer takes its version, then embeds
     await _remember(MEM, "later", "an unrelated later write")
     first = code_link_pass.PassResult()
-    cursor = await code_links.link_queued(QUEUE_START, 10_000, first)  # past both
+    cursor = await code_links.link_queued(QUEUE_START, 10_000, first, refused=[])  # past both
     head = await _row(mid)
     row = memory_repo.build_memory_version_row(
         head, value='"`late_value` is nine"', content_sha256="late", version=early_version
     )
     await memory_repo.insert_memory_versions([row])  # lands now, with an older version
     second = code_link_pass.PassResult()
-    await code_links.link_queued(cursor, 10_000, second)
+    await code_links.link_queued(cursor, 10_000, second, refused=[])
     assert [link["symbol"].rsplit("::", 1)[-1] for link in await _links(mid)] == ["late_value"]
 
 
@@ -1270,7 +1270,7 @@ async def test_a_bulk_write_larger_than_a_page_is_linked_whole(env) -> None:
     )
     result = code_link_pass.PassResult()
     for _ in range(10):
-        nxt = await code_links.link_queued(cursor, 5, result)
+        nxt = await code_links.link_queued(cursor, 5, result, refused=[])
         if nxt == cursor:
             break
         cursor = nxt
@@ -1563,7 +1563,7 @@ async def test_the_backfill_drops_links_of_a_memory_that_no_longer_names_a_repos
     ch_client.command("OPTIMIZE TABLE loom.memory FINAL")  # and the tagged version merged away
     cursor: tuple[str, ...] | None = None
     while True:
-        cursor = await code_links.backfill(cursor, 500, code_link_pass.PassResult())
+        cursor = await code_links.backfill(cursor, 500, code_link_pass.PassResult(), refused=[])
         if cursor is None:
             break
     assert await _links(mid) == []
@@ -2122,7 +2122,9 @@ async def test_an_unreadable_mirror_is_retried_not_read_as_removed_code(env) -> 
     try:
         result = code_link_pass.PassResult()
         await code_link_recheck.recheck_all(result)
-        assert result.errors  # reported, not read as a deletion
+        # the mirror is not on this host: named and left alone, not read as a deletion
+        assert any(s.startswith(f"recheck {ORG}/{TRUNK}: ") for s in result.skipped)
+        assert not result.errors
     finally:
         (repo.root / ".git-away").rename(git_dir)
     assert [link["state"] for link in await _links(mid)] == ["fresh"]
@@ -2306,7 +2308,7 @@ async def test_a_memory_whose_file_does_not_parse_holds_back_no_other(env, monke
     for _ in range(2):  # the first link, then the retry of the one left waiting
         result = code_link_pass.PassResult()
         cursor = QUEUE_START
-        cursor = await code_links.link_queued(cursor, 10_000, result)
+        cursor = await code_links.link_queued(cursor, 10_000, result, refused=[])
         await code_link_recheck.recheck_all(result)
     assert [x["state"] for x in await _links(alpha)] == ["fresh"]
     assert await _links(beta) == []
@@ -2329,7 +2331,7 @@ async def test_a_late_link_of_an_older_value_is_relinked_to_the_newest(env) -> N
     assert await _remember(MEM, "late", "`fetch_rows` returns one, always") == mid
     await _pass()
     # a worker that read the older value before the rewrite writes its links last
-    await code_links.link_memories([older], code_link_pass.PassResult())
+    await code_links.link_memories([older], code_link_pass.PassResult(), refused=[])
     got = await handle_memory_get(
         MemoryGetInput(org=ORG, namespace=MEM, agent="claude-code", memory_key="late")
     )
@@ -3169,7 +3171,7 @@ async def test_a_pass_that_fails_after_a_repository_is_configured_still_backfill
     c1 = env.commit({"src/k.py": "def fetch_rows():\n    return 1\n"})
     await _index(TRUNK, env, c1, ["src/k.py"])
 
-    async def down(*args: Any) -> Any:
+    async def down(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("queue read failed")
 
     with monkeypatch.context() as m:
@@ -4413,6 +4415,10 @@ async def test_a_change_survives_a_stop_in_unresolved(env) -> None:
 
 
 async def test_the_sweep_reads_page_after_page(env, monkeypatch) -> None:
+    from uuid import uuid4
+
+    from server.core.ch import get_client
+    from server.memory.domain.code_link_keys import LINK_KEY
     from server.memory.store import code_links as store
 
     monkeypatch.setattr(store, "SWEEP_ROWS_PER_WRITE", 1)
@@ -4421,16 +4427,38 @@ async def test_the_sweep_reads_page_after_page(env, monkeypatch) -> None:
     await _index(TRUNK, repo, c1, ["src/widgets/reader.py"])
     mids = [await _remember(MEM, f"swept-{i}", f"`Reader.read_rows` note {i}") for i in range(3)]
     await _pass()
-    # one row a page through this repository's rows, each page after the last (earlier
-    # tests' memories share the remote, so some of them are linked here too)
+    # the table-wide sweep reads on past this namespace: seed an unlinkable row where it
+    # goes next
+    adjacent = store.link_row(
+        org=ORG,
+        code_namespace=f"{TRUNK}--adjacent",
+        namespace=MEM,
+        memory_id=str(uuid4()),
+        path="adjacent.py",
+    )
+    await get_client().insert(store.TABLE, [dict(adjacent)])
+
     after: tuple[str, ...] | None = (ORG, TRUNK, "", "", "", "00000000-0000-0000-0000-000000000000")
-    pages = []
-    while after is not None and after[:2] == (ORG, TRUNK):
-        pages.append(after)
+    pages: set[tuple[str, ...]] = set()
+    while True:
         after, dropped = await store.sweep_page(after, 1)
+        assert after is not None
+        if after[:2] != (ORG, TRUNK):
+            break
         assert dropped == 0
-    # no page twice (ClickHouse orders a UUID by its value, not its text)
-    assert len(pages) == len(set(pages)) and set(mids) <= {page[-1] for page in pages}
+        # no page twice: ClickHouse orders a UUID by its value, not its text
+        assert after not in pages
+        pages.add(after)
+    # earlier tests' memories share the remote, so some of them are linked here too
+    assert set(mids) <= {page[-1] for page in pages}
+    assert after == tuple(str(adjacent[c]) for c in LINK_KEY)
+    assert dropped == 1
+    left = await get_client().query_one(
+        f"SELECT count() AS n FROM {store.TABLE} WHERE org = {{org:String}} "
+        "AND code_namespace = {ns:String}",
+        {"org": ORG, "ns": adjacent["code_namespace"]},
+    )
+    assert left is not None and left["n"] == 0
 
 
 async def test_a_memory_stored_without_a_user_or_session_keeps_its_links_through_backfill(
@@ -4845,6 +4873,7 @@ async def test_a_user_erasure_waits_out_a_pass_about_to_publish_its_cursor(
     assert not [v for (v,) in cursors if user in v]
 
 
+@pytest.mark.lite_zero_server_uuid
 @pytest.mark.parametrize(
     ("scoped", "tag_kind"),
     [

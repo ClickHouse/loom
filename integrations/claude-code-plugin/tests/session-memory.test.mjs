@@ -13,10 +13,13 @@ import {
   changedFiles,
   sessionMemoryBody,
   sessionToolEchoes,
+  stopHandsOff,
   structuredPieces,
   transcriptTurns,
 } from "../lib/session-memory.mjs";
-import { journalTurns, parseJournal } from "../lib/turn-journal.mjs";
+import { appendRecalledStash, readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
+import { readCursor, sessionStatePath } from "../lib/tmp-state.mjs";
+import { appendTurn, journalTurns, parseJournal } from "../lib/turn-journal.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
@@ -177,21 +180,6 @@ test("transcriptTurns keeps the pointer to a pasted image and to an image a tool
   assert.ok(!JSON.stringify(turns).includes("AAAA"));
 });
 
-test("the session-memory body carries the keys the session recalled, deduped and capped", () => {
-  const scope = { org: "o", namespace: "jdoe-ns", agent: "claude-code", tags: [] };
-  const turns = [
-    { role: "user", content: "what is my coffee type?", timestamp: "2026-09-20T08:00:00Z" },
-    { role: "assistant", content: "Espresso, as you told me.", timestamp: "2026-09-20T08:00:05Z" },
-    { role: "user", content: "thanks", timestamp: "2026-09-20T08:00:09Z" },
-  ];
-  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns, {
-    recalledKeys: ["coffee_type", "coffee_type", "", "where_i_live"],
-  });
-  assert.deepEqual(b.recalled_keys, ["coffee_type", "where_i_live"]);
-  const none = sessionMemoryBody(scope, { session_id: "s1" }, turns);
-  assert.equal(none.recalled_keys, undefined, "nothing recalled: no field");
-});
-
 // What the session's own Loom tool calls carried rides to the
 // extractor, so a fact restating it is dropped as an echo.
 const loomSession = [
@@ -261,7 +249,6 @@ test("sessionToolEchoes: loom tool args and results ride, asks and other tools d
     !e.values.some((v) => v.includes("drwxr-xr-x") || v.includes("/some/where")),
     "a non-loom tool is not an echo",
   );
-  assert.deepEqual(e.keys.sort(), ["test/loomcheck/pref", "user_merge"], "keys named or served; chunks excluded");
 });
 
 test("sessionToolEchoes reads a Codex rollout's McpToolCall items", () => {
@@ -330,7 +317,6 @@ test("sessionToolEchoes reads a Codex rollout's McpToolCall items", () => {
     !e.values.some((v) => v.includes("drwxr-xr-x") || v.includes("nothing here")),
     "another server is not an echo",
   );
-  assert.deepEqual(e.keys, ["test/loomcheck-cx/pref"]);
 });
 
 test("the primer attachment never becomes a turn the extractor reads", () => {
@@ -342,15 +328,12 @@ test("the primer attachment never becomes a turn the extractor reads", () => {
   );
 });
 
-test("the session-memory body carries session_values and merges the echoed keys into recalled_keys", () => {
+test("the session-memory body carries session_values and no recalled keys", () => {
   const scope = { org: "o", namespace: "n", agent: "claude-code", tags: [] };
   const turns = transcriptTurns(loomSession);
-  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns, {
-    recalledKeys: ["k0"],
-    echoes: sessionToolEchoes(loomSession),
-  });
+  const b = sessionMemoryBody(scope, { session_id: "s1" }, turns, { echoes: sessionToolEchoes(loomSession) });
   assert.ok(b.session_values.includes("I prefer squash merges for small PRs"));
-  assert.deepEqual(b.recalled_keys.sort(), ["k0", "test/loomcheck/pref", "user_merge"]);
+  assert.equal(b.recalled_keys, undefined);
   const none = sessionMemoryBody(scope, { session_id: "s1" }, turns, {});
   assert.equal(none.session_values, undefined);
 });
@@ -374,7 +357,6 @@ test("sessionToolEchoes is bounded", () => {
   }
   const e = sessionToolEchoes(big);
   assert.ok(e.values.length <= 80 && e.values.join("").length <= 80000 && e.values.every((v) => v.length <= 8000));
-  assert.ok(e.keys.length <= 200);
 });
 
 // A Codex result whose text is a pointer to a stored result is read
@@ -851,5 +833,387 @@ test("a session that ends on a branch without its commit names no commit", async
     assert.equal(await changeCommit(dir, began, wrote), "");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// --- windows: a session's turns are handed off as it goes ---------------------
+
+test("stopHandsOff: enough turns after the cursor, or two and a last hand-off older than the idle bound", () => {
+  const now = Date.parse("2026-09-12T12:00:00Z");
+  const said = (n) => Array.from({ length: n }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: "x" }));
+  const rules = { everyTurns: 40, idleMinutes: 30, since: now - 60_000, now };
+  assert.equal(stopHandsOff(said(39), rules), false);
+  assert.equal(stopHandsOff(said(40), rules), true);
+  // A tool's image placeholder is not a turn anyone said.
+  assert.equal(stopHandsOff([...said(39), { role: "tool", content: "[image: a.png]" }], rules), false);
+  // The time rule: two turns and a last hand-off at least the bound old.
+  const idle = { ...rules, since: now - 30 * 60_000 };
+  assert.equal(stopHandsOff(said(2), idle), true);
+  assert.equal(stopHandsOff(said(1), idle), false);
+  assert.equal(stopHandsOff(said(2), { ...rules, since: now - 30 * 60_000 + 1 }), false);
+  // A last hand-off that is not known turns the time rule off, and 0 turns either off.
+  assert.equal(stopHandsOff(said(2), { ...rules, since: Number.NaN }), false);
+  assert.equal(stopHandsOff(said(2), { ...idle, idleMinutes: 0 }), false);
+  assert.equal(stopHandsOff(said(400), { ...rules, everyTurns: 0 }), false);
+  assert.equal(stopHandsOff(said(400), { ...idle, everyTurns: 0 }), true);
+});
+
+test("the turns before the cursor ride as last_messages, at most 20", () => {
+  const before = Array.from({ length: 25 }, (_, i) => ({
+    role: i % 2 ? "assistant" : "user",
+    content: i === 24 ? `the token is ${GH_TOKEN}` : `earlier turn ${i}`,
+    timestamp: "2026-09-12T10:00:00Z",
+  }));
+  const turns = transcriptTurns(objs);
+  const body = sessionMemoryBody(scope, { session_id: "s1" }, turns, { before });
+  assert.equal(body.last_messages.length, 20);
+  assert.deepEqual(body.last_messages[0], {
+    role: "assistant",
+    content: "earlier turn 5",
+    timestamp: "2026-09-12T10:00:00Z",
+  });
+  // The context goes through the same redaction as the window.
+  assert.ok(!JSON.stringify(body.last_messages).includes(GH_TAIL));
+  assert.equal(body.messages.length, turns.length);
+  // A first window has nothing before it, and sends no empty field.
+  assert.equal("last_messages" in sessionMemoryBody(scope, { session_id: "s1" }, turns), false);
+});
+
+/** A private tmp, a fake server and the hook for sessions whose transcripts
+ *  grow between events. `answer.status` is what a hand-off is answered with;
+ *  while `answer.hold` is set a hand-off is recorded and not answered until
+ *  `release()`. */
+async function windows(extra = {}) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-session-memory-windows-"));
+  const posts = [];
+  const held = [];
+  const answer = { status: 200, hold: false };
+  const reply = (res) => {
+    res.writeHead(answer.status, { "content-type": "application/json" });
+    res.end("{}");
+  };
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      posts.push({ url: req.url, body: JSON.parse(body) });
+      if (answer.hold) held.push(res);
+      else reply(res);
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const env = hostEnv({
+    ...process.env,
+    TMPDIR: tmp,
+    HOME: tmp,
+    LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+    LOOM_API_KEY: `${b64({ alg: "none" })}.${b64({ org: "o", namespaces: ["coding"], sub: "t" })}.sig`,
+    LOOM_NAMESPACE: "coding",
+    LOOM_PROJECT_NAME: "x",
+    ...extra,
+  });
+  const hook = fileURLToPath(new URL("../hooks/loom-session-memory.mjs", import.meta.url));
+  const transcript = (session) => path.join(tmp, `${session}.jsonl`);
+  const flushing = () => fs.readdirSync(tmp).some((name) => name.startsWith("loom-flush-"));
+  const until = async (pred) => {
+    for (const deadline = Date.now() + 20_000; !pred() && Date.now() < deadline; )
+      await new Promise((r) => setTimeout(r, 20));
+    return pred();
+  };
+  let said = 0;
+  return {
+    tmp,
+    answer,
+    transcript,
+    flushing,
+    until,
+    /** Append `n` turns to the session's transcript, a prompt first, each
+     *  stamped `agoMs` before now; the texts, in order. */
+    say(session, n, agoMs = 0) {
+      const at = new Date(Date.now() - agoMs).toISOString();
+      const texts = [];
+      for (let i = 0; i < n; i++) {
+        const text = `turn ${++said}: the parser reads one header a line`;
+        const row =
+          i % 2 === 0
+            ? { type: "user", timestamp: at, message: { role: "user", content: text } }
+            : { type: "assistant", timestamp: at, message: { role: "assistant", content: [{ type: "text", text }] } };
+        fs.appendFileSync(transcript(session), JSON.stringify(row) + "\n");
+        texts.push(text);
+      }
+      return texts;
+    },
+    /** Run the hook for `event` as the host does; resolves when it exits. */
+    fire(event, session, { cwd = tmp, vars = {} } = {}) {
+      return new Promise((resolve) => {
+        const child = spawn(process.execPath, [hook, event], {
+          env: { ...env, ...vars },
+          stdio: ["pipe", "ignore", "ignore"],
+        });
+        child.on("close", resolve);
+        child.stdin.end(JSON.stringify({ session_id: session, transcript_path: transcript(session), cwd }));
+      });
+    },
+    /** The hand-offs the server got for `session`, oldest first, once no
+     *  flusher has one left to send. */
+    async sent(session) {
+      assert.ok(await until(() => !flushing()), "a flusher job was never delivered");
+      return posts
+        .filter((p) => p.url === "/v1/memory.set_from_messages" && p.body.session_id === session)
+        .map((p) => p.body);
+    },
+    arrived: (session) => posts.filter((p) => p.body.session_id === session).length,
+    cursorFile: (session) => sessionStatePath("memory", session, { ext: ".offset", tmp }),
+    release() {
+      answer.hold = false;
+      for (const res of held.splice(0)) reply(res);
+    },
+    async close() {
+      this.release();
+      await until(() => !flushing());
+      server.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    },
+  };
+}
+
+const texts = (body) => body.messages.map((m) => m.content);
+
+test("a Stop under the turn threshold sends nothing and leaves the cursor", async () => {
+  const w = await windows();
+  try {
+    const said = w.say("short", 4);
+    await w.fire("Stop", "short");
+    // Nothing was handed to a flusher, and no cursor was written.
+    assert.equal(w.flushing(), false);
+    assert.equal(fs.existsSync(w.cursorFile("short")), false);
+    // The session's end then sends all four turns: the Stop took none of them.
+    await w.fire("SessionEnd", "short");
+    const sent = await w.sent("short");
+    assert.deepEqual(sent.map(texts), [said]);
+  } finally {
+    await w.close();
+  }
+});
+
+test("a Stop at the threshold sends the turns after the cursor once", async () => {
+  const w = await windows({ LOOM_SESSION_MEMORY_EVERY_TURNS: "4" });
+  try {
+    const first = w.say("long", 4);
+    await w.fire("Stop", "long");
+    assert.deepEqual((await w.sent("long")).map(texts), [first]);
+    assert.equal(readCursor(w.cursorFile("long")), fs.statSync(w.transcript("long")).size);
+    // Three more turns are under the threshold; the fourth makes the window.
+    const second = w.say("long", 3);
+    await w.fire("Stop", "long");
+    second.push(...w.say("long", 1));
+    await w.fire("Stop", "long");
+    const sent = await w.sent("long");
+    // Every turn once, in order: none sent twice, none skipped.
+    assert.deepEqual(sent.map(texts), [first, second]);
+    // The second window reads the first as context and does not extract it again.
+    assert.equal("last_messages" in sent[0], false);
+    assert.deepEqual(
+      sent[1].last_messages.map((m) => m.content),
+      first,
+    );
+    assert.equal(sent[1].run_id, sent[0].run_id);
+    assert.equal(sent[1].defer, true);
+  } finally {
+    await w.close();
+  }
+});
+
+test("PreCompact hands off below the threshold and does not wait", async () => {
+  const w = await windows();
+  try {
+    const said = w.say("compact", 2);
+    w.answer.hold = true;
+    // The hook has exited while the server has answered nothing.
+    await w.fire("PreCompact", "compact");
+    assert.ok(await w.until(() => w.arrived("compact") === 1), "the window never reached the server");
+    // A detached flusher holds the post, and the cursor has moved already.
+    assert.equal(w.flushing(), true);
+    assert.equal(readCursor(w.cursorFile("compact")), fs.statSync(w.transcript("compact")).size);
+    w.release();
+    assert.deepEqual((await w.sent("compact")).map(texts), [said]);
+  } finally {
+    await w.close();
+  }
+});
+
+test("SessionEnd sends only the rest, with changed_files", async () => {
+  const { dir } = checkout();
+  const w = await windows({ LOOM_SESSION_MEMORY_EVERY_TURNS: "2" });
+  try {
+    // The session began a minute ago and its edit tool wrote a file of the checkout.
+    const began = new Date(Date.now() - 60_000).toISOString();
+    const edit = { type: "tool_use", id: "t1", name: "Edit", input: { file_path: path.join(dir, "src/a.py") } };
+    const row = { type: "assistant", timestamp: began, message: { role: "assistant", content: [edit] } };
+    fs.writeFileSync(w.transcript("ends"), JSON.stringify(row) + "\n");
+    fs.writeFileSync(path.join(dir, "src/a.py"), "two\n");
+    const first = w.say("ends", 2, 60_000);
+    await w.fire("Stop", "ends", { cwd: dir });
+    const rest = w.say("ends", 2);
+    await w.fire("SessionEnd", "ends", { cwd: dir });
+    const sent = await w.sent("ends");
+    assert.deepEqual(sent.map(texts), [first, rest]);
+    // What the session changed is not known before it ends: only the end names it.
+    assert.equal("changed_files" in sent[0], false);
+    assert.deepEqual(
+      sent[1].changed_files.map((c) => c.path),
+      ["src/a.py"],
+    );
+    // The session is over: its cursor is gone.
+    assert.equal(fs.existsSync(w.cursorFile("ends")), false);
+  } finally {
+    await w.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failed post restores the cursor", async () => {
+  const w = await windows();
+  try {
+    const said = w.say("failed", 2);
+    w.answer.status = 500;
+    await w.fire("PreCompact", "failed");
+    assert.ok(await w.until(() => w.arrived("failed") >= 1 && !w.flushing()));
+    // The flusher put the cursor back where the window began.
+    assert.equal(readCursor(w.cursorFile("failed")), 0);
+    const refused = w.arrived("failed");
+    w.answer.status = 200;
+    said.push(...w.say("failed", 2));
+    await w.fire("PreCompact", "failed");
+    // The next window starts at the failed one, which is not skipped.
+    assert.deepEqual((await w.sent("failed")).slice(refused).map(texts), [said]);
+  } finally {
+    await w.close();
+  }
+});
+
+test("a window under the floors is kept for the next one", async () => {
+  const w = await windows();
+  try {
+    // One prompt and no reply yet: too little to extract.
+    const said = w.say("floors", 1);
+    await w.fire("PreCompact", "floors");
+    assert.equal(w.flushing(), false);
+    assert.equal(fs.existsSync(w.cursorFile("floors")), false);
+    said.push(...w.say("floors", 1));
+    await w.fire("PreCompact", "floors");
+    assert.deepEqual((await w.sent("floors")).map(texts), [said]);
+  } finally {
+    await w.close();
+  }
+});
+
+test("the recalled stash survives a window and is removed at the end", async () => {
+  const w = await windows();
+  try {
+    appendRecalledStash("stash", ["deploy/window"], w.tmp);
+    w.say("stash", 2);
+    await w.fire("PreCompact", "stash");
+    assert.equal((await w.sent("stash"))[0].recalled_keys, undefined);
+    assert.deepEqual(readRecalledStash("stash", w.tmp), ["deploy/window"]);
+    w.say("stash", 2);
+    await w.fire("SessionEnd", "stash");
+    assert.equal(fs.existsSync(recalledStashPath("stash", w.tmp)), false);
+  } finally {
+    await w.close();
+  }
+});
+
+test("zero turns the Stop hand-off off and keeps PreCompact and SessionEnd", async () => {
+  const w = await windows({ LOOM_SESSION_MEMORY_EVERY_TURNS: "0", LOOM_SESSION_MEMORY_IDLE_MINUTES: "0" });
+  try {
+    // Many turns, the first of them hours old: either rule would take them.
+    const first = w.say("zero", 60, 3 * 60 * 60_000);
+    await w.fire("Stop", "zero");
+    assert.equal(w.flushing(), false);
+    assert.equal(fs.existsSync(w.cursorFile("zero")), false);
+    await w.fire("PreCompact", "zero");
+    const rest = w.say("zero", 2);
+    await w.fire("SessionEnd", "zero");
+    assert.deepEqual((await w.sent("zero")).map(texts), [first, rest]);
+  } finally {
+    await w.close();
+  }
+});
+
+test("a hook that reads the cursor after another moved it sends nothing", async () => {
+  const w = await windows({ LOOM_SESSION_MEMORY_EVERY_TURNS: "2" });
+  try {
+    const said = w.say("twice", 2);
+    w.answer.hold = true;
+    await w.fire("Stop", "twice");
+    // The Stop's post is not answered yet when the compaction's hook runs.
+    await w.fire("PreCompact", "twice");
+    w.release();
+    // A hand-off of another session lands after both: the compaction sent none.
+    w.say("after", 2);
+    await w.fire("PreCompact", "after");
+    assert.equal((await w.sent("after")).length, 1);
+    assert.deepEqual((await w.sent("twice")).map(texts), [said]);
+  } finally {
+    await w.close();
+  }
+});
+
+test("a Stop after the idle bound hands off a short window", async () => {
+  const w = await windows();
+  try {
+    // No cursor yet: the session's first turn is what the bound is counted from.
+    w.say("fresh", 2, 29 * 60_000);
+    await w.fire("Stop", "fresh");
+    assert.equal(w.flushing(), false);
+    assert.equal(fs.existsSync(w.cursorFile("fresh")), false);
+    const first = w.say("idle", 2, 31 * 60_000);
+    await w.fire("Stop", "idle");
+    assert.deepEqual((await w.sent("idle")).map(texts), [first]);
+    // Two more turns right after that hand-off wait for the bound.
+    const second = w.say("idle", 2);
+    await w.fire("Stop", "idle");
+    assert.equal((await w.sent("idle")).length, 1);
+    // The cursor's last write is the last hand-off: once it is older than the bound, they go.
+    const old = new Date(Date.now() - 31 * 60_000);
+    fs.utimesSync(w.cursorFile("idle"), old, old);
+    await w.fire("Stop", "idle");
+    assert.deepEqual((await w.sent("idle")).map(texts), [first, second]);
+    // A bound of 0 turns the time rule off.
+    w.say("never", 2, 31 * 60_000);
+    await w.fire("Stop", "never", { vars: { LOOM_SESSION_MEMORY_IDLE_MINUTES: "0" } });
+    assert.equal(w.flushing(), false);
+    assert.equal((await w.sent("never")).length, 0);
+  } finally {
+    await w.close();
+  }
+});
+
+test("a client whose transcript is in a shape of its own is read from the turn journal, by row", async () => {
+  const w = await windows({ LOOM_SESSION_MEMORY_EVERY_TURNS: "2" });
+  try {
+    // A rollout: rows this script reads no turn from.
+    fs.writeFileSync(w.transcript("journal"), JSON.stringify({ type: "session_meta", payload: {} }) + "\n");
+    const turn = (role, content) => appendTurn("journal", role, content, { dir: w.tmp });
+    turn("user", "Why does the header parser drop the last line?");
+    turn("assistant", "It splits on the newline and the file has none at its end.");
+    await w.fire("Stop", "journal");
+    assert.equal(readCursor(w.cursorFile("journal")), 2);
+    turn("user", "Make it keep that line.");
+    turn("assistant", "Done: the last line is kept with or without a newline.");
+    await w.fire("SessionEnd", "journal");
+    const sent = await w.sent("journal");
+    assert.deepEqual(sent.map(texts), [
+      ["Why does the header parser drop the last line?", "It splits on the newline and the file has none at its end."],
+      ["Make it keep that line.", "Done: the last line is kept with or without a newline."],
+    ]);
+    assert.deepEqual(
+      sent[1].last_messages.map((m) => m.content),
+      texts(sent[0]),
+    );
+  } finally {
+    await w.close();
   }
 });

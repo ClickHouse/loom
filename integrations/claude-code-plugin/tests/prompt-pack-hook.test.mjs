@@ -738,6 +738,41 @@ test("search pointers follow the index's own risk label unless a confidence is n
   assert.match((await named.ask(prompt)).out, /src\/parser\.py:10-14/);
 });
 
+test("a bug report's first pick is sent at a medium or high risk label when the model words the answer high or medium", async (t) => {
+  const report = "The parser crashes on a nested record prefix that ends with a dot";
+  const results = [1, 2].map((n) => ({
+    path: `src/parser${n}.py`,
+    start_line: 10,
+    end_line: 14,
+    symbol: `combine${n}`,
+    kind: "function",
+  }));
+  const reply = (risk, word) => ({
+    "code.search": {
+      ...REPLIES["code.search"],
+      results,
+      retrieval_confidence: 0.5,
+      retrieval_risk: risk,
+      ...(word ? { pick_confidence: word } : {}),
+    },
+  });
+  const asked = async (risk, word, env) => (await contractFixture(t, reply(risk, word), env)).ask(report);
+  for (const risk of ["medium", "high"]) {
+    for (const word of ["high", "medium"]) {
+      const block = context(await asked(risk, word));
+      assert.match(block, /src\/parser1\.py:10-14 combine1/, `${word} ${risk}`);
+      // the reply does not say the second unit is a pick, and the label does not admit it
+      assert.doesNotMatch(block, /parser2/, `${word} ${risk}`);
+    }
+    // not sure: no pointers at any label; no word (no pick model, a pick skipped, cut or failed): the label gates the answer
+    for (const word of ["low", ""]) assert.deepEqual(await asked(risk, word), SILENT, `${word} ${risk}`);
+  }
+  // at a low label the label admits the answer: the units after the first are sent too
+  assert.match(context(await asked("low", "high")), /src\/parser2\.py:10-14 combine2/);
+  // A confidence the caller names is a floor under every answer, a picked one included.
+  assert.deepEqual(await asked("medium", "high", { LOOM_PROMPT_PACK_MIN_CONF: "0.6" }), SILENT);
+});
+
 test("a bug report asks for the server's pick, with no switch, and is sent by the model's word", async (t) => {
   const report = "The parser crashes on a nested record prefix that ends with a dot";
   const question = "How are nested record prefixes combined before validation?";
@@ -769,7 +804,7 @@ test("a bug report asks for the server's pick, with no switch, and is sent by th
   const fairBlock = context(await fair.ask(report));
   assert.match(fairBlock, /src\/parser3\.py:10-14 combine3/);
   assert.doesNotMatch(fairBlock, /parser4/);
-  // not sure: nothing is sent for the report
+  // not sure: no pointers are sent for the report
   const unsure = await contractFixture(t, answer("low"), { LOOM_PROMPT_PACK_TOP_K: "4" });
   assert.deepEqual(await unsure.ask(report), SILENT);
   assert.equal(unsure.seen[0].body.rerank, "builtin:pick");
@@ -779,8 +814,9 @@ test("a bug report asks for the server's pick, with no switch, and is sent by th
   assert.equal(plain.seen[0].body.rerank, "builtin:pick");
   // a question is not a bug report: no pick is asked, the server is given no deadline, and it says no word
   assert.match(context(await plain.ask(question)), /src\/parser4\.py:10-14 combine4/);
-  assert.equal(plain.seen[1].body.rerank, "none");
-  assert.equal("deadline_ms" in plain.seen[1].body, false);
+  const second = plain.seen[1].body;
+  assert.equal(second.rerank, "none");
+  assert.equal("deadline_ms" in second, false);
   // One rule for both words: when the first pick is no place to edit, the picks below it are not sent for it.
   const migration = { ...results[0], path: "app/migrations/0001_initial.py" };
   const misplaced = (pick) => ({
@@ -790,6 +826,17 @@ test("a bug report asks for the server's pick, with no switch, and is sent by th
     assert.deepEqual(await (await contractFixture(t, misplaced(pick))).ask(report), SILENT, pick);
   const unpicked = await contractFixture(t, misplaced(""));
   assert.match(context(await unpicked.ask(report)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
+  // A first pick that is module-level code is a place: the model read the candidates and put it first.
+  const setting = { path: "src/defaults.py", start_line: 305, end_line: 307, symbol: "", kind: "other" };
+  const outside = (pick) => ({
+    "code.search": { ...answer(pick)["code.search"], results: [setting, ...results.slice(1)] },
+  });
+  for (const pick of ["high", "medium"]) {
+    const block = context(await (await contractFixture(t, outside(pick))).ask(report));
+    assert.match(block, /^[^\n]+\n- src\/defaults\.py:305-307\n- src\/parser2\.py:10-14 combine2\n/, pick);
+  }
+  const served = await contractFixture(t, outside(""));
+  assert.match(context(await served.ask(report)), /^[^\n]+\n- src\/parser2\.py:10-14 combine2\n/);
 });
 
 test("a bug report waits for the pick's bound, a question for its own, and neither past it", async (t) => {
@@ -798,9 +845,10 @@ test("a bug report waits for the pick's bound, a question for its own, and neith
   const slow = await listening(t, { cached: true, stall: 900 });
   assert.deepEqual(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }), SILENT);
   assert.match(sent(await slow.ask({ LOOM_PROMPT_PACK_TIMEOUT_MS: "300" }, report)), /src\/parser\.py:10-14 combine/);
-  // A server that does not answer inside a report's bound: nothing is sent and the hook exits 0.
+  // A server that does not answer inside a report's bound: no pointers are sent and the hook exits 0.
   const away = await listening(t, { cached: true, stall: 8000 });
   assert.deepEqual(await away.ask({ LOOM_PROMPT_PACK_PICK_TIMEOUT_MS: "500" }, report), SILENT);
+  // The search is the hook's one request: it reads no row of the repository.
   assert.deepEqual(away.seen, ["/v1/code.search"]);
   const asked = JSON.parse(away.bodies[0]);
   assert.equal(asked.rerank, "builtin:pick");
@@ -843,7 +891,7 @@ test("a search answer injects only its places to edit, one pointer per place", a
       { path: "src/parser.h", start_line: 1, end_line: 12, kind: "file_header" },
     ]),
   );
-  // No placeholder: the hook prints nothing at all.
+  // No placeholder: the hook prints no block at all.
   assert.deepEqual(await preambles.ask(prompt), { code: 0, out: "", err: "" });
   assert.deepEqual(
     preambles.seen.map((s) => s.op),

@@ -7,7 +7,8 @@ session's run, since a body `run_id` on a read filters. `run.complete` closes it
 terminal status, the memories the agent RELIED on (`memories_used` → a `used`
 usage event, distinct from `recall` = returned) and an outcome that feeds the
 evidence counters. `run.get` / `run.list` render the story: goal → recalled →
-used → written → cost → outcome. `run.retract_credit` cancels a run's labels with
+used → written → cost → outcome. `run.reliance` lists what a run was served beside
+what its client reported. `run.retract_credit` cancels a run's labels with
 compensating events.
 """
 
@@ -19,9 +20,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import SENTINEL, named, names_session
+from server.knowledge.api.models_knowledge import NamedNamespaces
 from server.operations.base import MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.tasks.domain.budgets import BudgetKind
+from server.tasks.domain.reliance import RelianceState
 from server.tasks.domain.states import RunStatus
 
 
@@ -37,9 +40,8 @@ class RunBeginInput(BaseModel):
     session_id: str = Field(default=SENTINEL)
     # The run's id; empty or "-" = the server mints one. A caller-supplied id
     # serves end-to-end tracing (re-sending the same id is a replace, not a
-    # duplicate). The shape of an MCP session's implicit run (`mcp-` and 40 hex
-    # digits) is the transport's: a begin naming one is answered with an id of
-    # its own.
+    # duplicate). A begin naming an id the server reserves
+    # (`server/tasks/domain/session_runs.py`) is answered with an id of its own.
     run_id: str = Field(default="", max_length=128)
     # What the run sets out to do, in the agent's words; stored on the run row.
     goal: str = Field(min_length=1, max_length=2000)
@@ -57,7 +59,10 @@ class RunBeginInput(BaseModel):
     # reflection written at run.complete carries the tag `role:<role>` so a
     # same-role agent's memory.search(role=...) prefers it.
     role: str = Field(default="", max_length=64)
-    # Free-form key/values stored on the run; `role`, when set, is added to it.
+    # Free-form key/values stored on the run, except `session_run`, which only the
+    # server writes (one sent is dropped); `role`, when set, is added to it.
+    # `session_run` names the run of the MCP session the run was opened in, which
+    # labels that session's reads.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Model spend in USD the run may reach; needs a session_id (0 = none, kept on a
     # re-sent begin of the same run_id). Rounded to 6 places, so the smallest
@@ -179,7 +184,9 @@ class RunCompleteInput(BaseModel):
     weight: int = Field(default=1, ge=1, le=100)
     # Wall-clock override; 0 = computed from started_at.
     duration_ms: int = Field(default=0, ge=0)
-    # Key/values merged into the run's stored metadata; keys given here win.
+    # Key/values merged into the run's stored metadata; keys given here win, except
+    # `session_run`, which only the server writes (one sent is dropped), and `retain`,
+    # which the close sets to the retain mode it applied.
     metadata: dict[str, Any] = Field(default_factory=dict)
     # Optional process learning, written as a `reflection` memory (see
     # RunReflection). Omit when nothing reusable was learned.
@@ -314,9 +321,11 @@ class RunGradeInput(BaseModel):
     result held up. Address one run by `run_id`, or every closed run of a
     session by `session_id` (e.g. `pr_<number>`). A regrade replaces the
     run's verdict. Every memory in the run's `memories_used` is counted
-    against the grade — the counts `memory.proposals` shows — and, under an
-    owner-set `proposal_policy` of mode `auto`, proposals among them are
-    accepted or rejected on those counts."""
+    against the grade — the counts `memory.proposals` shows. Under an
+    owner-set `proposal_policy` of mode `auto`, the grade rejects a proposal
+    among them once its failed graded runs reach `reject_after_fails`
+    (0 = never). No policy accepts a proposal; a human administrator who is
+    not its proposer accepts it with `memory.proposal_decide`."""
 
     org: str
     namespace: str
@@ -345,6 +354,7 @@ class RunGradeInput(BaseModel):
 
 class RunGradeProposal(BaseModel):
     memory_key: str
+    # Always `reject`: no policy accepts a proposal.
     decision: Literal["accept", "reject"]
     passes: int
     fails: int
@@ -361,7 +371,8 @@ class RunGradeOutput(BaseModel):
     unchanged: int = 0
     # Distinct memories the graded runs relied on (memories_used).
     memories_counted: int = 0
-    # Proposals the owner-set policy decided on this grade (auto mode only).
+    # Proposals the owner-set `auto` policy rejected on this grade, each at
+    # `reject_after_fails` failed graded runs; no policy accepts a proposal.
     proposals_decided: list[RunGradeProposal] = Field(default_factory=list)
 
 
@@ -402,6 +413,63 @@ class RunGetOutput(BaseModel):
     # `time` (elapsed_seconds > budget_seconds). Empty when within budget or
     # when run.begin set none.
     over_budget: list[BudgetKind] = Field(default_factory=list)
+
+
+class RunRelianceInput(BaseModel):
+    """What run `run_id` was served, at which revisions, and what its client reported relying on.
+
+    Each item has one state."""
+
+    org: str
+    namespace: str
+    # The run whose reads and report are listed.
+    run_id: str = Field(min_length=1, max_length=128)
+    # Also list what the run was served from these namespaces (`@me` is the end user's
+    # personal collection). Each must be one the caller may read as a viewer, else the
+    # call is refused (403). Empty: the run's namespace alone.
+    namespaces: NamedNamespaces = Field(default_factory=list)
+
+
+class RunRelianceRevision(BaseModel):
+    # The stored versions under which the run was served one content, ascending, as
+    # decimal text: a memory version is the write time of its stored row in nanoseconds,
+    # above 2^53. A document's revision number. Empty: the record holds the content by
+    # its hash alone.
+    versions: list[str] = Field(default_factory=list)
+
+
+class RunRelianceItem(BaseModel):
+    # The namespace that holds the item: the run's, or one the call named. Empty only
+    # in an answer of a build that does not send it: the item is then the run's.
+    namespace: str = ""
+    # `memory`, `document` or `skill`. A plain string: a reader of a stored value takes
+    # one it does not know.
+    kind: str
+    # The memory key, the document's source URI, or the skill's name.
+    key: str
+    # One of the four states; `items` says what each means.
+    state: RelianceState
+    # The revisions the run's receipts hold for the item, highest version first. Empty:
+    # the record names no revision (always so for `not_recorded`).
+    revisions: list[RunRelianceRevision] = Field(default_factory=list)
+    # The newest receipt of the item, ISO UTC; empty for `not_recorded`.
+    last_served_at: str = ""
+
+
+class RunRelianceOutput(BaseModel):
+    # False when the namespace holds no run with this id; `items` is then empty.
+    found: bool
+    # One entry per item: `returned` (served, not reported), `reported` (the client's
+    # claim, for an item the record holds), `reported_and_served` (the claim names a
+    # served revision), `not_recorded` (reported, no record: not a mismatch). Reported
+    # items first, in the order reported; then the others, last served first.
+    items: list[RunRelianceItem] = Field(default_factory=list)
+    # True when the answer is cut: it keeps every reported item, then the items served
+    # most recently, 500 recorded items in all, and the 32 highest recorded (content hash,
+    # version) pairs of each. A version read with and without its hash is two pairs, and a
+    # receipt that names no revision is one: an item past its 32 pairs can list fewer than
+    # 32 versions, or every version the record holds.
+    truncated: bool = False
 
 
 class RunListInput(BaseModel):

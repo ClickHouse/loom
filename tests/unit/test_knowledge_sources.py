@@ -9,6 +9,7 @@ import dataclasses
 import json
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -52,6 +53,7 @@ from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clock_fake import ManualClock
 from tests.unit.schema_ddl import column_names
+from tests.unit.single_user import serve
 
 ORG, NS = "acme", "code-acme-app"
 FOLDER = "1AbCdEfGhIjKlMnOp"
@@ -338,7 +340,17 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     sync = listed.sources[0].sync.model_dump()
     assert (sync["requested_at"], sync["status"], sync["changed"]) == ("t", "ok", 2)
     # The pending count is shown, never the mined documents' addresses.
-    assert set(sync) == set(domain.SYNC_FIELDS) and sync["pending_extract"] == 1
+    # The fields only a source assigned to a worker subject fills stay empty.
+    assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
+    assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
+    assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
+    assert not any(sync[field] for field in assigned_only)
+    # A source that is not assigned is in none of the list's counts.
+    assert listed.copy_counts.model_dump() == {
+        "expired_sources_week": 0,
+        "silent_sources": 0,
+        "withheld_sources": 0,
+    }
     body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
     seen = asyncio.run(app.handle_knowledge_source_inspect(body))
     assert seen.documents[0].source_uri == "https://x/1"
@@ -370,6 +382,63 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
             elif isinstance(value, str):
                 assert all(secret not in value for secret in (SECRET, sealed, "x/mined"))
         assert all(secret not in answer.model_dump_json() for secret in (SECRET, sealed, "x/mined"))
+
+
+class _Counted:
+    """The fake store with each call's name recorded, in order."""
+
+    def __init__(self, inner: _Store, calls: list[str]) -> None:
+        self._inner, self._calls = inner, calls
+
+    def __getattr__(self, name: str) -> Any:
+        call = getattr(self._inner, name)
+
+        async def counted(*args: Any, **kw: Any) -> Any:
+            self._calls.append(name)
+            return await call(*args, **kw)
+
+        return counted
+
+
+def test_every_source_answer_states_its_access_rule(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probed = asyncio.run(app.handle_knowledge_source_add(_add(dry_run=True)))
+    added = asyncio.run(app.handle_knowledge_source_add(_add()))
+    calls: list[str] = []
+    monkeypatch.setattr(app, "store", _Counted(fake, calls))
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    # The rule is computed from the row the list read: no statement is added for it.
+    assert calls == ["list_sources", "read_states", "directory_row"]
+    seen = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="design-decks")
+        )
+    )
+    for answer in (probed, added, listed.sources[0], seen):
+        assert answer.access_rule is not None
+        assert answer.access_rule.model_dump() == {
+            "reader_policy": "collection_wide",
+            "reason": "",
+            "stores_copy": True,
+            "later_matches": True,  # a folder lists what is in it on each pass
+            "limits": [],
+        }
+    # A worker row states no rule, and nothing that follows from its items.
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key],
+        worker_history=domain.WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
+    )
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    worker = listed.sources[0].access_rule
+    assert worker is not None and worker.model_dump(exclude_defaults=True) == {
+        "reader_policy": "not_stated"
+    }
 
 
 def test_unknown_sources_are_not_found(fake: _Store) -> None:
@@ -670,8 +739,11 @@ def test_audit_subjects_carry_no_credential() -> None:
         "items": items,
         "include": ["docs"],
         "config": {"folder_ids": [FOLDER]},
+        "mine_decisions": True,
         "dry_run": False,
     }
+    unmined = add.audit_subject(_add(mine_decisions=False), response)  # type: ignore[misc]
+    assert unmined == {**subject, "mine_decisions": False}
     rotate = OPERATIONS_BY_NAME["knowledge.source.rotate"]
     body = KnowledgeSourceRotateInput(org=ORG, namespace=NS, name="design-decks", credential=SECRET)
     assert SECRET not in json.dumps(rotate.audit_subject(body, {"name": "design-decks"}))  # type: ignore[misc]
@@ -1090,6 +1162,25 @@ def test_update_refuses_a_worker_marker_without_writing(fake, monkeypatch, after
     with pytest.raises(ValidationError, match="which this operation does not manage") as refused:
         asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
     assert refused.value.to_detail()["code"] == "SOURCE_WORKER_OWNED"
+    assert fake.rows == before
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"mine_decisions": True}, {"mine_decisions": False}, {"include": ["pdf"]}],
+    ids=["mining-on", "mining-off", "include"],
+)
+def test_a_pause_beside_another_change_of_a_worker_source_is_refused_as_one(fake, change):
+    """Fails when `paused` beside another change of a worker source writes a row, or is
+    answered with that change's own refusal instead of the worker source's."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    key = (ORG, NS, "design-decks")
+    fake.rows[key] = dataclasses.replace(
+        fake.rows[key], credential_mode="worker", access=domain.MIRRORED_ACCESS
+    )
+    before = dict(fake.rows)
+    body = _update(paused=True, **change)
+    assert _code(app.handle_knowledge_source_update(body)) == "SOURCE_WORKER_OWNED"
     assert fake.rows == before
 
 
@@ -1917,7 +2008,11 @@ def test_update_records_the_items_it_added_and_removed() -> None:
         "added": [{"type": "file", "id": FILE}],
         "removed": [],
         "include": None,
+        "mine_decisions": None,
     }
+    # The switch is recorded as the call set it.
+    off = op.audit_subject(_update(mine_decisions=False), {**response, "added": []})  # type: ignore[misc]
+    assert (off["mine_decisions"], off["added"]) == (False, [])
 
 
 def test_parse_links_answers_each_link_and_reads_no_store(fake: _Store) -> None:
@@ -2035,18 +2130,72 @@ def test_an_update_asks_again_over_a_full_request_already_waiting(fake: _Store, 
     assert detail["full"] is True and detail["requested_at"] != waiting
 
 
+NOON = 1_767_268_800.0  # 2026-01-01T12:00:00Z
+
+
+def _request_clock(monkeypatch: pytest.MonkeyPatch, at: float) -> ManualClock:
+    """A manual clock under every request stamp."""
+    clock = ManualClock(t=at)
+    monkeypatch.setattr(app, "utc_now", lambda: datetime.fromtimestamp(clock(), UTC))
+    return clock
+
+
+def _asked(fake: _Store) -> str:
+    return str(json.loads(fake.states["design-decks"]["detail"])["requested_at"])
+
+
 def test_an_update_s_request_differs_from_one_made_in_the_same_second(
     fake: _Store, fleet: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    clock = _request_clock(monkeypatch, NOON + 0.25)
     asyncio.run(app.handle_knowledge_source_add(_add()))
-    same_second = app._now_iso()
-    fake.states["design-decks"] = {
-        "state_value": "",
-        "detail": json.dumps({"full": True, "requested_at": same_second}),
-    }
-    monkeypatch.setattr(app, "_now_iso", lambda: same_second)
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks", full=True)
+    asyncio.run(app.handle_knowledge_source_sync_now(body))
+    same_second = _asked(fake)
+    clock.advance(0.5)
     asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
-    assert json.loads(fake.states["design-decks"]["detail"])["requested_at"] != same_second
+    assert _asked(fake) != same_second
+
+
+def test_a_request_made_again_in_the_same_second_is_a_new_request(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the end of a turn clears a request stamped in the second of the one
+    the turn read at its start: the files changed since its listing wait for the poll."""
+    from server.knowledge.app import source_sync
+
+    clock = _request_clock(monkeypatch, NOON + 0.25)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+    asyncio.run(app.handle_knowledge_source_sync_now(body))
+    read = dict(fake.states["design-decks"])  # what a turn starts from
+    clock.advance(0.5)
+    asyncio.run(app.handle_knowledge_source_sync_now(body))
+    again = _asked(fake)
+    monkeypatch.setattr(source_sync, "store", fake)
+    src = fake.rows[(ORG, NS, "design-decks")]
+    asyncio.run(source_sync._write_state(src, read, source_sync.TurnResult()))
+    detail = json.loads(fake.states["design-decks"]["detail"])
+    assert detail["status"] == "ok" and detail["requested_at"] == again
+
+
+@pytest.mark.parametrize("writer", ["sync_now", "sync_now_full", "full_sync", "update"])
+def test_every_request_stamp_has_microseconds(
+    fake: _Store, fleet: Any, monkeypatch: pytest.MonkeyPatch, writer: str
+) -> None:
+    """Fails when a writer stamps a request to the second, or drops the fraction of a
+    whole second: such a stamp equals another made in that second."""
+    _request_clock(monkeypatch, NOON)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    if writer == "update":
+        asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
+    elif writer == "full_sync":
+        asyncio.run(app.request_full_sync(fake.rows[(ORG, NS, "design-decks")]))
+    else:
+        full = writer == "sync_now_full"
+        body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks", full=full)
+        asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert _asked(fake) == "2026-01-01T12:00:00.000000+00:00"
 
 
 @pytest.mark.parametrize(("kind", "most"), [("linear", 20), ("notion", 20), ("gdrive", 300)])
@@ -2853,7 +3002,9 @@ def test_a_folder_entry_and_a_drive_entry_of_one_id_remove_the_drive_once(
 
 def test_an_update_naming_nothing_says_what_to_name(fake: _Store, fleet: Any) -> None:
     asyncio.run(app.handle_knowledge_source_add(_add()))
-    with pytest.raises(BadConfigError, match="^name an item, a link or include to change"):
+    with pytest.raises(
+        BadConfigError, match="^name an item, a link, include or mine_decisions to change"
+    ):
         asyncio.run(app.handle_knowledge_source_update(_update()))
 
 
@@ -2904,3 +3055,99 @@ def test_shared_source_writer_is_refused_before_probe_or_registry_write(
     with acting_as(_auth(Role.WRITER)), pytest.raises(AuthInsufficientError):
         asyncio.run(app.handle_knowledge_source_add(_add()))
     assert fake.rows == {} and fake.probes == []
+
+
+MARK = (ORG, NS, "design-decks")
+
+
+def test_sync_now_and_update_mark_a_served_source_only(
+    fake: _Store, fleet: Any, request_markers: Any
+) -> None:
+    """Fails when a request for a source the request worker serves leaves no marker (it
+    then waits for the sync pass), or when one it does not serve leaves a marker that
+    every pass of the worker would read."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+    asyncio.run(app.handle_knowledge_source_sync_now(body))
+    asyncio.run(app.handle_knowledge_source_sync_now(body))  # asked again: one row
+    assert request_markers.writes == [(*MARK, True)]
+    request_markers.pending.clear()
+    asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
+    assert request_markers.writes == [(*MARK, True)] * 2
+    # `loom knowledge sync --full` runs the turns itself: its request leaves no marker.
+    request_markers.pending.clear()
+    src = fake.rows[MARK]
+    fake.states.pop("design-decks")
+    asyncio.run(app.request_full_sync(src))
+    assert _asked(fake) and len(request_markers.writes) == 2
+    state = fake.states["design-decks"]
+    for other in (
+        dataclasses.replace(src, access=domain.MIRRORED_ACCESS),
+        dataclasses.replace(src, credential_mode="connected", owner_subject="person"),
+        dataclasses.replace(src, credential_mode="crawl"),
+        dataclasses.replace(src, credential_mode="worker", worker_subject="sa:worker"),
+    ):
+        assert asyncio.run(app.start_soon(other, state)) == ""
+    fake.inactive.add((ORG, NS))
+    assert asyncio.run(app.start_soon(src, state)) == ""
+    fake.inactive.clear()
+    fake.erasures.append({"scope_type": "namespace", "scope_value": NS})
+    assert asyncio.run(app.start_soon(src, state)) == ""
+    fake.erasures.clear()
+    assert len(request_markers.writes) == 2
+    assert asyncio.run(app.start_soon(src, state)) and len(request_markers.writes) == 3
+
+
+@pytest.mark.parametrize("status", ["rate_limited", "credential_invalid", "failed"])
+def test_start_soon_writes_no_marker_after_a_turn_that_was_not_ok(
+    fake: _Store, request_markers: Any, status: str
+) -> None:
+    """Fails when asking again and again starts a turn each time on a source the
+    provider is refusing: more requests than polling sends it."""
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    fake.states["design-decks"] = {
+        "state_value": "",
+        "detail": json.dumps({"status": status, "last_synced_at": "2026-01-01T11:00:00+00:00"}),
+    }
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+    out = asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert out.starts_after == "" and _asked(fake)  # recorded, for the sync pass
+    assert request_markers.writes == []
+    asyncio.run(request_markers.write(ORG, NS, "sentinel", pending=False))
+    assert request_markers.writes == [(ORG, NS, "sentinel", False)]
+
+
+def test_sync_now_answers_when_the_turn_can_start(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the answer promises a start the gap forbids, or hides one that is due."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_request_gap_seconds", 120)
+    clock = _request_clock(monkeypatch, NOON)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    body = KnowledgeSourceSyncNowInput(org=ORG, namespace=NS, name="design-decks")
+    # Never synced: now.
+    out = asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert out.starts_after == "2026-01-01T12:00:00+00:00"
+    synced = {"status": "ok", "last_synced_at": "2026-01-01T11:59:30+00:00"}
+    fake.states["design-decks"] = {"state_value": "", "detail": json.dumps(synced)}
+    # 30 s after its last turn: the end of the gap.
+    out = asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert out.starts_after == "2026-01-01T12:01:30+00:00"
+    clock.advance(300)  # past the gap: now
+    out = asyncio.run(app.handle_knowledge_source_sync_now(body))
+    assert out.starts_after == "2026-01-01T12:05:00+00:00"
+    fake.rows[MARK] = dataclasses.replace(fake.rows[MARK], access=domain.MIRRORED_ACCESS)
+    assert asyncio.run(app.start_soon(fake.rows[MARK], fake.states["design-decks"])) == ""
+
+
+def test_the_local_single_user_is_the_sources_creator(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source added without a token on a single-user server only this
+    machine reaches records no creator, or records `you` on any other server."""
+    serve(monkeypatch, bind_host="0.0.0.0")
+    asyncio.run(app.handle_knowledge_source_add(_add(name="elsewhere")))
+    assert fake.rows[(ORG, NS, "elsewhere")].created_by == ""
+    serve(monkeypatch)
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    assert fake.rows[(ORG, NS, "design-decks")].created_by == "you"

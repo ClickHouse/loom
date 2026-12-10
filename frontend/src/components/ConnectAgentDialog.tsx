@@ -74,7 +74,7 @@ export function AuthOffConnect({ instructionsId }: { instructionsId?: string }) 
 function CopyBlock({ text, label }: { text: string; label: string }) {
   return (
     <div className="relative">
-      <pre className="text-xs font-mono bg-bg border border-border rounded-sm p-2.5 pr-32 max-h-40 overflow-auto whitespace-pre-wrap break-all">
+      <pre className="text-xs font-mono bg-surface-2 border border-border rounded-sm p-2.5 pr-32 max-h-40 overflow-auto whitespace-pre-wrap break-all">
         {text}
       </pre>
       <CopyButton text={text} label={label} className="absolute top-1.5 right-1.5" />

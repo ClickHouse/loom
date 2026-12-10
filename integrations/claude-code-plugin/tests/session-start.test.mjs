@@ -1257,6 +1257,12 @@ test("the code line says why the index is not read, as the server answered it", 
     line({ ...row, reason: "not_member", joinPolicy: "approval", standing: "none" }),
     `${held}and this session's principal is not a reader of it (a maintainer approves readers).\n\n`,
   );
+  // A closed one takes no request: a maintainer adds readers (`code.repos` lists it to a
+  // flat admin).
+  assert.equal(
+    line({ ...row, reason: "not_member", joinPolicy: "closed", standing: "none" }),
+    `${held}and this session's principal is not a reader of it (the namespace is closed: a maintainer adds readers).\n\n`,
+  );
   assert.equal(
     line({ ...row, reason: "not_member", joinPolicy: "approval", standing: "pending" }),
     `${held}and this session's principal is not a reader of it (a request to join is pending).\n\n`,
@@ -1266,13 +1272,40 @@ test("the code line says why the index is not read, as the server answered it", 
     `${held}and this session's token does not name that namespace.\n\n`,
   );
   assert.equal(line({ ...row, reason: "closed" }), `${held}and this session's principal may not read it.\n\n`);
+  // No reason: the listing could not read the grants.
+  for (const delegated of [false, true]) {
+    assert.equal(line({ ...row, reason: "", delegated }), `${held}and this session's principal may not read it.\n\n`);
+  }
+  // A delegated token is refused by its creator's grants: the line names that account, and
+  // not the token's own request, whose approval does not admit it.
+  const creator = `${held}and the account that created this session's token is not a reader of it`;
+  assert.equal(
+    line({ ...row, reason: "not_member", joinPolicy: "approval", standing: "pending", delegated: true }),
+    `${creator} (a maintainer approves readers).\n\n`,
+  );
+  assert.equal(
+    line({ ...row, reason: "not_member", joinPolicy: "open", standing: "none", delegated: true }),
+    `${creator} (the namespace is open to join).\n\n`,
+  );
+  assert.equal(
+    line({ ...row, reason: "token_scope", delegated: true }),
+    `${held}and this session's token does not name that namespace.\n\n`,
+  );
   // No index of the repository at all, or an answer that names none.
   const none = "# Loom code index: x/y is not in this Loom's code index.\n\n";
   assert.equal(notIndexedLine(remotes, { indexed: false }), none);
   assert.equal(line({ reason: "not_member" }), none);
   assert.equal(notIndexedLine(remotes), none);
   for (const reason of ["not_member", "token_scope", "closed", ""]) {
-    assert.doesNotMatch(line({ ...row, reason, joinPolicy: "open" }), ASKS, reason);
+    for (const joinPolicy of ["open", "approval", "closed"]) {
+      for (const delegated of [false, true]) {
+        assert.doesNotMatch(
+          line({ ...row, reason, joinPolicy, delegated }),
+          ASKS,
+          `${reason}/${joinPolicy}/${delegated}`,
+        );
+      }
+    }
   }
 });
 
@@ -1492,4 +1525,32 @@ test("a plugin's new session asks the pack for no search and prints the memories
     assert.match(bodies[0].query, /^Resume work on /, JSON.stringify(opts));
     assert.equal(bodies[0].only_sections, undefined, JSON.stringify(opts));
   }
+});
+
+/** The `token_budget` of every `context.pack` a memory-mode session sends with
+ *  LOOM_CONTEXT_TOKEN_BUDGET set to `value`; undefined leaves it unset. */
+async function sentBudgets(t, value) {
+  const { home, dir } = checkout(t, null);
+  const loom = await fakeLoom();
+  t.after(loom.close);
+  await startSession(loom.url, dir, home, {
+    env: {
+      LOOM_MODE: "memory",
+      // A checkout above the temporary folder does not answer for it.
+      GIT_CEILING_DIRECTORIES: path.dirname(dir),
+      ...(value === undefined ? {} : { LOOM_CONTEXT_TOKEN_BUDGET: value }),
+    },
+  });
+  return loom.packs.map((body) => body.token_budget);
+}
+
+// `context.pack` takes a `token_budget` of 200 to 12,000 and refuses any
+// other: a budget sent as typed outside that range is a session with no primer.
+test("a budget below the server's floor is sent as the floor", async (t) => {
+  assert.deepEqual(await sentBudgets(t, "150"), [200]);
+  assert.deepEqual(await sentBudgets(t, undefined), [1200]);
+});
+
+test("a budget above its ceiling is sent as the ceiling", async (t) => {
+  assert.deepEqual(await sentBudgets(t, "20000"), [12000]);
 });

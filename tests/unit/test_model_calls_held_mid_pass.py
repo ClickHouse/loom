@@ -265,10 +265,10 @@ def test_session_judging_and_contrasts_record_no_failure_when_held(monkeypatch, 
     llm = SimpleNamespace(complete=_raise(error))
     result = so.DistillResult()
     ch = _CH([{"org": "acme", "namespace": "n", "session_id": "s", "summary_text": "x"}])
-    asyncio.run(so.label_sessions(ch, llm, so.DistillConfig(), result))
+    asyncio.run(so.label_sessions(ch, llm, so.DistillConfig(), result, refused=()))
     assert result.failures == [] and ch.inserted == []
     monkeypatch.setattr(so, "_contrast_pair", _raise(error))
-    asyncio.run(so.distil_contrasts(ch, llm, so.DistillConfig(), result))
+    asyncio.run(so.distil_contrasts(ch, llm, so.DistillConfig(), result, refused=()))
     assert result.failures == [] and result.reflections_written == 0
 
 
@@ -514,15 +514,11 @@ def test_a_bulk_write_answers_a_held_conflict_check(monkeypatch, error) -> None:
     from server.memory.app import bulk_set
     from server.memory.app import conflicts as cf
 
-    async def policy(*_a, **_k) -> str:
-        return "auto_reinforce"
-
     async def threshold(*_a, **_k) -> float:
         return 0.85
 
     monkeypatch.setattr(cf, "check_on_commit", _raise(error))
-    # the call's one policy and threshold read, without a ClickHouse
-    monkeypatch.setattr(cf, "namespace_conflict_policy", policy)
+    # the type's threshold read, without a ClickHouse
     monkeypatch.setattr(cf, "_resolve_threshold", threshold)
     entry = SimpleNamespace(memory_type="semantic", memory_key="k", valid_at=None)
     put = SimpleNamespace(
@@ -537,6 +533,7 @@ def test_a_bulk_write_answers_a_held_conflict_check(monkeypatch, error) -> None:
                 [(0, None, None, None)],
                 [[0.1]],
                 floors={},
+                ns_row=None,
             )
         )
 

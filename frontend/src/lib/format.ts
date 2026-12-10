@@ -106,6 +106,17 @@ export function listTime(time: string | null | undefined): string {
     : fmt("month-day-year", { month: "short", day: "numeric", year: "numeric" }).format(d);
 }
 
+/** A UTC calendar day ("YYYY-MM-DD") written as a list row's date: "Sep 20", or
+ *  "Sep 20, 2025" in another year. The day is the server's, so it is never shifted to the
+ *  reader's zone; anything that is not a day comes back as it is. */
+export function utcDay(day: string): string {
+  const d = parseChTime(day);
+  if (!d) return day;
+  return d.getUTCFullYear() === new Date().getUTCFullYear()
+    ? fmt("utc-month-day", { month: "short", day: "numeric", timeZone: "UTC" }).format(d)
+    : fmt("utc-month-day-year", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(d);
+}
+
 /** The absolute time behind a `listTime`, in UTC: "Sep 20, 2026, 14:32 UTC". */
 export function listTimeTitle(time: string | null | undefined): string {
   const d = parseChTime(time);
@@ -254,14 +265,6 @@ export function fmtInt(n: number | null | undefined): string {
 export function absoluteTime(time: string | null | undefined): string {
   const d = parseChTime(time);
   return d ? fmt("abs", { dateStyle: "medium", timeStyle: "short" }).format(d) : (time ?? "");
-}
-
-/** A `code.refresh` caller line without the fields the caller left empty (`expected_head=`). */
-export function refreshDetail(detail: string): string {
-  return (detail || "")
-    .split(/\s+/)
-    .filter((part) => part && !part.endsWith("="))
-    .join(" ");
 }
 
 /** What a card shows for a high row, which the list sends without its value. */

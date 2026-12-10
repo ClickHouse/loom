@@ -51,6 +51,7 @@ from typing import Any
 from server.code.app.index import erasing
 from server.code.store.index import build_row
 from server.code.store.index.graph_stats import GraphStatsState
+from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.datetimes import utc_now as _utcnow
@@ -404,20 +405,22 @@ async def _refit_jit_risk(repos: list[Any], result: CodeGraphStatsResult) -> Non
     namespace, refitted when its stored fit is a week old — one QA statement
     and a ~0.3 s fit per namespace, never fatal to the pass."""
     from server.code.app.index import risk_fit
+    from server.code.domain.index.repos import derived_once
     from server.code.store.index import CodeRepo
 
     repo = CodeRepo()
-    for cfg in repos:
-        out = await risk_fit.refit_namespace(repo, cfg.org, cfg.namespace)
-        if out.status == "written":
-            result.jit_risk_fits += 1
-            result.jit_risk_fit_n = out.n
-            result.jit_risk_holdout_auc = out.holdout_auc
-            logger.info("code_graph_stats: risk fit %s — %s", cfg.label, out.detail)
-        elif out.status == "failed":
-            result.errors.append(f"{cfg.label}: jit_risk: {out.detail}")
-        else:
-            result.jit_risk_skipped += 1
+    with derived_once():  # each entry is asked for the tracker bound to it
+        for cfg in repos:
+            out = await risk_fit.refit_namespace(repo, cfg.org, cfg.namespace)
+            if out.status == "written":
+                result.jit_risk_fits += 1
+                result.jit_risk_fit_n = out.n
+                result.jit_risk_holdout_auc = out.holdout_auc
+                logger.info("code_graph_stats: risk fit %s — %s", cfg.label, out.detail)
+            elif out.status == "failed":
+                result.errors.append(f"{cfg.label}: jit_risk: {out.detail}")
+            else:
+                result.jit_risk_skipped += 1
 
 
 async def _run(result: CodeGraphStatsResult) -> None:
@@ -427,7 +430,9 @@ async def _run(result: CodeGraphStatsResult) -> None:
     from server.code.domain.index.repos import configured_repos
 
     started = time.monotonic()
-    repos = configured_repos()
+    # An org that is not active on this cell waits; a shut cell gate takes no entry.
+    refused = await org_registry.work_refused()
+    repos = [c for c in configured_repos() if org_registry.takes_work(c.org, refused)]
     # The cheap legs run for the namespaces that are owed
     # them — stats missing or older than the interval (the first-pass rule,
     # per namespace).

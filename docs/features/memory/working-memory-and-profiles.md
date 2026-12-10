@@ -90,7 +90,8 @@ Field lists: [operations reference](../../reference/operations.md#profile).
   (`user_id` `-`) render.
 - **Search.** Profile rows stay out of `memory.search`. The `loom_search` tool has a
   profile leg that scores sections by meaning when a question is about the user; each
-  section's vector is refreshed off the request path after every write. See
+  section's vector is refreshed off the request path after every write. A section that
+  is proposed, rejected or retired is no hit, as it is no part of the render. See
   [unified search](../unified-search.md).
 - **Folding facts into a profile.** The `profile_consolidation` worker (off by default,
   `LOOM_PROFILE_CONSOLIDATION_ENABLED`) folds a user's preference and decision memories

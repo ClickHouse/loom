@@ -34,6 +34,7 @@ ErrorCode = Literal[
     "config",
     "unsupported",
     "denied",
+    "forbidden",
     "reconnect",
     "session_ended",
     "unavailable",
@@ -61,9 +62,13 @@ class MCPSourceError(Exception):
 # result, a mapped read's returned id that differs, or a reply that breaks Streamable
 # HTTP or JSON-RPC framing is `protocol`; a reply the HTTP layer cannot frame, such as
 # an interrupted one, is `unavailable`. An upstream HTTP status maps in
-# `_check_response`. The worker answers `schema`, `limit`, `unsupported` and `protocol`
-# all as `unsupported`. A profile refused at startup is one StartupError, whatever its
-# code.
+# `_check_response`: the upstream's own 403 to the resource request itself (a
+# `resources/read`, or the mapped read's `tools/call`) is `forbidden`, its verdict that the
+# account cannot read that resource. A 403 to `initialize`, tool discovery, the GET
+# stream or the closing DELETE may be a network policy in front of the upstream, so it is
+# `denied`, like every refusal this worker decides.
+# The worker answers `schema`, `limit`, `unsupported` and `protocol` all as
+# `unsupported`. A profile refused at startup is one StartupError, whatever its code.
 def _error_code(error: BaseException) -> ErrorCode:
     if isinstance(error, (AddressResolutionError, MCPSourceError)):
         return error.code
@@ -83,6 +88,7 @@ def _error_code(error: BaseException) -> ErrorCode:
         codes = {_error_code(child) for child in error.exceptions}
         priorities: tuple[ErrorCode, ...] = (
             "denied",
+            "forbidden",
             "reconnect",
             "limit",
             "timeout",
@@ -100,7 +106,7 @@ def _error_code(error: BaseException) -> ErrorCode:
 
 # Failures that also stop the closing DELETE: lost authority, or a deadline the read
 # already missed, which the close does not wait out again.
-_CLOSE_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "reconnect", "timeout"})
+_CLOSE_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "forbidden", "reconnect", "timeout"})
 # Failures of the closing DELETE that still replace a completed read's result.
 _AUTHORITY_REFUSALS: frozenset[ErrorCode] = frozenset({"denied", "reconnect"})
 
@@ -114,12 +120,24 @@ def _guard_state(deadline: float, failure: ErrorCode | None, *, active: bool = T
         raise MCPSourceError("timeout")
 
 
+# The JSON-RPC methods that read the selected resource; only their 403 is the upstream's
+# word on the account's access to it.
+_READ_METHODS = frozenset({"resources/read", "tools/call"})
+
+
 def _check_response(
-    method: str, response: httpx.Response, *, has_session: bool, expects_post_reply: bool
+    method: str,
+    response: httpx.Response,
+    *,
+    has_session: bool,
+    expects_post_reply: bool,
+    reads: bool = False,
 ) -> None:
     status = response.status_code
     if status == 401:
         raise MCPSourceError("reconnect")
+    if status == 403 and reads:
+        raise MCPSourceError("forbidden")
     if response.is_redirect or status == 403:
         raise MCPSourceError("denied")
     # A throttled or timed-out upstream is temporary, like a server error.
@@ -281,12 +299,12 @@ def _resource_url(identity: str) -> AnyUrl:
     return uri
 
 
-def _endpoint_url(url: str) -> httpx.URL:
+def _endpoint_url(url: str, *, scheme: str = "https") -> httpx.URL:
     try:
         _string(url, 2048)
         parts = urlsplit(url)
         if (
-            parts.scheme != "https"
+            parts.scheme != scheme
             or not parts.hostname
             or parts.username is not None
             or parts.password is not None
@@ -700,24 +718,32 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
         except Exception as error:  # noqa: BLE001 — HTTP exceptions may contain upstream credentials
             raise MCPSourceError(self.record_failure(error)) from None
 
-    def _expects_post_reply(self, method: str, body: bytes) -> bool:
+    def _post_request(self, method: str, body: bytes) -> str | None:
+        """The JSON-RPC request method a POST carries, which expects a reply; None for any
+        other request."""
         if method != "POST":
-            return False
+            return None
         message = types.JSONRPCMessage.model_validate_json(body).root
         if not isinstance(message, types.JSONRPCRequest):
-            return False
+            return None
         if message.method == "tools/call" and self.guard_tool_dispatch is not None:
             self.guard_tool_dispatch()
-        return True
+        return message.method
 
     async def _validate_response(
-        self, request: httpx.Request, response: httpx.Response, *, expects_post_reply: bool
+        self,
+        request: httpx.Request,
+        response: httpx.Response,
+        *,
+        expects_post_reply: bool,
+        reads: bool,
     ) -> httpx.Response:
         _check_response(
             request.method,
             response,
             has_session="mcp-session-id" in request.headers,
             expects_post_reply=expects_post_reply,
+            reads=reads,
         )
         if request.method == "DELETE":
             return httpx.Response(response.status_code, content=b"")
@@ -808,11 +834,14 @@ class _PinnedTransport(httpx.AsyncBaseTransport):
                     # A failure recorded since the check, or the deadline, stops the send.
                     self._check_state()
                 # A stale tool catalog refuses a tools/call here.
-                expects_post_reply = self._expects_post_reply(request.method, body)
+                rpc_method = self._post_request(request.method, body)
                 response = await self.inner.handle_async_request(outgoing)
                 self._check_state()
                 validated = await self._validate_response(
-                    outgoing, response, expects_post_reply=expects_post_reply
+                    outgoing,
+                    response,
+                    expects_post_reply=rpc_method is not None,
+                    reads=rpc_method in _READ_METHODS,
                 )
                 handed_off = validated is response
                 return validated

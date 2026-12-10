@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import itertools
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from operator import itemgetter
 from types import SimpleNamespace
 from typing import Any
 
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.llm import customer
@@ -87,6 +89,8 @@ class ObserveExtractResult:
 async def find_ready_sessions(
     cfg: ObserveExtractConfig,
     ch: Any | None = None,
+    *,
+    refused: Sequence[str],
 ) -> list[dict[str, Any]]:
     """Return the (org, namespace, agent, user_id, session_id) tuples that
     have at least one READY-but-not-DONE episodic observation, newest
@@ -110,9 +114,10 @@ async def find_ready_sessions(
     if cfg.namespace_filter is not None:
         scope += " AND namespace = {ns_f:String}"
         params["ns_f"] = cfg.namespace_filter
-    # An org whose model calls are switched off waits, and takes no slot.
-    scope += " AND NOT has({off:Array(String)}, org)"
-    params["off"] = sorted(await customer.switched_off_orgs())
+    # An org whose model calls are switched off, or that is not active (`refused`), waits
+    # and takes no slot.
+    off = sorted(await customer.switched_off_orgs() | set(refused))
+    scope += org_registry.ch_refused_sql("org", off, params, "off")
     rows = await ch.query_all(
         f"""
         SELECT org, namespace, agent, user_id, session_id,
@@ -524,8 +529,12 @@ async def run_pass(
     ch = get_client()
 
     with record_pass("observe_extract") as rec:
-        sessions = await find_ready_sessions(cfg, ch=ch)
+        refused = await org_registry.work_refused()
+        # None: a shut cell gate, nothing may be taken.
+        sessions = [] if refused is None else await find_ready_sessions(cfg, ch=ch, refused=refused)
         for session in sessions:
+            if not org_registry.takes_work(str(session["org"]), refused):
+                continue
             try:
                 observations = await _load_session_observations(session, cfg, ch)
                 if not observations:

@@ -356,7 +356,7 @@ describe("RepoDocsList", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Add document" }));
     expect(await screen.findByText("Uploading…")).toBeInTheDocument();
     expect(within(dialog).getByLabelText("Title")).toBeDisabled();
-    const zone = screen.getByText("on_call.md").closest("div[class*='border-dashed']") as HTMLElement;
+    const zone = screen.getByText("on_call.md").closest(".drop-zone") as HTMLElement;
     fireEvent.drop(zone, { dataTransfer: { files: [new File(["x"], "other.md")] } });
     expect(screen.queryByText("other.md")).toBeNull(); // the file on its way stays the one named
     expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();

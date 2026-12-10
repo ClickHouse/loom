@@ -110,27 +110,29 @@ HTTP answers with a status and a `detail` body, MCP with a result that carries `
 `build_router()` in `server/transport/http.py` adds one `POST /v1/<op>` route per op.
 `BodyLimitMiddleware` refuses oversized bodies with 413. `LOOM_MAX_REQUEST_BYTES`
 (32 MiB) sets the global cap; 0 disables only that cap. Fixed cell administration
-caps remain. Each request then passes these phases in order (`_make_endpoint`).
-A refusal ends the request.
+caps remain. The same middleware admits each request to the process's pools of
+requests, held calls and body bytes, and answers 429 `SERVER_BUSY` past one
+([process admission](failure-and-recovery.md#process-admission)). Each request then
+passes these phases in order (`_make_endpoint`). A refusal ends the request.
 
 Refusals and handled operation errors retain the request id, schema version and any trace or rate-limit
 headers already established by admission. The error response also keeps its own
 headers, including retry and authentication challenges. Body framing and cookies
 from the injected success response do not transfer to an error response.
 
-| Phase                | Code                                   | Refusal                                                                                                                                                                                                                                                                                                                                                                                                |
-| -------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Begin                | `_begin_request`                       | None. Sets `X-Request-Id` (the caller's when it is 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID), `X-Schema-Version` and the query tag `"<op> <request_id>"`.                                                                                                                                                                                                                           |
-| Verify token         | `_extract_auth`                        | 401 `AUTH_INVALID` (missing when auth is on, foreign scheme, failing token); 503 `AUTH_UNAVAILABLE` until the revocation list is loaded.                                                                                                                                                                                                                                                               |
-| Read body            | `_read_body`                           | 400 `VALIDATION_FAILED` on invalid JSON; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                                                                                                                                                                                                                                                           |
-| Fill identity        | `gates.with_single_user_identity`      | None. On a single-user server, for a call with no token: the install's org on every op but `code.*` and `tracker.*`, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)); a blank or `"-"` namespace on any other op that requires one, code and tracker ops aside, is dropped, so validation refuses it as missing. HTTP only. |
-| Validate             | `_validate_payload`                    | 422 `VALIDATION_FAILED` naming the fields.                                                                                                                                                                                                                                                                                                                                                             |
-| Authorize            | `_authorize` → `gates.authorize`       | 400 `IDENTITY_INCOMPLETE` (no namespace or org), 403 `AUTH_INSUFFICIENT`.                                                                                                                                                                                                                                                                                                                              |
-| Bind context, policy | `_bind_context_and_policy`             | Sets the auth context and the ledger run (`X-Loom-Run-Id`); 403 `POLICY_FORBIDDEN` when a history policy denies in `enforce` mode.                                                                                                                                                                                                                                                                     |
-| Rate limit           | `_rate_limit` → `gates.rate_limit`     | 429 `RATE_LIMITED` with `Retry-After`; `X-RateLimit-*` headers on every limited call.                                                                                                                                                                                                                                                                                                                  |
-| Idempotency          | `_idempotency_gate`                    | Replays a stored answer (`X-Idempotent-Replay: true`), or 409 `IDEMPOTENT_CONFLICT` when the key is reused with a different body.                                                                                                                                                                                                                                                                      |
-| Handler              | `_run_handler`                         | The handler's `HTTPException`, a `LoomServerError`'s code and status, or 500 `INTERNAL_ERROR`.                                                                                                                                                                                                                                                                                                         |
-| After success        | `_finish_success`, `post_handler_rows` | None. Ledger row, metrics, the body with `ignored_args`, then budget-violation, audit and idempotency rows.                                                                                                                                                                                                                                                                                            |
+| Phase                | Code                                           | Refusal                                                                                                                                                                                                                                                     |
+| -------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Begin                | `_begin_request`                               | None. Sets `X-Request-Id` (the caller's when it is 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID), `X-Schema-Version` and the query tag `"<op> <request_id>"`.                                                                                |
+| Verify token         | `_extract_auth`                                | 401 `AUTH_INVALID` (missing when auth is on, foreign scheme, failing token); 503 `AUTH_UNAVAILABLE` until the revocation list is loaded.                                                                                                                    |
+| Read body            | `_read_body`                                   | 400 `VALIDATION_FAILED` on invalid JSON; 422 `UNKNOWN_ARGUMENT` when a write op's unknown key is close to one of its fields.                                                                                                                                |
+| Fill identity        | `gates.with_single_user_identity`              | None. On a single-user server, for a call with no token: the install's org on every op but `code.*` and `tracker.*`, and its namespace and the op's agent on the everyday memory and search ops ([which ops](../reference/http-api.md#request)). HTTP only. |
+| Validate             | `gates.with_resolved_org`, `_validate_payload` | 422 `VALIDATION_FAILED` naming the fields. A blank or `"-"` org is the org the call acts in, and a blank or `"-"` namespace is left out first, so an op that requires one is refused as missing on both transports.                                         |
+| Authorize            | `_authorize` → `gates.authorize`               | 400 `IDENTITY_INCOMPLETE` (no namespace or org), 403 `AUTH_INSUFFICIENT`.                                                                                                                                                                                   |
+| Bind context, policy | `_bind_context_and_policy`                     | Sets the auth context and the ledger run (`X-Loom-Run-Id`); 403 `POLICY_FORBIDDEN` when a history policy denies in `enforce` mode.                                                                                                                          |
+| Rate limit           | `_rate_limit` → `gates.rate_limit`             | 429 `RATE_LIMITED` with `Retry-After`; `X-RateLimit-*` headers on every limited call.                                                                                                                                                                       |
+| Idempotency          | `_idempotency_gate`                            | Replays a stored answer (`X-Idempotent-Replay: true`), or 409 `IDEMPOTENT_CONFLICT` when the key is reused with a different body.                                                                                                                           |
+| Handler              | `_run_handler`                                 | The handler's `HTTPException`, a `LoomServerError`'s code and status, or 500 `INTERNAL_ERROR`.                                                                                                                                                              |
+| After success        | `_finish_success`, `post_handler_rows`         | None. Ledger row, metrics, the body with `ignored_args`, then budget-violation, audit and idempotency rows.                                                                                                                                                 |
 
 Why this order:
 
@@ -147,14 +149,16 @@ Why this order:
 controls. When either raises, the call is admitted and the failure is counted and logged
 at most once a minute (`gates._fail_open`). Authentication and authorization fail closed.
 
-**Unknown arguments.** Input models ignore unknown keys, so `server/transport/arg_check.py`
+**Unknown arguments.** Input models ignore unknown top-level keys, so `server/transport/arg_check.py`
 names them: the response carries `ignored_args` (and `did_you_mean` for a close field
 name), and HTTP sets `X-Loom-Ignored-Args`. Both list first any field the op read but
 declined to apply, then the unread keys. HTTP percent-encodes each UTF-8 name before
 joining the header components with commas; the JSON names stay unchanged.
 A write op refuses a close match with 422
 `UNKNOWN_ARGUMENT`. Identity keys and keys the transport reads itself (`consumer`,
-`traffic_class`, `explain`, the idempotency key) are never reported.
+`traffic_class`, `explain`, the idempotency key) are never reported. The nested objects
+of `memory.apply` refuse an unknown key at validation instead (422 `VALIDATION_FAILED`
+naming its path), so a misspelt predicate cannot widen a filter.
 
 **After the handler.** The ledger row carries latency and the embedding and LLM spend of
 the call. The budget-violation row (over `budget_p99_ms` × `LOOM_LATENCY_BUDGET_MULTIPLIER`),
@@ -254,7 +258,9 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    caller's default namespace: a write that names no run gets the session's `run_id`,
    except `run.*`, which names its own run, `code.*`, which acts as the deployment's
    code identity, and `working_memory.*` and `conversation.update`, where `run_id` scopes
-   or binds the row.
+   or binds the row. A read is labelled with it. A call that takes no run still carries
+   the id the session's reads are labelled with (`session_label` in `mcp_runs.py`), which
+   `run.begin` records on the run it opens.
 4. **Idempotency key.** An idempotent tool takes `_idempotency_key` (or `idempotency_key`)
    in its arguments, popped before validation.
 5. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A

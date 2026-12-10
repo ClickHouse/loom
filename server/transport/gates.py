@@ -19,7 +19,8 @@ here, once:
   (SINGLE_USER_FILLED_OPS) its namespace and the op's agent, where it left
   them out; the HTTP body every later phase reads.
 - `with_resolved_org` / `with_target`: before validation a blank or "-"
-  org is set to the org the call acts in and a padded org or namespace is
+  org is set to the org the call acts in, a blank or "-" namespace is left
+  out (validation names a required one) and a padded org or namespace is
   stripped; after authorization an absent optional namespace is set to the
   authorized one, and read-only operations take its absent optional org too.
   The handler therefore reads and writes where the call was
@@ -30,8 +31,9 @@ here, once:
   check (`tenancy.ensure_held`), first-contact provisioning, the
   role + namespace gate (`authorize_op`, raising PermissionError /
   IdentityIncompleteError; a scoped token in its own org gets a refused default's own
-  refusal instead), then the restricted-access audit row and the first-write
-  registration.
+  refusal instead, and where the deployment sets no default, its code call that names
+  no namespace is told which code namespaces it reads), then the restricted-access
+  audit row and the first-write registration.
 - `policy`: the history policy gate on the authorized identity (raises
   PolicyForbiddenError).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
@@ -40,6 +42,12 @@ here, once:
   their own errors — an unclassifiable call is `interactive`, a limiter that
   raises admits the call — and each failure is counted and logged once per
   interval, so a broken limiter is visible without logging every request.
+- `handler_refusal`: after the dispatch, a code handler's own refusal of a call that
+  names no namespace is told the code namespaces its caller reads, as the gate's is.
+- `code_names_rate_limit`: the budget of that lookup, for both refusals. A call that
+  names no namespace draws no bucket, so the lookup draws code.repos' from a slot of
+  the caller's own. Past it, or when the limiter fails, nothing is read and the refusal
+  names none.
 """
 
 from __future__ import annotations
@@ -52,13 +60,17 @@ from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import tenancy
 from server.code.app.common import (
+    NoCodeNamespaceError,
     gate_default_refused,
+    name_a_namespace,
+    namespaces_field,
     note_gate_default_refused,
     plane_namespace_for,
     plane_org_for,
 )
 from server.core import fail_open
 from server.core.errors import IdentityIncompleteError
+from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
 
 if TYPE_CHECKING:
@@ -168,23 +180,31 @@ def resolve_org(op: Operation, org: Any, auth: AuthInfo | None) -> str | None:
 
 def with_resolved_org(op: Operation, args: dict[str, Any], auth: AuthInfo | None) -> dict[str, Any]:
     """The arguments to validate, with `org` and `namespace` as the gate reads
-    them: an org sent as a blank or "-" string is the org the call acts in, and
-    a padded org or namespace is stripped. The handler, and a validator that
-    reads the org (an inbox's webhook secret names it), then see the tenant the
-    gate authorizes, never the literal "-" every token reaches or a padded name
-    an erasure of the org would miss. A copy: validation, and its own refusal
-    row, read it; every later refusal's ledger row reads the arguments as
-    admitted (over HTTP, after the single-user fill and the `@me` mapping). A
-    missing, null or non-string value is left for validation."""
+    them: an org sent as a blank or "-" string is the org the call acts in, a
+    namespace sent as one is left out, and a padded org or namespace is stripped.
+    The handler, and a validator that reads the org (an inbox's webhook secret
+    names it), then see the tenant the gate authorizes, never the literal "-"
+    every token reaches or a padded name an erasure of the org would miss. The
+    gate checks no namespace for a blank one, so an op that requires one answers
+    VALIDATION_FAILED naming it; one where it is optional runs without it, except
+    a `code.*` op, which takes the code namespace (`with_target`). A copy:
+    validation, and its own refusal row, read it; every later refusal's ledger
+    row reads the arguments as admitted (over HTTP, after the single-user fill
+    and the `@me` mapping). A missing, null or non-string value is left for
+    validation."""
     update: dict[str, str] = {}
     if isinstance(args.get("org"), str):
         org = resolve_org(op, args["org"], auth)
         if org and org != args["org"]:
             update["org"] = org
+    blank_namespace = False
     if isinstance(args.get("namespace"), str):
         namespace = present(args["namespace"])
+        blank_namespace = namespace is None
         if namespace and namespace != args["namespace"]:
             update["namespace"] = namespace
+    if blank_namespace:
+        return {**{k: v for k, v in args.items() if k != "namespace"}, **update}
     return {**args, **update} if update else args
 
 
@@ -194,12 +214,15 @@ async def may_read(auth: AuthInfo, org: str, namespace: str) -> tuple[bool, bool
     org-readable code rule and the restricted two-factor check, decided by
     `check_authorized` alone — and, for a refusal, whether it was made
     because a read it needed failed (server.auth.fail_closed): still
-    refused, but the server's failure."""
-    from server.auth.authz import check_authorized
+    refused, but the server's failure. A refused subject (`ActedForRefused`) is
+    raised: it is no answer about the namespace."""
+    from server.auth.authz import ActedForRefused, check_authorized
     from server.operations.base import Role
 
     try:
         await check_authorized(auth, Role.VIEWER, org=org, namespace=namespace)
+    except ActedForRefused:
+        raise  # the subject's refusal, not the namespace's: answered as the op gate's
     except PermissionError as e:
         return False, bool(getattr(e, "unverified", False))
     except IdentityIncompleteError:
@@ -214,7 +237,9 @@ async def with_branch_name(
     namespace>@<branch>` replaced by the namespace that indexes that branch
     (`namespace_resolve.resolve_branch`), so HTTP and MCP resolve it alike before
     the gate authorizes the namespace it names, as it authorizes any other. A name
-    that is not that form, or names no repository, is left for the gate to refuse.
+    that is not that form, or names no repository, is left for the gate to refuse; a
+    restricted or closed repository the caller is kept from (`namespace_resolve.kept_from`)
+    counts as none.
     Raises UnknownBranchError for a branch the caller cannot read, and the gate's
     PermissionError, marked `unverified`, when a read check could not run. A copy."""
     name = args.get("namespace")
@@ -228,7 +253,10 @@ async def with_branch_name(
     async def readable(ns: str) -> tuple[bool, bool]:
         return (True, False) if auth is None else await may_read(auth, org, ns)
 
-    resolved = await nr.resolve_branch(org, name.strip(), readable)
+    async def hidden(ns: str) -> tuple[bool, bool]:
+        return (False, False) if auth is None else await nr.kept_from(auth, org, ns)
+
+    resolved = await nr.resolve_branch(org, name.strip(), readable, hidden)
     return {**args, "namespace": resolved} if resolved else args
 
 
@@ -262,7 +290,8 @@ async def with_single_user_identity(
     (`default_namespace`, as MCP asks it) and the agent on a SINGLE_USER_FILLED_OPS
     op. A field is filled when missing, null, or a string the gates read as absent
     (`_absent`: an agent of "-" is kept)."""
-    from server.identity.app.caller_home import caller_org, default_namespace
+    from server.auth.context import caller_org
+    from server.identity.app.caller_home import default_namespace
     from server.settings import settings
     from server.transport.arg_check import did_you_mean, unknown_args
 
@@ -291,13 +320,10 @@ async def with_single_user_identity(
         for name, value in fill.items()
         if value and name in fields and name not in meant and _absent(name, args.get(name))
     }
-    # A blank value the call sent is a missing one, named by validation, never the
-    # empty namespace or agent: on a field a near-miss key kept from the fill, and
-    # on a required namespace this op does not fill.
+    # A blank value the call sent on a field a near-miss key kept from the fill is a
+    # missing one, named by validation, never the empty org or agent
+    # (`with_resolved_org` leaves out every blank namespace).
     drop = {name for name in fill if name in meant}
-    namespace = fields.get("namespace")
-    if "namespace" not in update and namespace is not None and namespace.is_required():
-        drop.add("namespace")
     drop = {name for name in drop if isinstance(args.get(name), str) and _absent(name, args[name])}
     if not update and not drop:
         return args
@@ -362,17 +388,16 @@ async def authorize(
         raise PermissionError(RESERVED_REFUSED)
     # A cell serves only the orgs it holds: checked before anything below provisions
     # or writes for the call (docs/architecture/cells.md).
-    from server.auth.authz import check_acted_for
-
-    await check_acted_for(auth, target.org)
-    await tenancy.ensure_held(target.org, auth)
+    await tenancy.acted_for_and_held(target.org, auth)
     if auth is None:
         _note_admitted(target)
         return
+    from server.auth.answer_tokens import is_answer_token
     from server.auth.authz import scope_flags
     from server.auth.gateway import is_end_user
     from server.auth.personal_namespace import ensure_personal_namespace_cached
     from server.code.app.member_writes import authorize_op
+    from server.core import org_registry
 
     # First contact for a federated subject that never ran self-signup.
     # Idempotent and process-cached; after impersonation, so a trusted caller
@@ -389,18 +414,28 @@ async def authorize(
         # subject naming no active bot) is refused before anything is provisioned for it
         # (`check_acted_for` admits every other call).
         # The personal namespace is the token's own org's: on a cell, written only
-        # where that org is held (a platform admin of another org acting here is not).
-        if auth.org == target.org or await tenancy.is_held(auth.org):
+        # where that org is held and its registry row admits it (a platform admin of
+        # another org acting here is not). The call itself is judged by its target.
+        # An assistant answer only reads, and with auth off its token is minted in
+        # whatever org the ask names, so it provisions nothing.
+        if not is_answer_token(auth) and (
+            auth.org == target.org
+            or (await tenancy.is_held(auth.org) and (await org_registry.lookup(auth.org)).admits)
+        ):
             await ensure_personal_namespace_cached(
                 org=auth.org, subject=auth.subject, is_service_account=auth.is_service_account
             )
     try:
         await authorize_op(auth, op, org=target.org, namespace=target.namespace, **scope_flags(op))
-    except IdentityIncompleteError:
+    except IdentityIncompleteError as e:
         # The gate had no namespace to check because the default was refused: answer
         # with that refusal (in the token's own org), not the incomplete-identity one.
         refused = gate_default_refused()
         if refused is None or op.skip_namespace_authz:
+            # A code call that names no namespace where the deployment sets no default:
+            # the refusal names the code namespaces the token reads.
+            if target.org and op.name.startswith("code.") and not op.skip_namespace_authz:
+                raise await _naming_readable(e, auth, target.org) from None
             raise
         if auth.org not in ("*", target.org):
             raise PermissionError(
@@ -409,6 +444,49 @@ async def authorize(
         raise refused from None
     _note_admitted(target)
     await _admitted(op, auth, target, transport=transport)
+
+
+async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str] | None:
+    """The code namespaces of `org` the caller reads, for a refusal that tells it which to
+    name: the entries `code.repos` lists to it as readable, so never one it is refused.
+    None where they were not read, and the refusal then points to `code.repos` alone: the
+    caller's budget for the lookup is spent (`code_names_rate_limit`), which is drawn
+    before anything is read, or the listing cannot be read."""
+    from server.code.app.repos import readable_namespaces
+
+    if not code_names_rate_limit(auth, org):
+        return None
+    try:
+        return await readable_namespaces(auth, org)
+    except Exception as e:  # noqa: BLE001 — the refusal is answered with or without the names
+        log.warning("code namespaces of %s unread for a refusal: %s", log_value(org), log_value(e))
+        return None
+
+
+async def _naming_readable(
+    refusal: IdentityIncompleteError, auth: AuthInfo, org: str
+) -> IdentityIncompleteError:
+    """A scoped token's `refusal` on a code call in `org` that names no namespace: the
+    same words, then the code namespaces the token reads there (`name_a_namespace`),
+    which the body lists as `namespaces` where they were read, as
+    `NoCodeNamespaceError`'s does."""
+    readable = await _readable_code_namespaces(auth, org)
+    return IdentityIncompleteError(
+        f"{refusal.message}; {name_a_namespace(readable)}", **namespaces_field(readable)
+    )
+
+
+async def handler_refusal[E: BaseException](
+    op: Operation, error: E, auth: AuthInfo | None
+) -> E | NoCodeNamespaceError:
+    """A handler's `error` as its caller is answered: itself, but for a code op's refusal
+    of a call that names no namespace (`NoCodeNamespaceError`), which names the code
+    namespaces the caller reads, as `authorize` answers a scoped token's. The handler
+    does not know them, and they are read only once it has refused, within the caller's
+    budget for the lookup."""
+    if not (op.name.startswith("code.") and isinstance(error, NoCodeNamespaceError)):
+        return error
+    return NoCodeNamespaceError(error.org, await _readable_code_namespaces(auth, error.org))
 
 
 def _note_admitted(target: Target) -> None:
@@ -594,11 +672,29 @@ def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | Non
         return None
 
 
+def code_names_rate_limit(auth: AuthInfo | None, org: str) -> bool:
+    """Whether the caller's readable code namespaces may be read for a refusal in `org`
+    (`_readable_code_namespaces`). The refused call names no namespace, so it drew no
+    bucket, and the lookup makes code.repos' reads: it draws that op's buckets from a
+    slot of its own per subject (one slot for the callers with no subject), so one
+    caller's refused calls cannot use up another's slot, and each lookup still counts
+    against the org's shared bucket. A limiter that fails is noted as `rate_limit`'s
+    other failures are and leaves the names unread: the refusal needs none."""
+    from server.core.ratelimit import get_limiter
+
+    subject = auth.subject if auth is not None and auth.subject else ""
+    try:
+        return get_limiter().check(f"code-namespace-hint:{subject}", "code.repos", org=org).allowed
+    except Exception as e:  # noqa: BLE001 — a limiter error leaves the names unread
+        fail_open.note("rate_limit", "code.repos", e)
+        return False
+
+
 @contextmanager
 def tenant_slot(auth: AuthInfo | None, target: Target | None) -> Iterator[None]:
-    """Hold one of the org's in-flight slots while the handler runs
-    (`server.core.tenant_slots`). The org is the verified token's, else the
-    target's, as for the rate limiter."""
+    """Hold one of the org's in-flight slots while the handler runs, and start the request's
+    vector-scan count (`server.core.tenant_slots`). The org is the verified token's, else
+    the target's, as for the rate limiter."""
     from server.core import tenant_slots
 
     org = _rate_limit_org(auth, target) if target is not None else _token_org(auth)
@@ -608,10 +704,10 @@ def tenant_slot(auth: AuthInfo | None, target: Target | None) -> Iterator[None]:
 
 @dataclass(frozen=True, slots=True)
 class Replay:
-    """The idempotency decision for one admitted call. `scope` and
-    `body_hash` ride to the row stored after the handler (None: no key, or
-    the op is not idempotent or read-only); `conflict` means the key was used with other
-    arguments, and `hit` is the stored answer to replay."""
+    """The idempotency decision for one admitted call. `scope` and `body_hash` ride to
+    the row stored after the handler (None: no key, or the op is not idempotent, is
+    read-only or keeps no replay); `conflict` means the key was used with other arguments,
+    and `hit` is the stored answer to replay."""
 
     scope: Scope | None = None
     body_hash: str | None = None
@@ -630,18 +726,18 @@ async def idempotency_check(
     *,
     unset: tuple[str, ...] = (),
 ) -> Replay:
-    """For an idempotent op sent with a key, once the call is admitted: the
-    replay cache holds nothing for a read-only op (its retry just reads
-    again), so it costs no lookup and no in-progress claim. Otherwise the
-    key scoped to the verified caller (an anonymous call to the target's org)
-    and the op, the validated input's hash — `unset` names fields the
-    transport filled for the caller — and what the replay cache holds for
-    them. Under the ClickHouse authority the cache fails open (a failed read is a
-    miss); under Postgres, `loom.idempotency` fails closed (503)."""
+    """For an idempotent op sent with a key, once the call is admitted: the replay cache
+    holds nothing for a read-only op (its retry just reads again) or one with
+    `replays=False` (its answer must not outlive what it names), so neither costs a lookup
+    or an in-progress claim. Otherwise the key scoped to the verified caller (an anonymous
+    call to the target's org) and the op, the validated input's hash — `unset` names
+    fields the transport filled for the caller — and what the replay cache holds for them.
+    Under the ClickHouse authority the cache fails open (a failed read is a miss); under
+    Postgres, `loom.idempotency` fails closed (503)."""
     from server.core import idempotency, pg
 
     idempotency.unbind()
-    if not op.idempotent or op.read_only or not client_key:
+    if not op.idempotent or op.read_only or not op.replays or not client_key:
         return Replay()
 
     scope = idempotency.scope(

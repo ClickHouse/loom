@@ -256,6 +256,42 @@ async def test_include_usage_fills_the_counters_and_leaves_the_default_payload_a
 
 
 @pytest.mark.asyncio
+async def test_an_unfolded_rows_evidence_is_its_write_credit_plus_the_ledger(monkeypatch) -> None:
+    """A row still at its write's credit of 1 serves 1 + the ledger's evidence events, the
+    rule every read of loom.memory takes (`usage_counters`), not the greater of 1 and the
+    events alone."""
+    from server.memory.app.search import payload as mod
+
+    row = {
+        "namespace": "n",
+        "memory_key": "k1",
+        "mids": ["a"],
+        "pinned": 0,
+        "evidence_count": 1,
+        "reinforcement_base": 1,
+    }
+    counts = [
+        {
+            "namespace": "n",
+            "mid": "a",
+            "used_count": 0,
+            "used_cited_count": 0,
+            "harm_count": 0,
+            "evidence_count": 2,
+            "acted_count": 0,
+        }
+    ]
+    monkeypatch.setattr(mod, "get_client", lambda: _CH(rows=[row], counts=counts, folded=[]))
+    fact = _hit("k1")
+    await mod._fill_hit_usage(
+        [fact],
+        MemorySearchInput(org="o", namespace="n", query="q", include_usage=True),
+        ["n"],
+    )
+    assert fact.evidence_count == 3
+
+
+@pytest.mark.asyncio
 async def test_a_user_scoped_read_counts_only_that_users_rows(monkeypatch) -> None:
     """The counters of an own_user read come from that user's rows of the key, and the
     folded reinforcement from that user's credit, not the busiest user's."""
@@ -478,11 +514,11 @@ async def test_consumer_tagging_statement_splits_on_the_fallback_classes() -> No
             return []
 
     ch = _S()
-    await admin_repo.consumer_tagging(3600, 10, org="dev", ch=ch)  # type: ignore[arg-type]
+    await admin_repo.consumer_tagging(3600, 10, orgs=["dev"], ch=ch)  # type: ignore[arg-type]
     sql, params = ch.calls[0]
     assert "GROUP BY org, agent" in sql and "AS tagged_ratio" in sql
     assert set(params["untagged"]) == {"", "anonymous", "user", "service-account"}
-    assert params["org"] == "dev" and "AND org = {org:String}" in sql
+    assert params["orgs"] == ["dev"] and "AND org IN {orgs:Array(String)}" in sql
 
 
 def test_admin_consumers_window_carries_the_tagging_rows(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -498,13 +534,13 @@ def test_admin_consumers_window_carries_the_tagging_rows(monkeypatch: pytest.Mon
     app.include_router(admin_router)
     client = TestClient(app)
 
-    async def _consumers(since, limit, *, org=None, operator=False, ch=None):
+    async def _consumers(since, limit, *, orgs=None, operator=False, ch=None):
         return []
 
-    async def _outcomes(since, limit, *, org=None, ch=None):
+    async def _outcomes(since, limit, *, orgs=None, ch=None):
         return []
 
-    async def _tagging(since, limit, *, org=None, operator=False, ch=None):
+    async def _tagging(since, limit, *, orgs=None, operator=False, ch=None):
         return [
             {
                 "org": "clickhouse",
@@ -527,7 +563,7 @@ def test_admin_consumers_window_carries_the_tagging_rows(monkeypatch: pytest.Mon
     assert row["agent"] == "clickgap" and row["tagged"] == 117 and row["untagged"] == 2808
     assert row["tagged_ratio"] == 0.04 and row["tag"] == "clickgap"
 
-    async def _boom(since, limit, *, org=None, ch=None):
+    async def _boom(since, limit, *, orgs=None, ch=None):
         raise RuntimeError("no column")
 
     monkeypatch.setattr(admin_repo, "consumer_tagging", _boom)

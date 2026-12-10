@@ -91,8 +91,8 @@ shared volume.
 - **One engine.** Under the default ClickHouse authority, vector search, lexical search,
   the graph walk, filters, audit and erasure are SQL over the same rows, with no second
   store to keep in step. The cost is that every read is a query, not a key-value hit.
-  Under the Postgres authority, point reads (by key or id, outside an `as_of` replay)
-  are answered from Postgres.
+  Under the Postgres authority, point reads of today's state (by key or id) are answered
+  from Postgres.
 - **A write is a new version.** The memory tables are `ReplacingMergeTree(version)` read
   with `FINAL`. A revision, tombstone, pin or restore inserts a new version row.
 
@@ -323,6 +323,7 @@ stateDiagram-v2
     proposed --> active: memory.proposal_decide (accept)
     proposed --> conflicted: memory.proposal_decide (accept, contradicted on trial)
     proposed --> rejected: memory.proposal_decide (reject)
+    proposed --> rejected: run.grade (auto policy, at reject_after_fails)
     active --> rejected: memory.reject
     active --> superseded: newer write (newest_wins, refines, conflict resolver)
     superseded --> active: memory.restore
@@ -571,6 +572,13 @@ are, which cannot show that the definitions that left it `unresolved` are gone: 
 is followed when that read finds the one definition that is it, and stays `unresolved`
 otherwise, as over a range that is not searched.
 
+The link worker starts no git for a repository whose git mirror is not on its host
+(still cloning, or `LOOM_GIT_HISTORY=none`): the repository's links stay at the commit
+they were last checked at, memories written since wait to be linked, and a pass on a host
+that has the mirror takes both up. The pass outcome names what it left alone under
+`skipped`, the linking or the recheck of that repository with the reason, the first five
+of a pass.
+
 The `memory_code_links` worker's pass outcome counts in `wide_ranges` the ranges past 32
 files its own pass followed, not those a `code.refresh` call followed first. A `missing`
 link comes back only when its own name does. A definition moved to another file under its
@@ -664,7 +672,8 @@ definition, under any of the link's last 16 names, with the text the memory was 
 against: a release branch that still has the old text reads `fresh` after trunk changed
 it, and one that has code trunk removed still gets its lesson. Where the branch's files
 cannot be read (a host with `LOOM_GIT_HISTORY=none` has no git mirror), a lesson carries
-trunk's last state.
+trunk's last state, and its `use_guidance` is decided with the code state unknown, so it
+never reads `follow_if_applicable`.
 
 The links are read where the code is:
 
@@ -690,7 +699,10 @@ The links are read where the code is:
   commit that put its code in a changed, unresolved or missing state) when one is known, and
   `supersedes_key` when it replaces an older row, and `code_moved` (its links to code in the
   file that is now at another path or symbol than it was written against) when there are
-  any; a row another row read for the answer supersedes is not served. `lessons_left_out`
+  any; a row another row read for the answer supersedes is not served. These rows' links
+  are checked against the trunk only: on an answer from another branch, a row that check
+  found `fresh` or `moved` reads `code_state: "unknown"` with no `rev` or `code_moved`, and
+  a `changed`, `unresolved` or `missing` row reads as on trunk. `lessons_left_out`
   counts the rows the cap, a cut or that rule left out. A decision or constraint is served
   whole or left out. The read runs after the answer, never enters the search memo, and is
   skipped for `include_lessons: false`, with `code_result_lessons` off, or for a token
@@ -981,10 +993,11 @@ number written in its text is edited, and `files` only by the link pass's own re
 | `tombstoned_at`   | record | When the writer deleted it.                                                             |
 | `expires_at`      | record | When the row leaves the served set, if its writer or the namespace owner set an expiry. |
 
-An `as_of` read replays one axis. `as_of_basis="valid_time"` (the default) asks what was
-true at T: rows whose best world date (`valid_at`, else `temporal_anchor`, else
-`created_at`) is at or before T. `as_of_basis="knowledge_time"` asks what Loom had
-learned by T: rows written by T and not retired, deleted or invalidated by T.
+A read or a search with a time field answers from the version history. `as_of` asks
+what held at T in the world: the versions whose content applied then, by `valid_at`,
+else the event date the row carries, else its first write. `known_as_of` asks what Loom
+had recorded by T: each key's newest version at T
+([past-time reads](../features/memory/past-time-reads.md)).
 
 Under `newest_wins`, a templated substitution retires the peer only if the peer's
 `valid_at` is not later than the new row's, so a backfill of old facts does not retire
@@ -1033,7 +1046,8 @@ so `memory.ask` keeps unattested `external` rows out of its synthesis
   extracted fact was drawn from, and `memory.lineage` walks how a shared memory was
   promoted.
 - **Attestation.** `memory.verify` records who vouched for the content, bound to its
-  hash. Reads report `verification`: `human` or `process` while the content is unchanged,
+  hash. A caller that sends `if_match_sha256` attests only the content it read. Reads
+  report `verification`: `human` or `process` while the content is unchanged,
   `stale` once it changes, `none` if never attested. An edit keeps the attestation and
   reads as `stale`; it never transfers trust to new content.
 

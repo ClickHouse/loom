@@ -1,4 +1,5 @@
-"""Private HTTP callbacks for Loom's transient reads and connection enrollment."""
+"""Private HTTP callbacks for Loom's transient reads, connection enrollment and a
+person's own authorization."""
 
 from __future__ import annotations
 
@@ -12,7 +13,8 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import Message, Receive, Scope, Send
 
-from .enrollment import EnrollmentGrant, EnrollmentService
+from .authorization import AuthorizationService
+from .enrollment import AuthorizationOperation, EnrollmentGrant, EnrollmentService
 from .read_service import ReadFailure, ReadService
 
 _CACHE_HEADERS = {"Cache-Control": "no-store"}
@@ -38,6 +40,29 @@ def _error(code: str, status: int) -> JSONResponse:
     return JSONResponse({"status": code}, status, headers=_CACHE_HEADERS)
 
 
+def _read_error(error: ReadFailure) -> JSONResponse:
+    """A read's refusal; the upstream's own access denial names its reason, so Loom can tell
+    it from a refusal of the grant or the binding."""
+    if error.upstream_access:
+        body = {"status": "denied", "reason": "upstream_access"}
+        return JSONResponse(body, _STATUSES["denied"], headers=_CACHE_HEADERS)
+    return _error(error.code, _STATUSES[error.code])
+
+
+def _bodyless_grant(request: Request) -> str | JSONResponse:
+    """The grant of a request that takes no query string and no body, or its refusal."""
+    if (
+        request.url.query
+        or request.headers.get("content-length", "0") != "0"
+        or "transfer-encoding" in request.headers
+    ):
+        return _error("invalid", 400)
+    auth = request.headers.getlist("authorization")
+    if len(auth) != 1 or not auth[0].startswith("Bearer "):
+        return _error("denied", 403)
+    return auth[0][7:]
+
+
 class _ReadRoute:
     def __init__(self, service: ReadService, operation: Literal["live", "check_access"]) -> None:
         self.service = service
@@ -45,18 +70,11 @@ class _ReadRoute:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         request = Request(scope, receive)
-        if (
-            request.url.query
-            or request.headers.get("content-length", "0") != "0"
-            or "transfer-encoding" in request.headers
-        ):
-            await _error("invalid", 400)(scope, receive, send)
+        grant = _bodyless_grant(request)
+        if not isinstance(grant, str):
+            await grant(scope, receive, send)
             return
-        auth = request.headers.getlist("authorization")
-        if len(auth) != 1 or not auth[0].startswith("Bearer "):
-            await _error("denied", 403)(scope, receive, send)
-            return
-        result = asyncio.create_task(self._deliver(auth[0][7:], scope, receive, send))
+        result = asyncio.create_task(self._deliver(grant, scope, receive, send))
         disconnect = asyncio.create_task(_disconnect(request))
         try:
             await asyncio.wait((result, disconnect), return_when=asyncio.FIRST_COMPLETED)
@@ -92,7 +110,7 @@ class _ReadRoute:
                 await response(scope, receive, emit)
         except ReadFailure as error:
             if not started:
-                await _error(error.code, _STATUSES[error.code])(scope, receive, send)
+                await _read_error(error)(scope, receive, send)
         except Exception:  # noqa: BLE001 — adapter failure text can expose credential or document data
             if not started:
                 await _error("unavailable", 503)(scope, receive, send)
@@ -170,8 +188,48 @@ class _EnrollRoute:
             await asyncio.gather(result, disconnect, return_exceptions=True)
 
 
-def create_app(service: ReadService, enrollment: EnrollmentService | None = None) -> Starlette:
-    """Serve the read routes, and the enrollment route only with an enrollment key."""
+class _AuthorizeRoute:
+    """Start, finish or revoke a person's authorization. Everything it needs is inside
+    the signed grant, so the request has no body and no query string."""
+
+    def __init__(self, service: AuthorizationService, operation: AuthorizationOperation) -> None:
+        self.service = service
+        self.operation = operation
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        token = _bodyless_grant(Request(scope, receive))
+        if not isinstance(token, str):
+            await token(scope, receive, send)
+            return
+        response: JSONResponse
+        try:
+            async with self.service.admitted(token, self.operation) as grant:
+                if self.operation == "authorize_start":
+                    response = JSONResponse(self.service.start(grant), headers=_CACHE_HEADERS)
+                elif self.operation == "authorize_finish":
+                    # A finish runs to its answer, which the grant's expiry bounds, even
+                    # when the caller has left: its code is spent either way.
+                    answer = await self.service.finish(grant)
+                    response = JSONResponse(answer, headers=_CACHE_HEADERS)
+                else:
+                    # A revocation runs to its answer too: Loom stopped reading before
+                    # it asked, and a caller that left asks again.
+                    revoked = await self.service.revoke(grant)
+                    response = JSONResponse(revoked, headers=_CACHE_HEADERS)
+        except ReadFailure as error:
+            response = _error(error.code, _STATUSES[error.code])
+        except Exception:  # noqa: BLE001 — failure text can expose the code, the verifier or a token
+            response = _error("unavailable", 503)
+        await response(scope, receive, send)
+
+
+def create_app(
+    service: ReadService,
+    enrollment: EnrollmentService | None = None,
+    authorization: AuthorizationService | None = None,
+) -> Starlette:
+    """Serve the read routes, the enrollment route only with an enrollment key, and the
+    three authorization routes only when a profile carries an authorization block."""
     routes = [
         Route("/v1/live", _ReadRoute(service, "live"), methods=["POST"], name="live"),
         Route(
@@ -184,5 +242,15 @@ def create_app(service: ReadService, enrollment: EnrollmentService | None = None
     if enrollment is not None:
         routes.append(
             Route("/v1/enroll", _EnrollRoute(enrollment), methods=["POST"], name="enroll")
+        )
+    if authorization is not None:
+        operations: tuple[tuple[str, AuthorizationOperation], ...] = (
+            ("/v1/authorize/start", "authorize_start"),
+            ("/v1/authorize/finish", "authorize_finish"),
+            ("/v1/authorize/revoke", "authorize_revoke"),
+        )
+        routes.extend(
+            Route(path, _AuthorizeRoute(authorization, operation), methods=["POST"], name=operation)
+            for path, operation in operations
         )
     return Starlette(routes=routes)

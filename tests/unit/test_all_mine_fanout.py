@@ -240,6 +240,22 @@ def test_an_unaddressed_search_starts_at_home_even_past_the_cap(
     assert arguments["namespace"] == "alice"
 
 
+def test_a_padded_org_reads_that_orgs_fanout_for_the_home(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gates read ` o ` as `o`, so the home is chosen from `o`'s fan-out."""
+    asked: list[str] = []
+
+    async def _fanout(org: str, *_: object) -> Fanout:
+        asked.append(org)
+        return Fanout(org=org, namespaces=("aaa-team", "alice") if org == ORG else (), cap=1)
+
+    monkeypatch.setattr(fanout_mod, "resolve_fanout", _fanout)
+    arguments = {"org": f" {ORG} ", "namespace": "aaa-team", "namespace_scope": "all_mine"}
+    asyncio.run(mcp_call._address_home(arguments, _flat("*")))
+    assert (asked, arguments["namespace"]) == ([ORG], "alice")
+
+
 def test_the_conversation_fallback_reads_the_same_namespaces(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

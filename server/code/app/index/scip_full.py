@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from server.code.app.index import compiler_tier
+from server.code.app.index import compiler_tier, disk_reserve
 from server.code.app.index.delta_file import open_delta
 from server.code.app.index.entry_lock import check_held
 from server.code.app.index.gitrepo import git_config_env
@@ -74,26 +74,27 @@ class FullIndexFailed(ToolOutputError):
 async def move_checkout(checkout: Path, bare: Path, target: str, cfg: RepoConfig) -> None:
     """Fetch `target` from the bare clone, force-check it out, then the submodules
     exactly at their pins. Never recurse submodules on the fetch: one pin rewritten
-    away upstream fatals the whole fetch. Each step gets a real budget and one retry
-    (the delta's 600 s is sized for a few merges); the fetch reads the bare clone,
-    the submodule pins come from the network."""
-    await compiler_tier.git(
+    away upstream fatals the whole fetch. Every step runs under
+    `code_git_fetch_timeout_s` with one retry (`compiler_tier.CHECKOUT_MOVE_RETRIES`):
+    the fetch reads the bare clone, the submodule pins come from the network.
+    `compiler_tier.checkout_move_attempts` counts the steps of both halves, and the
+    registry gives a tier's pass deadline that many budgets, so the deadline covers
+    the whole move rather than a hand-counted part of it. The timeout is the one
+    the pass was admitted with (`pass_context.git_fetch_timeout_s`), read once for
+    every step: a runtime update during the move cannot outlast the pass deadline."""
+    timeout_s = compiler_tier.fetch_timeout_s()
+    await compiler_tier.run_checkout_steps(
         checkout,
-        *compiler_tier.checkout_fetch_args(bare, target),
-        local_remote=bare,
-        timeout_s=settings.code_git_fetch_timeout_s,
-        retries=1,
-    )
-    await compiler_tier.git(
-        checkout,
-        "checkout",
-        "--force",
-        target,
-        timeout_s=settings.code_git_fetch_timeout_s,
-        retries=1,
+        compiler_tier.checkout_lead_steps(bare, target),
+        cfg,
+        timeout_s=timeout_s,
+        retries=compiler_tier.CHECKOUT_MOVE_RETRIES,
     )
     await compiler_tier.update_submodules(
-        checkout, cfg, timeout_s=settings.code_git_fetch_timeout_s, retries=1
+        checkout,
+        cfg,
+        timeout_s=timeout_s,
+        retries=compiler_tier.CHECKOUT_MOVE_RETRIES,
     )
 
 
@@ -148,8 +149,9 @@ async def full_index(
     keep_delta: str = "",
 ) -> tuple[ScipApplyStats, str]:
     """Re-index the entry at `target` in full: the apply's stats and the end of the
-    harness output; `FullIndexFailed` on a harness failure. `keep_delta` copies the
-    delta there before the apply."""
+    harness output; `FullIndexFailed` on a harness failure, `DiskReserveReached` when a
+    filesystem it writes reaches `code_min_free_disk_gb`. `keep_delta` copies the delta
+    there before the apply."""
     check_held()
     await repo.set_state(cfg.org, cfg.namespace, FULL_AT, str(int(time.time())))
     try:
@@ -176,11 +178,19 @@ async def _index_and_apply(
     jobs: int,
     keep_delta: str,
 ) -> tuple[ScipApplyStats, str]:
-    await move_checkout(checkout, bare, target, cfg)
     with tempfile.TemporaryDirectory(prefix="scip_full_", dir=work_dir()) as tmp:
         delta_path = Path(tmp) / "delta.json"
-        rc, out, printed = await run_full_harness(
-            checkout, scip_clang, delta_path, cfg=cfg, timeout_s=timeout_s, jobs=jobs
+        # The work directory, not the run's own directory in it: the same filesystem, and
+        # still there to name once the refusal is recorded.
+        paths = (checkout, Path(tmp).parent)
+        # The move is checked, not sampled: a git step killed midway leaves its lock.
+        await disk_reserve.check(paths)
+        await move_checkout(checkout, bare, target, cfg)
+        rc, out, printed = await disk_reserve.guarded(
+            run_full_harness(
+                checkout, scip_clang, delta_path, cfg=cfg, timeout_s=timeout_s, jobs=jobs
+            ),
+            paths,
         )
         if rc != 0:
             kind = printed.kind(f"harness exit {rc}: ", chars=compiler_tier.HARNESS_TAIL_CHARS)
@@ -189,7 +199,7 @@ async def _index_and_apply(
             await asyncio.to_thread(_keep, delta_path, keep_delta)
         delta = await asyncio.to_thread(open_delta, delta_path)
         # applied while the file is there: the rounds are read from it
-        stats = await apply_delta(repo, cfg.org, cfg.namespace, delta)
+        stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier="clang")
     check_held()
     await mark_done(repo, cfg.org, cfg.namespace, target)
     return stats, out

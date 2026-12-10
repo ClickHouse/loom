@@ -36,11 +36,13 @@ TENANCY_FUNCTION = "loom.tenancy_refuse_unmarked"
 TENANCY_TRIGGER = "tenancy_record"
 CELL_FIRST_TRIGGERS = ("cell_first_immutable", "cell_first_no_truncate")
 # Org-keyed tables the org triggers skip: the cell's own tenancy rows (`tenancy_record`
-# guards them instead), and the idempotency rows keyed by the caller's token org (a platform
-# admin's replay row for its home org is not refused). Outside the guard is not outside the
-# first attach: its org scan (`server/cli/cell_scan.py`) reads every table with an `org`
-# column, these included, and places the orgs it finds.
-EXCLUDED = frozenset({"tenancy", "idempotency", "idempotency_fences"})
+# guards them instead), the idempotency rows keyed by the caller's token org (a platform
+# admin's replay row for its home org is not refused), and the org registry's replica,
+# copied from the router directory, which also holds orgs this cell no longer serves.
+# Outside the guard is not outside the first attach: its org scan
+# (`server/cli/cell_scan.py`) reads every table with an `org` column, the registry's
+# replica aside, and places the orgs it finds.
+EXCLUDED = frozenset({"tenancy", "idempotency", "idempotency_fences", "orgs"})
 # A table's DDL waits this long for its lock a try, LOCK_ATTEMPTS tries LOCK_RETRY_S
 # apart: a boot never queues behind a long transaction (and every write of the table
 # behind it; readers do not wait on its lock).

@@ -114,6 +114,42 @@ jobs:
             exit 1
           fi
           grep -Fq 'enrollmentKeySecret and proxyTlsSecret must name separate Secrets' <<< "$out"
+          # The state key and the client secrets of a person's own authorization are
+          # mounted beside the enrollment key, only when their Secrets are named.
+          if grep -Eq 'state-key|client-docs' <<< "$enrolled"; then
+            echo "rendered: an authorization file without its Secret" >&2
+            exit 1
+          fi
+          authorize=(
+            --set inputs.enrollmentKeySecret=source-worker-enrollment-key
+            --set inputs.stateKeySecret=source-worker-state-key
+            --set 'inputs.clientSecrets[0].secret=source-worker-clients'
+            --set 'inputs.clientSecrets[0].key=client-docs'
+          )
+          helm lint --strict "$chart" -f "$values" "${authorize[@]}"
+          authorized=$(helm template source-worker "$chart" -f "$values" "${authorize[@]}")
+          printf '%s\n' "$authorized" | kubeconform -strict -summary -kubernetes-version 1.30.0
+          grep -Fq '{key: state-key, path: state-key}' <<< "$authorized"
+          grep -Fq '{key: client-docs, path: client-docs}' <<< "$authorized"
+          for case in \
+            'inputs.stateKeySecret=source-worker-proxy-tls-v1|stateKeySecret and proxyTlsSecret must name separate Secrets' \
+            'inputs.clientSecrets[0].secret=source-worker-proxy-tls-v1|a client secret and proxyTlsSecret must name separate Secrets' \
+            'inputs.clientSecrets[1].secret=source-worker-clients,inputs.clientSecrets[1].key=client-docs|two client secrets share a key' \
+            'inputs.stateKeySecret=null|clientSecrets needs stateKeySecret' \
+            'inputs.enrollmentKeySecret=null|stateKeySecret needs enrollmentKeySecret' \
+            'inputs.clientSecrets[0].key=vault-token|a client secret key must match'; do
+            if helm template source-worker "$chart" -f "$values" "${authorize[@]}" \
+              --set "${case%%|*}"; then
+              echo "accepted: ${case%%|*}" >&2
+              exit 1
+            fi
+            if out=$(helm template source-worker "$chart" -f "$values" "${authorize[@]}" \
+              --skip-schema-validation --set "${case%%|*}" 2>&1); then
+              echo "accepted without the schema: ${case%%|*}" >&2
+              exit 1
+            fi
+            grep -Fq "${case#*|}" <<< "$out"
+          done
           # Each value is refused with the schema on and, with it skipped, by the
           # templates themselves, which must name why.
           refused() {
@@ -145,6 +181,37 @@ jobs:
             if out=$(helm template source-worker "$chart" -f "$values" \
               --skip-schema-validation --set "${case%%|*}" 2>&1); then
               echo "accepted: ${case%%|*}" >&2
+              exit 1
+            fi
+            grep -Fq "${case#*|}" <<< "$out"
+          done
+          # The sync deployment, alone and beside the read service. It has no Service,
+          # no ingress rule and no proxy.
+          sync="$chart/examples/sync-values.yaml"
+          helm lint --strict "$chart" -f "$sync"
+          synced=$(helm template source-worker "$chart" -f "$sync")
+          printf '%s\n' "$synced" | kubeconform -strict -summary -kubernetes-version 1.30.0
+          test "$(grep -c '^kind: ' <<< "$synced")" = 3
+          grep -Fq 'command: [python, -IBu, -m, loom_source_worker.sync_main]' <<< "$synced"
+          if grep -Eq '^kind: Service$|ingress:|nginx' <<< "$synced"; then
+            echo "rendered: a listener for the sync deployment" >&2
+            exit 1
+          fi
+          helm template source-worker "$chart" -f "$values" -f "$sync" --set enabled=true \
+            --set-string sync.inputs.credentialsSecret=source-sync-credentials \
+            | kubeconform -strict -summary -kubernetes-version 1.30.0
+          for case in \
+            'sync.network.dns.nameservers=null|source sync needs at least one DNS nameserver' \
+            'sync.network.httpsCidrs=null,sync.network.httpsPods=null|source sync needs at least one HTTPS egress' \
+            'sync.network.httpsPods[0].matchLabels=null|needs nonempty matchLabels' \
+            'sync.network.httpsCidrs[0].port=null|HTTPS egress needs a port'; do
+            if helm template source-worker "$chart" -f "$sync" --set "${case%%|*}"; then
+              echo "accepted: ${case%%|*}" >&2
+              exit 1
+            fi
+            if out=$(helm template source-worker "$chart" -f "$sync" \
+              --skip-schema-validation --set "${case%%|*}" 2>&1); then
+              echo "accepted without the schema: ${case%%|*}" >&2
               exit 1
             fi
             grep -Fq "${case#*|}" <<< "$out"

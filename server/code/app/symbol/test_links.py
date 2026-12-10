@@ -14,6 +14,7 @@ from typing import Any
 from server.code.app.coverage_freshness import measured_definitions, partition_coverage_rows
 from server.code.app.symbol.diff import DEFINITION_KINDS
 from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
+from server.code.app.symbol.resolve import lent_definitions, owning, walk_ids
 from server.code.domain.index import coverage_runs as cr
 from server.code.domain.index import test_conventions as tcv
 from server.code.domain.index.test_gate import (
@@ -32,6 +33,9 @@ _CONSTRUCTORS = ("__init__", "__new__")
 LINK_DEPTH = 2
 # The edges that say the node at their source runs the definition at their target.
 _CALL_EDGE_KINDS = ("calls", "fixture_use")
+# The edges that say their source uses the definition at their target itself: a call, a
+# fixture, a read or a write of it. An override or a subclass is no use of it.
+_USE_EDGE_KINDS = ("calls", "fixture_use", "reads", "writes")
 # What a chain of calls ends at or passes, the surest first: the touched definition
 # itself, a fixture on the way, the class of a touched constructor, the function a
 # touched nested function is defined in (a call of it need not run the nested one).
@@ -47,10 +51,15 @@ TEST_MAP_ROWS = 200
 @dataclass
 class Links:
     # reverse-edge reach: {symbol_id: {qualified_name, path, hop, tier, confidence, roots,
-    # [via], [call_hop, call_via]}}, where roots is the touched symbol ids the node
-    # reaches and via is `constructor`, `enclosing` or `fixture`. A node that a chain of
-    # calls alone links to a touched definition carries the length of the shortest one
-    # (`call_hop`) and what it ends at (`call_via`, one of `CHAIN_ENDS`).
+    # [via], [call_hop, call_via], [direct], [callees]}}, where roots is the touched symbol
+    # ids the node reaches and via is `constructor`, `enclosing` or `fixture`. A node that a
+    # chain of calls alone links to a touched definition carries the length of the shortest
+    # one (`call_hop`) and what it ends at (`call_via`, one of `CHAIN_ENDS`). A node with an
+    # edge of `_USE_EDGE_KINDS` to a touched definition, or to the class of a touched
+    # constructor, says `direct`: it uses the change itself. A call of the function a
+    # touched nested function is defined in is not one: it need not run the nested one.
+    # `callees` lists the other reached nodes a node calls or takes as a fixture, so a
+    # reader can tell a test helper from a test (`test_gate.use_nodes`).
     impacted: dict[str, dict[str, Any]] = field(default_factory=dict)
     # True when a hop's read hit its row limit, or the coverage rows read were cut
     capped: bool = False
@@ -70,13 +79,14 @@ def _seed_roots(
     touched: list[dict[str, Any]], symbol_rows: list[dict[str, Any]]
 ) -> tuple[dict[str, set[str]], dict[str, str]]:
     """(seed id -> the touched symbol ids it stands for, seed id -> how it stands for a
-    definition it is not). Every tier's id of a touched definition seeds it. Two kinds of
-    definition have no callers of their own in a call graph, so another definition's
-    callers are theirs: the class of a touched `__init__` or `__new__` (`constructor`),
-    and every function a touched nested function is defined in (`enclosing`)."""
+    definition it is not). A touched definition is seeded by every id a walk from it
+    seeds (`walk_ids`). Two kinds of definition have no callers of their own in a call
+    graph, so another definition's callers are theirs: the class of a touched `__init__`
+    or `__new__` (`constructor`), and every function a touched nested function is defined
+    in (`enclosing`)."""
     roots: dict[str, set[str]] = {}
     for r in touched:
-        for sid in r.get("tier_ids") or [r["symbol_id"]]:
+        for sid in walk_ids(r):
             roots.setdefault(str(sid), set()).add(str(r["symbol_id"]))
     own = set(roots)
     by_name: dict[tuple[str, str], list[dict[str, Any]]] = {}
@@ -94,7 +104,7 @@ def _seed_roots(
         return found[0] if found else None
 
     def alias(row: dict[str, Any], root: str, how: str) -> None:
-        for sid in row.get("tier_ids") or [row["symbol_id"]]:
+        for sid in walk_ids(row):
             roots.setdefault(str(sid), set()).add(root)
             if str(sid) not in own:
                 stands.setdefault(str(sid), how)
@@ -201,6 +211,14 @@ async def _walk(
                 elif to in stands:
                     impacted[sid]["via"] = stands[to]
                 nxt.append(sid)
+            if hop == 0 and kind in _USE_EDGE_KINDS and stands.get(to) != "enclosing":
+                impacted[sid]["direct"] = True
+                if impacted[sid].get("via") == "enclosing":
+                    del impacted[sid]["via"]  # it uses a touched definition itself too
+            if kind in _CALL_EDGE_KINDS and to in impacted and to != sid:
+                callees = impacted[sid].setdefault("callees", [])
+                if to not in callees:
+                    callees.append(to)
             _chain_step(chains, impacted[sid], sid, to, kind, hop)
             merged = roots_of.setdefault(sid, set())
             merged |= roots_of.get(to) or set()
@@ -248,11 +266,11 @@ def _other_definitions(
     symbol_rows: list[dict[str, Any]], roots: dict[str, set[str]]
 ) -> dict[str, str]:
     """Edge target id -> the definition it is an id of, for the definitions of the edited
-    files the walk does not seed. A row is one definition, and one both tiers hold carries
-    two ids. Ordered by path and line: the neighbour read takes the first ids."""
+    files the walk does not seed: every id a walk from a row seeds (`walk_ids`). Ordered by
+    path and line: the neighbour read takes the first ids."""
     out: dict[str, str] = {}
     for r in sorted(symbol_rows, key=lambda r: (str(r["path"]), int(r["start_line"] or 0))):
-        for sid in r.get("tier_ids") or [r["symbol_id"]]:
+        for sid in walk_ids(r):
             if str(sid) not in roots:
                 out.setdefault(str(sid), str(r["symbol_id"]))
     return out
@@ -269,12 +287,15 @@ async def link_tests(
     read_limit: int,
     neighbors: int,
     walk_only: bool = False,
+    others: list[dict[str, Any]] | None = None,
 ) -> Links:
     """The test links of `touched` (rows of `symbol_rows`, the definitions of the edited
     source files): the walk, at most `neighbors` file neighbours, the measured status and
     the test file named after each edited module, read together. A change that touches no
     definition (module-level lines) still has file neighbours and named tests. With
-    `walk_only` the walk is the one read: `impacted` and `capped` are all the links hold."""
+    `walk_only` the walk is the one read: `impacted` and `capped` are all the links hold.
+    The neighbours are the tests calling the ids of `others` (the files' rows, compiler
+    rows that own no line included; `symbol_rows` by default) the walk does not seed."""
     if not symbol_rows:
         return Links()
     roots, stands = _seed_roots(touched, symbol_rows)
@@ -284,7 +305,9 @@ async def link_tests(
         return Links(impacted=impacted, capped=capped)
     (impacted, capped), near, (measured, coverage, cut), named = await asyncio.gather(
         walk,
-        repo.test_files_calling(org, ns, _other_definitions(symbol_rows, roots), limit=neighbors),
+        repo.test_files_calling(
+            org, ns, _other_definitions(others or symbol_rows, roots), limit=neighbors
+        ),
         _coverage(repo, org, ns, touched),
         named_tests(repo, org, ns, _source_paths(symbol_rows)),
     )
@@ -359,20 +382,31 @@ async def definition_links(
     """(the definitions of `rows` as the gate touches them, their source paths, their test
     links): the links a diff that edits exactly these definitions has. `rows` are resolved
     symbol rows; one in a test file has no test links. A row is matched to its file's
-    definition row by any tier's id, so the walk seeds every id of it; a kind the gate
-    reads no row of (a variable, a type alias) is touched as resolved. `walk_only` as in
-    `link_tests`, for a caller that reads the call chains alone."""
+    definition (`definitions_at_head`, the rows a location resolves to) by the first of
+    its ids that names one, and the walk seeds every id of it (`walk_ids`). A kind the
+    gate reads no row of (a variable, a type alias) is touched as resolved. `walk_only` as
+    in `link_tests`, for a caller that reads the call chains alone."""
     paths = _source_paths(rows)
     sources = [r for r in rows if str(r.get("path") or "") in paths]
     if not paths:
         return [], [], Links()
-    symbol_rows = await repo.functions_for_paths(org, ns, paths, limit=2000, kinds=DEFINITION_KINDS)
+    every = await lent_definitions(repo, org, ns, paths, kinds=DEFINITION_KINDS)
+    symbol_rows = owning(every)
     by_id = {str(sid): d for d in symbol_rows for sid in d.get("tier_ids") or [d["symbol_id"]]}
     touched: dict[tuple[str, str], dict[str, Any]] = {}
+    unmatched: list[dict[str, Any]] = []
     for r in sources:
         ids = [str(sid) for sid in r.get("tier_ids") or [r["symbol_id"]]]
-        row = next((by_id[sid] for sid in ids if sid in by_id), r)
-        touched.setdefault((str(row["path"]), str(row["symbol_id"])), row)
+        row = next((by_id[sid] for sid in ids if sid in by_id), None)
+        if row is None:
+            unmatched.append(r)
+        else:
+            touched.setdefault((str(row["path"]), str(row["symbol_id"])), row)
+    # an overload's compiler row a name matched is seeded by the overloads that carry it
+    lent = {sid for row in touched.values() for sid in row.get("overload_ids") or ()}
+    for r in unmatched:
+        if str(r["symbol_id"]) not in lent:
+            touched.setdefault((str(r["path"]), str(r["symbol_id"])), r)
     found = list(touched.values())
     links = await link_tests(
         repo,
@@ -384,6 +418,7 @@ async def definition_links(
         read_limit=READ_LIMIT,
         neighbors=settings.code_test_neighbor_rows,
         walk_only=walk_only,
+        others=every,
     )
     return found, paths, links
 

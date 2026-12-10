@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import math
 import sys
 from collections import Counter
@@ -113,6 +114,36 @@ def _resolve_org(args: argparse.Namespace, token: str) -> str:
     return org
 
 
+class _OpRefused(RuntimeError):
+    """A non-200 answer: its printed line, with the error envelope's `code` and `detail`
+    for a caller that counts one refusal apart or reads a field the line cuts."""
+
+    def __init__(self, line: str, raw: bytes) -> None:
+        super().__init__(line)
+        try:
+            detail = json.loads(raw or b"{}").get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        self.detail: dict[str, Any] = detail if isinstance(detail, dict) else {}
+        self.code = str(self.detail.get("code") or "")
+
+
+def _suite_refusal(e: RuntimeError) -> str:
+    """The line of a write a required regression suite refused: the suite and the hash
+    to record results under, read from `detail.held` because the capped error line can
+    cut the hash. '' for any other failure."""
+    if not isinstance(e, _OpRefused) or e.code != "CHECKS_REQUIRED":
+        return ""
+    held = e.detail.get("held") or [{}]
+    first = held[0] if isinstance(held[0], dict) else {}
+    return (
+        f"held by required regression suite {first.get('suite', '')!r} "
+        f"(revision {first.get('revision', '')}): record passing results for content hash "
+        f"{first.get('content_sha256', '')} with knowledge.suites.submit_results, "
+        "then import again"
+    )
+
+
 class _Client:
     def __init__(self, base_url: str, token: str) -> None:
         import httpx
@@ -135,7 +166,8 @@ class _Client:
         except httpx.HTTPError as e:
             raise RuntimeError(f"{op} → no answer ({type(e).__name__}: {e})") from e
         if r.status_code != 200:
-            raise RuntimeError(f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}")
+            line = f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}"
+            raise _OpRefused(line, r.content)
         try:
             data = r.json()
         except ValueError as e:
@@ -986,7 +1018,12 @@ async def _import_concepts(
             res = await client.post("memory.set", payload)
         except RuntimeError as e:
             n["failed"] += 1
-            print(f"  ✗ {c.path}: {e}", file=sys.stderr)
+            refusal = _suite_refusal(e)
+            if refusal:
+                n["checks_required"] += 1
+                print(f"  ✗ {c.path}: {refusal}", file=sys.stderr)
+            else:
+                print(f"  ✗ {c.path}: {e}", file=sys.stderr)
             continue
         verdict = res.get("conflict_verdict")
         if verdict == "merge":
@@ -1202,6 +1239,8 @@ def _print_import_summary(
             f"{rows} rows from the bundle into {org}/{args.namespace}: "
             f"{n['written']} written, {n['unchanged']} unchanged, {n['failed']} failed"
         )
+        if n["checks_required"]:
+            head += f" ({n['checks_required']} refused by a required suite)"
         if n["merged"]:
             head += f", {n['merged']} merged into another key"
         head += (

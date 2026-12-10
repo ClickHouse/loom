@@ -14,6 +14,8 @@ from server.tasks.api.models_run import (
     RunGradeOutput,
     RunListInput,
     RunListOutput,
+    RunRelianceInput,
+    RunRelianceOutput,
     RunRetractCreditInput,
     RunRetractCreditOutput,
 )
@@ -23,6 +25,7 @@ from server.tasks.app.run import (
     handle_run_get,
     handle_run_grade,
     handle_run_list,
+    handle_run_reliance,
     handle_run_retract_credit,
 )
 
@@ -55,6 +58,17 @@ run_get = Operation(
     input_model=RunGetInput,
     output_model=RunGetOutput,
     handler=handle_run_get,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=False,
+)
+
+run_reliance = Operation(
+    name="run.reliance",
+    maturity="experimental",
+    input_model=RunRelianceInput,
+    output_model=RunRelianceOutput,
+    handler=handle_run_reliance,
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -98,6 +112,7 @@ OPERATIONS: list[Operation] = [
     run_begin,
     run_complete,
     run_get,
+    run_reliance,
     run_list,
     run_grade,
     run_retract_credit,

@@ -1,5 +1,6 @@
 """An op addressed by an org-wide id admits a scoped token and
-authorizes it on the row's own namespace.
+authorizes it on the row's own namespace, as does the one op whose named
+namespace only its handler can authorize (`extraction_policy.get`).
 
 `memory.get_by_id`, `memory.update_by_id`, `memory.redact`, `erasure.status`
 and `blacklist.remove` carry no `namespace` field: the id names the row, and
@@ -40,10 +41,18 @@ _FOREIGN = "22222222-2222-2222-2222-222222222222"
 _ROW_SCOPED = [
     "blacklist.remove",
     "erasure.status",
+    "extraction_policy.get",
+    "knowledge.source.worker.claim",
     "memory.get_by_id",
     "memory.redact",
     "memory.update_by_id",
 ]
+# Row-scoped ops whose input carries a `namespace` field the transport cannot authorize:
+# the op's `scope` field, not `namespace`, says which row is meant (a transport may fill
+# `namespace` from the caller's session), so the op skips the transport's namespace
+# check, and without `row_scoped` a scoped token would be answered IDENTITY_INCOMPLETE
+# before the handler, which authorizes the namespace, runs.
+_SCOPE_FIELD_DECIDES = {"extraction_policy.get"}
 
 
 def _op(name: str):  # type: ignore[no-untyped-def]
@@ -119,7 +128,11 @@ def test_exactly_the_id_addressed_ops_are_row_scoped() -> None:
     assert sorted(o.name for o in ALL_OPERATIONS if o.row_scoped) == _ROW_SCOPED
     for name in _ROW_SCOPED:
         op = _op(name)
-        assert "namespace" not in op.input_model.model_fields, name
+        if name in _SCOPE_FIELD_DECIDES:
+            assert {"scope", "namespace"} <= op.input_model.model_fields.keys(), name
+            assert op.skip_namespace_authz, name
+        else:
+            assert "namespace" not in op.input_model.model_fields, name
         assert not op.deployment_scoped, name
 
 
@@ -127,7 +140,20 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     """The flag moves the namespace check from the transport into the
     handler; a handler that forgot it would serve any namespace's row.
     `namespace_for_id` keeps only the namespaces `row_in_scope` admits."""
-    gates = ("row_in_scope", "_authorize_status_read", "namespace_for_id")
+    # A worker subject's claim names no row: it reads only the sources assigned to the
+    # caller, an agent's in its own namespace and any other subject's across the org,
+    # where a turn starts only in a namespace the caller's token writes
+    # (`_writer_gate`), and only as a service account calling as itself
+    # (`_worker_subject`).
+    # `reads_rules` is the org admin's check, else `row_in_scope` at admin on the
+    # namespace the scope names.
+    gates = (
+        "row_in_scope",
+        "_authorize_status_read",
+        "namespace_for_id",
+        "_worker_subject",
+        "reads_rules",
+    )
     for name in _ROW_SCOPED:
         src = inspect.getsource(_op(name).handler)
         assert any(g in src for g in gates), name
@@ -380,6 +406,43 @@ def test_a_user_wide_erasure_is_not_read_through_a_scoped_token(
     assert r.status_code == 200, r.text
     assert r.json()["found"] is False
     assert "u-1" not in r.text
+
+
+# ---- extraction_policy.get ----
+
+
+def test_a_scoped_administrator_reaches_the_handler_and_a_scoped_viewer_is_refused_there(
+    http: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the gate answers the scoped administrator 400 (no namespace to show
+    it) or 403 (the op's role), or when the scoped viewer gets anything but the
+    handler's one refusal."""
+    from server.memory.app import extraction_policy as ep
+    from server.memory.store import extraction_policy as policy_store
+
+    rows = {"": {"policy": "Never store PINs."}, "alerts-bot": {"policy": "Never store names."}}
+
+    async def _get(org: str, namespace: str) -> dict[str, Any] | None:
+        return rows.get(namespace) if org == "dev" else None
+
+    monkeypatch.setattr(policy_store, "get", _get)
+    body = {"org": "dev", "scope": "namespace", "namespace": "alerts-bot"}
+    read = _post(http, "extraction_policy.get", body, role="admin")
+    assert read.status_code == 200, read.text
+    assert read.json()["org_policy"] == "Never store PINs."
+    assert read.json()["policy"] == "Never store names."
+    assert read.json()["effective"] == "Never store PINs.\n\nNever store names."
+    assert read.json()["namespace_policies"] == []
+    for asked in (body, {**body, "namespace": "someone-else"}, {"org": "dev", "scope": "org"}):
+        refused = _post(http, "extraction_policy.get", asked, role="viewer")
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+        assert ep._REFUSED in refused.text and "Never store" not in refused.text
+    # The scoped administrator reads its own namespace only.
+    for asked in ({**body, "namespace": "someone-else"}, {"org": "dev", "scope": "org"}):
+        refused = _post(http, "extraction_policy.get", asked, role="admin")
+        assert refused.status_code == 403, refused.text
+        assert ep._REFUSED in refused.text and "Never store" not in refused.text
 
 
 # ---- flat tokens keep the plain path ----

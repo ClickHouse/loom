@@ -90,8 +90,9 @@ async def _require_caller(auth: AuthInfo, org: str, namespace: str, role: Role) 
     """The caller's subject when they hold `role` in the collection, in a protected session
     under their own sign-in; anyone else is refused the same way, whatever the collection
     holds."""
-    # Setup writes in the collection (an approval, an account link), and the profile list
-    # serves the approval, so a token whose write scope leaves it out is refused
+    # Setup writes in the collection (an approval, an account link), the profile list
+    # serves the approval and the member's list serves the link, so a token whose write
+    # scope leaves it out is refused
     # (`can_write` falls back to the read scope when the token names none).
     if (
         auth.org != org

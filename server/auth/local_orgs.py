@@ -1,0 +1,288 @@
+"""The org directory of a deployment with no router: LOOM_CELL unset, under the ClickHouse
+authority (`org_admins.local`; docs/architecture/cells.md, "With no router"). It holds what
+the router's directory holds for a cell, in ClickHouse's `loom.org_directory`, and answers
+its rows as the router does, with no cell: the orgs org.create or a verified sign-up made,
+each with its owner claim. Nothing here gates a request: an org with no row serves as the
+claim its tokens carry, as before.
+
+A platform admin's org.create of an org already in use (it holds a tenant row, or the
+configuration names it) registers it, so the org gets an owner claim; a sign-up refuses such
+a name. Each write reads the org's row and writes its next version under the org's lease,
+one writer at a time across replicas, so two redeems never both spend one claim.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from server.auth.directory import directory
+from server.core import cell, leases, org_admins, org_names
+from server.core.ch import get_client, sequential_reads
+from server.core.datetimes import as_aware_utc
+from server.core.errors import (
+    NotFoundError,
+    OrgExistsError,
+    OverloadedError,
+    OwnerClaimSpentError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.observability import audit
+from server.settings import settings
+
+TABLE = "loom.org_directory"
+_LEASE_TTL_S = 30.0  # not a setting: one change's bound, not a capacity
+_LEASE_WAIT_S = 5.0  # not a setting: how long a second writer waits its turn
+_LIST_MAX = 500  # not a setting: rows per org.list page, as the router's
+
+# Every column: each write inserts the whole row (`_write`).
+COLUMNS = (
+    "org",
+    "display_name",
+    "origin",
+    "request_hash",
+    "owner_claim_sha256",
+    "owner_claim_expires_at",
+    "owner_claim_version",
+    "claimed_at",
+    "created_at",
+    "updated_at",
+    "version",
+)
+_SELECTED = ", ".join(COLUMNS)
+_ROW = f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org = {{org:String}}"
+_LIST = (
+    f"SELECT {_SELECTED} FROM {TABLE} FINAL WHERE org > {{after:String}} "
+    "AND ({origin:String} = '' OR origin = {origin:String}) "
+    "AND ({unclaimed:UInt8} = 0 OR (origin IN ('admin', 'self_service') "
+    "AND claimed_at IS NULL AND owner_claim_expires_at < {before:DateTime64(3)})) "
+    "ORDER BY org LIMIT {limit:UInt32}"
+)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _iso(value: Any) -> str | None:
+    at = as_aware_utc(value)
+    return at.isoformat() if at is not None else None
+
+
+def answer(row: dict[str, Any]) -> dict[str, Any]:
+    """A row as the router answers one: times in ISO 8601, hashes in hex, None for a
+    column with no value, and no cell."""
+    return {
+        "org": row["org"],
+        "state": "active",
+        "display_name": row["display_name"],
+        "legacy_name": False,
+        "origin": row["origin"],
+        "version": int(row["version"]),
+        "owner_claim_version": int(row["owner_claim_version"]),
+        "cell": "",
+        "created_at": _iso(row["created_at"]),
+        "updated_at": _iso(row["updated_at"]),
+        "owner_claim_expires_at": _iso(row["owner_claim_expires_at"]),
+        "claimed_at": _iso(row["claimed_at"]),
+        "request_hash": row["request_hash"] or None,
+        "owner_claim_sha256": row["owner_claim_sha256"] or None,
+    }
+
+
+async def _read(org: str) -> dict[str, Any] | None:
+    # A change made on another replica a moment ago is read here.
+    with sequential_reads():
+        row: dict[str, Any] | None = await get_client().query_one(_ROW, params={"org": org})
+    return row
+
+
+async def get(org: str) -> dict[str, Any]:
+    """`org`'s row; NotFoundError when it has none."""
+    row = await _read(org)
+    if row is None:
+        raise NotFoundError(f"the org directory has no org {org!r}")
+    return answer(row)
+
+
+async def claimable(org: str) -> org_admins.Claimable | None:
+    """`org`'s row as a claim is checked against it, or None."""
+    row = await _read(org)
+    if row is None:
+        return None
+    digest = row["owner_claim_sha256"]
+    return org_admins.Claimable(
+        org=row["org"],
+        display_name=row["display_name"],
+        origin=row["origin"],
+        claim_hash=bytes.fromhex(digest) if digest else None,
+        expires_at=as_aware_utc(row["owner_claim_expires_at"]),
+        claim_version=int(row["owner_claim_version"]),
+        claimed_at=as_aware_utc(row["claimed_at"]),
+        now=datetime.now(UTC),
+    )
+
+
+async def in_use(org: str) -> bool:
+    """Whether `org` has a row here, a row in any table with an `org` column but the log
+    tables (`directory.org_in_use`), or is named by this deployment's configuration: a
+    sign-up may not take it. An org whose tokens were minted but have written nothing is
+    not seen."""
+    if org in cell.configured_orgs_here() | {settings.self_signup_org}:
+        return True
+    if await _read(org) is not None:
+        return True
+    return await directory().org_in_use(org)
+
+
+@asynccontextmanager
+async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
+    """`org`'s row, read under its lease, which is held for the block."""
+    async with leases.holding(
+        f"org-directory:{org}", ttl_s=_LEASE_TTL_S, wait_s=_LEASE_WAIT_S
+    ) as held:
+        if not held:
+            raise OverloadedError(
+                f"another change of org {org!r} is running; retry", retry_after_s=1
+            )
+        yield await _read(org)
+
+
+async def _write(row: dict[str, Any], actor: str, action: str, **detail: Any) -> dict[str, Any]:
+    await get_client().insert(TABLE, [{c: row[c] for c in COLUMNS}])
+    org = row["org"]
+    await audit.emit(f"org.{action}", org=org, namespace="-", actor=actor, subject=detail)
+    return answer(row)
+
+
+async def create(
+    name: str,
+    display_name: str,
+    origin: org_names.OrgOrigin,
+    actor: str,
+    *,
+    nonce: str,
+    claim_hash: bytes,
+    claim_ttl_s: int,
+) -> dict[str, Any]:
+    """Create org `name`'s row, with an owner claim at claim version 1. The same request
+    answers the row it made, at any age; a name with another row answers 409 `ORG_EXISTS`,
+    as a name in use does unless a platform admin creates it."""
+    digest = org_names.request_hash(name, display_name, origin, nonce).hex()
+    if reason := org_names.refusal(name, org_names.reserved(), reserved_ok=origin == "admin"):
+        raise ValidationError(reason)
+    async with _changing(name) as row:
+        if row is not None:
+            if row["request_hash"] == digest:
+                return answer(row)
+            raise OrgExistsError(f"org {name!r} exists: another request created it", name)
+        if origin != "admin" and await in_use(name):
+            raise OrgExistsError(f"org {name!r} exists: it is in use", name)
+        now = _now()
+        new = {
+            "org": name,
+            "display_name": display_name,
+            "origin": origin,
+            "request_hash": digest,
+            "owner_claim_sha256": claim_hash.hex(),
+            "owner_claim_expires_at": now + timedelta(seconds=claim_ttl_s),
+            "owner_claim_version": 1,
+            "claimed_at": None,
+            "created_at": now,
+            "updated_at": now,
+            "version": 1,
+        }
+        return await _write(new, actor, "create", origin=origin)
+
+
+async def update(
+    name: str,
+    version: int,
+    actor: str,
+    *,
+    display_name: str | None = None,
+    claim: tuple[bytes, int, int] | None = None,
+) -> dict[str, Any]:
+    """Change org `name`'s row if it is at `version` (else 409 `PRECONDITION_FAILED`): its
+    display name, or with `claim` (hash, claim version, lifetime in seconds) a reissued
+    owner claim at the next claim version, which leaves the org unclaimed. The row at the
+    next version."""
+    async with _changing(name) as row:
+        if row is None:
+            raise NotFoundError(f"the org directory has no org {name!r}")
+        if row["version"] != version:
+            raise PreconditionFailedError(
+                f"org {name!r} is at version {row['version']}, not {version}: read it again",
+                reason="version",
+            )
+        now = _now()
+        new = {**row, "version": version + 1, "updated_at": now}
+        if display_name is not None:
+            new["display_name"] = display_name
+        if claim is not None:
+            claim_hash, claim_version, ttl_s = claim
+            if claim_version != row["owner_claim_version"] + 1:
+                raise PreconditionFailedError(
+                    f"org {name!r} is at claim version {row['owner_claim_version']}, so a "
+                    f"reissue is claim version {row['owner_claim_version'] + 1}",
+                    reason="version",
+                )
+            new["owner_claim_sha256"] = claim_hash.hex()
+            new["owner_claim_expires_at"] = now + timedelta(seconds=ttl_s)
+            new["owner_claim_version"] = claim_version
+            new["claimed_at"] = None
+        return await _write(new, actor, "update", version=version + 1, reissued=claim is not None)
+
+
+async def claimed(name: str, claim_version: int, claim_hash: bytes) -> dict[str, Any]:
+    """Spend org `name`'s owner claim: only while it is unclaimed, unexpired and still the
+    claim at `claim_version` with `claim_hash` (else 409 `OWNER_CLAIM_SPENT`, writing
+    nothing). The row, claimed, with no claim left, at the next version."""
+    async with _changing(name) as row:
+        expires = as_aware_utc(row["owner_claim_expires_at"]) if row else None
+        if (
+            row is None
+            or row["claimed_at"] is not None
+            or row["owner_claim_version"] != claim_version
+            or row["owner_claim_sha256"] != claim_hash.hex()
+            or expires is None
+            or expires <= datetime.now(UTC)
+        ):
+            raise OwnerClaimSpentError(f"org {name!r}'s owner claim is spent, expired or reissued")
+        now = _now()
+        new = {
+            **row,
+            "owner_claim_sha256": "",
+            "owner_claim_expires_at": None,
+            "claimed_at": now,
+            "updated_at": now,
+            "version": row["version"] + 1,
+        }
+        return await _write(new, "-", "claimed")
+
+
+async def list_rows(
+    after: str,
+    limit: int,
+    *,
+    state: str | None = None,
+    on_cell: str | None = None,
+    origin: str | None = None,
+    unclaimed_before: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Rows after org `after`, in name order, matching every filter given. Every row here
+    is active and on no cell."""
+    if state not in (None, "active") or on_cell not in (None, ""):
+        return []
+    params = {
+        "after": after,
+        "origin": origin or "",
+        "unclaimed": int(unclaimed_before is not None),
+        "before": (unclaimed_before or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None),
+        "limit": min(limit, _LIST_MAX),
+    }
+    rows = await get_client().query_all(_LIST, params=params)
+    return [answer(r) for r in rows]

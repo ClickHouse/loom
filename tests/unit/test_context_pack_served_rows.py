@@ -12,8 +12,10 @@ from typing import Any
 import pytest
 
 from server.memory.api.models_context import ContextPackInput
-from server.memory.app.context_pack import handle_context_pack
+from server.memory.app.context_pack import _PackState, _render_checked_pack, handle_context_pack
 from server.memory.domain.context_layout import served_rows
+from server.memory.domain.read_receipts import MEMORY, Item
+from server.memory.domain.use_guidance import guidance_for_row
 from tests.unit.checked_pack_fakes import install_pack_stack, install_pack_target
 
 
@@ -31,6 +33,37 @@ def test_served_rows_keeps_the_rows_whose_lines_survive_each_cut() -> None:
     # procedures, by the pack's own budget; a continuation line is no item
     shown = served_rows(rendered, ["memory_stack", "memories", "procedures"], rows)
     assert shown == [("n", "a"), ("n", "b"), ("n", "c")]
+
+
+@pytest.mark.parametrize("section_cut", [False, True])
+def test_pack_guidance_requires_a_complete_citation(section_cut: bool) -> None:
+    state = _PackState(
+        ContextPackInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            token_budget=500 if section_cut else 256,
+            section_token_budgets={"memories": 256 if section_cut else 500},
+        ),
+        {},
+    )
+    complete = "memory:ns/complete"
+    clipped = "memory:ns/partial-" + "x" * 1200
+    guidance = guidance_for_row({"status": "active"})
+    state.put(
+        "memories",
+        f"- [{complete}] an earlier claim\n- [{clipped}] the last claim",
+        citations=[complete, clipped],
+        guidance=[guidance, guidance],
+    )
+
+    out = _render_checked_pack(state, None, None)
+
+    assert out.truncated is True
+    assert out.section_meta["memories"]["truncated"] is section_cut
+    assert "- [memory:ns/partial-" in out.rendered
+    assert f"[{clipped}]" not in out.rendered
+    assert [item.citation for item in out.use_guidance] == [complete]
 
 
 def _stub_all_but_the_stack(monkeypatch: pytest.MonkeyPatch, entries: list[Any]) -> None:
@@ -68,6 +101,8 @@ def test_a_stack_section_cut_to_its_budget_records_the_rows_it_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     entries = [_entry("profile", "role", 20)] + [_entry("pinned", f"p{i}", 150) for i in range(6)]
+    for i, entry in enumerate(entries[1:]):
+        entry.use_guidance = guidance_for_row({"status": "conflicted" if i % 2 else "active"})
     _stub_all_but_the_stack(monkeypatch, entries)
     out = asyncio.run(
         handle_context_pack(
@@ -89,6 +124,9 @@ def test_a_stack_section_cut_to_its_budget_records_the_rows_it_kept(
     # every recorded row's line is in what the agent got; the profile line is no row
     assert all(f"[pinned/{k} by=" in shown for k in kept)
     assert f"[pinned/p{len(kept)} by=" not in shown
+    assert [(item.citation, item.item_index, item.use_guidance) for item in out.use_guidance] == [
+        (f"stack:pinned/{key}", i + 1, entries[i + 1].use_guidance) for i, key in enumerate(kept)
+    ]
 
 
 def test_a_chunk_the_pack_serves_records_its_parent_fact(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -124,6 +162,65 @@ def test_a_chunk_the_pack_serves_records_its_parent_fact(monkeypatch: pytest.Mon
     )
     assert "a part of a long value" in out.sections["memories"]
     assert out._served_rows == [("ns", "long_fact")]
+    # the read held the passage, not the row: its receipt carries no row version
+    assert out._served_items == [Item(MEMORY, "ns", "long_fact", 0)]
+
+
+def _fact(key: str, text: str, score: float, **fields: Any) -> NS:
+    hit = {
+        "namespace": "ns",
+        "memory_key": key,
+        "parent_memory_key": "",
+        "content_excerpt": text,
+        "source": "fact",
+        "source_resource_id": "",
+        "rank_score": score,
+        "temporal_anchor": "",
+        "valid_at": "",
+        "memory_type": "semantic",
+    }
+    return NS(**{**hit, **fields})
+
+
+def test_a_receipt_names_the_row_a_line_was_printed_from_at_its_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key holds a row for each session that wrote it, and the two share a citation:
+    the pack prints the better one, and its receipt names that row's version, whichever
+    row another leg of the search read. A whole body read after the search is the row
+    the text came from, not the search document the hit was."""
+    _stub_all_but_the_stack(monkeypatch, [_entry("pinned", "pin", 20)])
+
+    async def _search(*a: Any, **k: Any) -> Any:
+        return NS(
+            results=[
+                _fact("shared", "the other session's row", 0.4, version=5),
+                _fact("shared", "the row printed", 0.9, version=7),
+                _fact("body", "a whole body", 0.8, version=8, _row_version=9),
+                _fact("summary", "no stored row", 0.7, version=1, source="summary"),
+            ],
+            abstain=False,
+            abstain_reason="",
+            retrieval_confidence=0.9,
+            retrieval_risk="low",
+            route_agreement=1.0,
+        )
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", _search)
+    out = asyncio.run(
+        handle_context_pack(
+            ContextPackInput(org="o", namespace="ns", agent="a", query="q", token_budget=2000)
+        )
+    )
+    assert "the row printed" in out.rendered and "the other session's row" not in out.rendered
+    assert out._served_items == [
+        Item(MEMORY, "ns", "pin"),  # a stack entry: by its key, for the notes of its read
+        Item(MEMORY, "ns", "shared", 7),
+        Item(MEMORY, "ns", "body", 9),
+    ]
+    assert [row for row in out._served_rows if row[1] != "summary"] == [
+        (item.namespace, item.key) for item in out._served_items
+    ]
 
 
 def test_a_key_holding_a_hash_is_recorded_whole(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -205,12 +302,13 @@ def test_a_pack_cut_to_its_budget_records_nothing_past_the_cut(
     assert len(kept) < 8
 
 
-def test_a_pack_whose_search_abstained_records_none_of_its_hits(
+def test_a_pack_whose_search_abstained_serves_none_of_its_hits_and_receipts_each(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The answer marks an abstaining memories section as no answer, and a client drops
-    it (the prompt-recall hook does), so its rows, and the decisions among them, are not
-    recorded; the stack beside it still is."""
+    it (the prompt-recall hook does), so its rows, and the decisions among them, do not
+    count as served; the stack beside it still does. The text prints them all the same,
+    so each has its receipt, as `memory.search` gives an abstaining answer's rows."""
     _stub_all_but_the_stack(monkeypatch, [_entry("pinned", "pin", 20)])
 
     async def _search(*a: Any, **k: Any) -> Any:
@@ -248,6 +346,12 @@ def test_a_pack_whose_search_abstained_records_none_of_its_hits(
     )
     assert "weak match weak" in out.rendered
     assert out._served_rows == [("ns", "pin")]
+    assert "weak match dec" in out.rendered
+    assert out._served_items == [
+        Item(MEMORY, "ns", "pin"),
+        Item(MEMORY, "ns", "weak"),
+        Item(MEMORY, "ns", "dec"),
+    ]
 
 
 async def _no_records(*a: Any, **k: Any) -> dict[str, Any]:

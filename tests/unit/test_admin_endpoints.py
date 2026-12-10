@@ -120,18 +120,38 @@ def test_schema_status_accounts_for_boot_views_and_keeps_missing_and_extra_drift
     assert body["drift"] is bool(missing_view or extra_view)
 
 
+def test_schema_status_on_lite_expects_no_analyst_views(client, monkeypatch, tmp_path):
+    # Only the analyst user's setup writes them, and chDB has no analyst user.
+    from server.insights.app import admin_routes
+    from server.settings import settings
+
+    (tmp_path / "001_base.sql").write_text("CREATE TABLE loom.memory (value UInt8);")
+    monkeypatch.setattr(admin_routes, "MIGRATIONS_DIR", tmp_path)
+    monkeypatch.setattr(settings, "storage", "chdb")
+
+    async def listed():
+        return ["memory", "_migration_lock"]
+
+    monkeypatch.setattr(admin_repo, "list_loom_tables", listed)
+    body = client.get("/v1/admin/schema.status").json()
+    assert (body["missing"], body["extra"], body["drift"]) == ([], [], False)
+
+
 def test_audit_summary_default_window(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fake(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        # One event type in two orgs: the answer sums them.
         return [
             {
+                "org": org,
                 "event_type": "memory.set",
-                "cnt": 42,
-                "first_ts": datetime(2026, 5, 17, 12, 0, tzinfo=UTC),
-                "last_ts": datetime(2026, 5, 17, 12, 5, tzinfo=UTC),
+                "cnt": cnt,
+                "first_ts": datetime(2026, 5, 17, 12, first, tzinfo=UTC),
+                "last_ts": datetime(2026, 5, 17, 12, last, tzinfo=UTC),
             }
+            for org, cnt, first, last in (("dev", 40, 1, 5), ("acme", 2, 0, 3))
         ]
 
     monkeypatch.setattr(admin_repo, "audit_summary", fake)
@@ -142,6 +162,9 @@ def test_audit_summary_default_window(
     assert body["since_seconds"] == 86400
     assert len(body["rows"]) == 1
     assert body["rows"][0]["event_type"] == "memory.set"
+    assert body["rows"][0]["count"] == 42
+    assert body["rows"][0]["first_ts"].startswith("2026-05-17T12:00")
+    assert body["rows"][0]["last_ts"].startswith("2026-05-17T12:05")
 
 
 def test_audit_summary_rejects_out_of_range_since(client: TestClient) -> None:
@@ -164,11 +187,13 @@ def test_events_tail_filters_thread_through(
         since_seconds: int,
         limit: int,
         *,
+        orgs: list[str] | None = None,
         filters: dict[str, Any] | None = None,
         operator: bool = False,
     ) -> list[dict[str, Any]]:
         captured["since"] = since_seconds
         captured["limit"] = limit
+        captured["orgs"] = orgs
         captured["filters"] = filters
         captured["operator"] = operator
         return []
@@ -188,7 +213,8 @@ def test_events_tail_filters_thread_through(
     assert captured["operator"] is False
     assert captured["since"] == 120
     assert captured["limit"] == 5
-    assert captured["filters"] == {"org": "clickhouse", "agent": "bot", "success": False}
+    assert captured["orgs"] == ["clickhouse"]
+    assert captured["filters"] == {"agent": "bot", "success": False}
 
 
 def test_budget_set_install(
@@ -644,3 +670,33 @@ def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None
         == 200
     )
     assert write_tags == ["admin.ratelimit_set", "admin.budget_set"]
+
+
+@pytest.mark.parametrize(("local", "actor"), [(True, "you"), (False, "dev-admin")])
+def test_a_setting_change_without_a_token_names_the_single_user(
+    monkeypatch: pytest.MonkeyPatch, local: bool, actor: str
+) -> None:
+    """Fails when a setting changed without a token on a single-user server only this
+    machine reaches is recorded under another name than `you`, or when another server
+    records `you`."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from server.insights.app import admin_models, settings_changes
+    from server.insights.app import admin_routes as admin
+    from tests.unit.single_user import serve
+
+    serve(monkeypatch, **({} if local else {"public_base_url": "https://loom.example"}))
+    changed: list[str] = []
+
+    async def change(name: str, value: Any, **kw: Any) -> None:
+        changed.append(kw["actor"])
+
+    monkeypatch.setattr(settings_changes, "change", change)
+    request = SimpleNamespace(
+        url=SimpleNamespace(hostname="127.0.0.1", scheme="http", netloc="127.0.0.1:7777"),
+        headers={},
+    )
+    inp = admin_models.SettingSetInput(name="recall_default_limit", value=5)
+    asyncio.run(admin.admin_settings_set(request, inp, None))  # type: ignore[arg-type]
+    assert changed == [actor]

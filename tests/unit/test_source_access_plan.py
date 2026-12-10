@@ -105,7 +105,9 @@ def _registry(marked: dict[str, bool]) -> AsyncMock:
 
 async def test_a_source_marked_before_discovery_is_never_admitted(world, monkeypatch):
     ch = _registry({"now": True})
-    monkeypatch.setattr(app.store, "active_sources", lambda org, ns: active_sources(org, ns, ch=ch))
+    monkeypatch.setattr(
+        app.store, "active_sources", lambda org, ns, **kw: active_sources(org, ns, ch=ch, **kw)
+    )
     plan = await app.prepare("acme", ["docs"])
     assert await plan.check([candidate()], chunks=True) == []
     assert not plan.marked
@@ -114,7 +116,9 @@ async def test_a_source_marked_before_discovery_is_never_admitted(world, monkeyp
 async def test_a_source_marked_after_discovery_is_refused_at_the_next_check(world, monkeypatch):
     marked = {"now": False}
     ch = _registry(marked)
-    monkeypatch.setattr(app.store, "active_sources", lambda org, ns: active_sources(org, ns, ch=ch))
+    monkeypatch.setattr(
+        app.store, "active_sources", lambda org, ns, **kw: active_sources(org, ns, ch=ch, **kw)
+    )
     plan = await app.prepare("acme", ["docs"])
     assert len(await plan.check([candidate()], chunks=True)) == 1
     marked["now"] = True
@@ -563,7 +567,7 @@ async def test_overlapping_checks_cannot_restore_a_source_after_observing_its_re
     started, release = asyncio.Event(), asyncio.Event()
     calls = 0
 
-    async def active_sources(*_args):
+    async def active_sources(*_args, **_kwargs):
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -618,3 +622,16 @@ async def test_conditional_refresh_preserves_discovery_sources_and_reader(world)
     assert initial_reader.emails == frozenset({"lee@example.com"})
     plan.discovery_sources.clear()
     assert plan.discovery_sources == {(MIRROR, SID): "docs"}
+
+
+async def test_serves_matches_a_source_by_its_own_namespace_and_id(world):
+    plan = await app.prepare("acme", ["docs"])
+    assert plan.serves("docs", SID)
+    # The same id under another namespace is another registration.
+    assert not plan.serves("notes", SID)
+    # The plan's keys carry the mirror's name, which no caller names a source by.
+    assert not plan.serves(MIRROR, SID)
+    assert not plan.serves("docs", "22222222-2222-4222-8222-222222222222")
+    # A source whose listing aged out of the bound is dropped, so it is not served.
+    world["listings"].return_value[0]["started_at"] = NOW - timedelta(seconds=3601)
+    assert not (await app.prepare("acme", ["docs"])).serves("docs", SID)

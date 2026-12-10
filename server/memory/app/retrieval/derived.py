@@ -11,10 +11,11 @@ import logging
 from datetime import datetime
 from typing import Any
 
+from server.core import tenant_slots
 from server.core.vectors.search_settings import vector_search_settings
-from server.memory.app.search_llm import expand_verb_synonyms
 from server.memory.domain.search_parsing import _iso_date, expand_predicate_class
 from server.memory.domain.search_types import SearchHit
+from server.memory.domain.temporal_sql import GRAPH_HOLDER_SQL
 from server.observability import degradations
 
 log = logging.getLogger("server.memory.app.retrieval")
@@ -60,9 +61,8 @@ async def fetch_derived_aggregate(
     object_canonical_expanded: list[str] | None = None,
     since: datetime | None = None,
     until: datetime | None = None,
-    expand_synonyms: bool = True,
+    verbs: list[str] | None = None,
     max_items: int = 200,
-    on_llm_call: Any = None,
     agent: str = "*",
     user_id: str | None = None,
     session_id: str | None = None,
@@ -77,7 +77,9 @@ async def fetch_derived_aggregate(
         {count, sum, avg, first_at, last_at, span_days,
          items: [{object, numeric_value, unit, occurred_at}, ...]}
 
-    `predicate` is widened through `expand_verb_synonyms`. The match key is
+    `predicate` matches `verbs` (the caller's synonym set, which includes the
+    canonical verb), else its canonical verb alone; the canonical verb's
+    predicate class is always added. The match key is
     (org, namespace, subject, predicate, category); any of
     subject/predicate/category/object_like/date-window may be omitted.
 
@@ -94,8 +96,14 @@ async def fetch_derived_aggregate(
     them, or the scalar counts and the items it returns span every user of
     the namespace.
 
+    An operand counts only while the memory at its key may hold facts
+    (`GRAPH_HOLDER_SQL`): a deleted, retired, expired, ended or `high` memory's
+    operands leave the scalars and the items, and a restored memory's return.
+    Nothing is written to loom.derived_facts for either.
+
     Returns None on empty match (reader falls back to the vector path); fail-
-    open on any error.
+    open on any error, the liveness test's included: a count that may include
+    deleted memories is never served.
     """
     from server.memory.domain.graph_quality import canonical_entity_text
     from server.memory.domain.search_text import canonicalize_verb
@@ -124,11 +132,8 @@ async def fetch_derived_aggregate(
         params["subject"] = canonical_entity_text(subject) or subject
     if predicate:
         verb = canonicalize_verb(predicate)
-        verbs = (
-            await expand_verb_synonyms(verb, on_llm_call=on_llm_call) if expand_synonyms else [verb]
-        )
         # Deterministic predicate-class floor under the LLM synonym set.
-        verb_set = {v for v in verbs if v} | expand_predicate_class(verb)
+        verb_set = {v for v in (verbs or [verb]) if v} | expand_predicate_class(verb)
         where.append("predicate IN {verbs:Array(String)}")
         params["verbs"] = sorted(verb_set)
     if category_canonical_expanded or category:
@@ -165,7 +170,23 @@ async def fetch_derived_aggregate(
     if until is not None:
         where.append("occurred_at IS NOT NULL AND occurred_at <= {until:DateTime}")
         params["until"] = until
-    where_sql = " AND ".join(where)
+    matched_sql = " AND ".join(where)
+    # The liveness test: the memory at the operand's key, judged at its newest
+    # version (FINAL). It reads loom.memory at the matched operands' keys alone,
+    # which is a range of its sort key, never the namespace.
+    where_sql = (
+        matched_sql + " AND (agent, user_id, session_id, memory_key) IN ("
+        "SELECT agent, user_id, session_id, memory_key FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (agent, user_id, session_id, memory_key) IN ("
+        "SELECT agent, user_id, session_id, memory_key "
+        "FROM loom.derived_facts WHERE " + matched_sql + ") "
+        "AND " + GRAPH_HOLDER_SQL + ")"
+    )
+    # Skip indexes off: this is a primary-key read, and the n-gram index on
+    # loom.memory's `memory_key` would test every matched key against each of its
+    # granules.
+    settings_sql = " SETTINGS use_skip_indexes = 0"
 
     agg_sql = (
         "SELECT count() AS cnt, "
@@ -173,13 +194,13 @@ async def fetch_derived_aggregate(
         "avg(numeric_value) AS a, "
         "min(occurred_at) AS first_at, "
         "max(occurred_at) AS last_at "
-        "FROM loom.derived_facts WHERE " + where_sql
+        "FROM loom.derived_facts WHERE " + where_sql + settings_sql
     )
     items_sql = (
         "SELECT object, numeric_value, unit, occurred_at "
         "FROM loom.derived_facts WHERE " + where_sql + " "
         "ORDER BY occurred_at ASC, object "
-        f"LIMIT {int(max_items)}"
+        f"LIMIT {int(max_items)}" + settings_sql
     )
     try:
         agg_rows = await ch.query_all(agg_sql, params=params)
@@ -277,19 +298,19 @@ async def _resolve_operand_event_date(
         LIMIT 3
         {vector_search_settings(table="loom.memory_embeddings")}
     """
+    params = {
+        "q": operand_vec,
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        **({"run_id": run_id} if run_id else {}),
+        "uid": user_id or "-",
+        "model": embedding_model,
+    }
     try:
-        rows = await ch.query_all(
-            sql,
-            params={
-                "q": operand_vec,
-                "org": org,
-                "ns": namespace,
-                "agent": agent,
-                **({"run_id": run_id} if run_id else {}),
-                "uid": user_id or "-",
-                "model": embedding_model,
-            },
-        )
+        # On the request's vector-scan slot; a refusal means no date answer, as any error.
+        with tenant_slots.vector_scan(org):
+            rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — a failed operand read means no date answer
         degradations.partial("memory.search", "temporal_diff_dropped", e)
         log.warning("_resolve_operand_event_date failed (fail-open): %s", e)
@@ -334,8 +355,6 @@ async def fetch_current_state_observation(
     query_vec: list[float],
     embedding_model: str,
     entity_filter: list[str],
-    as_of: Any = None,
-    as_of_basis: str = "valid_time",
 ) -> list[SearchHit]:
     """The LATEST-dated value of one single-valued attribute.
 
@@ -380,17 +399,6 @@ async def fetch_current_state_observation(
     if agent and agent not in ("*", "-"):
         where.append("agent = {agent:String}")
         params["agent"] = agent
-    # As-of replay: restrict the window's candidates so the "current" state is
-    # the latest one KNOWN/TRUE by the anchor, not the newest overall — else a
-    # point-in-time query reports a future state. Valid-time cuts on the same
-    # event axis the window orders by; knowledge-time cuts on the write time.
-    if as_of is not None:
-        # same two axes, in the same order, as every other leg
-        # (server/temporal_sql)
-        params["as_of"] = as_of
-        from server.memory.domain.temporal_sql import as_of_predicate
-
-        where.append(as_of_predicate(as_of_basis))
     where_sql = " AND ".join(where)
     sql = f"""
         SELECT memory_key, content_excerpt, event_date, distance FROM (
@@ -414,7 +422,9 @@ async def fetch_current_state_observation(
         {vector_search_settings(table="loom.memory_embeddings")}
     """
     try:
-        rows = await ch.query_all(sql, params=params)
+        # On the request's vector-scan slot; a refusal fails the leg open, as any error.
+        with tenant_slots.vector_scan(org):
+            rows = await ch.query_all(sql, params=params)
     except Exception as e:  # noqa: BLE001 — the current-state leg is additive; fail open
         degradations.partial("memory.search", "current_state_leg_dropped", e)
         log.warning("fetch_current_state_observation failed (fail-open): %s", e)

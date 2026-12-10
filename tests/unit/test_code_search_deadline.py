@@ -475,6 +475,7 @@ def test_llm_legs_none_is_its_own_memo_key_and_auto_keeps_the_old_one() -> None:
             rerank="",
             token_budget=3000,
             recent_dirs=[],
+            thresholds=(0.3, 0.2, 0.6),
         )
 
     assert key() == key(llm_legs="auto") == key(deadline_ms=500)

@@ -151,6 +151,14 @@ SELECT profile_digest, generation, active, resource_space FROM loom.mcp_worker_a
 WHERE org = $1 AND namespace = $2 AND subject = $3 AND worker_id = $4 AND connection_id = $5
 """
 
+# One owner's accounts on one profile of a collection, active ones first and then the
+# latest written; the index on (subject, org, namespace) serves it.
+_ACCOUNTS_OF = """
+SELECT connection_id, generation, active FROM loom.mcp_worker_accounts
+WHERE subject = $1 AND org = $2 AND namespace = $3 AND worker_id = $4 AND profile_digest = $5
+ORDER BY active DESC, updated_at DESC, connection_id LIMIT $6
+"""
+
 _REVOKE = f"""
 UPDATE loom.mcp_worker_accounts
 SET active = false, updated_at = clock_timestamp(),
@@ -293,6 +301,22 @@ def _reader_account(row: Record | None) -> tuple[str, AccountState] | None:
     )
 
 
+async def accounts_of(
+    conn: Connection,
+    org: str,
+    namespace: str,
+    subject: str,
+    worker_id: UUID,
+    profile_digest: str,
+    *,
+    limit: int,
+) -> list[tuple[UUID, int, bool]]:
+    """The connection, generation and standing of up to `limit` accounts `subject` holds
+    on one profile of a collection, active ones first."""
+    rows = await conn.fetch(_ACCOUNTS_OF, subject, org, namespace, worker_id, profile_digest, limit)
+    return [(row["connection_id"], row["generation"], row["active"]) for row in rows]
+
+
 async def revoke_account(
     conn: Connection, account: AccountKey, *, generation: int, origin: WriteOrigin
 ) -> bool:
@@ -350,7 +374,7 @@ async def erase_subject(org: str, subject: str, *, before: int | None = None) ->
         except pg.PostgresUnavailableError as e:
             # A user erasure whose scope grows can lock against this order; Postgres
             # aborts one side, which pg.transaction answers as a 503. Run again, as
-            # steps_pg._after_deadlocks does; the third deadlock raises.
+            # steps_pg._erase_knowledge does; the third deadlock raises.
             deadlocks += 1
             if not isinstance(e.__cause__, asyncpg.exceptions.DeadlockDetectedError) or (
                 deadlocks > 2

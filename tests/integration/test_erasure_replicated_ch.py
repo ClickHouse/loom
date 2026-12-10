@@ -15,6 +15,10 @@ from server.core.ch import describe_cache_clear
 from server.settings import settings
 from tests.integration._resources import ch_client_from_env, unique_org
 
+pytestmark = pytest.mark.lite_differs(
+    "Replicated tables need a replicated cluster; Lite is one node"
+)
+
 NS = "repl"
 USER = "u1"
 # The tables the steps below read and mutate: a step that reads one outside this list
@@ -39,6 +43,9 @@ _TABLES = (
     "memory_refusals",
     "erasure_requests",
     "shared",
+    # A tombstone row is stamped with its namespace's retention, read from these two.
+    "namespaces",
+    "org_retention",
 )
 # loom.entity_vectors is left out: this fixture's copy of its quantized codec column is
 # refused (code 36). Its summary statement binds a tuple array and holds no subquery.

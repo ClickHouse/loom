@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
+
+import pytest
 
 from server.memory.api.models_bulk import MemorySetFromMessagesInput, _Message
 from server.memory.app.ask.rendering import _recorded_date
@@ -172,3 +175,117 @@ def test_chunk_lines_carry_the_turn_clock(monkeypatch) -> None:
         "[user @ 2024-10-01 08:10] The clock ticked loudly.",
         "[assistant] Go on.",
     ]
+
+
+def _compared(
+    monkeypatch: pytest.MonkeyPatch, messages: list[dict[str, Any]], extracted: list[ExtractedFact]
+) -> list[list[str]]:
+    """What `_stored_neighbours` finds for each fact, in a store that holds every text it
+    asks about: [] for a fact it does not compare."""
+    import server.embedding as embedding
+    import server.memory.app.handlers as handlers
+    from server.memory.app import pipeline
+    from server.memory.app.pipeline_state import WorkflowState
+
+    facts = [
+        {
+            "key": f.memory_key,
+            "value": f.value,
+            "source_message_indices": f.source_message_indices,
+            "valid_at": f.valid_at,
+            "valid_to": f.valid_to,
+            "foresight": f.foresight,
+        }
+        for f in extracted
+    ]
+    no_end = {"expires_at": None, "valid_to": None}
+
+    class _Embedder:
+        async def embed_many(self, texts: list[str]) -> list[list[float]]:
+            return [[0.0] for _ in texts]
+
+    async def _nearest(identity: Any, text: str, k: int, **kw: Any) -> list[Any]:
+        return [SimpleNamespace(value=text, tombstoned_at=None, status="active", **no_end)]
+
+    async def _policy(state: Any) -> str:
+        return "newest_wins"
+
+    monkeypatch.setattr(embedding, "get_embedder", lambda: _Embedder())
+    monkeypatch.setattr(handlers, "nearest_existing_rows", _nearest)
+    monkeypatch.setattr(pipeline, "_conflict_policy", _policy)
+    state = WorkflowState(org="o", namespace="n", agent="a", messages=messages)
+    near = asyncio.run(pipeline._stored_neighbours(state, facts))
+    return [[r.value for r in rows] for rows in near]
+
+
+def test_a_fact_dated_only_by_its_turn_is_compared_with_stored_memories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plugin's capture sends each turn's time, so every fact that cites a turn takes
+    a `valid_at`. A start equal to that turn's time says when the fact was said: the
+    fact is still compared with what is stored. A fact with another start, an end or a
+    foresight window is not."""
+    messages = [
+        {"role": "user", "content": "why is the cache stale?", "timestamp": "2024-10-01T08:10"},
+        {"role": "assistant", "content": "`Binder.version` keys it."},
+    ]
+    extracted = apply_message_timestamps(
+        [
+            ExtractedFact(
+                "said_in_turn", "The cache is keyed by version.", source_message_indices=[0]
+            ),
+            ExtractedFact(
+                "own_start",
+                "The freeze began on the first.",
+                source_message_indices=[0],
+                temporal_anchor="2024-09-01T00:00:00",
+                valid_at="2024-09-01T00:00:00",
+            ),
+            ExtractedFact(
+                "ends", "Deploys are frozen.", source_message_indices=[0], valid_to="2024-10-04"
+            ),
+            ExtractedFact(
+                "window",
+                "The beta closes soon.",
+                source_message_indices=[1],
+                foresight={"until": "2024-11-01", "duration_days": None},
+            ),
+            ExtractedFact("unstamped", "The parser is recursive.", source_message_indices=[1]),
+        ],
+        messages,
+    )
+    assert extracted[0].valid_at == "2024-10-01T08:10:00"
+    assert _compared(monkeypatch, messages, extracted) == [
+        ["The cache is keyed by version."],
+        [],
+        [],
+        [],
+        ["The parser is recursive."],
+    ]
+
+
+def test_a_later_segment_fact_still_cites_the_turn_that_dated_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A long capture is extracted one segment at a time: a fact is dated from its
+    segment's messages, then its indices are shifted to the whole conversation. The
+    shifted indices name the same turn, so the fact is still compared with what is stored."""
+    from server.llm.client import LLMResult
+    from server.memory.app.extract import ExtractionResult
+    from server.memory.domain.extracted_facts import _merge_extractions
+
+    messages = [
+        {"role": "user", "content": "first", "timestamp": "2024-10-01T08:10"},
+        {"role": "assistant", "content": "second", "timestamp": "2024-10-01T08:12"},
+        {"role": "user", "content": "third", "timestamp": "2024-10-01T09:30"},
+    ]
+
+    def _segment(start: int, end: int) -> tuple[int, ExtractionResult]:
+        fact = ExtractedFact(f"k{start}", f"Fact {start}.", source_message_indices=[0])
+        llm = LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m")
+        return start, ExtractionResult(apply_message_timestamps([fact], messages[start:end]), llm)
+
+    merged = _merge_extractions([_segment(0, 2), _segment(2, 3)])
+    assert [f.source_message_indices for f in merged.facts] == [[0], [2]]
+    assert [f.valid_at for f in merged.facts] == ["2024-10-01T08:10:00", "2024-10-01T09:30:00"]
+    assert _compared(monkeypatch, messages, merged.facts) == [["Fact 0."], ["Fact 2."]]

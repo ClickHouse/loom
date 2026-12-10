@@ -18,7 +18,7 @@ import os
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, TypedDict, Unpack
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypedDict, Unpack
 
 from server.code.app.index import erasing, tier_health
 from server.code.app.index.entry_lock import EntryLockHeld, EntryLockLost, check_held, entry_lock
@@ -30,8 +30,9 @@ from server.code.app.index.repo_modes import PRIVATE_DIR_MODE, set_repo_dir_mode
 from server.code.app.index.sandbox import JobOptions, run_job, sandbox_available
 from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
-from server.code.domain.index.repos import checkout_for
+from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
+from server.core import org_registry
 from server.core.errors import caller_text
 from server.settings import settings
 from server.workers import pass_context
@@ -43,6 +44,11 @@ if TYPE_CHECKING:
     from server.code.store.index import CodeRepo
 
 logger = logging.getLogger("loom.code_index.compiler_tier")
+
+# The line the converter (scripts/scip_harness/scip_to_delta.py) writes for each
+# document it skipped; a harness run logs the first few of them and the count.
+SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
+_SKIPPED_LOGGED = 5
 
 # The exit code every tier harness gives when the window's base commit is
 # not in the checkout (history rewritten, a squashed or force-pushed branch):
@@ -98,7 +104,8 @@ async def run_tier[R: TierResult](
     a later pass with nothing due could not clear it. Each entry's outcome is its
     `health_tier` record (default: `producer`; `tier_health.record`): a failure, or a
     success unless `run_repo` returned False (it attempted nothing: the entry was not
-    due) or added a skip. An entry the tier does not own drops its record
+    due) or added a skip. An entry the tier does not own, or one another Loom instance
+    indexes (no tier of this deployment runs it), drops its record
     (`tier_health.forget`)."""
     from server.code.domain.index.repos import configured_repos
     from server.code.store.index import CodeRepo
@@ -127,8 +134,11 @@ async def run_tier[R: TierResult](
     # stalled tier is diagnosable.
     with record_pass(worker) as rec:
         repo = CodeRepo()
-        for cfg in configured_repos():
-            if not await worker_owns(repo, cfg, producer):
+        # A repo whose org is not active on this cell waits.
+        for cfg in org_registry.taken(
+            configured_repos(), await org_registry.work_refused(), lambda c: c.org
+        ):
+            if externally_indexed(cfg) or not await worker_owns(repo, cfg, producer):
                 await tier_health.forget(repo, cfg.org, cfg.namespace, not_run)
                 continue
             erased = await erasing.being_erased(cfg.org, cfg.namespace)
@@ -604,12 +614,13 @@ def gone_documents(live: set[str], delta: DeltaFile, producer: str) -> list[str]
     """The live compiler-tier paths of `producer`'s languages the full-run delta does
     not mention, joined with the paths it already marks deleted — sorted, so the apply
     is deterministic. Another tier's documents in the same namespace are never gone:
-    a full TypeScript run must not retire the Python tier's rows."""
+    a full TypeScript run must not retire the Python tier's rows. Neither is a document
+    the converter skipped (`skipped_files`): the file is there, and its rows stay."""
     from server.code.domain.index.compiler_tiers import owns_path
 
     present = set(delta.paths)
     mine = {p for p in live if owns_path(producer, p)}
-    return sorted((mine - present) | set(delta.deleted_files))
+    return sorted(((mine - present) | set(delta.deleted_files)) - set(delta.skipped_files))
 
 
 def resolve_binary(configured: str) -> Path:
@@ -652,6 +663,17 @@ def checkout_fetch_args(bare: Path | str, target: str) -> list[str]:
     ]
 
 
+def fetch_timeout_s() -> float:
+    """`code_git_fetch_timeout_s` as the supervisor read it when it admitted this pass
+    (the value the pass deadline is priced at), the live setting outside a supervised
+    pass. A checkout reads it once and gives it to every git step, so a runtime update
+    during the checkout cannot outlast the deadline."""
+    ctx = pass_context.current()
+    if ctx is not None and ctx.git_fetch_timeout_s is not None:
+        return ctx.git_fetch_timeout_s
+    return float(settings.code_git_fetch_timeout_s)
+
+
 class GitBudget(TypedDict, total=False):
     """`git`'s time budget, forwarded by a helper that runs several git jobs."""
 
@@ -659,33 +681,76 @@ class GitBudget(TypedDict, total=False):
     retries: int
 
 
+class GitStep(NamedTuple):
+    """One `git` call of a checkout move: its words after `git`, the bare clone a
+    fetch reads, and whether the step reaches the network."""
+
+    args: tuple[str, ...]
+    local_remote: Path | None = None
+    network: bool = False
+
+
+# The submodule half of a checkout move. `update` fetches from the URL a submodule
+# was first initialized with, so the URLs are synced from the checked-out
+# .gitmodules: the top level's first, then, once it is at its pins, the nested ones'
+# from their parents' new trees. A submodule three levels down that moved syncs a
+# pass later.
+SUBMODULE_STEPS: tuple[GitStep, ...] = (
+    GitStep(("submodule", "sync", "--quiet")),
+    GitStep(("submodule", "update", "--init", "--quiet"), network=True),
+    GitStep(("submodule", "sync", "--recursive", "--quiet")),
+    GitStep(("submodule", "update", "--init", "--recursive", "--quiet"), network=True),
+)
+
+# How many times `git` runs a timed-out step again, so one step is up to
+# `1 + CHECKOUT_MOVE_RETRIES` attempts.
+CHECKOUT_MOVE_RETRIES = 1  # not a setting: the retry count the pass deadline is priced at
+
+
+def checkout_lead_steps(bare: Path, target: str) -> tuple[GitStep, ...]:
+    """The move's steps ahead of the submodules: the fetch of `target` from the bare
+    clone and the forced checkout of it. The fetch never recurses: one submodule pin
+    rewritten away upstream fatals the whole fetch."""
+    return (
+        GitStep(tuple(checkout_fetch_args(bare, target)), local_remote=bare),
+        GitStep(("checkout", "--force", target)),
+    )
+
+
+def checkout_move_attempts() -> int:
+    """The most `git` runs one checkout move can make: the lead steps, then the
+    submodule steps (`update_submodules`), each run once more after a timeout. A tier
+    whose pass moves a checkout adds this many `code_git_fetch_timeout_s` budgets to
+    its deadline (`WorkerSpec.git_fetch_budgets`), read from here so the count cannot
+    fall behind the sequence. The empty arguments only size the list: the builders
+    take their paths and read no repository."""
+    return (len(checkout_lead_steps(Path(), "")) + len(SUBMODULE_STEPS)) * (
+        1 + CHECKOUT_MOVE_RETRIES
+    )
+
+
+async def run_checkout_steps(
+    checkout: Path, steps: Sequence[GitStep], cfg: RepoConfig, **budget: Unpack[GitBudget]
+) -> None:
+    """Run `steps` in order as `git` jobs of `checkout`: the fetch reads its bare
+    clone and no network, the submodule updates reach the network with the entry's
+    token and proxy identity."""
+    for step in steps:
+        kwargs: dict[str, Any] = {"local_remote": step.local_remote, **budget}
+        if step.network:
+            kwargs.update(
+                network=True,
+                token=cfg.github_token,
+                remote=cfg.git_remote,
+                proxy_identity=cfg.git_proxy_identity,
+            )
+        await git(checkout, *step.args, **kwargs)
+
+
 async def update_submodules(checkout: Path, cfg: RepoConfig, **budget: Unpack[GitBudget]) -> None:
-    """Check the submodules out at their pins. `update` fetches from the URL a submodule
-    was first initialized with, so the URLs are synced from the checked-out .gitmodules:
-    the top level's first, then, once it is at its pins, the nested ones' from their
-    parents' new trees. A submodule three levels down that moved syncs a pass later."""
-    for recursive in ((), ("--recursive",)):
-        await git(
-            checkout,
-            "submodule",
-            "sync",
-            *recursive,
-            "--quiet",
-            **budget,
-        )
-        await git(
-            checkout,
-            "submodule",
-            "update",
-            "--init",
-            *recursive,
-            "--quiet",
-            network=True,
-            token=cfg.github_token,
-            remote=cfg.git_remote,
-            proxy_identity=cfg.git_proxy_identity,
-            **budget,
-        )
+    """Check the submodules out at their pins, through `SUBMODULE_STEPS` (the steps a
+    checkout move's submodule half is budgeted for)."""
+    await run_checkout_steps(checkout, SUBMODULE_STEPS, cfg, **budget)
 
 
 async def git(
@@ -814,13 +879,16 @@ async def run_harness(
     repository's own build files, so only the checkout, `out_dir` and `writable`
     are writable; the checkout's .git stays read-only (a hook or config planted
     there would run outside the sandbox later), as do the harness scripts.
-    RuntimeError naming the timeout past `timeout_s`."""
+    RuntimeError naming the timeout past `timeout_s`. The converter skips a document
+    that fails, or stops on it with `code_scip_stop_on_failed_document`; the first
+    skipped documents' warning lines are logged here, and how many there were."""
     from server.core.paths import SCIP_HARNESS_DIR
 
+    stop = "1" if settings.code_scip_stop_on_failed_document else "0"
     try:
         done = await run_job(
             ["bash", str(harness), str(checkout), *args],
-            env=env,
+            env={**env, "SCIP_STOP_ON_FAILED_DOCUMENT": stop},
             timeout_s=timeout_s,
             writable=[checkout, out_dir, *writable],
             readonly=[checkout / ".git", SCIP_HARNESS_DIR, *readonly],
@@ -830,4 +898,10 @@ async def run_harness(
         )
     except TimeoutError:
         raise tier_health.ToolOutputError(f"harness timed out after {timeout_s}s") from None
-    return done.returncode, done.stdout.decode("utf-8", "replace"), done.printed()
+    out = done.stdout.decode("utf-8", "replace")
+    skipped = list(dict.fromkeys(ln for ln in out.splitlines() if ln.startswith(SKIPPED_WARNING)))
+    for line in skipped[:_SKIPPED_LOGGED]:
+        logger.warning("%s: %s", harness.name, line)
+    if len(skipped) > _SKIPPED_LOGGED:
+        logger.warning("%s: %d documents skipped in all", harness.name, len(skipped))
+    return done.returncode, out, done.printed()

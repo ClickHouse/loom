@@ -4,7 +4,9 @@ Memory (plus the scoped repository's decisions), knowledge (plus the scoped
 repository's documents), profile, conversations and authorized tracker records
 are searched in parallel after their capture consent is resolved; the
 sections are assembled into one payload and trimmed by the answer-first
-rules (answer_first.py). An ordinary leg failure returns
+rules (answer_first.py). An issue that a served knowledge hit and a general
+tracker row both name is served once, as the hit (`drop_documented_issues`).
+An ordinary leg failure returns
 `{"error": ..., "results": []}` under its section and the others still
 answer. Typed input refusals propagate instead of producing partial results.
 The MCP `loom_search` tool renders this payload as its text and lean result;
@@ -18,6 +20,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 from server.core import request_tail
 from server.core.ch import set_query_tag
@@ -189,6 +192,36 @@ def drop_flagged_hits(memory: dict[str, Any]) -> dict[str, Any]:
     return {**memory, "results": kept, "below_threshold_dropped": len(flagged)}
 
 
+def _address(link: object) -> str:
+    """`link` as two sections compare it: without its fragment or the trailing slash of
+    its path; "" for no link or one that does not parse, which equals no other."""
+    if not isinstance(link, str) or not link:
+        return ""
+    try:
+        parts = urlsplit(link)
+    except ValueError:
+        return ""
+    return parts._replace(path=parts.path.rstrip("/"), fragment="").geturl()
+
+
+def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -> dict[str, Any]:
+    """The tracker section without the rows a served knowledge hit already names: in a
+    `mode: "search"` section, a row whose `url` is the `source_link` of a hit of
+    `knowledge`, with `duplicate_dropped` counting them. The hit is the form that stays:
+    it carries the passage, the link and the date. The row carries the kind, number, title,
+    state and link, so the answer then names the issue's state only where the passage does.
+    The section is not refilled, and a duplicate-check section is returned as is: its rows
+    answer whether the issue is already reported."""
+    rows, hits = tracker.get("results"), knowledge.get("results")
+    if tracker.get("mode") != "search" or not isinstance(rows, list) or not isinstance(hits, list):
+        return tracker
+    served = {_address(h.get("source_link")) for h in hits if isinstance(h, dict)} - {""}
+    kept = [r for r in rows if not isinstance(r, dict) or _address(r.get("url")) not in served]
+    if len(kept) == len(rows):
+        return tracker
+    return {**tracker, "results": kept, "duplicate_dropped": len(rows) - len(kept)}
+
+
 async def _conversation_leg(conv_input: Any, scope: ReadFilters) -> Any:
     """The conversation leg. Its rows carry no user bound the leg could apply,
     so a read scoped below the namespace gets no conversations."""
@@ -344,6 +377,18 @@ async def _published_knowledge(
         return section
 
 
+def _conversations_section(conv_result: Any) -> dict[str, Any]:
+    """The thread-history section, bundled so "have we discussed X" lands in the same
+    call: the search's dump with its hits under `results` alone, or the leg's error."""
+    if isinstance(conv_result, Exception):
+        return {"error": _leg_error("conversations", conv_result), "results": []}
+    conv_dump = conv_result.model_dump()
+    conv_hits = conv_dump.get("results") or conv_dump.get("hits") or []
+    # One list, not the same hits twice under `hits` and `results`.
+    conv_dump.pop("hits", None)
+    return {**conv_dump, "results": conv_hits}
+
+
 async def search_sections(
     *,
     org: str,
@@ -479,22 +524,12 @@ async def search_sections(
             else {"results": list(profile_rows)}
         )
 
-        # Conversations: thread-history search, bundled so "have we discussed X"
-        # lands in the same call.
-        conv_hits: list[dict[str, Any]] = []
-        if isinstance(conv_result, Exception):
-            payload["conversations"] = {
-                "error": _leg_error("conversations", conv_result),
-                "results": [],
-            }
-        else:
-            conv_dump = conv_result.model_dump()
-            conv_hits = conv_dump.get("results") or conv_dump.get("hits") or []
-            # One list, not the same hits twice under `hits` and `results`.
-            conv_dump.pop("hits", None)
-            payload["conversations"] = {**conv_dump, "results": conv_hits}
+        payload["conversations"] = _conversations_section(conv_result)
 
         lead = answer_first(payload, namespace, explain=explain, moved=moved)
+        if "tracker" in payload:
+            # After the trimming: only a knowledge hit the answer serves stands for its issue.
+            payload["tracker"] = drop_documented_issues(payload["tracker"], payload["knowledge"])
         read_in = _served_models(payload, models)  # memory.ask's order, not `kinds_first`'s
         # `kinds_first` does not reorder a later page
         _serve_kinds_first(payload, models, [] if page else kinds_first, lead)
@@ -509,7 +544,15 @@ async def search_sections(
                 settled.query,
                 label_namespace=label,
             )
+        payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
         return payload
+
+
+# The key `search_sections` returns the search models of the served memory rows under.
+# It is no section of the answer: the op's handler takes it off the payload and keeps the
+# models on the output (`SearchOutput._memory_hits`). The models ride in the payload, not
+# beside it, so a function that stands in for the fan-out returns sections alone.
+SERVED_MEMORY_HITS = "_memory_hits"
 
 
 def _served_models(

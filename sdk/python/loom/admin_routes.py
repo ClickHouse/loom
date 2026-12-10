@@ -26,7 +26,7 @@ class AdminRoutes:
         self._agent = agent
 
     async def audit_summary(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/audit.summary` (platform_admin). Aggregate audit_log by event_type in a window."""
+        """`POST /v1/admin/audit.summary` (platform_admin). Aggregate audit_log by event_type in a window, over the orgs the caller may read."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/audit.summary", json=body or {}
         )
@@ -164,7 +164,7 @@ class AdminRoutes:
         )
 
     async def fleet_cost(self, body: dict[str, Any] | None = None) -> Any:
-        """`POST /v1/admin/fleet.cost` (platform_admin). Top-N tenants by attributed cost over a window."""
+        """`POST /v1/admin/fleet.cost` (platform_admin). Top-N tenants by attributed cost over a window, over the orgs the caller may read."""
         return await self._agent.transport.request_json(
             "POST", "/v1/admin/fleet.cost", json=body or {}
         )
@@ -214,7 +214,7 @@ class AdminRoutes:
         )
 
     async def revocations(self, params: dict[str, Any] | None = None) -> Any:
-        """`GET /v1/admin/revocations` (platform_admin). The unexpired revocations, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's and SCIM's, `?since=` to those written since (see `loom revoke-token --list`). `params` are its query parameters."""
+        """`GET /v1/admin/revocations` (platform_admin). The unexpired revocations, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's and its org admin removals, `?since=` to those written since (see `loom revoke-token --list`). `params` are its query parameters."""
         return await self._agent.transport.request_json(
             "GET", "/v1/admin/revocations", params=params
         )

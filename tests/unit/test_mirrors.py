@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import bootstrap, gitrepo, mirror_locks, mirrors, pass_fetch
+from server.code.app.index import bootstrap, gitrepo, mirror_locks, mirrors, pass_fetch, sandbox
 from server.settings import settings
 
 
@@ -151,7 +151,50 @@ async def test_without_the_sandbox_a_read_clones_a_self_registered_mirror_only_w
 async def test_no_history_mode_reads_no_mirror(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(settings, "git_history", "none")
     assert await mirrors.history_dir(_Cfg(str(tmp_path))) == ("", mirrors.NO_GIT_HISTORY)
+    assert await mirrors.history_dir(_Cfg(str(tmp_path)), clone=False) == (
+        "",
+        mirrors.NO_GIT_HISTORY,
+    )
     assert mirrors.start_warmup() is None
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_starts_no_clone_names_the_state_the_clone_is_in(
+    monkeypatch, tmp_path
+) -> None:
+    """`clone=False` takes the mirror as it stands: nothing is cloned for the read, and
+    its answer says whether a clone another read started is running or failed."""
+    from server.observability import degradations
+
+    started: list[str] = []
+    fail = asyncio.Event()
+
+    async def _failing(cfg: Any) -> str:
+        started.append(cfg.git_dir)
+        await fail.wait()
+        return "git clone failed (exit 128)"
+
+    monkeypatch.setattr(bootstrap, "clone_and_pin", _failing)
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    assert await mirrors.history_dir(cfg, clone=False) == (
+        "",
+        "no_git_mirror: o/code-r not on this host yet",
+    )
+    await asyncio.sleep(0)
+    assert started == [] and bootstrap._MIRROR_JOBS == {}
+    await mirrors.history_dir(cfg)  # a history read starts the clone
+    assert await mirrors.history_dir(cfg, clone=False) == ("", "no_git_mirror: cloning o/code-r")
+    fail.set()
+    await bootstrap._MIRROR_JOBS[("clone", cfg.git_dir)][0]
+    with degradations.unit():
+        assert await mirrors.history_dir(cfg, clone=False) == (
+            "",
+            "no_git_mirror: o/code-r: clone failed (git clone failed (exit 128))",
+        )
+        assert degradations.current() == []  # the read that asked says why, in its own note
+    assert started == [cfg.git_dir]
+    os.makedirs(cfg.git_dir)
+    assert await mirrors.history_dir(cfg, clone=False) == (cfg.git_dir, "")
 
 
 @pytest.mark.parametrize(
@@ -260,6 +303,21 @@ async def test_any_other_fetch_failure_still_raises(monkeypatch, tmp_path) -> No
     assert pass_fetch.unpinned(str(tmp_path)) == set()
 
 
+@pytest.mark.parametrize("workers", ["off", "on"])
+def test_doctor_warns_of_a_missing_mirror_only_on_a_host_that_clones_it(
+    monkeypatch, tmp_path, workers: str
+) -> None:
+    """A web pod beside workers pods (warm-up and clone on read off) clones no mirror,
+    so a missing one is no mistyped path; a host that runs the workers clones it."""
+    monkeypatch.setattr(settings, "code_mirror_warmup", False)
+    monkeypatch.setattr(settings, "code_history_clone_on_read", False)
+    monkeypatch.setattr(settings, "git_history", "local")
+    monkeypatch.setattr(settings, "background_workers", workers)
+    _repos(monkeypatch, [_Cfg(str(tmp_path / "a.git"))])
+    ((name, status, _),) = mirrors.doctor_checks()
+    assert (name, status) == ("code_mirrors", "PASS" if workers == "off" else "WARN")
+
+
 def test_mirror_status_counts_and_names_no_entry(monkeypatch, tmp_path) -> None:
     """`/v1/health?include=mirrors` answers without a token: no org or namespace label."""
     ready = _Cfg(str(tmp_path / "a.git"), "code-a")
@@ -349,6 +407,18 @@ async def test_a_status_read_never_starts_a_clone(monkeypatch, tmp_path) -> None
     assert started == []
     os.makedirs(cfg.git_dir)
     assert await mirrors.present_dir(cfg) == cfg.git_dir
+
+
+@pytest.mark.asyncio
+async def test_the_directory_check_does_not_read_the_history_setting(monkeypatch, tmp_path) -> None:
+    """`dir_on_disk` is the check `present_dir` runs after the setting: the mirror's
+    directory when the disk holds it, for a writer of the index."""
+    cfg = _Cfg(str(tmp_path / "r.git"))
+    assert await mirrors.dir_on_disk(cfg) == "" and await mirrors.dir_on_disk(None) == ""
+    os.makedirs(cfg.git_dir)
+    monkeypatch.setattr(settings, "git_history", "none")
+    assert await mirrors.present_dir(cfg) == ""
+    assert await mirrors.dir_on_disk(cfg) == cfg.git_dir
 
 
 @pytest.mark.asyncio
@@ -563,6 +633,12 @@ def test_the_doctor_names_an_operator_git_dir_that_is_missing(monkeypatch, tmp_p
     [(name, grade, detail)] = mirrors.doctor_checks()
     assert (name, grade) == ("code_mirrors", "WARN")
     assert str(tmp_path / "typo.git") in detail and "s.git" not in detail
+
+
+def test_the_doctor_misses_no_mirror_on_a_host_that_keeps_none(monkeypatch, tmp_path) -> None:
+    _repos(monkeypatch, [_Cfg(str(tmp_path / "absent.git"))])
+    monkeypatch.setattr(settings, "git_history", "none")
+    assert mirrors.doctor_checks() == [("code_mirrors", "PASS", mirrors.NO_GIT_HISTORY)]
 
 
 class _Published:
@@ -931,3 +1007,21 @@ def test_the_repack_without_room_is_skipped_like_the_gc(monkeypatch, tmp_path) -
 
     assert len(list((git_dir / "objects" / "pack").glob("*.pack"))) == 56
     assert (git_dir / mirrors._GC_MARK).stat().st_mtime == mark
+
+
+async def test_a_gc_or_repack_starts_at_oom_score_1000(monkeypatch) -> None:
+    """Housekeeping git can hold as much memory as a repository job, so it starts at
+    the job's OOM score."""
+    monkeypatch.setattr(sandbox, "_LINUX", True)
+    monkeypatch.setattr(sandbox.shutil, "which", lambda name: f"/usr/bin/{name}")
+    seen: list[list[str]] = []
+
+    async def spawn(*argv, **kw):
+        seen.append(list(argv))
+        raise OSError("not started")
+
+    monkeypatch.setattr(mirrors.asyncio, "create_subprocess_exec", spawn)
+    with pytest.raises(OSError, match="not started"):
+        await mirrors._low_priority_git("/m.git", "gc")
+    choom = ["/usr/bin/choom", "-n", "1000", "--"]
+    assert seen == [[*choom, "nice", "-n", "19", "git", "--git-dir", "/m.git", "gc"]]

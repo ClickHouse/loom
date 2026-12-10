@@ -38,6 +38,14 @@ No miss is recorded:
   `single-user`), or for a request without a token, since a gap needs several askers;
 - by a search another op runs on a caller's behalf: only the op the caller invoked records
   one;
+- by a request marked as touching a mirror, or by a call made inside one
+  (`request_work.mirror_marked()` and `public_diagnostics()`, read first in `record_miss`):
+  nothing such a request writes outside the mirror depends on what the mirror holds
+  ([document sources: the mirror](document-sources.md#the-mirror)), and a miss is judged
+  on the answer. With auth on, a `knowledge.search` or `loom_search` over a namespace with
+  an active `mirrored` source, a `loom_search` whose live leg ran, and a search the
+  assistant runs for an answer in such a namespace record none, so gaps there form from
+  the `memory.search` calls a caller invokes. A mark that cannot be read records none;
 - for an agent sign-up's service account (registry `kind = 'agent'`), which stands for no
   person;
 - for a later page (a call with a `page` handle);
@@ -189,6 +197,14 @@ off. It lists what users asked, so it does not honour a read-narrowed token
 `knowledge.gaps.` prefix). The Library page shows a gaps tile for a namespace the viewer
 administers, on a deployment that records misses.
 
+`knowledge.gaps.draft` and the curator's [question walk](curator.md#the-question-walk)
+decide whether a gap may still be drafted from through one function (`eligibility` in
+`server/knowledge/app/gap_drafts.py`), so a rule added there holds for both: knowledge
+gaps are on, the asker floor is the one the caller read, the namespace's capture level
+is not `off`, no erasure that may have deleted a question was open at the caller's
+time or has finished since, the gap is in the latest build, and enough distinct people
+still asked one of its questions, counted again from the stored misses.
+
 ## Cost
 
 - On the request's path, a miss costs the rollout gate's cached read of the live replicas
@@ -229,18 +245,26 @@ administers, on a deployment that records misses.
 
 ## Rolling upgrades
 
-An older build's erasure saga does not know `loom.search_misses` or `loom.knowledge_gaps`,
-so neither may gain rows while such a replica serves. While any live replica's schema is
-below the migration that adds them, or no heartbeat in `loom.instances` can be read, no
-miss is recorded, the worker writes nothing and `knowledge.gaps.list` answers 503
+An older build's erasure saga does not know `loom.search_misses` or `loom.knowledge_gaps`.
+While any live replica's schema is below the migration that adds them, or no heartbeat in
+`loom.instances` can be read, no miss is recorded, a `knowledge_gaps` pass that starts
+meanwhile writes nothing and `knowledge.gaps.list` answers 503
 (`every_replica_erases_gaps` in `server/knowledge/app/gaps.py`), as `namespace.guide_set`
 does ([rolling upgrades](rolling-upgrades.md)). The operator turns
 `knowledge_gaps_enabled` on only once every replica runs this build.
 
 Before a rollback to an older build, the operator turns `knowledge_gaps_enabled` off and
 deletes the rows of `loom.search_misses` and `loom.knowledge_gaps`, and runs the same
-delete once more after the first older replica serves, for what this build wrote in
-between.
+delete again for what this build wrote in between. Both writers check the gate once and
+insert later: a miss passes it when it is recorded and is inserted after the answer, as
+late as the shutdown drain, and the worker checks it when a pass starts and inserts each
+namespace's build as it goes. The second delete waits until every process of this build
+has exited and the send bound has passed since the last one exited (`send_bound_s` in
+`server/core/rmt_carry.py`, 80 s by default). Neither insert is guarded, and a miss is a
+waited async insert whose rows stay queued when its query ends early, so elapsed time
+alone does not settle them: the operator also confirms that on every ClickHouse replica
+neither `system.processes` nor `system.asynchronous_inserts` shows an insert into either
+table ([rollback](../operations/upgrades.md#rollback)).
 
 ## Invariants
 
@@ -248,6 +272,8 @@ between.
   form.
 - A miss is recorded only when the operator opted in and the request's capture level is
   not `off`; its asker comes from the token, never the body.
+- A request marked as touching a mirror records no miss, and neither does a call made
+  inside one.
 
 ## Source entry points
 
@@ -255,9 +281,11 @@ between.
 - `server/knowledge/domain/gaps.py` (`normalize_query`, `merge_groups`)
 - `server/knowledge/store/gaps.py`
 - `server/knowledge/workers/knowledge_gaps.py`
+- `server/knowledge/app/gap_drafts.py` (`eligibility`, `handle_gap_draft`)
 
 ## Related
 
 - [Curation loop design](../development/curation-loop-design.md)
+- [Document sources: the mirror](document-sources.md#the-mirror)
 - [Rolling upgrades](rolling-upgrades.md)
 - [Memory architecture: erasure saga](memory-architecture.md#erasure-saga)

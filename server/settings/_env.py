@@ -99,8 +99,12 @@ NON_SETTINGS_ENV = frozenset(
         "LOOM_RELEASES_URL",
         "LOOM_REPO",
         "LOOM_REPOSITORY",
+        "LOOM_SESSION_PROTECTION",
         "LOOM_SETTINGS_FILE",
         "LOOM_SHUNT_READ_CAP",
+        "LOOM_TRACKER_FEED_APP_ID",
+        "LOOM_TRACKER_FEED_APP_KEY_FILE",
+        "LOOM_TRACKER_FEED_INSTALLATION_ID",
         "LOOM_UVICORN_LOOP",
         "LOOM_VERSION",
     }
@@ -149,6 +153,8 @@ _SECRET_FIELD = re.compile(
             r"(?:^|_)otlp_headers$",
             # A Postgres DSN carries the password: the memory authority's and the router's.
             r"(?:^|_)pg_dsn$",
+            # Its userinfo is the mail server's login.
+            r"^smtp_url$",
         )
     )
 )

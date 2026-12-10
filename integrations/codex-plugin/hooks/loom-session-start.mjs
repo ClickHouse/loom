@@ -86,6 +86,7 @@ import {
 import { cacheIsFresh, countsBody, renderTaskLine, summarizeCounts } from "../lib/task-inbox.mjs";
 import { listBody, listsCollections, renderCollectionsLine } from "../lib/collections-line.mjs";
 import { briefPrimerEnabled, primerLine } from "../lib/session-brief.mjs";
+import { startFlags } from "../lib/command-flags.mjs";
 import { startReport } from "../lib/test-report.mjs";
 import { readJsonFile, sweepStaleStateFiles, tmpStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
@@ -116,6 +117,12 @@ async function main() {
   // An invalid endpoint has stopped the hook at saveInstall, so neither this
   // nor loom-record's digest and end runs: nothing is left half set up.
   startReport(payload);
+  // A session is counted for the repository's command conventions only from
+  // the state this writes (lib/command-flags.mjs): for a new session whose
+  // shell commands are noted, and not for a resumed one, which knows what its
+  // earlier part learned. Before the sign-up below: a session it signs up
+  // started with no credential, and its commands so far were not noted.
+  if (payload.session_id) startFlags(payload.session_id, payload.source);
   // Default ON; opt out with LOOM_INJECT_CONTEXT=false (see header).
   if (!envSwitch("LOOM_INJECT_CONTEXT", true)) {
     scheduleExit(0);
@@ -141,7 +148,9 @@ async function main() {
   }
 
   const scope = resolveScope(payload.cwd);
-  const tokenBudget = Math.round(envNumber("LOOM_CONTEXT_TOKEN_BUDGET", 1200, { min: 100 }));
+  // The range `context.pack` takes: it refuses a budget outside it, and a
+  // refused pack is a session with no primer.
+  const tokenBudget = Math.round(envNumber("LOOM_CONTEXT_TOKEN_BUDGET", 1200, { min: 200, max: 12000 }));
 
   // One GET /v1/health beside the primer: its round trip sets later hooks' bound,
   // its `version` feeds the minimum server version line.

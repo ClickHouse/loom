@@ -2,8 +2,9 @@
 
 The operator's LOOM_CODE_REPOS_JSON keeps working; these write the same entry as a row of
 loom.code_repos, register the directory row (kind code, the join rule chosen, visibility
-private), make the caller the first maintainer, and leave the ingest worker to clone and
-build the first index a slice per pass (code/app/index/bootstrap.py).
+private), make the caller (a delegated token: the account that created it) the first
+maintainer, and leave the ingest worker to clone and build the first index a slice per
+pass (code/app/index/bootstrap.py).
 
 Refusals are sentences a person can act on, never a 500: bad names, a Git remote that
 will not answer with the credential given, a branch that does not exist, a namespace already
@@ -18,8 +19,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.auth import authz
-from server.auth.context import current_caller
+from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import NotClaimed, account_change, admins_change
+from server.auth.jwt import AuthInfo
 from server.code.api.models_repos import (
     CodeRepoAddBranchInput,
     CodeRepoAddInput,
@@ -46,6 +48,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.observability import degradations
+from server.operations.base import Role
 from server.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -60,30 +63,28 @@ def _require_self_service() -> None:
         )
 
 
-def _is_platform_admin() -> bool:
-    """Whether the caller is a platform admin, for the two rules below. The role
-    counts on a flat token used by its own subject: a scoped token's authority is
-    its namespaces, and a trusted caller's role is not the subject's it acts for.
-    A call without a principal counts only where auth is off: no transport then
-    asks for a token, so there is no caller to refuse. Where auth is on such a
-    call is no platform admin's."""
-    from server.auth.context import current_auth
-
-    auth = current_auth()
+def _is_platform_admin(auth: AuthInfo | None) -> bool:
+    """Whether the caller is a platform admin, for the two rules below: a token that
+    wields the role (`AuthorizationClaims.wielded_roles`). A call without a principal
+    counts only where auth is off: no transport then asks for a token, so there is
+    no caller to refuse. Where auth is on such a call is no platform admin's."""
     if auth is None:
         return not settings.auth_actually_required()
-    return authz.is_own_platform_admin(auth)
+    return auth.has_role(Role.PLATFORM_ADMIN)
 
 
 def _require_platform_admin() -> None:
     """With LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY, only a platform admin
     (`_is_platform_admin`) starts a remote job or adds an index."""
-    if settings.code_self_service_platform_admin_only and not _is_platform_admin():
-        raise AuthInsufficientError(
+    if not settings.code_self_service_platform_admin_only:
+        return
+    auth = current_auth()
+    if not _is_platform_admin(auth):
+        message = (
             "only platform admins add repositories or branches on this deployment "
-            "(LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY), with a token of their own that "
-            "is not scoped to namespaces; ask the operator"
+            "(LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY); ask the operator"
         )
+        raise AuthInsufficientError(authz.unwielded_note(message, authz.wielding_admits(auth)))
 
 
 async def _require_sandbox() -> None:
@@ -92,7 +93,7 @@ async def _require_sandbox() -> None:
     repository-job sandbox (code/app/index/sandbox.py), so without it the add
     is refused. LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED admits it instead: the
     entry's git jobs then run as plain processes and it gets no compiler tier
-    (`compiler_tier.unsandboxed_skip`). The first call probes (runs bwrap), so
+    (`compiler_tier.unsandboxed_skip`). The first call probes (runs a job), so
     off the event loop, with the setting on too: the remote job that follows
     asks the same probe on the loop."""
     from server.code.app.index.sandbox import sandbox_available
@@ -111,9 +112,18 @@ async def _require_sandbox() -> None:
         raise ValidationError(message, code="SANDBOX_UNAVAILABLE")
 
 
+def _require_reachable(git_remote: str) -> None:
+    """Before any remote job: a remote this host's repository jobs cannot reach (an ssh
+    remote under the macOS sandbox) is refused with the reason, not with git's words
+    after ssh failed."""
+    from server.code.app.index.sandbox import remote_refusal
+
+    if refusal := remote_refusal(git_remote):
+        raise ValidationError(refusal, code="REMOTE_REFUSED")
+
+
 def _require_same_org(org: str) -> None:
     from server.auth.authz import may_act_in_org
-    from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is not None and not may_act_in_org(auth, org):
@@ -125,8 +135,9 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
     repository with, so only a platform admin (`_is_platform_admin`) attaches one to an
     index or reads a remote under one, whatever LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY
     says. Anyone else is refused with `refusal`, before any remote job."""
-    if identity and not _is_platform_admin():
-        raise AuthInsufficientError(refusal)
+    auth = current_auth()
+    if identity and not _is_platform_admin(auth):
+        raise AuthInsufficientError(authz.unwielded_note(refusal, authz.wielding_admits(auth)))
 
 
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
@@ -266,6 +277,7 @@ async def handle_code_repo_remote_branches(input: Any) -> Any:
         repo, git_remote, provider = reg.normalize_remote(input.repo)
     except ValueError as e:
         raise ValidationError(str(e), code="BAD_REPO") from None
+    _require_reachable(git_remote)
     token = input.access_token
     try:
         remote = await reg.remote_branches(
@@ -424,6 +436,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         repo, git_remote, provider = reg.normalize_remote(input.repo)
     except ValueError as e:
         raise ValidationError(str(e), code="BAD_REPO") from None
+    _require_reachable(git_remote)
     # Before any remote job: a full org spends none.
     if await reg.active_count(input.org) >= settings.code_self_service_max_repos:
         raise ValidationError(
@@ -448,7 +461,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
     classification = input.classification
-    # A restricted repository is never open: a maintainer approves each reader.
+    # code.repo.add never registers a restricted repository open: a maintainer approves each reader.
     join_policy = "approval" if classification == "restricted" else input.join_policy
     # The remote first: what is indexed here is told only to a caller who reads it.
     try:
@@ -592,7 +605,6 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     require_code_intel()
     _require_self_service()
     _require_platform_admin()
-    await _require_sandbox()
     _require_same_org(input.org)
     from server.code.domain.index.repos import repo_for_namespace
     from server.code.store.index import CodeRepo
@@ -601,11 +613,21 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     src: Any = repo_for_namespace(input.org, input.namespace)
     if src is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    # Before the sandbox is asked for: with it or without, no branch of this entry is
+    # fetched here.
+    if code_repos.externally_indexed(src):
+        raise ValidationError(
+            f"{input.namespace} {code_repos.INDEXED_ELSEWHERE}: this deployment cannot "
+            "fetch a branch of it",
+            code="INDEXED_ELSEWHERE",
+        )
+    await _require_sandbox()
     # The branch inherits the entry's git proxy identity: as for naming one in an add.
     _require_git_proxy_admin(
         src.git_proxy_identity,
         f"{input.namespace} carries a git proxy identity: a platform admin adds its branches",
     )
+    _require_reachable(src.git_remote or reg.remote_for(src.repo))
     branch = input.branch.strip()
     if not reg.valid_branch(branch):
         raise ValidationError(f"{branch!r} is not a branch name git accepts", code="BAD_BRANCH")
@@ -768,7 +790,6 @@ async def _require_widening(input: Any, subject: str, ch: Any) -> None:
     """Widening a restricted branch, under the call's claims: `confirm` = namespace, and
     an admin grant of the caller's own there. A copy the next sync revokes, or one revoked
     since the gate passed, must not widen the branch and keep itself."""
-    from server.auth.context import current_auth
     from server.code.app.index import maintainers
 
     _require_confirm(input)
@@ -791,7 +812,7 @@ async def handle_code_repo_set_access(input: Any) -> Any:
     joins the classification snapshot, a widening drops it), and every other
     process re-reads the row
     within `code_repos_refresh_seconds`. Widening restricted → standard
-    needs `confirm` = namespace; a restricted index is never `open`. The change
+    needs `confirm` = namespace; this op never sets a restricted index `open`. The change
     then syncs the repository's maintainers, quietly: a restriction's failed sync is
     finished by the ingest pass, a widening's by the next sync of the repository."""
     require_code_intel()
@@ -812,7 +833,8 @@ async def handle_code_repo_set_access(input: Any) -> Any:
         )
     if cls == "restricted" and pol == "open":
         raise ValidationError(
-            "a restricted repository is never open — choose approval or closed",
+            "code.repo.set_access never sets a restricted repository open — "
+            "choose approval or closed",
             code="RESTRICTED_NOT_OPEN",
         )
     await reg.refresh_db_repos(force=True)
@@ -866,7 +888,7 @@ async def handle_code_repo_set_access(input: Any) -> Any:
                     "updated_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
                 }
             )
-            with authz.identity_write():
+            with authz.identity_write(cfg.org):
                 await ch.insert("loom.namespaces", [new_row])
             directory_updated = True
         await reg.upsert_access(
@@ -970,7 +992,6 @@ async def _tracker_or_refuse(org: str, qa: str, *, new: bool) -> Any:
     read by every reader of the repository. A reader of it gets 403; anyone else gets
     NOT_A_TRACKER_NAMESPACE."""
     from server.auth.authz import row_in_scope
-    from server.operations.base import Role
     from server.tracker.domain.namespaces import tracker_namespace
 
     if tracker_namespace(org, qa) is None:

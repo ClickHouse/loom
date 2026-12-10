@@ -90,6 +90,7 @@ def _fakes(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mirror_here")
 async def test_recent_commits_decorates_every_row_with_one_git_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

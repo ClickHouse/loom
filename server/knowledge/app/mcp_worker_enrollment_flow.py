@@ -176,5 +176,5 @@ async def _spend(challenge: enrollment.Challenge) -> None:
         async with asyncio.timeout(_SPEND_SECONDS):
             async with enrollment.owner_transaction(challenge.account) as conn:
                 await enrollment.spend_challenge(conn, challenge)
-    except Exception as e:  # noqa: BLE001 — a failed spend must not replace the refusal
+    except Exception as e:  # noqa: BLE001 — a failed spend must not replace the enrollment's error
         log.warning("source worker enrollment challenge not spent: %s", type(e).__name__)

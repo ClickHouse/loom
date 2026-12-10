@@ -777,3 +777,35 @@ async def test_a_pair_resolved_since_answers_not_found_whatever_its_lock(
     with pytest.raises(HTTPException) as e:
         await handle_memory_dedup_resolve(_resolve_input("keep_canonical"))
     assert e.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_withheld_copy_answers_as_a_missing_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the duplicate listing scans the copies of a source nobody verified
+    within the bound: both statements carry the term that leaves the source's addresses
+    out, with its values bound, and a namespace with nothing withheld adds no term."""
+    from server.knowledge.api.models_knowledge import KnowledgeDedupListInput
+    from server.knowledge.app.dedup import handle_knowledge_dedup_list
+    from tests.unit.ch_fake import RecordingCH
+    from tests.unit.withheld_copies import SOURCE_ID, withhold
+
+    ch = RecordingCH().on("GROUP BY content_sha256", []).install(monkeypatch)
+    plain = KnowledgeDedupListInput(org="acme", namespace="plain", include_chunk_clusters=True)
+    await handle_knowledge_dedup_list(plain)
+    unfiltered = [call.sql for call in ch.calls]
+    assert len(unfiltered) == 2
+    assert all(set(call.params) == {"org", "ns", "lim"} for call in ch.calls)
+
+    withhold("acme", "finance")
+    ch.calls.clear()
+    out = await handle_knowledge_dedup_list(
+        KnowledgeDedupListInput(org="acme", namespace="finance", include_chunk_clusters=True)
+    )
+    assert out.doc_clusters == [] and out.chunk_clusters == []
+    assert ["loom.documents" in call.sql for call in ch.calls] == [True, False]
+    for call, sql in zip(ch.calls, unfiltered, strict=True):
+        assert call.sql != sql and "startsWith(source_uri, {wh_prefix:String})" in call.sql
+        assert [tuple(pair) for pair in call.params["wh_pairs"]] == [("finance", SOURCE_ID)]
+        assert SOURCE_ID not in call.sql

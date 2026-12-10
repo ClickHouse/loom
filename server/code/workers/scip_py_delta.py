@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING
 from server.code.app.index.compiler_tier import (
     checkout_fetch_args,
     compiler_target,
+    fetch_timeout_s,
     git,
     gone_documents,
     harness_failure,
@@ -101,8 +102,20 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
     if missing:
         result.skipped.append(f"{cfg.namespace}: {missing}")
         return
-    await git(checkout, *checkout_fetch_args(bare, target), local_remote=bare)
-    await git(checkout, "checkout", "--force", target)
+    fetch_s = fetch_timeout_s()  # one read for both steps
+    await git(
+        checkout,
+        *checkout_fetch_args(bare, target),
+        local_remote=bare,
+        timeout_s=fetch_s,
+    )
+    await git(
+        checkout,
+        "checkout",
+        "--force",
+        target,
+        timeout_s=fetch_s,
+    )
     with tempfile.TemporaryDirectory(prefix="scip_py_delta_") as tmp:
         delta_path = Path(tmp) / "delta.json"
         await _run_harness(checkout, scip_commit or "--full", target, delta_path, cfg=cfg)
@@ -123,7 +136,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
                 delta,
                 PRODUCER,
             )
-        stats = await apply_delta(repo, cfg.org, cfg.namespace, delta)
+        stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
     await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target)
     result.deltas_applied += 1
     logger.info(

@@ -20,7 +20,8 @@
 // names the search. A named definition, callers or impact question is one:
 // its answer opens with a line of its own. So is a prompt the hook sends
 // nothing for: among others a self-contained request, a local-only change, a
-// memory question and a search answer the index does not rate low-risk, and
+// memory question and a search answer the index does not rate low-risk and
+// no pick worded high or medium, and
 // every prompt of a session with `prompt_context` off unless what started it
 // put the pointers in the prompt. Nothing the hook sends names the read of
 // several definitions. Only the tool listing names it, which an agent rarely

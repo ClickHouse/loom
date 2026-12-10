@@ -55,6 +55,12 @@ TRIPLES_REPAIR = "entity_triples_repair"
 LANDED_ENTRIES = "triples_landed_entries"
 LANDED_RESULTS = "triples_landed_results"
 
+# The pairs an `entity_edges` failure's row linked at its value before the failed write
+# (a revision that kept the value): the replay writes no observation for them. Empty
+# for a new value, and when the write failed before it read them: that replay observes
+# every pair once.
+EDGES_LINKED_PAIRS = "edges_linked_pairs"
+
 
 class TriplesInsertFailed(Exception):
     """A write's triples, dated at `arrived_at`, failed to insert. The replay inserts

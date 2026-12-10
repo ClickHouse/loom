@@ -6,7 +6,6 @@ import {
   daysLeftToRestore,
   displaySubject,
   formatBytesShort,
-  refreshDetail,
   isServiceSubject,
   relativeTime,
   restoreText,
@@ -14,6 +13,7 @@ import {
   truncate,
   sentenceCase,
   andList,
+  utcDay,
 } from "./format";
 
 describe("displaySubject", () => {
@@ -135,14 +135,6 @@ describe("formatBytesShort", () => {
   });
 });
 
-describe("refreshDetail", () => {
-  it("drops the fields a code.refresh caller left empty", () => {
-    expect(refreshDetail("agent=catchup expected_head=")).toBe("agent=catchup");
-    expect(refreshDetail("agent=ci expected_head=4645c25c46fc")).toBe("agent=ci expected_head=4645c25c46fc");
-    expect(refreshDetail("")).toBe("");
-  });
-});
-
 // A day heading over the memories is a date, so it can be told apart from last week's:
 // "Today" and "Yesterday" carry theirs, and an earlier day is its date, never a weekday.
 describe("dayLabel", () => {
@@ -230,5 +222,20 @@ describe("andList", () => {
     expect(andList(["a"])).toBe("a");
     expect(andList(["a", "b"])).toBe("a and b");
     expect(andList(["a", "b", "c"])).toBe("a, b and c");
+  });
+});
+
+describe("utcDay", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("writes the server's day as it is, with the year only in another year", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse("2026-10-18T12:00:00Z"));
+    expect(utcDay("2026-09-20")).toBe("Sep 20");
+    expect(utcDay("2025-09-20")).toBe("Sep 20, 2025");
+    // The first and the last day of a year: a reader's zone east or west of UTC moves neither.
+    expect(utcDay("2026-01-01")).toBe("Jan 1");
+    expect(utcDay("2026-12-31")).toBe("Dec 31");
+    expect(utcDay("not a day")).toBe("not a day");
   });
 });

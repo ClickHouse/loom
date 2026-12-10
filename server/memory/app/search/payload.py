@@ -7,12 +7,14 @@ import asyncio
 import json
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from server.core.ch import get_client
 from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX
+from server.memory.app.read_receipts import note_memory, note_row
 from server.memory.app.search.request import apply_explain_default
 from server.memory.app.search.tiers import _reader_user_id
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
@@ -22,6 +24,7 @@ from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.search_types import is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
+from server.memory.domain.trust import live_sha256, row_content_sha256
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
@@ -188,9 +191,9 @@ async def _fill_hit_usage(hits: list[Any], input: Any, namespaces: list[str] | N
         summed = counts_by_key.get(ident) or {}
         for name in _USAGE_COUNTERS:
             setattr(h, name, int(summed.get(name) or 0))
-        # The promote gate's counter carries a +1 write-time credit on the
-        # row; the ledger's sum is what the fold adds. Serve the larger.
-        h.evidence_count = max(int(row.get("evidence_count") or 0), int(h.evidence_count or 0))
+        # The row's counter (its write's +1 credit, or a seeded count) raised to that credit
+        # plus the ledger's sum, as every read of loom.memory takes it (`usage_counters`).
+        h.evidence_count = max(int(row.get("evidence_count") or 0), 1 + int(h.evidence_count or 0))
         h.reinforcement_count = max(
             int(row.get("reinforcement_base") or 1), folded_by_key.get(ident, 0)
         )
@@ -318,7 +321,19 @@ def _call_value(value: str) -> str:
     return _CALL_REWRITTEN.sub(lambda m: f"\\u{ord(m[0]):04x}", text)
 
 
-_Bodied = list[tuple[Any, str | None, int]]  # (hit, its whole value or None, its cost)
+@dataclass(frozen=True)
+class _Copy:
+    """A shared row's copy in loom.shared, as a body read returned it."""
+
+    namespace: str
+    text: str
+    version: int
+    sha256: str
+
+
+# (hit, its whole value or None, its cost, the read the value came from: a row of
+# loom.memory, a `_Copy`, or None for a governed hit, whose copy the term leg read)
+_Bodied = list[tuple[Any, str | None, int, Any]]
 
 
 async def _expand_unit_bodies(
@@ -394,19 +409,21 @@ async def _expand_unit_bodies(
             log.debug("unit bodies read failed for %s/%s: %s", ns, sid, e)
             return []
 
-    async def _read_copies(ns: str, keys: set[str]) -> dict[str, str]:
+    async def _read_copies(ns: str, keys: set[str]) -> dict[str, _Copy]:
         try:
             got = await shared_repo.shared_values(input.org, ns, sorted(keys))
         except Exception as e:  # noqa: BLE001 — a body read never fails a search
             degradations.partial("memory.search", "unit_bodies_unread", e)
             log.debug("unit bodies shared read failed for %s: %s", ns, e)
             return {}
-        out: dict[str, str] = {}
-        for key, value in got.items():
+        out: dict[str, _Copy] = {}
+        for key, (value, version) in got.items():
             try:
-                out[key] = _value_text(json.loads(value))
+                text = _value_text(json.loads(value))
             except ValueError:  # that copy alone is left its clip
                 log.debug("unit bodies: the copy of %s in %s does not decode", key, ns)
+                continue
+            out[key] = _Copy(ns, text, version, live_sha256(None, value))
         return out
 
     # one read per writer the hits span and per namespace of shared rows, overlapped
@@ -419,20 +436,22 @@ async def _expand_unit_bodies(
         for writer, rows in zip(by_writer, reads, strict=True)
         for r in rows
     }
-    copies: dict[tuple[str, str], str] = {
-        (ns, key): value
+    copies: dict[tuple[str, str], _Copy] = {
+        (ns, key): copy
         for ns, got in zip(copies_by_ns, copy_reads, strict=True)
-        for key, value in got.items()
+        for key, copy in got.items()
     }
 
-    def _whole_text(h: Any) -> str | None:
-        # The whole value the hit is served, or None where no read returned it.
+    def _whole(h: Any) -> tuple[str | None, Any]:
+        # The whole value the hit is served with the read it came from, or None where no
+        # read returned it.
         if getattr(h, "governed", None):
-            return str(h.content_excerpt)
+            return str(h.content_excerpt), None
         if is_shared_row(h):
-            return copies.get((_ns(h), str(h.memory_key)))
+            copy = copies.get((_ns(h), str(h.memory_key)))
+            return (None, None) if copy is None else (copy.text, copy)
         row = stored.get((*_writer(h), str(h.memory_key)))
-        return None if row is None else _value_text(row.value)
+        return (None, None) if row is None else (_value_text(row.value), row)
 
     # When the query names entities, the budget buys one whole
     # body per cited entity before it buys a second body for any of them — a
@@ -454,8 +473,8 @@ async def _expand_unit_bodies(
     bodied: _Bodied = []
     for h in order:
         if id(h) in row_ids:
-            text = _whole_text(h)
-            bodied.append((h, text, 0 if text is None else max(1, len(text) // 4)))
+            text, read = _whole(h)
+            bodied.append((h, text, 0 if text is None else max(1, len(text) // 4), read))
     return await _spend_bodies(bodied, budget, input)
 
 
@@ -463,7 +482,7 @@ def _fills(bodied: _Bodied, cap: int) -> set[int]:
     """The id() of each row the spend fills at `cap`: in order, each that fits takes its
     room, a copy that reads as high included."""
     room, filled = cap, set()
-    for h, text, cost in bodied:
+    for h, text, cost, _read in bodied:
         if text is not None and cost <= room:
             room -= cost
             filled.add(id(h))
@@ -497,7 +516,7 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
     returned = elided = tokens = 0
     served = _fills(bodied, budget)
     pending: list[tuple[Any, str]] = []  # shared rows the budget cut, with their copy
-    for h, text, cost in bodied:
+    for h, text, cost, read in bodied:
         if text is not None and id(h) in served and await _copy_reads_high(h, text):
             text = None  # served as a copy no read returned; it keeps the room it took
         if text is None:
@@ -510,8 +529,11 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
                 elided += 1
             continue
         if id(h) in served:
+            if getattr(h, "use_guidance", None) is not None and not _guidance_read(h, read):
+                h.use_guidance = None  # built on another revision than the body served
             h.content_excerpt = text
             h.body_truncated = False
+            _note_served(h, read)
             returned += 1
             tokens += cost
             continue
@@ -530,6 +552,32 @@ async def _spend_bodies(bodied: _Bodied, budget: int, input: Any) -> tuple[int, 
             whole = id(h) in reach and not await _copy_reads_high(h, text)
             h.next = LARGER_BUDGET_NEXT if whole else ""
     return (returned, elided, tokens)
+
+
+def _note_served(h: Any, read: Any) -> None:
+    """The answer now carries the text of the row `read`, read after the legs: the hit's
+    receipt names that row's revision, not the search document's. A governed hit has no
+    read here: the term leg noted the copy its text came from."""
+    if isinstance(read, _Copy):
+        h._row_version = read.version
+        note_memory(read.namespace, str(h.memory_key), version=read.version, sha256=read.sha256)
+    elif read is not None:
+        h._row_version = int(getattr(read, "version", 0) or 0)
+        note_row(read)
+
+
+def _guidance_read(h: Any, read: Any) -> bool:
+    """Whether the hit's guidance was built on the revision `read` holds: the head's
+    version and content hash, each hash as its store's head read gives it (a copy's hash
+    of its value, a loom.memory row's `row_content_sha256`). A governed hit has no read
+    here: it carried its whole value, so the text its guidance was built on is served."""
+    if read is None:
+        return True
+    if isinstance(read, _Copy):
+        version, digest = read.version, read.sha256
+    else:
+        version, digest = int(getattr(read, "version", 0) or 0), row_content_sha256(read)
+    return bool(version == h._guidance_head_version and digest == h._guidance_content_sha256)
 
 
 def _value_text(v: Any) -> str:
@@ -683,6 +731,8 @@ async def _expand_source_bodies(
         # served its passage: the `next` the unit step left names nothing to read
         h.body_truncated, h.next = False, ""
         h.score_components = {**(getattr(h, "score_components", {}) or {}), "source_body": 1.0}
+        if getattr(h, "use_guidance", None) is not None:
+            h.use_guidance = None
         served.add(eid)
         spent += cost
         n_served += 1

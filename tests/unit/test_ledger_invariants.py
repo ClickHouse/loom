@@ -103,6 +103,32 @@ def test_get_ledger_distinguishes_a_version_read_from_an_unchanged_poll(emitter:
     assert "first body" not in first_row.args.values()
 
 
+@pytest.mark.parametrize("complete", [True, False])
+def test_the_review_brief_ledger_row_records_its_complete_flag(
+    emitter: _Emitter, complete: bool
+) -> None:
+    from server.code.api.models_review import CodeReviewBriefOutput
+
+    identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+    for op_name, result in (
+        ("code.review_brief", CodeReviewBriefOutput(complete=complete)),
+        ("knowledge.query", {"complete": True}),
+    ):
+        ledger.emit_agent_event(
+            op_name=op_name,
+            identity=identity,
+            request_id="req",
+            latency_ms=1,
+            success=True,
+            error_code="",
+            raw_args={},
+            result=result,
+        )
+    brief, other = emitter.events
+    assert brief.args["out_complete"] == str(complete).lower()
+    assert "out_complete" not in other.args  # another op's `complete` means something else
+
+
 def test_http_row_names_model_and_scope(emitter: _Emitter) -> None:
     _paid_ask()
     ledger.emit_agent_event(
@@ -268,12 +294,8 @@ def test_success_row_carries_no_error_keys(emitter: _Emitter) -> None:
 def test_paid_error_reaches_the_counter(emitter: _Emitter, monkeypatch: pytest.MonkeyPatch) -> None:
     from server.observability import metrics
 
-    seen: list[tuple[str, str, str]] = []
-    monkeypatch.setattr(
-        metrics,
-        "record_paid_error",
-        lambda op, *, namespace, error_code: seen.append((op, namespace, error_code)),
-    )
+    seen: list[str] = []
+    monkeypatch.setattr(metrics, "record_paid_error", seen.append)
     _paid_ask()
     ledger.emit_agent_event(
         op_name="memory.set_from_messages",
@@ -284,7 +306,7 @@ def test_paid_error_reaches_the_counter(emitter: _Emitter, monkeypatch: pytest.M
         error_code="RATE_LIMITED",
         raw_args=_ASK_ARGS,
     )
-    assert seen == [("memory.set_from_messages", "team", "RATE_LIMITED")]
+    assert seen == ["memory.set_from_messages"]
     # an unpaid failure is not a paid error (fresh accumulator, nothing spent)
     _cost.begin_op()
     ledger.emit_agent_event(
@@ -329,3 +351,53 @@ def test_code_delivery_counts_reach_both_transport_ledgers(
     assert event.args["out_lesson_rows"] == "1"
     assert event.args["out_lesson_fresh"] == "1"
     assert "abc" not in str(event.args) and "note" not in str(event.args)
+
+
+def test_a_body_run_names_the_http_row_only_where_the_ops_input_declares_one(
+    emitter: _Emitter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request's receipts read the run from the op's input, else from `X-Loom-Run-Id`,
+    and its op ledger row names the same run: the header's on `knowledge.get`, whose
+    input has no `run_id`, whatever the body carries, and the body's on `memory.get`,
+    which declares it. A row that read the raw body names `body-run` for the document
+    read, a run none of that request's receipts has."""
+    import dataclasses
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import http as http_mod
+    from tests.unit.mcp_probe import serve_probe
+
+    emit_event = http_mod._emit_event
+    serve_probe(monkeypatch)  # the token and admission stubs; it also stubs the row
+    monkeypatch.setattr(http_mod, "_emit_event", emit_event)
+    monkeypatch.setattr(ledger, "_event_hold", None)
+    # Each op's own arguments, and the fields of its answer that have no default.
+    reads = {
+        "knowledge.get": ({"source_uri": "doc://a"}, {"source_uri": "doc://a"}),
+        "memory.get": ({"agent": "planner", "memory_key": "k"}, {}),
+    }
+    served = []
+    for name, (_, answer) in reads.items():
+        base = OPERATIONS_BY_NAME[name]
+
+        async def handler(input: Any, base: Any = base, answer: Any = answer) -> Any:
+            return base.output_model(found=False, **answer)
+
+        served.append(dataclasses.replace(base, handler=handler))
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", served)
+    app = FastAPI()
+    app.include_router(http_mod.build_router())
+    client = TestClient(app)
+
+    headers = {"Authorization": "Bearer alice", "X-Loom-Run-Id": "header-run"}
+    named = {"org": "acme", "namespace": "n", "run_id": "body-run"}
+    for name, (arguments, _) in reads.items():
+        answered = client.post(f"/v1/{name}", json={**named, **arguments}, headers=headers)
+        assert answered.status_code == 200, answered.text
+    assert [(event.operation, event.run_id) for event in emitter.events] == [
+        ("knowledge.get", "header-run"),
+        ("memory.get", "body-run"),
+    ]

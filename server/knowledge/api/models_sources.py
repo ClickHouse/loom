@@ -5,9 +5,16 @@ output carries a credential."""
 from __future__ import annotations
 
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.knowledge.domain.assigned_source import (
+    DEFAULT_MAX_DOCUMENTS,
+    MAX_ASSIGNED_ITEMS,
+    MAX_ITEM_ID_BYTES,
+)
+from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.sources import (
     MAX_DEPTH,
@@ -45,19 +52,69 @@ class KnowledgeSourceSync(BaseModel):
     """A source's sync state: the request waiting for the worker, and what its last
     pass over the source did."""
 
-    # When `knowledge.source.sync_now` asked for a pass the worker has not run yet,
-    # ISO UTC; '' = none waiting.
+    # When `knowledge.source.sync_now` or an update asked for a turn that has not
+    # finished yet, ISO UTC; '' = none waiting. The request worker starts the turn of a
+    # source shared with the whole namespace within a minute, the sync worker's next pass
+    # starts every other; the turn has finished once this is empty again.
     requested_at: str = ""
     # When the worker last finished a turn on the source, ISO UTC; '' = never.
     last_synced_at: str = ""
-    # How that turn ended: ok, failed, rate_limited or credential_invalid; '' = never run.
+    # How that turn ended: ok, failed, rate_limited or credential_invalid; for a source
+    # assigned to a worker subject ok, importing (the listing goes on in the next turn),
+    # failed (retried by itself), needs_reconnect or blocked (a person must act, then
+    # ask for a sync) or revoked (access was withdrawn at the provider: assign the
+    # source again); '' = never run.
     status: str = ""
+    # Why an assigned source's turn ended `blocked` (tool_not_allowed, server_off,
+    # mapping_changed) or `failed` (rate_limited, upstream_unavailable, timeout,
+    # protocol, internal); '' for another status and for every other source.
+    reason: str = ""
+    # When an assigned source's worker last completed a turn without an error, ISO UTC;
+    # '' = never, and for every other source.
+    verified_at: str = ""
+    copies_expired_at: str = Field(
+        default="",
+        description="When the source's copies were last retired because its connection had "
+        "not been verified within the bound, ISO UTC; empty when never.",
+    )
+    silent: bool = Field(
+        default=False,
+        description="Only for a source assigned to a worker subject: true while it is not "
+        "paused, its last turn ended ok or importing, and nobody verified it for more than "
+        "a day; its copies are still stored.",
+    )
+    copies_withheld_at: str = Field(
+        default="",
+        description="Only for a source assigned to a worker subject: when its copies stop "
+        "being served unless its worker verifies the connection first, ISO UTC to the "
+        "second; a time in the past has happened. Empty for every other source.",
+    )
+    copies_delete_at: str = Field(
+        default="",
+        description="Only for a source assigned to a worker subject: when its copies are "
+        "deleted unless its worker verifies the connection first, ISO UTC to the second; "
+        "once it has passed, `copies_expired_at` says when the retirement was queued. "
+        "Empty for every other source.",
+    )
+    copies_withheld: int | None = Field(
+        default=None,
+        description="How many live copies of an assigned source are withheld now, as a "
+        "count of documents: present while `copies_withheld_at` has passed and "
+        "`copies_delete_at` has not, and 0 when the source holds no copy. None for a "
+        "source that is not withheld, for one past its deletion time, and for every other "
+        "kind of source.",
+    )
+    # When an assigned source's next turn is due, ISO UTC; '' while it waits for a
+    # person or is paused, and for every other source.
+    next_due_at: str = ""
     # Files the turn's listing returned (every file on a full listing, else those
     # changed since the last complete one).
     documents_seen: int = 0
     # Documents the turn wrote: new or changed files.
     changed: int = 0
-    # Documents the turn retired: files the source no longer has.
+    # Documents the turn retired: files the source no longer has; for a source assigned
+    # to a worker subject the copies its commits retired, and with revoked access every
+    # copy the source held.
     removed: int = 0
     # Files not ingested: the store gave no https link, no extractor serves their
     # format, the extractor or the source refused them, they are over
@@ -67,7 +124,10 @@ class KnowledgeSourceSync(BaseModel):
     # Why, as reason -> files: no_address (no https link), no_extractor, too_large,
     # http_<status> (the source refused or failed that file), unreachable,
     # extraction_failed:<code>, extractor_unavailable, fetch_failed:<error>,
-    # write_refused:<code>, write_failed:<error>.
+    # write_refused:<code>, write_failed:<error>; for a source assigned to a worker
+    # subject too_large, failed, over_cap (the source is at its document limit) and
+    # over_budget (the model gateway refused the embedding call for the namespace's
+    # identity).
     unconverted_reasons: dict[str, int] = Field(default_factory=dict)
     # Files not written because a live document at their address is another writer's
     # or another source's.
@@ -100,27 +160,140 @@ class KnowledgeSourceSync(BaseModel):
     extract_error: str = ""
 
 
+class KnowledgeSourceAccessRule(BaseModel):
+    """Who reads the copies a source stores, as codes each surface words
+    (docs/features/knowledge.md, Who reads a source's copies)."""
+
+    # `collection_wide`: every reader of the namespace or collection reads every copy,
+    # whatever the provider permits; `source_permission_checked`: at most a reader of
+    # the place whom the provider's permissions, as the last complete listing read them,
+    # admit, while that listing is current; `owner_only`: at most the source's owner;
+    # `current_team_access`: a source worker's live source, read by its owner and by each
+    # member who links their own account, through that account; `unavailable`: nobody,
+    # for `reason`; `not_stated`: this answer does not say, which never means nobody. A
+    # client reads a code it does not know as `not_stated`.
+    reader_policy: str
+    # Why nobody reads an `unavailable` source: `auth_off` (the deployment requires no
+    # sign-in, so no reader can be checked), `mirrored_sources_off`
+    # (LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED is off), or, for a source worker's
+    # registration, `worker_copies_off` (it keeps a copy and
+    # LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED is off) or `worker_paused` (it is
+    # paused); '' for another policy.
+    reason: str = ""
+    # Whether the source stores copies of what it reads: false for a source worker's
+    # `live` registration; None when `not_stated`, and for a source worker's registration
+    # with sign-in off, paused in a copied mode, or with its copies turned off.
+    stores_copy: bool | None = None
+    # Whether a later pass may bring in documents the items do not name now: false when
+    # every item of a gdrive source is one file, true for any other items; None when the
+    # caller is not shown the items, or when `not_stated`. Always false for a source
+    # worker's registration with a stated policy: it reads the resources it selected.
+    later_matches: bool | None = None
+    # The provider's shares the permission check does not follow: `groups_not_expanded`
+    # (a share to a group admits nobody), `selected_groups_only` (a share to a group
+    # admits its members only when the crawl selects the group), `link_shares_not_read`
+    # (a share to anyone with the link admits nobody); [] when none.
+    limits: list[str] = Field(default_factory=list)
+
+
+class KnowledgeSourceWorker(BaseModel):
+    """A source worker's registration: how it reads, and for its operators what it runs on.
+
+    Its owner with the writer role and a namespace administrator see the worker and
+    profile; that owner alone sees the account, the registration's id and its team
+    access."""
+
+    # How it reads: `live` at query time, `snapshot` once, `selected_refresh` on an
+    # interval.
+    mode: WorkerMode
+    # Seconds between refreshes of a `selected_refresh` registration; None for another
+    # mode.
+    interval_seconds: int | None = None
+    # How many resources the registration selected.
+    resource_count: int = 0
+    # The worker it runs on; None unless the caller is its owner with the writer role or a
+    # namespace administrator.
+    worker_id: UUID | None = None
+    # The worker profile's digest; '' unless the caller is its owner with the writer role
+    # or a namespace administrator.
+    profile_digest: str = ""
+    # The owner's account on that profile; None unless the caller is its owner with the
+    # writer role.
+    connection_id: UUID | None = None
+    # That account's generation as exact decimal text; '' unless the caller is its owner
+    # with the writer role.
+    connection_generation: str = ""
+    # How the source's last turn ended, when it ended and the stamp of a refresh request
+    # that waits, ISO UTC. None unless the caller is its owner with the writer role or a
+    # namespace administrator; '' to them when nothing is recorded yet.
+    status: str | None = None
+    last_synced_at: str | None = None
+    requested_at: str | None = None
+    # The selected resource ids in stored order, on inspect alone; None on the list and
+    # unless the caller is its owner with the writer role.
+    resources: list[str] | None = None
+    # The registration's id, which a replacement of its selection sends as `replaces`,
+    # and whether other members read it through their own accounts; None unless the
+    # caller is its owner with the writer role.
+    source_id: UUID | None = None
+    team_access: bool | None = None
+
+
+class KnowledgeSourceAssignment(BaseModel):
+    """What the subject that assigned a source to a worker subject wrote for it, answered
+    to that subject alone."""
+
+    # The host's id of the connection the worker reads through.
+    ref: str
+    # The connection's generation at the host.
+    generation: int
+    # The digest of the reader profile the assignment approved.
+    profile_digest: str
+    # `selected`: the items are the documents; `listed`: the one item is a container.
+    selection: str
+    # Whether a pass asks the container only for what changed since the last one.
+    changed_since: bool
+
+
+# `copies` on an answer that changes a worker source, a closed set: `kept` (the action
+# removes no stored copy and starts no expiry), `retiring` (the stored copies are being
+# removed), `expiring` (the copies stay until two times pass, which the answer carries),
+# `none` (nothing is stored for the source); '' for a source that is not a worker source.
+_COPIES = (
+    "What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` "
+    "or `none`; '' for any other source."
+)
+
+
 class KnowledgeSourceEntry(BaseModel):
     # The source's name, unique in the namespace.
     name: str
     # The source's kind (`gdrive`: a shared folder of docs, slides, PDFs, .pptx decks
     # and .docx documents; `linear`: a project tracker's project documents; `notion`: a
     # page store's pages and databases; `recording`: the transcripts of a meeting
-    # store's recordings; `mcp`: a source worker's registration, which this build lists,
-    # inspects, reads live and removes; its other operations refuse it with
-    # `SOURCE_WORKER_OWNED`).
+    # store's recordings; `mcp`: a source worker's registration, or a source assigned to a
+    # worker subject, which this build lists, inspects, pauses, resumes, refreshes and
+    # removes, and reads live when it is a registration; its other operations refuse it
+    # with `SOURCE_WORKER_OWNED`).
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
-    # Whether the caller is this connected source's canonical owner; false when that cannot
-    # be verified or for a worker source. Its private details may still be withheld (no
-    # items, empty sync).
+    # Whether the caller is this source's canonical owner: a connected source's, or a
+    # source worker's registration's in a declared session (the caller the answer shows
+    # `worker.connection_id`). False when that cannot be verified and for a source
+    # assigned to a worker subject. Its private details may still be withheld (no items,
+    # empty sync).
     owned_by_caller: bool = False
+    # Whether a worker source is paused: a registration takes no turn and serves no copy,
+    # an assigned source is not claimed by its worker subject. False for any other source.
+    paused: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
     # Crawl selectors, only for a current org and namespace administrator.
     crawl_options: dict[str, Any] = Field(default_factory=dict)
-    # Canonical connected owner, only in the owner's permitted detail projection.
+    # Who connected a connected source: answered to its owner whose standing holds and
+    # to an administrator of the namespace; '' to anyone else, with sign-in off, and
+    # for every other source.
     owner_subject: str = ""
     # The things the source reads (folders, files, shared drives, filters, pages,
     # databases, projects); [] for a recording source.
@@ -136,20 +309,67 @@ class KnowledgeSourceEntry(BaseModel):
     created_at: str = ""
     # The source's sync state: a waiting request and the last pass.
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
+    # Who reads the source's copies; None from a build that does not state it.
+    access_rule: KnowledgeSourceAccessRule | None = None
+    # The subject whose token syncs a source assigned to a worker subject; '' for every
+    # other source.
+    worker_subject: str = ""
+    # The reader an assigned source's worker subject runs; '' for every other source.
+    reader: str = ""
+    # The subject that assigned the source, which alone changes it; '' for every other
+    # source.
+    managed_by: str = ""
+    # The documents an assigned source keeps, at most; 0 for every other source.
+    max_documents: int = 0
+    # The start of the `source_uri` of every copy an assigned source keeps,
+    # `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with
+    # the SHA-256 hex of a document id a copy's address; '' for every other source.
+    uri_prefix: str = ""
+    # Whether the sync worker mines the source's documents for decisions; false for a
+    # shared source with mining turned off, and for a mirrored source and one assigned
+    # to a worker subject, which are never mined.
+    mine_decisions: bool = False
+    # A source worker's registration: how it reads and what it runs on; None for every other
+    # source.
+    worker: KnowledgeSourceWorker | None = None
 
 
 class KnowledgeSourceListInput(BaseModel):
-    """The document sources registered on a namespace, with each one's sync
-    state. Any reader of the namespace may list them; the credential
-    is never returned."""
+    """A namespace's document sources, each with its sync state and who reads its copies.
+    Any reader of the namespace may list them; the credential is never returned."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the sources live in.")
 
 
+class KnowledgeSourceCopyCounts(BaseModel):
+    """What the namespace's sources assigned to a worker subject count, from the sync
+    states the list shows."""
+
+    expired_sources_week: int = Field(
+        default=0,
+        description="Assigned sources whose copies were retired for their age "
+        "(`sync.copies_expired_at`) within the last seven days.",
+    )
+    silent_sources: int = Field(
+        default=0, description="Assigned sources for which `sync.silent` holds."
+    )
+    withheld_sources: int = Field(
+        default=0,
+        description="Assigned sources whose copies are withheld now with their deletion "
+        "still ahead (`sync.copies_withheld` is a number), whether or not they hold a copy.",
+    )
+
+
 class KnowledgeSourceListOutput(BaseModel):
     # The namespace's active sources, by name.
     sources: list[KnowledgeSourceEntry] = Field(default_factory=list)
+    copy_counts: KnowledgeSourceCopyCounts = Field(
+        default_factory=KnowledgeSourceCopyCounts,
+        description="How many of the listed assigned sources are silent, how many lost "
+        "their copies to the age bound this week, and how many have withheld copies; zeros "
+        "in a namespace with none.",
+    )
     # Whether this deployment runs the sync worker (LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED);
     # false: sources are stored and probed, but nothing pulls from them.
     enabled: bool = False
@@ -294,6 +514,12 @@ class KnowledgeSourceAddInput(BaseModel):
         "{account_id, client_id, client_secret} with read-only "
         "scopes); stored encrypted, never returned.",
     )
+    mine_decisions: bool = Field(
+        True,
+        description="Shared credential only: whether the sync worker mines the source's "
+        "documents for decisions; false writes the documents and mines none. Default true. "
+        "A connected or crawl source is mirrored and never mined.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -316,18 +542,25 @@ class KnowledgeSourceAddOutput(BaseModel):
     probe: KnowledgeSourceProbe = Field(default_factory=KnowledgeSourceProbe)
     # True when the call only probed.
     dry_run: bool = False
+    # Who reads the source's copies; None from a build that does not state it.
+    access_rule: KnowledgeSourceAccessRule | None = None
 
 
 class KnowledgeSourceUpdateInput(BaseModel):
-    """Add items to a registered document source or remove them, or change a gdrive
-    source's file kinds. A namespace admin may for a shared source, and its owner, with
+    """Add items to a registered document source or remove them, change a gdrive
+    source's file kinds, or turn a shared source's decision mining on or off
+    (`mine_decisions`). A namespace admin may for a shared source, and its owner, with
     writer, for a connected one. The added items are probed with the source's credential
     or its owner's connection (every one, or the 20 given last) before anything is
     stored, and a changed `include` probes the file items the source keeps; a probe that
     fails stores nothing. Removing every item is refused: remove the source instead. A
     crawl update requires org and namespace administration and reapproves its exact
     selectors, items and credential for a fresh generation; it probes the delegation,
-    not the items, which each turn checks as each selected person."""
+    not the items, which each turn checks as each selected person. `paused` alone pauses
+    or resumes a worker source, the only change this operation makes to one: a source
+    worker's registration for its owner, with writer, or a namespace admin, and a source
+    assigned to a worker subject for the subject that assigned it
+    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -375,6 +608,18 @@ class KnowledgeSourceUpdateInput(BaseModel):
         description="gdrive only: the new file kinds read, of docs, slides, pdf, pptx, docx; "
         "default unchanged.",
     )
+    mine_decisions: bool | None = Field(
+        None,
+        description="Shared source only: whether the sync worker mines the source's "
+        "documents for decisions; default unchanged. false stops mining from the next "
+        "document and leaves the decisions already mined; true is refused (BAD_CONFIG) for "
+        "a mirrored source and for one assigned to a worker subject, which are never mined.",
+    )
+    paused: bool | None = Field(
+        None,
+        description="Worker source only: true pauses it and false resumes it; default "
+        "unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source.",
+    )
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
@@ -395,6 +640,17 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     # What the probe of the added items found, or with none added, of the kept file items
     # a changed `include` probes; nothing checked when neither ran.
     probe: KnowledgeSourceProbe = Field(default_factory=KnowledgeSourceProbe)
+    copies: str = Field(default="", description=_COPIES)
+    copies_withheld_at: str = Field(
+        default="",
+        description="With `copies` `expiring`: when the paused source's copies stop being "
+        "served unless it is resumed and verified first, ISO UTC; '' otherwise.",
+    )
+    copies_delete_at: str = Field(
+        default="",
+        description="With `copies` `expiring`: when the paused source's copies are deleted "
+        "unless it is resumed and verified first, ISO UTC; '' otherwise.",
+    )
 
 
 class KnowledgeSourceParseLinksInput(BaseModel):
@@ -427,9 +683,9 @@ class KnowledgeSourceParseLinksOutput(BaseModel):
 
 
 class KnowledgeSourceInspectInput(BaseModel):
-    """One registered document source: its items, its sync state and the
-    documents it wrote (the 200 most recently ingested). Any reader of the
-    namespace may; the credential is never returned."""
+    """One document source: its items, sync state, documents and who reads its copies.
+    The documents are the 200 most recently ingested. Any reader of the namespace may;
+    the credential is never returned."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -454,15 +710,22 @@ class KnowledgeSourceInspectOutput(BaseModel):
     kind: str
     # The registration's credential class; never the credential or account identity.
     credential_mode: str = "shared"
-    # Whether the caller is this connected source's canonical owner; false when that cannot
-    # be verified or for a worker source. Its private details may still be withheld (no
-    # items, empty sync).
+    # Whether the caller is this source's canonical owner: a connected source's, or a
+    # source worker's registration's in a declared session (the caller the answer shows
+    # `worker.connection_id`). False when that cannot be verified and for a source
+    # assigned to a worker subject. Its private details may still be withheld (no items,
+    # empty sync).
     owned_by_caller: bool = False
+    # Whether a worker source is paused: a registration takes no turn and serves no copy,
+    # an assigned source is not claimed by its worker subject. False for any other source.
+    paused: bool = False
     # Namespace-wide or checked mirrored document access.
     access: str = "namespace"
     # Crawl selectors, only for a current org and namespace administrator.
     crawl_options: dict[str, Any] = Field(default_factory=dict)
-    # Canonical connected owner, only in the owner's permitted detail projection.
+    # Who connected a connected source: answered to its owner whose standing holds and
+    # to an administrator of the namespace; '' to anyone else, with sign-in off, and
+    # for every other source.
     owner_subject: str = ""
     # The things the source reads; [] for a recording source.
     items: list[dict[str, Any]] = Field(default_factory=list)
@@ -479,6 +742,41 @@ class KnowledgeSourceInspectOutput(BaseModel):
     sync: KnowledgeSourceSync = Field(default_factory=KnowledgeSourceSync)
     # The source's live documents, most recently ingested first, at most 200.
     documents: list[KnowledgeSourceDocument] = Field(default_factory=list)
+    # Who reads the source's copies; None from a build that does not state it.
+    access_rule: KnowledgeSourceAccessRule | None = None
+    # Whether the read check holds a current listing of the provider's permissions
+    # (`fresh`, `stale` or `unknown`), to a connected source's owner and, for a source no
+    # person owns, the namespace's administrators; '' to anyone else. `stale`: it holds
+    # none, so nobody reads the copies, one code for any cause; `unknown`: the state
+    # could not be read. The owner is answered while their standing holds; an
+    # administrator, for a shared or crawl source whose copies those permissions decide.
+    # '' is also what sign-in off and a source with no such state answer, so it confirms
+    # nothing.
+    permission_evidence: str = ""
+    # The subject whose token syncs a source assigned to a worker subject; '' for every
+    # other source.
+    worker_subject: str = ""
+    # The reader an assigned source's worker subject runs; '' for every other source.
+    reader: str = ""
+    # The subject that assigned the source, which alone changes it; '' for every other
+    # source.
+    managed_by: str = ""
+    # The documents an assigned source keeps, at most; 0 for every other source.
+    max_documents: int = 0
+    # The start of the `source_uri` of every copy an assigned source keeps,
+    # `source-doc:<source id>:`: a search's `uri_prefix` for that source alone, and with
+    # the SHA-256 hex of a document id a copy's address; '' for every other source.
+    uri_prefix: str = ""
+    # Whether the sync worker mines the source's documents for decisions; false for a
+    # shared source with mining turned off, and for a mirrored source and one assigned
+    # to a worker subject, which are never mined.
+    mine_decisions: bool = False
+    # A source worker's registration: how it reads and what it runs on; None for every other
+    # source.
+    worker: KnowledgeSourceWorker | None = None
+    # The assignment of a source assigned to a worker subject, as the subject that
+    # assigned it wrote it; None for any other caller and every other source.
+    assignment: KnowledgeSourceAssignment | None = None
 
 
 class KnowledgeSourceCheckInput(BaseModel):
@@ -555,11 +853,15 @@ class KnowledgeSourceRemoveInput(BaseModel):
     those documents can still go; without it such a source answers SOURCE_NOT_FOUND. A
     namespace admin may, a connected or worker source's owner with writer, and for a
     crawl source only an admin who also holds the org-wide role; `confirm` must equal
-    the name. A worker source keeps its stored registration and queues nothing,
-    answering `documents_pending` 0 even with `delete_documents`. A mirrored source
-    always queues retirement of its own copies, regardless of `delete_documents`, and
-    answers no document count. A crawl source an offline restore retired answers
-    CREDENTIAL_REFUSED: the restore already queued its copies."""
+    the name. A worker source keeps its stored registration. A mirrored source, a
+    worker source included, always queues retirement of its own copies, regardless of
+    `delete_documents`, and answers no document count. A crawl source an offline restore
+    retired answers CREDENTIAL_REFUSED: the restore already queued its copies. A source
+    assigned to a worker subject is removed only by the subject that assigned it or by
+    a platform admin (SOURCE_MANAGED_BY_REGISTRANT for anyone else, a namespace
+    administrator included). Its copies always go: the call retires them for up to 20
+    seconds, answers how many are still live in `documents_pending`, and the retirement
+    worker retires the rest."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -568,7 +870,8 @@ class KnowledgeSourceRemoveInput(BaseModel):
     delete_documents: bool = Field(
         False,
         description=(
-            "Retire a namespace source's documents (default keep); implied for mirrored sources."
+            "Retire a namespace source's documents (default keep); implied for a mirrored "
+            "source and for one assigned to a worker subject."
         ),
     )
 
@@ -576,17 +879,29 @@ class KnowledgeSourceRemoveInput(BaseModel):
 class KnowledgeSourceRemoveOutput(BaseModel):
     # The source retired.
     name: str
-    # Live documents queued for retirement; always zero for a mirrored source because its
-    # counts are withheld, without `delete_documents` for a namespace source, or for a
-    # worker source.
+    # Live documents still to be retired: a namespace source's with `delete_documents`
+    # (zero without it), and an assigned source's copies the call did not retire itself;
+    # always zero for a mirrored source because its counts are withheld. That includes a
+    # worker source in a mirror.
     documents_pending: int = 0
+    copies: str = Field(default="", description=_COPIES)
 
 
 class KnowledgeSourceSyncNowInput(BaseModel):
-    """Record a request to sync one document source in its sync state: the sync
-    worker starts its next pass with it. Nothing is fetched on the request. A
+    """Record a request to sync one document source in its sync state. Nothing is
+    fetched on the request. The request worker starts the turn of a source shared with
+    the whole namespace within a minute, once `knowledge_source_sync_request_gap_seconds`
+    have passed since its last turn (`starts_after`); the sync worker starts its next
+    pass with every other source, and with one whose last turn did not end ok. The turn
+    has finished once `sync.requested_at` is empty again. A
     namespace admin may, a connected source's owner with writer, and for a crawl source
-    only an admin who also holds the org-wide role."""
+    only an admin who also holds the org-wide role. A source assigned to a worker
+    subject takes the request from any writer of the namespace, one waiting at a time:
+    the worker's next claim starts the turn. A source worker's registration that keeps
+    copies takes it from its owner, with writer, or a namespace admin, one waiting at a
+    time: its next turn in the sync worker's pass reads every selected resource once,
+    `full` is ignored, and a `live` one stores nothing to refresh (BAD_CONFIG). A paused
+    worker source of either kind answers SOURCE_PAUSED."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -602,4 +917,101 @@ class KnowledgeSourceSyncNowOutput(BaseModel):
     # The source the request was recorded for.
     name: str
     # Whether this deployment runs the sync worker; false: the request waits until it does.
+    # Always true for a source assigned to a worker subject, which that subject syncs. For
+    # a source worker's registration it also needs the deployment to keep worker copies.
     enabled: bool = False
+    starts_after: str = Field(
+        "",
+        description="The earliest time the request worker starts this source's turn, ISO "
+        "UTC; empty when the request waits for the sync worker's next pass (a source that "
+        "is not shared with the whole namespace, or one whose last turn did not end ok).",
+    )
+    copies: str = Field(default="", description=_COPIES)
+
+
+class KnowledgeSourceAssignedItem(BaseModel):
+    # The account host's opaque id of one document, or of the one container of a `listed`
+    # source; shown to every reader of the namespace, so never a secret.
+    id: str = Field(..., max_length=MAX_ITEM_ID_BYTES)
+
+
+class KnowledgeSourceWorkerAssignInput(BaseModel):
+    """Assign a document source to a worker subject, or change that assignment: the
+    subject's own token then syncs the source into this namespace, where every reader of
+    the namespace reads its copies. A namespace administrator other than the worker
+    subject assigns, and the subject's kind decides the namespace
+    (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
+    any other subject, a service account that runs a worker for a team, syncs only a
+    shared namespace, one that is no agent's own and takes a shared source. Only a
+    service account calling as itself is ever answered a turn, so a source that names a
+    person is accepted and never synced. The assignment names a reader, the host's id
+    of a connection and the documents; its own fields hold no address, tool name or
+    credential, which the host's tool channel adds, and an item id is the host's opaque
+    id, shown to every reader of the namespace. A call that changes nothing writes
+    nothing. Only the subject that assigned the source changes it
+    (SOURCE_MANAGED_BY_REGISTRANT); another worker subject, reader or connection is a
+    remove and a new assignment (SOURCE_REPLACED), under another name or, once the
+    removed source's copies are retired, the same one: until then the name answers
+    SOURCE_RETIRING. Refused while the agent has lent its namespace to another agent
+    (SOURCE_WORKER_NAMESPACE_SHARED)."""
+
+    org: str = Field(..., description="The org.")
+    namespace: str = Field(
+        ...,
+        description="The namespace the copies live in: the agent's own, or a shared one "
+        "for a subject that is no agent's.",
+    )
+    name: str = Field(..., max_length=64, description="The source name, unique in the namespace.")
+    worker_subject: str = Field(
+        ...,
+        max_length=256,
+        description="The subject whose token syncs the source: an agent's "
+        "(sa:<trust>:<agent>), or a service account's that is no agent's.",
+    )
+    reader: str = Field(
+        ...,
+        max_length=32,
+        description="The reader the worker runs: a lower-case letter, then letters, digits or _.",
+    )
+    ref: str = Field(
+        ...,
+        max_length=64,
+        description="The host's id of the connection: lower-case letters, digits and -.",
+    )
+    generation: int = Field(..., description="The connection's generation at the host, from 1.")
+    profile_digest: str = Field(
+        ..., max_length=64, description="The approved reader profile's SHA-256, 64 hex digits."
+    )
+    selection: str = Field(
+        ...,
+        max_length=16,
+        description="`selected`: the items are the documents; `listed`: the one item is a "
+        "container the worker lists on each pass.",
+    )
+    changed_since: bool = Field(
+        False, description="Ask the container only for what changed since the last pass."
+    )
+    items: list[KnowledgeSourceAssignedItem] = Field(
+        ...,
+        max_length=MAX_ASSIGNED_ITEMS,
+        description=f"1-{MAX_ASSIGNED_ITEMS} distinct ids of at most {MAX_ITEM_ID_BYTES} bytes "
+        "for `selected`, or one container id for `listed`; every reader of the namespace "
+        "is shown them, so never a secret.",
+    )
+    max_documents: int = Field(
+        DEFAULT_MAX_DOCUMENTS,
+        description="The documents the source keeps, at most; from 1 to the deployment's "
+        "LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS.",
+    )
+    paused: bool = Field(False, description="Keep the assignment and stop its sync.")
+
+
+class KnowledgeSourceWorkerAssignOutput(BaseModel):
+    # The source assigned.
+    name: str
+    # The registration's id: the same across changes, new after a remove.
+    source_id: str
+    # Whether this call made the source.
+    created: bool = False
+    # Whether this call wrote a row; false when the assignment was already as sent.
+    changed: bool = False

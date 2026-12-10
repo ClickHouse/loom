@@ -81,6 +81,11 @@ its declared types and keys, fixed argument values or selected identities show c
 succeed is refused with `config`; other values are checked before each call and on each
 reply.
 
+The source worker's [read mapping](source-mapping.md) is a separate format for a
+reader that lists, fetches and checks removals. It pins a tool by the digest of its
+advertised definition instead of interpreting its schema, so it admits those tools and
+plain-text results. It does not change this client or the live read.
+
 Each read produces normalized evidence: resource identity, citation URI, title, media
 type, content and any supplied revision. A read receipt binds the requested identity,
 configured operation, returned text and the configuration fingerprint; listing metadata

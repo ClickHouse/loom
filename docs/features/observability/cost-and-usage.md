@@ -50,10 +50,19 @@ flowchart LR
    `LOOM_WORKER_LEDGER_ROWS` (on) also writes a `worker.<name>.pass` row for each pass
    that spent or failed, with what the pass itself drained on the same counters.
 4. **Roll-up.** A refreshable materialized view appends to `loom.agent_cost_rollup_daily`
-   (`AggregatingMergeTree` on `(org, namespace, agent, day, operation)`) every minute with a
-   high-water mark `ts_hwm`. `cost.summary` merges the roll-up with the live tail of
-   `agent_events` past the mark, so a readout is exact. Any other dimension needs a ledger
-   scan.
+   (`AggregatingMergeTree` on `(org, namespace, agent, day, operation)`) every minute. It
+   folds the current and the previous month (UTC) by when ClickHouse took each row
+   (`ingested_at`), not by the row's `ts`, so a row whose flush was delayed is still
+   counted once; a row is folded at least 70 seconds after ClickHouse took it. Each month
+   keeps its own mark, a row with every key empty that commits with the rows it vouches
+   for. `cost.summary` reads the roll-up and the marks in one scan and merges the ledger
+   rows past each month's mark, so a readout is exact; when a refresh lands between its
+   two reads it reads again, and after three tries it answers `BACKEND_UNAVAILABLE`. A
+   ledger row dated before the previous month, or whose insert committed more than 70
+   seconds after ClickHouse took it, is never folded: `loom.cost.rollup_missed_rows`
+   counts them. Budgets read their own hourly roll-up
+   ([the spend read](../../architecture/cost-budgets.md#the-spend-read)) and are
+   unaffected. Any other dimension needs a ledger scan.
 
 ## `cost.summary`
 
@@ -101,7 +110,9 @@ The dashboard's **Spending** view reads `cost.summary` and `cost.budget_status`.
 
 ## Daily spend caps
 
-Each namespace has a rolling 24-hour spend cap: its own `daily_cost_cap_usd` (set with
+Each namespace has a daily spend cap over the current hour and the 24 before it
+([the spend read](../../architecture/cost-budgets.md#the-spend-read)): its own
+`daily_cost_cap_usd` (set with
 `namespace.register`, or `collection.budget_set` for a collection) when above 0, else
 `LOOM_DEFAULT_DAILY_COST_CAP_USD` (`1.0`). 0 on both means uncapped.
 
@@ -146,12 +157,12 @@ cap is spent, or when its spend cannot be read.
 
 `cost.budget_status` reports the same computation:
 
-| Output field             | Meaning                                                                                                                    |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `spent_24h_usd`          | Rolling 24h spend in USD; user mode withholds it as `null` except for a platform admin without namespace-role restrictions |
-| `cap_usd`, `cap_source`  | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                |
-| `over_cap`, `pct_of_cap` | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)      |
-| `namespaces_with_spend`  | org-wide form only                                                                                                         |
+| Output field             | Meaning                                                                                                                                                                                                            |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `spent_24h_usd`          | Spend in USD over the current hour and the 24 before it for a namespace or user, over the last 24 hours org-wide; user mode withholds it as `null` except for a platform admin without namespace-role restrictions |
+| `cap_usd`, `cap_source`  | the effective cap and where it came from: `namespace`, `global`, `uncapped`, or `org` for the org-wide form                                                                                                        |
+| `over_cap`, `pct_of_cap` | Whether recorded estimated cost reaches the selected cap; share used (`null` when uncapped or user spend is withheld)                                                                                              |
+| `namespaces_with_spend`  | org-wide form only                                                                                                                                                                                                 |
 
 Omit `namespace` for the org-wide form, which is always uncapped and sums the namespaces
 you can read. Supply both `namespace` and `user_id` for one user's allowance and verdict;
@@ -247,14 +258,26 @@ the replay of the agent's deferred extraction, adds no op, last-seen time or cos
 
 **Usage** is what agents did with a memory: recalled it, cited it as evidence, used it in
 a run, or used it in a run that ended badly. Events land in `loom.memory_usage_events`;
-`loom.memory_usage_totals` (`SummingMergeTree`) sums them per memory. The `usage_fold`
-worker (every 300 s, `LOOM_USAGE_FOLD_ENABLED`, on) folds the totals onto the columns
-ranking and promotion read:
+`loom.memory_usage_totals` (`SummingMergeTree`) sums them per memory. A memory keeps its
+id across revisions, so its totals cover every version.
 
-- `loom.memory_reinforcement.reinforcement_count` and `last_reinforced_at`, read by the
-  search leg's reinforcement boost;
-- `loom.memory.evidence_count`, `recall_count` and `last_recalled_at`, read by the list
-  score and the auto-promote gate.
+`evidence_count`, `recall_count` and `last_recalled_at` on a `loom.memory` row are the
+counts of its write: the defaults, what a revision carried, or what a bulk import seeded.
+Every read of them (`memory.get` under the ClickHouse authority, `memory.list`,
+`memory.stack`, `memory.search`'s evidence count, snapshots and instance exports, the
+retention census) takes each as the greater of the row's and its totals': evidence is 1
+for the first write plus each evidence event, recall the recall credits, and the last
+recall the later time (`server/core/usage_counters.py`). Nothing rewrites the row for them.
+Under the Postgres authority, `memory.get` and `memory.bulk_get` serve the counter row the
+usage fold last wrote, up to one fold pass behind the totals; with `LOOM_USAGE_FOLD_ENABLED`
+off they stay at the last fold
+([usage counters](../../architecture/storage-authority.md#usage-counters)).
+
+The `usage_fold` worker (every 300 s, `LOOM_USAGE_FOLD_ENABLED`, on) folds the totals onto
+`loom.memory_reinforcement.reinforcement_count` and `last_reinforced_at`, which the search
+leg's reinforcement boost reads, and under the Postgres authority onto the same three
+counters in `loom.memory_usage_counters`, beside the heads
+([usage counters](../../architecture/storage-authority.md#usage-counters)).
 
 Each target is an **absolute** value recomputed from the totals, never an increment, so
 re-runs, overlapping passes and restarts do not double-count. Reliance counts more than
@@ -269,8 +292,8 @@ posted it; the server's own events carry neither. `run.retract_credit` cancels a
 labels with compensating events of negated `event_count`, so the totals sum them away and
 the next fold writes the reinforcement back from what is left, keeping as its last
 activity the later of the last recall, the newest credit that still counts, and the
-memory's own last write. `evidence_count` and `recall_count` on `loom.memory` only ever
-grow, so a retraction lowers the search boost and leaves the list score. See
+memory's own last write. A retracted evidence label lowers the evidence count a read
+serves back towards the row's own, as it lowers the search boost. See
 [taking back a run's credit](../runs.md#taking-back-a-runs-credit).
 
 `recall_count` counts **recall credits** only: a `memory.search` from a reader that closes
@@ -289,24 +312,50 @@ label, or the `*` / `-` agent with no named consumer), a key lookup (`memory.get
 search for its own use (`decision.precedents`, `memory.apply`, the workers' passes), or the
 code plane's reads that annotate code with the memories naming it (`code.review_brief`, the
 lesson notes on code results). The table is a `SummingMergeTree` per memory, agent and day;
-nothing ranks on it and `usage_fold` never reads it.
+no retrieval ranks on it and `usage_fold` never reads it.
 
 A read lands on the newest live row of the key inside the reading request's scope: for a
 namespace-wide reader, whichever user or session wrote it; for a token narrowed to one user
-or session, a row of its own. `memory.get` with `include_recall_breakdown` reads the key's
-live rows inside the same scope and answers `served_count` and `last_served_at` (never
-below `recall_count`, which a bulk import can seed with no reads behind it); the
-inspector's **Last recalled** shows them. `memory.health` counts a row as recalled, not
-silent, on its own recall credit or a served row on any live copy of its key within
-`silent_after_days`.
+or session, a row of its own. Under the Postgres authority the row is picked through an
+index of the live heads, so a namespace-wide read costs one head per asked key, not the
+namespace ([storage authority](../../architecture/storage-authority.md#search)).
+`memory.get` with `include_recall_breakdown` reads the key's live rows inside the same
+scope and answers `served_count` and `last_served_at` (never below `recall_count`, which a
+bulk import can seed with no reads behind it); the inspector's **Last recalled** shows
+them. `memory.health` counts a row as recalled, not silent, on its own recall credit or a
+served row on any live copy of its key within `silent_after_days`. `namespace.worklist`
+orders the memories that wait for a decision by their key's served reads ([the
+worklist](../namespaces-and-sharing.md#the-worklist)).
+
+**A team on the coding plugins** sees `recall_count` stay at 0 unless its tokens name a
+consumer. The session primer and prompt recall are `context.pack` calls, whose memory
+search runs with `auto_touch` off, and the pre-edit block is `memory.for_file`: neither
+writes a credit. The model's own `loom_search` runs a memory search that can, but a credit
+needs a named consumer: a token minted with `loom mint-token --consumer <name>`, or a
+`consumer` field on the call, which every op takes and no MCP tool lists. With one, a
+search over MCP reads inside the session's run and is credited; a read over HTTP is
+credited inside a run or session, or once the consumer has posted `run.complete`,
+`memory.outcome` or `memory.outcome_run` within
+`LOOM_MEMORY_REINFORCEMENT_CLOSER_WINDOW_DAYS` (14). `namespace.summary`'s
+`recent_recalls` counts `memory.search` calls alone, so it stays at 0 for that team too.
+What does move:
+
+- `served_count` and `last_served_at`: the primer, prompt recall and `loom_search` add a
+  served row for each key they return. `memory.for_file` names no agent, so the pre-edit
+  block adds one only for a named consumer.
+- `memory.health`'s `recalled_ever`, `silent` and `silent_share`, which read a served row
+  as a recall.
+- `evidence_count`, when a later write merges into the row: an extraction or a
+  `memory.bulk_set` entry that restates it, or a `memory.set` that restates it under the
+  `auto_reinforce` conflict policy.
 
 ## Settings
 
-| Setting                           | Default | Effect                                                               |
-| --------------------------------- | ------- | -------------------------------------------------------------------- |
-| `LOOM_DEFAULT_DAILY_COST_CAP_USD` | `1.0`   | per-namespace 24-hour cap when the namespace sets none; 0 = uncapped |
-| `LOOM_WORKER_LEDGER_ROWS`         | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed      |
-| `LOOM_USAGE_FOLD_ENABLED`         | `true`  | runs `usage_fold`                                                    |
+| Setting                           | Default | Effect                                                             |
+| --------------------------------- | ------- | ------------------------------------------------------------------ |
+| `LOOM_DEFAULT_DAILY_COST_CAP_USD` | `1.0`   | per-namespace daily cap when the namespace sets none; 0 = uncapped |
+| `LOOM_WORKER_LEDGER_ROWS`         | `true`  | a `worker.<name>.pass` ledger row per pass that spent or failed    |
+| `LOOM_USAGE_FOLD_ENABLED`         | `true`  | runs `usage_fold`                                                  |
 
 See the [configuration reference](../../reference/configuration.md#runtime) for the full list.
 
@@ -321,7 +370,8 @@ See the [configuration reference](../../reference/configuration.md#runtime) for 
   overshoot. Callers outside the guarded table, deferred extraction included, are not
   gated ([daily spend caps](#daily-spend-caps)).
 - **Failed requests can have spent.** `loom.ops.paid_errors` counts requests that failed
-  after spending upstream; their cost is still on the ledger row.
+  after spending upstream, by operation; their cost and error code are still on the
+  ledger row (`loom.agent_events` rows with `success = 0` and `upstream_cost_usd > 0`).
 
 ## Related
 

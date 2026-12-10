@@ -401,7 +401,7 @@ test("pointers: the checkout's own repository in a ready index passes, with one 
   assert.equal(grade, "PASS");
   assert.match(
     detail,
-    /^prompts here are searched in code-x \(x\/y\); a test search answered in \d+ ms and read low risk; a prompt gets pointers when its own answer reads low$/,
+    /^prompts here are searched in code-x \(x\/y\); a test search answered in \d+ ms and read low risk; with `LOOM_PROMPT_PACK_MIN_CONF` unset a prompt gets pointers when its own answer reads low, a bug report also when the server's pick words its answer high or medium$/,
   );
   const { search, ...facts } = section;
   assert.deepEqual(facts, {
@@ -467,6 +467,12 @@ test("pointers: an index the caller may not read warns with the server's reason,
       /is not a reader of it \(a request to join is pending\)/,
     ],
     [
+      // `code.repos` lists a closed repository to a flat admin, who may adopt it.
+      { unreadable_reason: "not_member", join_policy: "closed", my_status: "none" },
+      "not_member",
+      /is not a reader of it \(the namespace is closed: a maintainer adds readers\): prompts here get no code pointers/,
+    ],
+    [
       { unreadable_reason: "token_scope" },
       "token_scope",
       /^x\/y is indexed here as code-x, and this session's token does not name that namespace: /,
@@ -481,6 +487,14 @@ test("pointers: an index the caller may not read warns with the server's reason,
     assert.deepEqual([section.own_remote_indexed, section.read_access, section.namespace], [false, reason, "code-x"]);
     assert.deepEqual(ops(), ["code.repos"], reason);
   }
+  // A token created from an account is refused by that account's grants, and the line names it.
+  const jwt = `h.${Buffer.from(JSON.stringify({ sub: "sa:t", creator: "ann" })).toString("base64url")}.s`;
+  const row = { unreadable_reason: "not_member", join_policy: "approval", my_status: "pending" };
+  const { check } = await pointersFixture(t, { repos: refused(row) });
+  assert.match(
+    (await check({ token: jwt })).detail,
+    /and the account that created this session's token is not a reader of it \(a maintainer approves readers\): /,
+  );
 });
 
 test("pointers: an index still being built, or stopped, warns with its stage and the test search", async (t) => {

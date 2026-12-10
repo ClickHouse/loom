@@ -82,20 +82,25 @@ class CodeRepoSummary(ProjectedRow):
     # adoption metadata without populated index counts or watermarks.
     readable: bool = True
     # How the namespace is joined and where the caller stands, so the Code view can
-    # render Join / Request access / Cancel without a second call. `my_status` is
-    # `member` when a live grant exists, `pending` when a request is on file, else
-    # `none`.
+    # render Join / Request access / Cancel without a second call. `my_status` is read
+    # from the caller's own rows (a delegated token's own too, not its creator's: what a
+    # leave or a withdraw ends): `member` when a live grant exists there, `pending` when a
+    # request is on file, else `none`.
     join_policy: str = "approval"
-    # The access class as resolved for this row (a registry access row wins
-    # over the entry): "restricted" | "standard". The Code view's pill reads
+    # The access class for this row: "restricted" where its entry (a registry
+    # access row winning over the configuration), the classification snapshot or
+    # its directory row says so, else "standard". The Code view's pill reads
     # this, not the viewer's own standing — a maintainer of a restricted
     # repository is a member, and must still see "restricted".
     classification: str = ""
     my_status: str = "none"
-    # The caller's role on the entry (`admin` = maintainer), so the card knows who may
-    # add a branch; where the entry came from (`config` = the operator's JSON,
-    # `registry` = added from the page); and a registry entry's first-index progress:
-    # queued → cloning → indexing → embedding → ready | error, with a JSON detail
+    # The caller's role on the entry (`admin` = maintainer): its own grant's, else, for a
+    # service account that inherits its creator's grants, the creator's on an entry that
+    # is not restricted; a delegated token's, its creator's within the token's own claim,
+    # as its gate admits it (`authz.delegated_role`). So the card knows who may add a
+    # branch; where the entry came from (`config` = the operator's JSON, `registry` =
+    # added from the page); and a registry entry's first-index progress: queued →
+    # cloning → indexing → embedding → ready | error, with a JSON detail
     # ({done, total, files_per_s, eta} while indexing, {chunks, embedded,
     # embedding_coverage} while embedding, {reason} on error) the card renders. Empty
     # for an entry the operator indexed. `embedding` is the index built but the vector
@@ -104,6 +109,9 @@ class CodeRepoSummary(ProjectedRow):
     source: str = "config"
     stage: str = ""
     stage_detail: str = ""
+    # Who builds the index: `local` (this deployment) or `external` (another Loom instance
+    # ships it; this deployment keeps no mirror of the repository).
+    indexer: str = "local"
     # The same coverage triple as code.index_status.
     chunks_total: int = 0
     chunks_embedded: int = 0
@@ -120,7 +128,7 @@ class CodeRepoSummary(ProjectedRow):
     # already reveal: `token_scope` (restricted; the caller holds a live grant but this
     # token does not name the namespace — re-sign-in with a token that does),
     # `not_member` (no grant; join or request), `closed` (otherwise). Empty on a
-    # readable row.
+    # readable row, and where a grant read of the listing failed.
     unreadable_reason: str = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.
@@ -280,8 +288,8 @@ class CodeRepoRemoveInput(BaseModel):
 class CodeRepoSetAccessInput(BaseModel):
     """A maintainer sets a repository's access — its classification (`standard` |
     `restricted`) and join policy (`open` | `approval` | `closed`). Widening a
-    restricted index to standard needs `confirm` equal to the namespace. A restricted
-    index is never `open`."""
+    restricted index to standard needs `confirm` equal to the namespace. This op never
+    sets a restricted index `open`."""
 
     org: str
     namespace: str
@@ -386,8 +394,8 @@ class CodeRepoAddOutput(BaseModel):
     classification: str
     # queued at creation; the worker moves it (see CodeRepoSummary.stage)
     index_stage: str = ""
-    # `admin` when the caller became the index's first maintainer; '' for a caller with no
-    # subject.
+    # `admin` when the caller became the index's first maintainer (a delegated token: the
+    # account that created it did); '' for a caller with no subject.
     my_role: str = "admin"
     # The branch head SHA the remote answered with at add time.
     remote_head: str = ""

@@ -4,7 +4,8 @@ evidence from the preview to the registration.
 The preview proves the selection through the caller's own linked account. Any server
 process may answer the registration, so the preview returns the proof's grant sealed
 under the deployment's root secret, and the registration opens it and checks it against
-authority it resolves again; the grant binds the source ID, which the preview mints."""
+authority it resolves again; the grant binds the source ID, which the preview mints or,
+for a request that replaces a source's selection, is that source's own."""
 
 from __future__ import annotations
 
@@ -21,9 +22,11 @@ import anyio
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from server.core import rmt_carry
+from server.core.ch import sequential_reads
 from server.core.errors import ErasureRunningError
 from server.core.errors import ValidationError as RequestError
 from server.core.secrets_at_rest import open_sealed, seal
+from server.knowledge.app import mirrors
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.mcp_worker_approval import (
     WorkerSetupRefused,
@@ -32,6 +35,7 @@ from server.knowledge.app.mcp_worker_approval import (
 )
 from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.app.mcp_worker_selection import SelectionAuthority
+from server.knowledge.domain.mcp_identity import ResourceIdentity, resource_uri
 from server.knowledge.domain.mcp_worker_setup import (
     ApprovedWorkerAccount,
     SetupCaller,
@@ -39,12 +43,22 @@ from server.knowledge.domain.mcp_worker_setup import (
     SetupIntent,
     SetupState,
     VerifiedSelectionGrant,
+    WorkerSetupPlan,
 )
-from server.knowledge.domain.mcp_worker_source import ReaderConnection, WorkerMode
+from server.knowledge.domain.mcp_worker_source import (
+    ReaderConnection,
+    WorkerMode,
+    WorkerSourceConfig,
+    WorkerSourceRefused,
+    decode_worker_source,
+)
+from server.knowledge.domain.sources import KnowledgeSource, source_id_tag
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
 from server.knowledge.store import pg_mcp_worker_enrollment as accounts
 from server.knowledge.store import pg_worker_row_lock as row_lock
+from server.knowledge.store import sources as source_store
 from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
+from server.settings import settings
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -59,7 +73,7 @@ _EVIDENCE_PURPOSE = "knowledge_sources.worker_setup_evidence"
 # Loom keeps no generation of a collection, its grants or its source policy; the
 # registration checks the caller's role afresh under the source lease instead.
 _UNVERSIONED = 1
-_FIRST_SELECTION = 1  # a new registration's selection generation
+FIRST_SELECTION = 1  # a new registration's selection generation
 _IDLE_MARGIN_S = 10  # not a setting: idle allowance past the last send, for the commit
 
 type SetupStatus = Literal["denied", "name_taken", "overloaded", "unavailable"]
@@ -89,13 +103,22 @@ def destination_id(org: str, namespace: str) -> UUID:
 
 
 def intent_of(setup: WorkerSourceSetup) -> SetupIntent:
-    return SetupIntent(tuple(setup.selection), setup.mode, share_with_team=setup.team_access)
+    return SetupIntent(
+        tuple(setup.selection),
+        setup.mode,
+        interval_seconds=setup.interval_seconds,
+        share_with_team=setup.team_access,
+    )
 
 
 def servable(setup: WorkerSourceSetup) -> bool:
-    """Only a live registration is served. A snapshot or selected refresh needs a stored
-    copy and its refresh, and team access a linked team reader, none of which ships."""
-    return setup.mode == "live" and not setup.team_access
+    """A live registration, owner-only or, while the deployment serves team reads, shared
+    with the collection; or an owner-only snapshot or selected refresh while it keeps
+    worker copies. A team source keeps no copy: each reader reads live, through their own
+    account."""
+    if setup.team_access:
+        return setup.mode == "live" and settings.knowledge_source_worker_team_reads_enabled
+    return setup.mode == "live" or settings.knowledge_source_worker_copies_enabled
 
 
 @dataclass(frozen=True, repr=False)
@@ -107,20 +130,29 @@ class SetupAuthority:
     account: ApprovedWorkerAccount
     team_approved: bool
 
-    def selection(self, source_id: UUID) -> SelectionAuthority:
+    def selection(self, source_id: UUID, generation: int) -> SelectionAuthority:
         return SelectionAuthority(
             self.org,
             self.namespace,
             destination_id(self.org, self.namespace),
             source_id,
-            _FIRST_SELECTION,
+            generation,
             self.account.approval_generation,
             self.account.connection,
         )
 
     def state(
-        self, agent: str, source_id: UUID, grant: VerifiedSelectionGrant | None, now: int
+        self,
+        agent: str,
+        source_id: UUID,
+        grant: VerifiedSelectionGrant | None,
+        now: int,
+        *,
+        generation: int,
+        paused: bool = False,
     ) -> SetupState:
+        """The state a plan is made from: `generation` is the selection generation the
+        plan writes, and `paused` the held registration's flag when it replaces one."""
         caller = SetupCaller(self.org, self.account.connection.owner, agent)
         destination = SetupDestination(
             self.org,
@@ -142,9 +174,14 @@ class SetupAuthority:
             self.account,
             grant,
             source_id,
-            _FIRST_SELECTION,
+            generation,
             _UNVERSIONED,
             now,
+            # The sync keeps a copy in the mirror, whose retirement queue and erasure
+            # remove it, only while copies are on.
+            store_qualified=settings.knowledge_source_worker_copies_enabled,
+            erasure_qualified=settings.knowledge_source_worker_copies_enabled,
+            paused=paused,
         )
 
 
@@ -184,6 +221,9 @@ async def resolve(
     if row is None or row[0] != digest or not row[1].active:
         raise SetupRefused("denied")
     state = row[1]
+    # Team reads need the provision's team access for the mode as well as the approval's:
+    # each read checks both again (`CurrentRead`, `fence_live_delivery`).
+    team = approval.team_access and routes.permits(worker, org, digest, setup.mode, True)
     account = ApprovedWorkerAccount(
         org,
         ReaderConnection(owner, worker, setup.connection_id, state.generation, digest),
@@ -191,10 +231,10 @@ async def resolve(
         active=True,
         modes=modes,
         verified_resource_space=state.resource_space,
-        # No operation links a team reader, so no registration checks one.
-        exact_reader_checks=False,
+        # Every team read checks its reader's own link, account and realm.
+        exact_reader_checks=team,
     )
-    return SetupAuthority(org, setup.namespace, account, approval.team_access)
+    return SetupAuthority(org, setup.namespace, account, team)
 
 
 async def require_caller(setup: WorkerSourceSetup, auth: AuthInfo, owner: str) -> None:
@@ -207,10 +247,19 @@ async def require_caller(setup: WorkerSourceSetup, auth: AuthInfo, owner: str) -
 
 
 async def recheck(
-    setup: WorkerSourceSetup, auth: AuthInfo, owner: str, routes: WorkerRoutes
+    setup: WorkerSourceSetup,
+    auth: AuthInfo,
+    owner: str,
+    routes: WorkerRoutes,
+    *,
+    held: HeldRegistration | None = None,
 ) -> SetupAuthority:
-    """`resolve` after the caller check again."""
+    """`resolve` after the caller check again and, for a replacement, after the
+    registration is read again and found as `held`: any write of it since answers
+    `denied`."""
     await require_caller(setup, auth, owner)
+    if held is not None and await held_registration(setup, owner) != held:
+        raise SetupRefused("denied")
     return await resolve(setup, owner, routes)
 
 
@@ -292,6 +341,87 @@ async def require_registrable(org: str, namespace: str, name: str, owner: str) -
         if error.to_detail()["code"] in ("SOURCE_EXISTS", "SOURCE_WORKER_OWNED"):
             raise SetupRefused("name_taken") from None
         raise
+
+
+@dataclass(frozen=True, repr=False)
+class HeldRegistration:
+    """The active registration a request replaces the selection of, as one read found it."""
+
+    source: KnowledgeSource
+    config: WorkerSourceConfig
+    selection: tuple[ResourceIdentity, ...]
+
+
+async def held_registration(setup: WorkerSourceSetup, owner: str) -> HeldRegistration:
+    """The active source of the request's name, when it is the registration the request
+    replaces: a source worker's registration whose ID is `replaces`, owned by `owner`, on
+    the request's worker, profile, account, mode, interval and team access. Anything else
+    answers `denied`, the word a name that holds no source gets."""
+    with sequential_reads():
+        source = await source_store.get_source(setup.org, setup.namespace, setup.name)
+    try:
+        if source is None:
+            raise SetupRefused("denied")
+        config, selection = decode_worker_source(source)
+    except WorkerSourceRefused:
+        raise SetupRefused("denied") from None
+    if not (
+        source.source_id == str(setup.replaces)
+        and source.owner_subject == owner
+        and config.worker_id == setup.worker_id
+        and config.profile_digest == setup.profile_digest
+        and config.owner_connection_id == setup.connection_id
+        and config.mode == setup.mode
+        and config.interval_seconds == setup.interval_seconds
+        and (config.reader_policy == "current_team_access") == setup.team_access
+    ):
+        raise SetupRefused("denied")
+    return HeldRegistration(source, config, selection)
+
+
+async def require_replaceable(setup: WorkerSourceSetup, owner: str) -> HeldRegistration:
+    """The checks a registration makes of its collection, that it takes sources and that
+    no erasure may still reach it, then the registration the request replaces
+    (`held_registration`). The name is held and no source is added, so neither the free
+    name nor a source quota is checked. An erasure answers `denied`; a collection that
+    takes no source answers the add's own error."""
+    try:
+        await source_ops._require_source_namespace(setup.org, setup.namespace)
+        await source_ops._require_no_erasure(setup.org, setup.namespace)
+    except ErasureRunningError:
+        raise SetupRefused("denied") from None
+    return await held_registration(setup, owner)
+
+
+def require_selection_only(held: HeldRegistration, plan: WorkerSetupPlan) -> None:
+    """A replacement's plan differs from the held registration in its selection and in the
+    generation after the held one, and in nothing else: an approval or an account whose
+    generation moved since the registration is not taken up by an edit (`denied`)."""
+    generation = held.config.selection_generation + 1
+    if plan.config != held.config.model_copy(update={"selection_generation": generation}):
+        raise SetupRefused("denied")
+
+
+async def copies_outside(
+    held: HeldRegistration, selection: tuple[ResourceIdentity, ...]
+) -> tuple[int, int]:
+    """How many live copies the sync wrote for the registration its namespace's mirror
+    stores, and how many of them `selection` does not hold, which the source's next turn
+    retires. (0, 0) for a `live` registration, which keeps none, and for a namespace
+    without a mirror. Both counts come from the one listing the turn's sweep reads, each
+    copy judged by its own address, so they describe the same copies."""
+    source = held.source
+    if held.config.mode == "live":
+        return 0, 0
+    mirror = await mirrors.live_mirror(source.org, source.namespace)
+    if not mirror:
+        return 0, 0
+    with sequential_reads():
+        stored = await source_store.source_revisions(
+            source.org, mirror, source_id_tag(source.source_id), searchable_only=False
+        )
+    selected = {resource_uri(source.source_id, item.id) for item in selection}
+    return len(stored), sum(copy["source_uri"] not in selected for copy in stored)
 
 
 class _Evidence(BaseModel):

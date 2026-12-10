@@ -3,6 +3,7 @@ import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import * as RadixDialog from "@radix-ui/react-dialog";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Dropdown } from "@clickhouse/click-ui/Dropdown";
+import { Link } from "@clickhouse/click-ui/Link";
 import { Title } from "@clickhouse/click-ui/Title";
 import {
   getTask,
@@ -32,6 +33,8 @@ import {
   posterKind,
   posterName,
   rel,
+  reminderBrief,
+  REMINDER_KIND,
   resolvePolicy,
   shortId,
   tallyRecord,
@@ -40,6 +43,8 @@ import {
   type TaskAction,
 } from "../../lib/tasks";
 import { humanizeError } from "../../lib/errorWords";
+import { displaySubject, fmtInt } from "../../lib/format";
+import { navigationHref, useStore } from "../../lib/state";
 import { IconButton } from "../../components/IconButton";
 import { Alert, ExternalLink, Loading, Stat, Unavailable } from "../../components/ui";
 import { GatedItem, menuReasons } from "../../components/ui/GatedItem";
@@ -57,7 +62,9 @@ import { keepOpenOnToasts } from "../../components/Toast";
  * poster's record and the trust rule; then the brief as sections (Objective, Acceptance
  * criteria, Inputs as key/value with links, Constraints in a warning tone), the outcome,
  * and the timeline from `task.history` with people, agents and the sweeper told apart.
- * The side panel and the sheet share this layout.
+ * A weekly reminder's brief is drawn as what it is (`Reminder`): its counts, the accounts
+ * that should act and the way to the Stewardship tab. The side panel and the sheet share
+ * this layout.
  *
  * Reads `task.get` + `task.history` once per opened task (and again after
  * an action, via `reloadKey`); a triage task adds one `task.list posted_by`
@@ -144,6 +151,7 @@ const PRIMARY_ACTIONS: ActionButton[] = [
   { action: "complete", label: "Mark done…" },
   { action: "unblock", label: "Unblock" },
   { action: "resume", label: "Resume now" },
+  { action: "dismiss", label: "Dismiss" },
 ];
 // The one secondary beside it, the first of these the status allows: the other way the
 // task usually goes (fail a run, park a queued task, decline the rest, reopen a closed one).
@@ -162,14 +170,126 @@ interface ActionButton {
   tip?: string;
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+/** `aside` is a short muted line beside the title. */
+function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
   return (
     <div className="tq-sec">
-      <Title type="h3" size="sm" className="mb-1.5">
-        {title}
-      </Title>
+      {aside ? (
+        <div className="mb-1.5 flex flex-wrap items-baseline gap-x-2">
+          <Title type="h3" size="sm">
+            {title}
+          </Title>
+          <span className="text-xs text-text-muted">{aside}</span>
+        </div>
+      ) : (
+        <Title type="h3" size="sm" className="mb-1.5">
+          {title}
+        </Title>
+      )}
       {children}
     </div>
+  );
+}
+
+/** A weekly reminder's brief: the server's sentence, the counts of the moment the task was
+ *  posted, the accounts that should act and the way to the Stewardship tab that lists the
+ *  items. Every number is one the brief holds. `namespace` is the one the page is on: a
+ *  reminder about it links in the app, one about another links to the address the server
+ *  wrote when that is absolute. Sources with withheld copies are one sentence under the
+ *  counts, with the way to the Library's Sources section of the reminder's namespace. */
+function Reminder({ task, namespace }: { task: TaskRow; namespace: string }) {
+  const navigate = useStore((s) => s.navigate);
+  const said = reminderBrief(task.brief);
+  return (
+    <>
+      <Section title="Objective">
+        <p className="m-0 text-text-muted whitespace-pre-wrap">{said.objective}</p>
+      </Section>
+      <Section
+        title="When posted"
+        aside={
+          <>
+            <ListTime time={task.created_at} />. These counts are not refreshed.
+          </>
+        }
+      >
+        {said.counts.length > 0 ? (
+          <dl className="tq-kv">
+            {said.counts.map((c) => (
+              <div key={c.label} className="contents">
+                <dt>{c.label}</dt>
+                <dd className="tabular-nums">{fmtInt(c.n)}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : (
+          !said.sources && <p className="m-0 text-text-muted">The reminder names no count.</p>
+        )}
+        {said.sources && (
+          <p className={`m-0 text-text-muted ${said.counts.length > 0 ? "mt-1.5" : ""}`}>
+            {/* The words of the Library's Sources toggle (`withheldSourcesWords`). */}
+            {said.sources.withheld === 1
+              ? "1 source has withheld copies"
+              : `${fmtInt(said.sources.withheld)} sources have withheld copies`}
+            {said.sources.deleteAt && (
+              <>
+                ; the first deletion is due <ListTime time={said.sources.deleteAt} />
+              </>
+            )}
+            .{" "}
+            {said.namespace === namespace ? (
+              <Link
+                component="button"
+                type="button"
+                size="sm"
+                onClick={() => navigate("knowledge", { query: { sources: "open" } })}
+              >
+                Open Sources
+              </Link>
+            ) : (
+              said.namespace && (
+                // This dashboard's own address: it opens the Library on that namespace.
+                <Link href={navigationHref("knowledge", { sources: "open" }, said.namespace)} size="sm">
+                  Open Sources of {said.namespace}
+                </Link>
+              )
+            )}
+          </p>
+        )}
+      </Section>
+      {said.accounts.length > 0 && (
+        <Section title="Should act">
+          <ul className="m-0 list-none p-0 text-text-muted">
+            {said.accounts.map((a) => (
+              <li key={a.account} className="break-all">
+                {displaySubject(a.account)}: {fmtInt(a.items)} {a.items === 1 ? "item" : "items"}
+              </li>
+            ))}
+            {said.moreAccounts > 0 && <li>and {fmtInt(said.moreAccounts)} more</li>}
+          </ul>
+        </Section>
+      )}
+      {said.namespace && (
+        <div className="tq-sec">
+          {said.namespace === namespace ? (
+            <Link
+              component="button"
+              type="button"
+              size="sm"
+              onClick={() => navigate("admin:review_queue", { query: { tab: "stewardship" } })}
+            >
+              Open Stewardship
+            </Link>
+          ) : URL_RE.test(said.url) ? (
+            <ExternalLink href={said.url} size="sm">
+              Open Stewardship of {said.namespace}
+            </ExternalLink>
+          ) : (
+            <p className="m-0 text-text-muted">The items are in {said.namespace}.</p>
+          )}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -408,7 +528,8 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
   const inbox = inboxes.find((i) => i.inbox === current.inbox);
   const handed = posterKind(current, inbox?.owner_agent) !== "me";
   // A role that cannot move the task sees the moves its status allows, unavailable.
-  const allowed = new Set(actionsFor(current.status));
+  const allowed = new Set(actionsFor(current.status, current.kind));
+  const reminder = current.kind === REMINDER_KIND;
   const brief = briefSections(task?.brief);
   const outcome = task?.outcome && Object.keys(task.outcome).length > 0 ? task.outcome : null;
   const act = (a: TaskAction) => onAction(a, a === "edit" && task ? task : current);
@@ -517,16 +638,20 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
               </Section>
             )}
             {task?.status === "triage" && <Track record={record} policy={policy} task={task} />}
-            <Section title="Objective">
-              {task ? (
-                <p className="m-0 text-text-muted whitespace-pre-wrap">
-                  {brief.objective || <span className="text-text-muted">The poster left the objective empty.</span>}
-                </p>
-              ) : (
-                <Loading layout="inline" label="Loading the brief" />
-              )}
-            </Section>
-            {brief.criteria.length > 0 && (
+            {reminder && task ? (
+              <Reminder task={task} namespace={identity.namespace} />
+            ) : (
+              <Section title="Objective">
+                {task ? (
+                  <p className="m-0 text-text-muted whitespace-pre-wrap">
+                    {brief.objective || <span className="text-text-muted">The poster left the objective empty.</span>}
+                  </p>
+                ) : (
+                  <Loading layout="inline" label="Loading the brief" />
+                )}
+              </Section>
+            )}
+            {!reminder && brief.criteria.length > 0 && (
               <Section title="Acceptance criteria">
                 <ul className="m-0 pl-4.5 text-text-muted list-disc">
                   {brief.criteria.map((c, i) => (
@@ -535,7 +660,7 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
                 </ul>
               </Section>
             )}
-            {brief.inputs.length > 0 && (
+            {!reminder && brief.inputs.length > 0 && (
               <Section title="Inputs">
                 <dl className="tq-kv">
                   {brief.inputs.map(([k, v]) => (
@@ -549,7 +674,7 @@ export const TaskPanel = forwardRef<HTMLElement, Props>(function TaskPanel(
                 </dl>
               </Section>
             )}
-            {brief.constraints && (
+            {!reminder && brief.constraints && (
               <Section title="Constraints">
                 <div className="tq-constraint">{brief.constraints}</div>
               </Section>

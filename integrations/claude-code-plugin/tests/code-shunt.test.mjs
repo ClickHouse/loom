@@ -50,6 +50,25 @@ test("repoSlug normalises remote shapes", () => {
   assert.equal(repoSlug(""), "");
 });
 
+test("repoSlug reads a remote that ends in a slash as the repository it names without one", () => {
+  // git accepts the address with a trailing slash; a slug of "" drops the remote from the lookup.
+  for (const url of [
+    "https://github.com/ClickHouse/ClickHouse/",
+    "https://github.com/ClickHouse/ClickHouse.git/",
+    "https://github.com/ClickHouse/ClickHouse//",
+    "git@github.com:ClickHouse/ClickHouse.git/",
+    " https://github.com/ClickHouse/ClickHouse/ ",
+  ]) {
+    assert.equal(repoSlug(url), "clickhouse/clickhouse", url);
+  }
+  assert.equal(repoSlug("/srv/app/var/code_repos/clickhouse.git/"), "code_repos/clickhouse");
+  // the shapes without a slash keep their value
+  assert.equal(repoSlug("https://github.com/ClickHouse/ClickHouse"), "clickhouse/clickhouse");
+  assert.equal(repoSlug("ssh://git@git.example.com:7999/Team/App.git"), "team/app");
+  // slashes alone, or one path segment, name no owner and name
+  for (const url of ["/", "///", "name/", "/name/", "name.git/"]) assert.equal(repoSlug(url), "", url);
+});
+
 test("pathUnder and prefixes", () => {
   assert.equal(pathUnder("/r", "/r/src/a.cpp"), "src/a.cpp");
   assert.equal(pathUnder("/r", "/elsewhere/x"), null);
@@ -1118,6 +1137,7 @@ test("readsOnly: a command that reads as having written no file, and nothing it 
   // The shapes sessions read with: one program or several, piped or in a list.
   for (const command of [
     'grep -n "SerializedInstances" tests/db/test_writer.py',
+    'grep -n "foo$" f.py',
     "sed -n '120,160p' app/db/models/base.py",
     'cd /work/app && grep -rn "foo" app | head -20',
     "cat a.py; echo ---; sed -n 1,5p b.py",
@@ -1160,6 +1180,9 @@ test("readsOnly: a command that reads as having written no file, and nothing it 
     "sed --expr=s/a/b/w p",
     "sed -n --expr 1p --expr 'w out.txt' f.py",
     "echo x > f.py",
+    // The digits after `>&` name a file where they do not end the word.
+    "cat f.py >&2out",
+    'cat f.py >&2"out"',
     "echo x >> f.py",
     "cat f.py 2>err.log",
     "cat > f.py <<EOF\nx = 1\nEOF",
@@ -1186,13 +1209,15 @@ test("readsOnly: a command that reads as having written no file, and nothing it 
     `awk 'BEGIN{system("touch f.py")}'`,
     "awk -i inplace '{print}' f.py",
     "awk 'NR>=10 && NR<=20' f.py",
-    // Quoting this does not read: an escaped quote, an escape outside quotes, a quoted program, a quote left open.
+    // Quoting this does not read: an escaped quote, an escape outside quotes, a quoted program, a quote left open,
+    // a `$"` string.
     'echo "5\\" pipe" > notes.md; cat "notes.md"',
     'echo "a\\"" ; touch f.py ; echo "b\\""',
     "sort \\-o out.txt f.py",
     "'sort' -o out.txt f.py",
     'sort -"o" out.txt f.py',
     'grep "x f.py',
+    'echo $"x"',
     // A program that may write anything: an interpreter, a test run, one this list does not hold.
     "python - <<EOF\nopen('f.py','w').write('x')\nEOF",
     "python -m pytest tests -q",

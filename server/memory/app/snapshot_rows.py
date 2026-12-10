@@ -16,10 +16,13 @@ from typing import Any
 from uuid import UUID
 
 import server.memory.store as store
-from server.core import pg, pg_lease
+from server.core import pg, pg_lease, usage_counters
 from server.core.datetimes import fits_datetime_column
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import ChecksRequiredError, PreconditionFailedError, ValidationError
 from server.core.hashing import hash_text
+from server.identity.app.request_scope import request_narrowed
+from server.memory.app import suite_holds
+from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.store import pg_memory
 from server.memory.store.rows import identity_key
@@ -34,20 +37,19 @@ def persisted_columns() -> tuple[str, ...]:
 SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
     c for c in persisted_columns() if c not in ("org", "namespace", "memory_id")
 )
-SNAPSHOT_SELECT = ",\n            ".join(
-    (
+# Columns a snapshot selects as other than themselves: the usage counters a read serves
+# (a statement selecting them joins `usage_counters.usage_join`), and ids and JSON as text.
+_SELECTED_AS = {
+    **{c: f"{expr} AS {c}" for c, expr in usage_counters.COUNTER_COLUMNS.items()},
+    "cross_promoted_from_memory_id": (
         "toString(cross_promoted_from_memory_id) AS cross_promoted_from_memory_id"
-        if c == "cross_promoted_from_memory_id"
-        else "arrayMap(x -> toString(x), conflict_with) AS conflict_with"
-        if c == "conflict_with"
-        # The JSON column comes back as a dict from the client; the payload carries its text,
-        # as the repository projection does (`toString(value_json)`).
-        else "toString(value_json) AS value_json"
-        if c == "value_json"
-        else c
-    )
-    for c in SNAPSHOT_COLUMNS
-)
+    ),
+    "conflict_with": "arrayMap(x -> toString(x), conflict_with) AS conflict_with",
+    # The JSON column comes back as a dict from the client; the payload carries its text,
+    # as the repository projection does (`toString(value_json)`).
+    "value_json": "toString(value_json) AS value_json",
+}
+SNAPSHOT_SELECT = ",\n            ".join(_SELECTED_AS.get(c, c) for c in SNAPSHOT_COLUMNS)
 # Columns a restore sets itself; the rest are the source row's.
 RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
     {
@@ -87,6 +89,7 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> list[dict[str,
                 toString(memory_id) AS memory_id,
                 {SNAPSHOT_SELECT}
             FROM loom.memory FINAL
+            {usage_counters.usage_join("namespace")}
             WHERE org = {{org:String}}
               AND namespace = {{ns:String}}
               AND tombstoned_at IS NULL
@@ -139,7 +142,8 @@ def restore_rows(
     (created_at included — a payload without one lands the restore time), with the
     identity a restore owns (target namespace, agent, restoring actor, an `imported`
     source class, a fresh version, no tombstone). Restore is an import by the restorer;
-    the row keeps its attestation and provenance."""
+    the row keeps its attestation and provenance, less a `source_trace` only the server
+    writes: a payload does not say that a copy rule's run wrote a row."""
     rows: list[dict[str, Any]] = []
     for i, m in enumerate(memories):
         agent = rebind_agent or m.agent
@@ -154,6 +158,7 @@ def restore_rows(
                 agent=agent,
                 actor=actor or m.actor,
                 source_class="imported",
+                source_trace=copied_trace(source.source_trace),
                 version=version_base + i,
                 tombstoned_at=None,
                 content_sha256=m.content_sha256 or "0",
@@ -178,6 +183,18 @@ async def without_erased(
     return kept, len(memories) - len(kept)
 
 
+async def refuse_held(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
+    """Refuse a restore whose rows a required regression suite holds, with the 409
+    `CHECKS_REQUIRED` of a direct write, before the restore changes anything: its
+    batches would otherwise stop at the held row with the earlier ones written. The
+    payload carried every value, so the hash of a row graded `high` is served. Only the
+    heads of the rows the suites would hold are read: a row that restates what its key
+    serves is not held, and a namespace with no required suite costs one statement."""
+    held = await suite_holds.held_now(rows, ch=ch)
+    if held:
+        raise ChecksRequiredError(held, narrowed=request_narrowed()).mark_value_carried()
+
+
 async def insert_version_rows(
     rows: Sequence[Mapping[str, Any]],
     *,
@@ -186,14 +203,19 @@ async def insert_version_rows(
     """Commit restored version rows; whether some are not yet published. Under Postgres
     they commit in batches of LOOM_PG_RESTORE_BATCH_ROWS; once one's publication is
     pending, the rest are only committed, and the delivery worker publishes them.
-    ClickHouse batches keep Keeper admission within a holder's work budget."""
+    ClickHouse batches keep Keeper admission within a holder's work budget. A restore
+    writes no vector: each batch that reached ClickHouse is queued for the embedding
+    worker, and the delivery worker queues a batch it publishes
+    (`pg_delivery._rows_to_queue`)."""
     from server.memory.app import blacklist_guard
+    from server.memory.app.embed_queue import queue_written
 
     policy = await blacklist_guard.enforce_rows(rows)
     if not pg.enabled():
         step = settings.ch_restore_batch_rows
         for start in range(0, len(rows), step):
             await store.insert_memory_versions(rows[start : start + step], ch=ch)
+            await queue_written(rows[start : start + step], ch=ch)
         return False
     publish_now = True
     step = settings.pg_restore_batch_rows
@@ -202,6 +224,8 @@ async def insert_version_rows(
             await store.insert_memory_versions(
                 rows[start : start + step], ch=ch, publish_now=publish_now, policy=policy
             )
+            if publish_now:
+                await queue_written(rows[start : start + step], ch=ch)
         except pg_lease.PublicationPending:
             publish_now = False
         except pg_memory.MemoryErased:

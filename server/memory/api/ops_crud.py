@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
 from server.memory.api.models_crud import (
+    MemoryAmendInput,
+    MemoryAmendOutput,
     MemoryAutoRetirementsInput,
     MemoryAutoRetirementsOutput,
     MemoryClearInput,
@@ -41,7 +43,9 @@ from server.memory.api.models_crud import (
     MemoryVerifyInput,
     MemoryVerifyOutput,
 )
+from server.memory.app.amend import amend_audit_subject, handle_memory_amend
 from server.memory.app.apply_ops import (
+    apply_audit_subject,
     handle_memory_apply,
     handle_memory_sweep_expired,
 )
@@ -58,6 +62,7 @@ from server.memory.app.handlers import (
     handle_memory_unpin,
 )
 from server.memory.app.query import handle_memory_keys, handle_memory_list, handle_memory_statuses
+from server.memory.app.read_receipts import records_receipts
 from server.memory.app.restore import handle_memory_restore
 from server.memory.app.update import handle_memory_update, handle_memory_update_by_id
 from server.memory.app.verify import handle_memory_verify
@@ -72,7 +77,7 @@ memory_get = Operation(
     name="memory.get",
     input_model=MemoryGetInput,
     output_model=MemoryGetOutput,
-    handler=handle_memory_get,
+    handler=records_receipts()(handle_memory_get),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -193,11 +198,15 @@ memory_apply = Operation(
     input_model=MemoryApplyInput,
     output_model=MemoryApplyOutput,
     handler=handle_memory_apply,
-    idempotent=False,
+    # An enforcing call names each row at the version its preview showed, so a repeat
+    # finds every row moved, gone or already as asked and writes nothing; with the same
+    # idempotency key it answers the stored result.
+    idempotent=True,
     required_role=Role.WRITER,
-    # A wide write is exactly what an audit wants to see: the keys it named and its
-    # reason's hash.
+    # A wide write is exactly what an audit wants to see: the keys or rows it named
+    # and its reason's hash.
     audit=True,
+    audit_subject=apply_audit_subject,
 )
 
 
@@ -216,7 +225,7 @@ memory_get_by_id = Operation(
     name="memory.get_by_id",
     input_model=MemoryGetByIdInput,
     output_model=MemoryGetByIdOutput,
-    handler=handle_memory_get_by_id,
+    handler=records_receipts()(handle_memory_get_by_id),
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
@@ -242,6 +251,20 @@ memory_update = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     audit=False,  # The handler writes the hash-only row
+)
+
+memory_amend = Operation(
+    name="memory.amend",
+    maturity="experimental",
+    input_model=MemoryAmendInput,
+    output_model=MemoryAmendOutput,
+    handler=handle_memory_amend,
+    # A repeat writes a second pair of versions.
+    idempotent=False,
+    required_role=Role.WRITER,
+    audit=True,
+    # The key, the span, the reason, both versions and the hash: never the text.
+    audit_subject=amend_audit_subject,
 )
 
 memory_redact = Operation(

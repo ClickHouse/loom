@@ -86,10 +86,16 @@ embedding changes start the rebuild described below. **Use environment
 configuration** removes those overrides and restores this server's startup settings;
 it does not reload an edited `.env` file. Changing the embedding space requires a rebuild.
 
-The dashboard's embedding choices are hosted providers. To keep the released stack's
-`local` embedder and add a real LLM, set only the LLM lines in `~/.loom/.env`
-([Claude for the LLM](#claude-for-the-llm) shows them) and recreate the container: the
-embedding space is unchanged, so nothing is re-embedded.
+The dashboard's embedding choices are the hosted providers and the local models
+(`local`, `local:bge-base`, `local:minilm`), which run on the server with no key. The
+image carries `local`; the first check of another local model downloads its files into
+`LOOM_LOCAL_EMBEDDING_MODEL_DIR`, which must be writable. Under the Helm chart's
+read-only root filesystem that is a directory under `/app/var`, which then holds every
+local model, `local` included: each pod downloads them on first use and needs egress to
+Hugging Face. To keep the released stack's `local` embedder and add a real LLM, change
+only the LLM: the embedding space is unchanged, so nothing is re-embedded. Before
+running an earlier image after saving a local embedder here, reset the model settings
+to the environment ([rollback](../operations/upgrades.md#rollback)).
 
 For dashboard embedding changes, Loom queues that rebuild automatically and keeps
 data-plane requests paused until verification, publication and cleanup finish.
@@ -306,8 +312,6 @@ docker compose exec -T loom sh -c 'test -r "$GOOGLE_APPLICATION_CREDENTIALS"'
 
 #### Use Vertex AI for Ask AI
 
-Ask AI requires an authenticated deployment. For a local Compose stack, follow the
-[dashboard sign-in setup](quickstart.md#2-open-the-dashboard) to enable authentication.
 After all server replicas support Vertex AI for the assistant, add these settings
 alongside `LOOM_VERTEX_PROJECT` and `LOOM_VERTEX_LOCATION`. The assistant uses the
 deployment's Application Default Credentials. Restore the previous assistant settings
@@ -435,9 +439,13 @@ setting names the same model.
   listen beyond loopback (`OLLAMA_HOST=0.0.0.0`, with port 11434 closed to the network).
   Under the Helm chart with `networkPolicy.enabled`, add the server's port to
   `networkPolicy.extraEgress`.
-- **The assistant.** Configure its native provider and a verified price reference
-  separately; see [assistant setup](../operations/assistant.md). A missing price refuses
-  model calls rather than recording an unknown cost as zero.
+- **The assistant.** Configure its native provider separately; see [assistant
+  setup](../operations/assistant.md). With `LOOM_ASSISTANT_PROVIDER=local` on a server
+  you run, its answers cost nothing and need no price reference. Behind an inference
+  gateway (a workload token, userinfo in the base URL, a customer header, or a host
+  `LOOM_INFERENCE_GATEWAY_HOSTS` lists) the server may bill, so the assistant needs a
+  verified price reference in `LOOM_ASSISTANT_PRICE_MODEL`; a missing price refuses model
+  calls rather than recording an unknown cost as zero.
 - **Quality and speed.** Loom's prompts and thresholds are tuned on hosted models, and no
   published benchmark covers a local one, so treat a small model as a way to try Loom
   with no key or to keep everything on the machine, not as an equal: expect extraction,

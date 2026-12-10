@@ -148,10 +148,11 @@ async def collect(
     *,
     keep: Callable[[_SearchHit], bool] | None = None,
 ) -> CheckedPassages:
-    """Keep marked k/w requests distinct and ordinary widening lazy."""
+    """Keep marked k/w requests distinct and ordinary widening lazy. The passages are
+    served as text, never as hits, so no pass reads its hits' documents."""
     if request.input.org != plan.org:
         raise ValueError("document read scope changed")
-    request = replace(request, input=request.input.model_copy(deep=True))
+    request = replace(request, input=request.input.model_copy(deep=True), document_fields=False)
     agent = request_rule_agent(agent)
     top_k = request.input.top_k
     with private_work() if plan.marked else nullcontext():

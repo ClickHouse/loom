@@ -77,6 +77,35 @@ async def test_validation_uses_persisted_credentials_before_replica_refresh(
 
 
 @pytest.mark.asyncio
+async def test_a_local_embedder_is_saved_and_queues_a_rebuild(dependencies) -> None:
+    # A different embedding space over stored vectors: the save queues a rebuild.
+    setup = setup_input(embedding={"provider": "local", "model": "local:bge-base"})
+    result = await activation.save_configuration(setup)
+    assert result.state == "queued"
+    activation.validate_providers.assert_awaited_once()
+    sealed = activation.seal_configuration.call_args.args[0]
+    assert (sealed.embedding.provider, sealed.embedding.model) == ("local", "local:bge-base")
+    assert sealed.embedding.dimensions == 768  # the model's own width, whatever was sent
+    row = activation.write_configuration.await_args.args[0]
+    assert row["state"] == "queued" and row["envelope"] == "ciphertext"
+    activation.apply_configuration.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_keeping_the_local_embedder_and_changing_the_llm_rebuilds_nothing(
+    dependencies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(activation, "provider_for", lambda _: "local")
+    monkeypatch.setattr(activation.settings, "embedding_model", "local")
+    monkeypatch.setattr(activation.settings, "embedding_dim", 384)
+    result = await activation.save_configuration(
+        setup_input(embedding={"provider": "local", "model": "local"})
+    )
+    assert result.state == "active"
+    activation.apply_configuration.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_revision_changed_during_validation_cannot_be_saved(
     dependencies, monkeypatch: pytest.MonkeyPatch
 ) -> None:

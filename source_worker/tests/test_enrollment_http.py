@@ -7,7 +7,9 @@ repeats Loom's statement check: the same claims, key, audience, binding and wind
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -21,10 +23,19 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from loom_source_worker import http_service
 from loom_source_worker.credential_store import VaultCredentialStore
 from loom_source_worker.direct_backend import ApprovedProfile, DirectBackend
-from loom_source_worker.enrollment import ENROLLMENT_CONCURRENT, EnrollmentService
+from loom_source_worker.enrollment import (
+    ENROLLMENT_CONCURRENT,
+    EnrollmentService,
+    resource_space,
+)
 from loom_source_worker.http_service import create_app
 from loom_source_worker.mcp_client import MCPSourceConfig
-from loom_source_worker.protocol import ReadBinding, ReadGrant, issue_read_grant
+from loom_source_worker.protocol import (
+    ConnectionBinding,
+    ReadBinding,
+    ReadGrant,
+    issue_read_grant,
+)
 from loom_source_worker.read_service import ReadLimits, ReadService
 from pydantic import SecretStr
 from starlette.applications import Starlette
@@ -124,7 +135,9 @@ class _Worker:
             raise self.vault_error
         expected = f"/v1/worker-connections/data/{self.worker_id}/{self.connection_id}"
         if self.vault_status != 200 or request.url.path != expected:
-            return httpx.Response(self.vault_status if self.vault_status != 200 else 404)
+            # Streamed, as a server sends it: the store reads the body of a 404.
+            status = self.vault_status if self.vault_status != 200 else 404
+            return httpx.Response(status, stream=_Body(b'{"errors":[]}'))
         metadata = {
             "version": self.version,
             "destroyed": False,
@@ -212,9 +225,14 @@ async def _post(app: Starlette, token: str, **kwargs: Any) -> httpx.Response:
 
 
 def _loom_accepts(
-    worker: _Worker, response: httpx.Response, challenge: _Challenge
+    worker: _Worker,
+    response: httpx.Response,
+    challenge: _Challenge,
+    *,
+    resource_space: str | None = None,
 ) -> dict[str, Any]:
-    """Loom's `enroll_worker_connection` and `verify_enrollment` checks, written out."""
+    """Loom's `enroll_worker_connection` and `verify_enrollment` checks, written out;
+    `resource_space` is the realm digest the statement must attest, if any."""
     assert response.status_code == 200
     assert response.headers["content-type"].partition(";")[0] == "application/json"
     assert response.headers.get("content-encoding", "identity") == "identity"
@@ -235,7 +253,12 @@ def _loom_accepts(
     assert set(claims) == _STATEMENT_CLAIMS
     binding = claims["binding"]
     # Loom's binding model forbids other fields; resource_space is its only optional one.
-    assert set(binding) == _BINDING_FIELDS
+    if resource_space is None:
+        assert set(binding) == _BINDING_FIELDS
+    else:
+        assert set(binding) == _BINDING_FIELDS | {"resource_space"}
+        assert re.fullmatch(r"[0-9a-f]{64}", binding["resource_space"])
+        assert binding["resource_space"] == resource_space
     issued, expires, now = claims["iat"], claims["exp"], int(time.time())
     assert type(issued) is type(expires) is int
     assert challenge.issued_at <= issued <= now < expires <= challenge.expires_at
@@ -292,6 +315,85 @@ async def test_a_current_connection_gets_a_statement_loom_accepts(worker: _Worke
     assert (claims["iat"], claims["exp"]) == (grant["iat"], grant["exp"])
 
 
+def _realm_digest(org: str, profile_digest: str, realm: str) -> str:
+    """The resource space as the worker defines it, written out apart from its code."""
+    fields = f"loom-source-worker-realm-v1\0{org}\0{profile_digest}\0{realm}"
+    return hashlib.sha256(fields.encode()).hexdigest()
+
+
+def test_the_realm_digest_is_pinned() -> None:
+    connection = ConnectionBinding(
+        worker_id=uuid4(),
+        org="tenant",
+        owner="alice",
+        connection_id=uuid4(),
+        generation=1,
+        profile_digest="a" * 64,
+    )
+    expected = "170a4a4db7608a1461f174202388b2536ea31148634e55a8118f44165d44005d"
+    assert resource_space(connection, "workspace-1") == expected
+    assert _realm_digest("tenant", "a" * 64, "workspace-1") == expected
+    # The owner, connection and generation do not move it; the org, profile and realm do.
+    other = connection.model_copy(
+        update={"owner": "bob", "connection_id": uuid4(), "generation": 9}
+    )
+    assert resource_space(other, "workspace-1") == expected
+    for changed, realm in (
+        (connection.model_copy(update={"org": "tenant2"}), "workspace-1"),
+        (connection.model_copy(update={"profile_digest": "b" * 64}), "workspace-1"),
+        (connection, "workspace-2"),
+    ):
+        assert resource_space(changed, realm) != expected
+
+
+@pytest.mark.asyncio
+async def test_a_record_s_realm_is_attested_only_as_its_digest(worker: _Worker) -> None:
+    realm = "tenant:workspace-1"
+    worker.record["resource_realm"] = realm
+    expected = _realm_digest("tenant", worker.profile.digest, realm)
+    for _ in range(2):
+        challenge = worker.challenge()
+        response = await _post(worker.app(), worker.grant(challenge))
+        claims = _loom_accepts(worker, response, challenge, resource_space=expected)
+        assert realm.encode() not in response.content
+        assert realm not in json.dumps(claims)
+    # Another owner's record with the same realm, org and profile attests the same digest.
+    worker.connection_id = uuid4()
+    worker.record = worker._record(generation=2, owner="bob")
+    worker.record["resource_realm"] = realm
+    challenge = worker.challenge(requester="bob")
+    response = await _post(worker.app(), worker.grant(challenge))
+    _loom_accepts(worker, response, challenge, resource_space=expected)
+
+
+@pytest.mark.asyncio
+async def test_a_rewritten_record_with_another_realm_attests_another_digest(
+    worker: _Worker,
+) -> None:
+    # Loom refuses this enrollment for the same connection ID, since it keeps the
+    # first digest; the operator moves a changed realm to a new connection ID.
+    worker.record["resource_realm"] = "workspace-1"
+    challenge = worker.challenge()
+    response = await _post(worker.app(), worker.grant(challenge))
+    first = _realm_digest("tenant", worker.profile.digest, "workspace-1")
+    _loom_accepts(worker, response, challenge, resource_space=first)
+    worker.version = 3
+    worker.record = worker._record(generation=3)
+    worker.record["resource_realm"] = "workspace-2"
+    challenge = worker.challenge(generation=3)
+    response = await _post(worker.app(), worker.grant(challenge))
+    second = _realm_digest("tenant", worker.profile.digest, "workspace-2")
+    assert second != first
+    _loom_accepts(worker, response, challenge, resource_space=second)
+
+
+@pytest.mark.asyncio
+async def test_a_record_with_an_invalid_realm_gets_no_statement(worker: _Worker) -> None:
+    worker.record["resource_realm"] = "two words"
+    response = await _post(worker.app(), worker.grant(worker.challenge()))
+    _refused(response, 503, "unavailable")
+
+
 @pytest.mark.asyncio
 async def test_a_route_without_an_enrollment_key_is_not_served(worker: _Worker) -> None:
     response = await _post(worker.app(enrollment=False), worker.grant(worker.challenge()))
@@ -310,7 +412,7 @@ async def test_a_route_without_an_enrollment_key_is_not_served(worker: _Worker) 
         {"iat": int(time.time()) - 40, "exp": int(time.time()) - 10},
         {"exp": int(time.time())},
         {"iat": int(time.time()), "exp": int(time.time()) + 31},
-        {"iat": int(time.time()) + 10, "exp": int(time.time()) + 20},
+        {"iat": int(time.time()) + 3600, "exp": int(time.time()) + 3610},
         {"resource_space": "b" * 64},
     ],
     ids=[
@@ -590,11 +692,13 @@ async def test_the_largest_binding_fits_loom_s_statement_limit(worker: _Worker) 
         MCPSourceConfig(_ENDPOINT, bearer_audience=_ENDPOINT), ("t" * 255,)
     )
     worker.record["binding"]["profile_digest"] = worker.profile.digest
+    worker.record["resource_realm"] = "~" * 255
     challenge = worker.challenge(
         org="t" * 255, requester=owner, profile_digest=worker.profile.digest
     )
     response = await _post(worker.app(), worker.grant(challenge))
-    _loom_accepts(worker, response, challenge)
+    digest = _realm_digest("t" * 255, worker.profile.digest, "~" * 255)
+    _loom_accepts(worker, response, challenge, resource_space=digest)
 
 
 async def _raw(app: Starlette, token: str, messages: list[Message]) -> list[Message]:

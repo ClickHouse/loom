@@ -149,12 +149,15 @@ async def test_get_by_key_can_overlay_usage_totals() -> None:
 
     ch = StubCH()
     ch.query_one_returns.append(_sample_row())
-    ch.query_one_returns.append(
-        {
-            "evidence_count": 4,
-            "recall_count": 7,
-            "last_recalled_at": datetime(2026, 5, 20, 9, 0, 0),
-        }
+    ch.query_all_returns.append(
+        [
+            {
+                "memory_id": "11111111-2222-3333-4444-555555555555",
+                "evidence_count": 4,
+                "recall_count": 7,
+                "last_recalled_at": datetime(2026, 5, 20, 9, 0, 0),
+            }
+        ]
     )
     identity = Identity(
         org="clickhouse",
@@ -172,12 +175,13 @@ async def test_get_by_key_can_overlay_usage_totals() -> None:
     )
 
     assert row is not None
-    assert row.evidence_count == 4
+    # The write's own credit plus four evidence events.
+    assert row.evidence_count == 5
     assert row.recall_count == 7
     assert row.last_recalled_at == datetime(2026, 5, 20, 9, 0, 0)
-    usage_sql, usage_params = ch.query_one_calls[1]
+    [(usage_sql, usage_params)] = ch.query_all_calls
     assert "FROM loom.memory_usage_totals" in usage_sql
-    assert usage_params["mid"] == "11111111-2222-3333-4444-555555555555"
+    assert usage_params["ids"] == ["11111111-2222-3333-4444-555555555555"]
 
 
 @pytest.mark.asyncio

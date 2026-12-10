@@ -16,6 +16,7 @@ from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import bulk_set, set_commit, update
 from server.memory.store.rows import identity_key
 from server.memory.store.write_fence import lease_name
+from tests.unit.claims_fake import keys_one_by_one
 from tests.unit.test_memory_verify import _row
 
 
@@ -105,6 +106,7 @@ async def test_cancelled_admission_leaves_search_data_live(monkeypatch):
         await asyncio.Event().wait()
 
     monkeypatch.setattr(leases, "take", taking)
+    keys_one_by_one(monkeypatch)  # a wave goes to the stubbed take
     source = _row()
     task = asyncio.create_task(
         update._land_inserted(
@@ -135,7 +137,7 @@ async def test_unanswered_high_memory_send_still_fences_search(monkeypatch):
         async def query_all(self, *args, **kwargs):
             if "FROM loom.memory_refusals" in args[0]:
                 return []
-            return []
+            return [source.model_dump()]  # the head the revision was built from
 
         async def insert(self, *args, **kw):
             raise TimeoutError("the memory insert may have committed")
@@ -650,3 +652,84 @@ async def test_high_fence_finishes_all_stores_under_repeated_cancellation(
         await task
     assert caught.value is original
     assert completed == ["vectors", "chunks", "recheck"]
+
+
+def _publishing(monkeypatch, *, refused: BaseException | None = None) -> list[str]:
+    """A publication's Postgres side that answers, or refuses at its policy check; the
+    names of the leases left to expire."""
+    from contextlib import asynccontextmanager
+
+    from server.core import leases, pg
+    from server.memory.store import refusals
+
+    @asynccontextmanager
+    async def transaction():
+        yield object()
+
+    async def check(*_args, **_kw):
+        if refused is not None:
+            raise refused
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(refusals, "lock_postgres", AsyncMock())
+    monkeypatch.setattr(refusals, "check_postgres", check)
+    expired: list[str] = []
+    let_expire = leases.Lease.let_expire
+
+    def record(lease):
+        expired.append(lease.name)
+        let_expire(lease)
+
+    monkeypatch.setattr(leases.Lease, "let_expire", record)
+    return expired
+
+
+def _pre_send_refusal() -> BaseException:
+    from server.core.errors import BackendUnavailableError
+
+    return BackendUnavailableError("rmt carry: loom.memory changed under this write; retry")
+
+
+def _late_send() -> BaseException:
+    from server.core.ch import LateSendError
+
+    return LateSendError("rmt carry: a write to loom.memory reached the server too late; retry")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", [_late_send, _pre_send_refusal, lambda: TimeoutError("outcome unknown")]
+)
+async def test_an_insert_that_fails_inside_the_publication_leaves_its_fences_to_expire(
+    memory_insert_keeper, monkeypatch, failure
+):
+    """Whatever the insert raised, its send may have started: every stripe of it stays
+    held until its TTL, and none is released."""
+    from server.memory.store import refusals
+
+    expired = _publishing(monkeypatch)
+    rows = [store.build_memory_version_row(_row())]
+    names = refusals.fence_names(rows)
+    error = failure()
+    with pytest.raises(type(error)):
+        async with refusals.publication(object(), rows):
+            raise error
+    assert sorted(expired) == names
+    assert sorted(memory_insert_keeper.keys) == names
+
+
+@pytest.mark.asyncio
+async def test_a_policy_refusal_before_the_send_releases_its_fences(
+    memory_insert_keeper, monkeypatch
+):
+    from server.core.errors import ValidationError
+    from server.memory.store import refusals
+
+    expired = _publishing(monkeypatch, refused=ValidationError("refused"))
+    rows = [store.build_memory_version_row(_row())]
+    with pytest.raises(ValidationError):
+        async with refusals.publication(object(), rows):
+            pytest.fail("a refused publication reached its insert")
+    assert expired == [] and memory_insert_keeper.keys == {}
+    assert any("arrayJoin" in sql for sql in memory_insert_keeper.sql)  # they were taken

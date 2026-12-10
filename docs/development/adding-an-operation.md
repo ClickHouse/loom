@@ -116,16 +116,17 @@ The declaration lives in the group's ops module, `server/<domain>/api/ops_<group
 | `required_role`               | yes      | `Role.VIEWER`, `WRITER`, `ADMIN`, `ORG_ADMIN` or `PLATFORM_ADMIN`.                                                                                                                                                                                                                               |
 | `audit`                       | no       | `True`: success writes one row to `loom.audit_log`. Set it for anything that changes memory, grants, policy or configuration.                                                                                                                                                                    |
 | `writes`                      | no       | The op changes stored state although a viewer may call it and a retry is safe (a feedback row, a seen-marker). A writer role or `audit=True` already says "writes".                                                                                                                              |
+| `destructive`                 | no       | The op deletes or tombstones rows although no word of its name says so (`conflicts.resolve`). A name with a delete-shaped word is already listed as destructive.                                                                                                                                 |
 | `maturity`                    | no       | `stable` (default) or `experimental`. See [step 5](#5-check-reach-and-maturity).                                                                                                                                                                                                                 |
 | `skip_namespace_authz`        | no       | Skip the transport's namespace check for ops that act **on** a namespace (join, leave, register) or whose target only the handler can resolve (`memory.verify` by id, `erasure.request` by scope, `erasure.list` by caller role); the handler enforces its own rules. The role check still runs. |
 | `deployment_scoped`           | no       | The op reads facts about the deployment (build, registry, incidents), and at most an org-wide aggregate its handler authorizes; a namespace-scoped token passes with its best role.                                                                                                              |
-| `row_scoped`                  | no       | Addressed by an org-wide id; the handler authorizes the row's scope (`namespace_for_id` before the read, or `row_in_scope` after it) and hides a foreign row as not found.                                                                                                                       |
-| `client_timeout_s`            | no       | The attempt timeout, in seconds, the TypeScript SDK gives the op while its caller set none; 0 (default) keeps its 60 s. Set it (`PUBLISHER_WAIT_TIMEOUT_S`) when the handler can outlast that, as one that waits out publishers (`pg.wait_out`) can.                                             |
+| `row_scoped`                  | no       | Addressed by an org-wide id; the handler authorizes the row's scope (`namespace_for_id` before the read, or `row_in_scope` after it) and hides a foreign row as not found. Or it names a namespace only its handler can authorize (`extraction_policy.get`).                                     |
+| `client_timeout_s`            | no       | The attempt timeout, in seconds, the TypeScript and Python SDKs give the op while its caller set none; 0 (default) keeps their 60 s. Set it to the longest the handler can take when that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for one that waits out publishers (`pg.wait_out`).    |
 
 The dashboard does not read `client_timeout_s`: a dashboard call to an op that sets it passes
 `AbortSignal.timeout(LONG_CALL_MS)` (`frontend/src/api.ts`).
 
-The op is **read-only** (MCP `readOnlyHint`, the `readonly` toolset) exactly when it is `idempotent`, `required_role == Role.VIEWER`, not `audit` and not `writes` (`Operation.read_only`). Clients that auto-approve read-only tools trust these flags.
+The op is **read-only** (MCP `readOnlyHint`, the `readonly` toolset) exactly when it is `idempotent`, `required_role == Role.VIEWER`, not `audit` and not `writes` (`Operation.read_only`). Clients that auto-approve read-only tools trust these flags. An op that is not read-only is **destructive** (MCP `destructiveHint`, the action schema's `Destructive` group) when its name carries a delete-shaped word or it is marked `destructive`; a client asks before it runs one.
 
 ## 4. Decide MCP visibility
 
@@ -173,6 +174,7 @@ python scripts/codegen/sdk_rust_gen.py --fixtures          # Rust schema mapping
 python scripts/codegen/sdk_go_gen.py                       # Go wire models and grouped client methods
 python scripts/codegen/op_reach_census.py --write-manifest # server/operations/reach_manifest.py
 python scripts/codegen/docs_reference.py                   # generated regions of docs/reference/*.md
+python scripts/codegen/plugin_eval_tools.py                # integrations/claude-code-plugin/evals/mocks/loom/_tools.json
 make format
 make lint          # ruff, gates, every generator with --check, the reach census --check, Biome's dashboard accessibility rules
 make typecheck

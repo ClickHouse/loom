@@ -188,3 +188,39 @@ async def test_a_set_or_bulk_set_revision_keeps_the_attestation_as_stale(
             got = await a.memory.get(key)
             assert got["verification"] == "stale", key
             assert got["verified_by"] == "human:alice", key
+
+
+@pytest.mark.asyncio
+async def test_verify_refuses_the_hash_of_an_edited_row(control_plane_url) -> None:
+    """`if_match_sha256` names the content the caller read: after an edit that hash
+    attests nothing and revokes nothing, and the row keeps the state it had."""
+    from loom import Agent, PreconditionFailed
+
+    ns = f"vf-{uuid.uuid4().hex[:6]}"
+    tok = _human_token(org=ORG, namespaces=[ns], subject="alice")
+    async with Agent(
+        org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
+    ) as a:
+        w = await a.memory.set("on_call", "Rota A covers weekends.", memory_type="semantic")
+        read = w["content_sha256"]
+        upd = await a.memory.update_by_id(w["memory_id"], "Rota B covers weekends.")
+        live = upd["content_sha256"]
+        assert upd["updated"] and live != read
+
+        with pytest.raises(PreconditionFailed) as refused:
+            await a.memory.verify("on_call", if_match_sha256=read)
+        assert refused.value.current_sha256 == live
+        got = await a.memory.get("on_call")
+        assert got["verification"] == "none" and got["verified_by"] == ""
+        assert got["content_sha256"] == live and got["version"] == upd["new_version"]
+
+        v = await a.memory.verify(memory_id=w["memory_id"], if_match_sha256=live)
+        assert v["found"] and v["changed"] and v["verification"] == "human"
+        assert v["verified_by"] == "human:alice" and v["content_sha256"] == live
+
+        with pytest.raises(PreconditionFailed) as refused:
+            await a.memory.verify("on_call", revoke=True, if_match_sha256=read)
+        assert refused.value.current_sha256 == live
+        got = await a.memory.get("on_call")
+        assert got["verification"] == "human" and got["verified_by"] == "human:alice"
+        assert got["content_sha256"] == live and got["version"] == v["version"]

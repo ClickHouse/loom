@@ -57,6 +57,7 @@ async def test_definition_links_reads_the_configured_limit(
         read_limit=test_links.READ_LIMIT,
         neighbors=limit,
         walk_only=walk_only,
+        others=[],
     )
 
 

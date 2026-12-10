@@ -306,6 +306,12 @@ def _add_describe_parser(csub: argparse._SubParsersAction[argparse.ArgumentParse
         "move conceptual retrieval; headers dominate PageRank)",
     )
     p_desc.add_argument(
+        "--prefix",
+        default="",
+        help="only files under this path prefix, ranked within it (e.g. src/auth/ with "
+        "--top-pct 100 describes the whole area)",
+    )
+    p_desc.add_argument(
         "--concurrency",
         type=int,
         default=8,

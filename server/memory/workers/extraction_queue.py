@@ -35,7 +35,9 @@ from typing import Any
 
 import httpx
 
+from server.core import org_registry
 from server.core.errors import caller_text
+from server.llm.anthropic import CacheTtl, cache_ttl
 from server.llm.gateway import GatewayUnavailable
 from server.memory.app import extraction_queue as q
 from server.observability import cost_accumulator
@@ -64,6 +66,8 @@ class ExtractionQueueConfig:
     # four-way concurrent ingest of the same sessions). Across namespaces
     # nothing links, so they run in parallel for throughput.
     namespace_concurrency: int = 4
+    # Cache lifetime the `anthropic` provider is asked for on a replay's system prompt.
+    prompt_cache_ttl: CacheTtl = "1h"
 
 
 @dataclass
@@ -193,7 +197,27 @@ def _config_from_settings() -> ExtractionQueueConfig:
         lease_seconds=max(settings.extraction_queue_lease_seconds, int(deadline) + 60),
         max_attempts=settings.extraction_queue_max_attempts,
         namespace_concurrency=settings.extraction_queue_namespace_concurrency,
+        prompt_cache_ttl=settings.extraction_queue_prompt_cache_ttl,
     )
+
+
+async def _claim(
+    cfg: ExtractionQueueConfig, ch: Any, off: frozenset[str]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """The pass's rows, none of the switched-off orgs in `off` or of the orgs
+    `org_registry.work_refused` lists, and that list; nothing while the cell gate is shut."""
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return [], []
+    rows = await q.claim_batch(
+        limit=cfg.max_batches_per_pass,
+        lease_seconds=cfg.lease_seconds,
+        ch=ch,
+        org_filter=cfg.org_filter,
+        namespace_filter=cfg.namespace_filter,
+        exclude_orgs=off | set(refused),
+    )
+    return rows, refused
 
 
 async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueResult:
@@ -269,11 +293,15 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
 
     sem = asyncio.Semaphore(max(1, int(cfg.namespace_concurrency)))
 
-    async def _replay_group(group: list[dict[str, Any]]) -> None:
+    async def _replay_group(group: list[dict[str, Any]], refused: list[str]) -> None:
         # Serial inside the namespace: the linking dependency runs this way.
         async with sem:
-            for row in group:
-                with _billed_to(row):
+            # A refused row stays running under its claim's lease: due again once the
+            # org is active.
+            for row in org_registry.taken(group, refused, lambda r: str(r.get("org") or "")):
+                # The next replay with the same system prompts can start more than
+                # five minutes later.
+                with _billed_to(row), cache_ttl(cfg.prompt_cache_ttl):
                     await _replay_one(row)
 
     with record_pass("extraction_queue") as rec:
@@ -290,21 +318,14 @@ async def run_pass(cfg: ExtractionQueueConfig | None = None) -> ExtractionQueueR
             org_filter=cfg.org_filter,
             namespace_filter=cfg.namespace_filter,
         )
-        rows = await q.claim_batch(
-            limit=cfg.max_batches_per_pass,
-            lease_seconds=cfg.lease_seconds,
-            ch=ch,
-            org_filter=cfg.org_filter,
-            namespace_filter=cfg.namespace_filter,
-            exclude_orgs=off,
-        )
+        rows, refused = await _claim(cfg, ch, off)
         groups = order_within_namespace(rows)
         # A group can still raise (its mark_done / mark_error insert failing).
         # Wait for every group before failing the pass: a bare gather raises on
         # the first error and leaves the other namespaces replaying outside
         # the pass, into the next one, with their errors never retrieved.
         outcomes = await asyncio.gather(
-            *(_replay_group(g) for g in groups.values()), return_exceptions=True
+            *(_replay_group(g, refused) for g in groups.values()), return_exceptions=True
         )
         errors = [o for o in outcomes if isinstance(o, BaseException)]
         for (org, ns), o in zip(groups, outcomes, strict=True):

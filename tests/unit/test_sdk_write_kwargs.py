@@ -145,3 +145,13 @@ async def test_set_from_messages_sends_defer_only_when_given(agent: Agent) -> No
     assert t.last("/v1/memory.set_from_messages")["defer"] is False
     await agent.memory.set_from_messages(turns, defer=True)
     assert t.last("/v1/memory.set_from_messages")["defer"] is True
+
+
+async def test_verify_sends_the_hash_it_is_given(agent: Agent) -> None:
+    t: Any = agent.transport
+    await agent.memory.verify(memory_id="m1", if_match_sha256="abc")
+    assert t.last("/v1/memory.verify")["if_match_sha256"] == "abc"
+    await agent.memory.verify("k", revoke=True, if_match_sha256="abc")
+    assert t.last("/v1/memory.verify")["if_match_sha256"] == "abc"
+    await agent.memory.verify(memory_id="m1")
+    assert "if_match_sha256" not in t.last("/v1/memory.verify")

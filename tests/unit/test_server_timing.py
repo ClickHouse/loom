@@ -2,7 +2,8 @@
 
 Diagnosis of a slow page started from trace queries every time; the
 standard `Server-Timing` header puts handler time, ClickHouse time and
-bytes read into the network panel the person reporting it already has open."""
+bytes read, and pooled Postgres statements, into the network panel the
+person reporting it already has open."""
 
 from __future__ import annotations
 
@@ -22,6 +23,18 @@ def test_clickhouse_time_and_bytes_ride_when_statements_ran() -> None:
     assert h.startswith('app;dur=200, ch;dur=45.7;desc="3 statements, 12.3 MB"')
     bag.ch_statements, bag.ch_read_bytes = 1, 512_000
     assert 'desc="1 statement, 512 kB"' in server_timing_header(7)
+    request_work._current.set(None)
+
+
+def test_postgres_statements_ride_with_their_time() -> None:
+    request_work.begin()
+    request_work.note_pg_wait(4.0)  # the wait is on the ledger row, not in `pg`
+    request_work.note_pg_statement(2.04)
+    request_work.note_pg_statement(1.0)
+    assert server_timing_header(5) == 'app;dur=5, pg;dur=3.0;desc="2 statements"'
+    request_work.begin()
+    request_work.note_pg_statement(0.5)
+    assert 'pg;dur=0.5;desc="1 statement"' in server_timing_header(5)
     request_work._current.set(None)
 
 

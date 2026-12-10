@@ -110,6 +110,18 @@ describe("an ok answer that is not JSON", () => {
   });
 });
 
+describe("a call's idempotency key", () => {
+  it("goes as the Idempotency-Key header, and a call without one sends none", async () => {
+    const fetchMock = stubFetch(200, "{}");
+    await post("/v1/namespace.tune_apply", { org: "o" }, undefined, { idempotencyKey: "k-1" });
+    await post("/v1/namespace.tune_apply", { org: "o" });
+    const keys = fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("Idempotency-Key"));
+    expect(keys).toEqual(["k-1", null]);
+    // The body is the op's own: the key is not a field of it.
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ consumer: "loom-ui", org: "o" });
+  });
+});
+
 /** A token whose claims name `sub` in org o (boot.ts reads them; the signature is not). */
 function jwtFor(sub: string, iat = 1): string {
   const part = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, "");
@@ -264,7 +276,7 @@ describe("with auth off", () => {
     const api = await import("./api"); // reads the flag as it loads
     api.onSignInRejected(() => api.clearToken());
     // As App does: auth-off boot's stand-in identity is the page's person.
-    api.setPageOwner({ authenticated: true, subject: "local", org: "dev" });
+    api.setPageOwner({ authenticated: true, subject: "you", org: "dev" });
     api.setToken(jwtFor("alice"));
     const sentWith: string[] = [];
     vi.stubGlobal(

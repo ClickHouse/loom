@@ -6,11 +6,16 @@ description: Share persistent project memory across Claude Code, Codex and Curso
 # Shared memory for Claude Code, Codex and Cursor
 
 Loom gives Claude Code, Codex and Cursor shared long-term memory through plugins or MCP
-tools connected to the same self-hosted server. Give each teammate a token with access
-to the team's namespace so their agents can find the facts others save. Install the
-plugin or MCP entry below; the next session can recall what an agent saved. What the Claude Code and Codex
-plugins send to Loom is in [data
-handling](../features/integrations/claude-code.md#data-handling). Conversation recording
+tools connected to the same self-hosted server. Invite each teammate to the team's
+namespace: **Invite people to this namespace** in the namespace picker, with that namespace
+picked, or **Invite** on Namespaces in your org. Each teammate makes their own token, and
+their agents find the facts others save. A teammate without an account is invited by email
+and accepts once signed up; where sign-in is single sign-on only, the email is granted and
+reaches them at their first sign-in. Self sign-up makes accounts in `LOOM_SELF_SIGNUP_ORG`
+only, so for a namespace of another org, or where nobody can sign up, an operator makes
+their token (`loom mint-token`). Install the plugin or MCP entry below; the next
+session can recall what an agent saved. What the Claude Code and Codex plugins send to
+Loom is in [data handling](../features/integrations/claude-code.md#data-handling). Conversation recording
 is off by default; the namespace owner turns it on with the **Record conversations**
 switch on the dashboard's Conversations page, or with `conversation.set_logging`. To run a
 server yourself, start with the [quickstart](quickstart.md); to have your agent install a
@@ -177,8 +182,8 @@ ALPHA_READER=$(loom mint-token --subject sa:team-reader --org acme \
 
 These are distinct authenticated principals because the token subjects differ. The
 writer may save and read memory; the viewer may only read. Both tokens are scoped to
-`team-alpha`. For ordinary plugin use, give each teammate their own scoped **writer**
-token and follow the client setup above; the viewer here tests read-only access. Deliver
+`team-alpha`. For ordinary plugin use, invite each teammate and let each make their own
+writer token (above); the viewer here tests read-only access. Deliver
 each token privately to its intended client, never in a shared repository or transcript.
 
 With `curl` and `jq` installed, set the server URL and select the test row. Run the write

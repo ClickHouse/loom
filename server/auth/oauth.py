@@ -4,9 +4,10 @@
 the token and revocation endpoints, the IdP callback and the dashboard's SSO
 sign-in; `connect_router` adds MCP one-click connect when
 `LOOM_OAUTH_ENABLED=true`. Loom issues its own JWTs; under
-`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP only authenticates (oidc.py). State
-lives in oauth_store.py. The flows, sessions and threat model are in
-docs/architecture/security.md ("OIDC and OAuth").
+`LOOM_OAUTH_LOGIN_PROVIDER=oidc` the IdP authenticates the person (oidc.py),
+and members of one of its groups (`LOOM_OIDC_PLATFORM_ADMIN_GROUP`) sign in as
+platform_admin. State lives in oauth_store.py. The flows, sessions and threat
+model are in docs/architecture/security.md ("OIDC and OAuth").
 """
 
 from __future__ import annotations
@@ -20,8 +21,8 @@ import logging
 import re
 import secrets
 import time
-from collections.abc import Coroutine
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable, Coroutine
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -29,7 +30,7 @@ import httpx
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from server.auth import agents, claims, machines, scim, sso_links
+from server.auth import agents, claims, machines, scim, scim_people, sso_links
 from server.auth.attempts import Attempts, Busy, address_key, admit, client_address, slot
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.oauth_store import (
@@ -38,18 +39,21 @@ from server.auth.oauth_store import (
     ClickHouseStore,
     CodeReplayed,
     Device,
+    FamilyEnd,
     Grant,
     OAuthStore,
+    SessionEnded,
     SessionRetired,
     token_id,
 )
-from server.core import shielded
+from server.core import admission, shielded
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.secrets_at_rest import open_sealed, seal, unseal
 from server.observability import audit
-from server.settings import settings
+from server.settings import Settings, settings
 
 if TYPE_CHECKING:
+    from server.auth import oidc
     from server.auth.login import Identity
 
 log = logging.getLogger(__name__)
@@ -270,7 +274,7 @@ def valid_redirect_uri(uri: str) -> bool:
 @connect_router.post("/oauth/register")
 async def register(request: Request) -> JSONResponse:
     try:
-        body = await request.json()
+        body = await admission.json_body(request)
     except ValueError as e:  # JSONDecodeError and UnicodeDecodeError both are
         raise OAuthError(
             "invalid_client_metadata", description="the registration body must be a JSON object"
@@ -529,7 +533,7 @@ async def start_oidc_login(kind: str, address: str, **data: str) -> Response:
         state=oidc_state,
         nonce=nonce,
         code_challenge=_b64url(hashlib.sha256(verifier.encode("ascii")).digest()),
-        offline=kind != "dashboard",  # the dashboard's token never refreshes
+        offline=kind not in ("dashboard", "org_claim"),  # neither ever refreshes
     )
     response = RedirectResponse(url=url, status_code=302)
     response.set_cookie(
@@ -625,6 +629,8 @@ def _restart_url(pending: dict[str, Any]) -> str:
         return "/me?sign_in=sso"
     if pending["kind"] == "device":
         return "/oauth/device?" + urlencode({"user_code": pending["user_code"]})
+    if pending["kind"] == "org_claim":
+        return "/org/claim"  # the claim is posted again, never put in a link
     return "/oauth/authorize?" + urlencode(
         {
             "response_type": "code",
@@ -665,15 +671,32 @@ class _Spent(Exception):
 _exchanging: set[str] = set()
 
 
+async def _with_userinfo_at_sign_in(claims: dict[str, Any], access_token: str) -> dict[str, Any]:
+    """`claims` completed from UserInfo for a sign-in. An ID token with its own
+    `email_verified` reads UserInfo only for the group, so UserInfo being away costs only
+    the group: the person signs in on the ID token's own claims, without the
+    platform-admin role. Away while `email_verified` is missing raises, and the sign-in
+    starts again."""
+    from server.auth import oidc
+
+    try:
+        return await oidc.with_userinfo(claims, access_token)
+    except oidc.PROVIDER_AWAY as e:
+        if "email_verified" not in claims:
+            raise
+        log.warning("oidc callback: UserInfo is away (%s); signing in without the group", e)
+        return claims
+
+
 async def _exchange_at_idp(
     request: Request, code: str, pending: dict[str, Any], address: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The IdP's tokens and verified id_token claims for `code`. A code it
-    refuses raises _StartAgain and counts against `address`; a fault on its
-    side (its outage, a rejected client secret) answers 502 and counts not.
-    Its keys away once the code is spent raise _Spent: a reload cannot finish."""
-    import jwt
-
+    """The IdP's tokens and verified id_token claims for `code`, completed from
+    its UserInfo endpoint (`_with_userinfo_at_sign_in`). A code it refuses raises
+    _StartAgain and counts against `address`; a fault on its side (its outage,
+    a rejected client secret) answers 502 and counts not. Its discovery or keys
+    away once the code is spent, or its UserInfo away for an ID token without
+    `email_verified`, raise _Spent: a reload cannot finish."""
     from server.auth import oidc
 
     try:
@@ -703,13 +726,16 @@ async def _exchange_at_idp(
         raise OAuthError("oidc_error") from e
     try:
         id_claims = await oidc.verify_id_token(tokens.get("id_token", ""), nonce=pending["nonce"])
-    except jwt.PyJWKClientConnectionError as e:
-        log.warning("oidc callback: the identity provider's keys are away: %s", e)
+        id_claims = await _with_userinfo_at_sign_in(id_claims, str(tokens["access_token"]))
+    except oidc.PROVIDER_AWAY as e:
+        log.warning(
+            "oidc callback: the identity provider's discovery, keys or UserInfo are away: %s", e
+        )
         await oidc.revoke(str(tokens.get("refresh_token") or ""))
         raise _Spent from e
-    except Exception as e:  # any other verify failure refuses the login (re-raised)
+    except Exception as e:  # any other ID token or UserInfo failure refuses the login (re-raised)
         await _failed_callbacks_by_address.record(address)
-        log.warning("oidc callback: id_token refused: %s", type(e).__name__)
+        log.warning("oidc callback: the ID token or its UserInfo was refused: %s", type(e).__name__)
         raise OAuthError("oidc_error") from e
     return tokens, id_claims
 
@@ -753,6 +779,11 @@ async def _finish_oidc_login(request: Request) -> Response:
         return _sign_in_unavailable(_restart_url(pending))
     finally:
         _exchanging.discard(state)
+    # Set here, from the verified claims (the ID token's, completed from UserInfo),
+    # whatever the sealed round trip carried: an account link finishes from the stored
+    # sign-in, without the token.
+    matched = oidc.in_platform_admin_group(id_claims)
+    pending["matched_admin_group"] = settings.oidc_platform_admin_group if matched else ""
     upstream = str(tokens.get("refresh_token") or "")
     # The IdP vouched for this person: only now is the round trip marked used,
     # so a callback nobody signed in for writes nothing.
@@ -765,6 +796,10 @@ async def _finish_oidc_login(request: Request) -> Response:
         await oidc.revoke(upstream)
         return _expired_sign_in()
     email = oidc.verified_email(id_claims)
+    if kind == "org_claim":
+        from server.auth import org_claims
+
+        return await org_claims.finish_oidc(pending, email, upstream)
     resolved = await _account_for(email, pending, upstream) if email else None
     if isinstance(resolved, Response):
         return resolved
@@ -842,6 +877,11 @@ async def _signed_in_as(
         identity[0], pending, upstream, org=identity[1], verified_email=email
     ):
         return refused
+    # The group the callback matched, while it is still the one named: a link page can be
+    # finished after the operator changed or cleared the setting.
+    matched = pending.get("matched_admin_group")
+    if matched and matched == settings.oidc_platform_admin_group:
+        identity = (identity[0], identity[1], identity[2], ["platform_admin"])
     if verified_claims is not None:
         try:
             await sso_links.attest_domain(email, identity[1], identity[0], verified_claims)
@@ -1179,7 +1219,11 @@ async def _decide_connect(f: dict[str, str]) -> Response:
         org=org,
         namespace="-",
         actor=subject,
-        subject={"client_id": pending["client_id"], "redirect_uri": pending["redirect_uri"]},
+        subject={
+            "client_id": pending["client_id"],
+            "redirect_uri": pending["redirect_uri"],
+            **({"roles": roles} if approved else {}),  # what the approval minted
+        },
     )
     if answer is not None:
         return answer
@@ -1245,6 +1289,10 @@ def _invalid_grant(description: str = "") -> OAuthError:
     return OAuthError("invalid_grant", description=description)
 
 
+def _ended_session_error() -> OAuthError:
+    return _invalid_grant("this session has ended; sign in again")
+
+
 async def issue_tokens(
     grant: Grant | Device, client_id: str, since: int, generation: int = 0
 ) -> dict[str, Any]:
@@ -1308,30 +1356,123 @@ async def issue_tokens(
     return body
 
 
-async def end_session(grant: Grant | Device, reason: str) -> None:
-    """Revoke the grant's session family: its refresh tokens stop refreshing and
-    its access tokens stop verifying. Tokens minted from a `loom login` or
+def _setting_cap(field: str) -> int:
+    """A setting's upper bound (its `le=`), whatever a deployment sets it to."""
+    metadata = Settings.model_fields[field].metadata
+    return int(next(m.le for m in metadata if hasattr(m, "le")))
+
+
+def _late_issue_s() -> int:
+    """How long after a session ends one of its credentials may still be issued
+    tokens: a device grant put back and redeemed just before its expiry, its
+    issue in flight to the deadline (a code expires sooner)."""
+    from server.auth.device import _DEVICE_TTL
+
+    return _DEVICE_TTL + int(_REFRESH_DEADLINE_S)
+
+
+def _session_row_s() -> int:
+    """How long an ended session's revocation row lasts: past every token it
+    minted, at the setting caps so no setting changed during a roll shortens it."""
+    from server.auth.revocation import CLOCK_SKEW_S
+
+    access_ttl = _setting_cap("oauth_access_token_ttl_seconds")
+    leeway = _setting_cap("jwt_leeway_seconds")
+    # CLOCK_SKEW_S: between the replicas that mint and verify.
+    return access_ttl + leeway + CLOCK_SKEW_S + _late_issue_s()
+
+
+def _outlived_its_tokens(ended_at: int) -> bool:
+    """Whether a session ended at `ended_at` has outlived every token it
+    minted: its key answers alone, and no revocation row is needed."""
+    return time.time() >= ended_at + _session_row_s()
+
+
+def _ended_key_until() -> int:
+    """How long an ended session's key is kept: past every refresh-token grant of
+    its family, one an issue saves after the end included, so `session_families`
+    never lists an ended family whose key is gone."""
+    return int(time.time()) + _REFRESH_TTL + _late_issue_s()
+
+
+async def _end_key(family: str, create_until: int | None = None) -> FamilyEnd | None:
+    """end_family with _ended_key_until(); None when Keeper could not end the key."""
+    try:
+        return await store.end_family(family, _ended_key_until(), create_until)
+    except claims.Busy as e:
+        log.warning("oauth: could not end session %s's key: %s", family, e)
+        return None
+
+
+def _row_until(end: FamilyEnd | None) -> datetime:
+    """When a session's revocation row may lapse: about a day after its key
+    ended, 30 days from now while the key may still refresh."""
+    if end is None:
+        return datetime.fromtimestamp(time.time() + _REFRESH_TTL, UTC)
+    return datetime.fromtimestamp(end.at + _session_row_s(), UTC)
+
+
+async def end_session(grant: Grant | Device, reason: str) -> FamilyEnd | None:
+    """End the grant's session family: its key refuses its refresh tokens, and a
+    revocation row stops its access tokens. Tokens minted from a `loom login` or
     dashboard SSO session are their owner's to revoke: an automatic verdict
     that could be wrong (a lost answer looks like a replay) never reaches them.
     Those a third-party MCP client's session minted name the session in their
-    `parents` (`delegation.delegate`) and end with it.
+    `parents` (`delegation.delegate`) and end with it. The IdP refresh token
+    of the refresh token the key named is revoked now, since its client may
+    never present it again.
 
     When the revocation cannot be written, a `revocation_owed` row stands in
     for it: the revocation snapshot every process loads counts the family as
-    revoked. Raises only when neither landed."""
+    revoked. Raises only when neither landed. Returns how the key ended: None
+    when Keeper could not end it."""
+    family = grant["family"]
+    assert family, "a grant with no family (a pending device grant) names no session"
+    # Any key read as absent is created ended and kept as long as an existing one.
+    end = await _end_key(family)
+    # Ended by another request: its row is written again only while a token may verify.
+    if end is not None and not end.by_this_call and _outlived_its_tokens(end.at):
+        return end
+    try:
+        await _write_session_revocation(grant, end, reason)
+    finally:  # even when the row failed: a retry finds the key naming no current token
+        await _revoke_current_upstream(end)
+    return end
+
+
+async def _write_session_revocation(
+    grant: Grant | Device, end: FamilyEnd | None, reason: str
+) -> None:
     from server.auth.revocation import revoke, revoked_here
 
     family = grant["family"]
-    if not family:
-        return  # an empty family names no session to revoke
-    until = datetime.now(UTC) + timedelta(seconds=_REFRESH_TTL)
     try:
-        await revoke(family, expires_at=until, reason=reason, revoked_by="oauth")
+        await revoke(family, expires_at=_row_until(end), reason=reason, revoked_by="oauth")
     except Exception:  # the owed row stands in for it, or the error goes on
         log.exception("oauth: revoking session %s failed; recording it as owed", family)
-        await store.owe_revocation(family, reason)
+        try:
+            await store.owe_revocation(family, reason)
+        except Exception:
+            # The key ended all the same: audit why now, since a retry writes
+            # the row under its own reason and a replay's would be lost.
+            if end is not None and end.by_this_call:
+                await _audit_ended(grant, reason)
+            raise
         revoked_here(family)  # other processes read the owed row at their next refresh
     await _audit_ended(grant, reason)
+
+
+async def _revoke_current_upstream(end: FamilyEnd | None) -> None:
+    """Revoke the IdP token of the refresh token the key named when this call
+    ended it."""
+    if end is None or end.current_token_id is None or settings.oauth_login_provider != "oidc":
+        return
+    try:
+        current = await store.refresh_grant(end.current_token_id)
+        if current is not None:
+            await _revoke_upstream(current)
+    except Exception:  # the session has ended either way
+        log.exception("oauth: could not revoke the identity provider token of an ended session")
 
 
 async def _audit_ended(grant: Grant | Device, reason: str) -> None:
@@ -1349,12 +1490,17 @@ async def put_back(saving: Coroutine[Any, Any, None]) -> None:
     cancelled: held to its end, within _PUT_BACK_S, even if a cancellation
     comes (shutdown drains it before ClickHouse goes), and a failure logged
     from inside it, so it neither hides the request's own outcome nor goes
-    unseen."""
+    unseen. A refresh token put back into a session that ended meanwhile is
+    not the client's again: the IdP token its grant holds, rotated by the
+    failed refresh or not, is revoked instead."""
 
     async def logged() -> None:
         try:
             async with asyncio.timeout(_PUT_BACK_S):
-                await saving
+                try:
+                    await saving
+                except SessionEnded as e:  # a logout ended it while the request ran
+                    await _revoke_upstream(e.grant)
         except Exception as e:  # noqa: BLE001 — the request's own outcome is what goes on
             log.warning("oauth: could not put a credential back: %r", e)
 
@@ -1375,19 +1521,48 @@ async def end_replayed_session(e: CodeReplayed, what: str) -> OAuthError:
     """A spent credential came back: a copy is in other hands, or a client lost
     an answer. Either way the session ends; its owner signs in again, told why,
     so a theft is not taken for an expiry. While the end is not recorded
-    anywhere, the answer is "retry", not a final refusal."""
+    anywhere, the answer is "retry", not a final refusal. An absent key (a
+    first issue not saved yet) is created ended, so that issue's save fails."""
     family = e.grant["family"]
-    ended = bool(family) and await _ended(family)
-    if ended:  # a logout spent it, or an earlier replay ended the session
+    if not family:  # no session to end
+        return _invalid_grant(_REPLAYED.format(what=what))
+    if await _revocation_stored(family):  # a logout or an earlier replay ended it
         log.warning("oauth: a spent %s of ended session %s was presented again", what, family)
-        return _invalid_grant("this session has ended; sign in again")
+        return _ended_session_error()
     try:
-        await end_session(e.grant, f"{what} replayed")
+        end = await end_session(e.grant, f"{what} replayed")
     except Exception:  # nothing durable landed: the presenter is told to retry
         log.exception("oauth: ending a replayed %s's session failed", what)
         return _unavailable()
+    # A logout or a replay ended it before: no new theft.
+    if end is not None and not end.by_this_call:
+        log.warning("oauth: a spent %s of ended session %s was presented again", what, family)
+        return _ended_session_error()
     await _revoke_upstream(e.grant)  # may be rotated already
     return _invalid_grant(_REPLAYED.format(what=what))
+
+
+async def _refuse_ended_session(e: SessionEnded) -> OAuthError:
+    """Refuse the current credential of a session its key says has ended."""
+    if not await _record_ended_session(e, "ended session presented again"):
+        return _unavailable()
+    return _ended_session_error()
+
+
+async def _record_ended_session(e: SessionEnded, reason: str) -> bool:
+    """While the ended session's tokens may verify, write its revocation row if it
+    is missing and revoke the IdP token the credential holds; past that the key
+    answers alone. False when the row could not be written: the presenter retries."""
+    if _outlived_its_tokens(e.ended_at):
+        return True
+    if not await _revocation_stored(e.grant["family"]):
+        try:
+            await end_session(e.grant, reason)
+        except Exception:  # nothing durable landed
+            log.exception("oauth: writing ended session %s's revocation failed", e.grant["family"])
+            return False
+    await _revoke_upstream(e.grant)
+    return True
 
 
 async def _authorization_code_grant(f: dict[str, str]) -> dict[str, Any]:
@@ -1407,23 +1582,42 @@ async def _authorization_code_grant(f: dict[str, str]) -> dict[str, Any]:
         raise await end_replayed_session(e, "authorization code") from None
     if grant is None:
         raise _invalid_grant()
+    return await issue_first_tokens(
+        grant, client_id, grant["since"], lambda: store.save_code(code, grant)
+    )
+
+
+async def issue_first_tokens(
+    grant: Grant | Device,
+    client_id: str,
+    since: int,
+    put_back_credential: Callable[[], Coroutine[Any, Any, None]],
+) -> dict[str, Any]:
+    """The first tokens of a code's or a device grant's session, within
+    _REFRESH_DEADLINE_S (the issue-in-flight term of _late_issue_s). After
+    Loom's own failure or a cancellation, `put_back_credential` returns the
+    spent credential, so the client's retry is no replay."""
     try:
-        return await issue_tokens(grant, client_id, since=grant["since"])
+        async with asyncio.timeout(_REFRESH_DEADLINE_S):
+            return await issue_tokens(grant, client_id, since=since)
     except OAuthError:
+        raise  # a refusal stands
+    except SessionEnded as e:  # a replay of the credential ended the session meanwhile
+        raise await _refuse_ended_session(e) from None
+    except asyncio.CancelledError:  # cancelled at shutdown: the credential is the client's again
+        await put_back(put_back_credential())
         raise
-    except asyncio.CancelledError:  # cancelled at shutdown: the code is the client's again
-        await put_back(store.save_code(code, grant))
-        raise
-    except Exception as e:  # Loom's own failure: unspend the code so the retry is no replay
-        log.warning("oauth: issuing tokens for a code failed: %s", e)
-        await put_back(store.save_code(code, grant))
+    except Exception as e:  # Loom's own failure, or past the deadline
+        log.warning("oauth: issuing the first tokens of session %s failed: %r", grant["family"], e)
+        await put_back(put_back_credential())
         raise _unavailable() from e
 
 
-async def _ask_identity_provider(grant: Grant, refresh_token: str) -> str:
+async def _ask_identity_provider(grant: Grant, refresh_token: str) -> oidc.Refreshed:
     """Spend the session's IdP refresh token; the IdP refusing means the user
     is gone there (deactivated, signed out everywhere), so the session ends.
-    Returns the IdP refresh token to keep."""
+    Returns the IdP refresh token to keep and the ID and access tokens issued
+    with it."""
     from server.auth import oidc
 
     if not grant["upstream_refresh"]:
@@ -1446,28 +1640,49 @@ async def _ask_identity_provider(grant: Grant, refresh_token: str) -> str:
         raise OAuthError("temporarily_unavailable", 503, headers={"Retry-After": "5"}) from e
 
 
-async def _ended(family: str) -> bool:
-    """Whether the session has ended, from storage; unknown counts as not."""
+async def _revocation_stored(family: str) -> bool:
+    """Whether the session's revocation row (or its owed row) is stored; unknown
+    counts as not."""
     try:
-        return await store.session_ended(family)
+        return await store.revocation_stored(family)
     except Exception:  # unreadable: ending it again only replaces its stored reason
         log.exception("oauth: could not read whether session %s has ended", family)
         return False
 
 
 async def _revoke_upstream(grant: Grant | Device) -> None:
-    """Best effort: revoke the session's IdP refresh token once Loom's ends."""
-    if grant["upstream_refresh"] and settings.oauth_login_provider == "oidc":
-        from server.auth import oidc
+    """Best effort: revoke the IdP refresh token a credential of an ended or
+    refused session holds, until the IdP accepts; a mark written after that stops
+    later paths, such as a client retrying a dead token or a second path that ends
+    the session, from calling again. A token a refresh rotated as the session
+    ended has its own mark and is revoked too."""
+    upstream = grant["upstream_refresh"]
+    if not upstream or settings.oauth_login_provider != "oidc":
+        return
+    from server.auth import oidc
 
-        await oidc.revoke(grant["upstream_refresh"])
+    # Kept for the row window: past it an ended session's credentials call no IdP.
+    key, until = f"idp_revoked:{token_id(upstream)}", int(time.time()) + _session_row_s()
+    try:
+        if await store.used(key):
+            return
+    except claims.Busy:
+        pass  # unknown: one more IdP call rather than a token left live
+    if await oidc.revoke(upstream):
+        try:
+            await store.use_once(key, until)
+        except claims.Busy:
+            log.warning("oauth: could not mark the IdP token of an ended session revoked")
 
 
-# A refresh runs, its spend included, for at most _REFRESH_DEADLINE_S, and a
-# failed one's put-back for _PUT_BACK_S more; each can end in a cancelled
-# write's undo (claims.UNDO_S). At most 45 s: inside the SDK's 60-second wait,
-# and well before another request may call the spend abandoned (_ABANDONED_S).
-_REFRESH_DEADLINE_S = 25.0
+# A first issue's provisioning decision may take its whole budget and still leave
+# _ISSUE_READS_S for the issue's own reads and writes (subjects_revoked, the grant row,
+# the key swap). A refresh or a first issue runs for at most _REFRESH_DEADLINE_S, a
+# failed one's put-back for _PUT_BACK_S more, each with one undo (claims.UNDO_S): 55 s,
+# inside the SDK's 60-second wait and _ABANDONED_S.
+# not a setting: _REFRESH_DEADLINE_S is derived from it and must stay inside the SDK's wait
+_ISSUE_READS_S = 5.0
+_REFRESH_DEADLINE_S = scim_people.SCIM_DECISION_S + _ISSUE_READS_S
 _PUT_BACK_S = 10.0
 
 
@@ -1485,8 +1700,10 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
             grant = await store.take_refresh(refresh_token, client_id)  # rotates
     except CodeReplayed as e:
         raise await end_replayed_session(e, "refresh token") from None
-    except SessionRetired:
-        raise _invalid_grant("this session has ended; sign in again") from None
+    except SessionEnded as e:
+        raise await _refuse_ended_session(e) from None
+    except SessionRetired:  # a refused refresh asked again: nothing more is written
+        raise _ended_session_error() from None
     except TimeoutError:  # the spend, if it landed, was undone (claims.swap)
         raise _unavailable() from None
     if grant is None:
@@ -1499,10 +1716,12 @@ async def _refresh_token_grant(f: dict[str, str]) -> dict[str, Any]:
             await store.retire_refresh(grant)
             await _revoke_upstream(grant)  # the IdP's, rotated before the refusal or not
         raise  # an answer: refused, or retry later with the token put back
+    except SessionEnded as e:  # ended meanwhile (a logout): nothing to put back
+        raise await _refuse_ended_session(e) from None
     except asyncio.CancelledError:  # cancelled at shutdown: the token is the client's again
         await put_back(store.save_refresh(refresh_token, grant))
         raise
-    except Exception as e:  # Loom's own failure (or too slow): unspend the token for the retry
+    except Exception as e:  # Loom's failure, too slow, or the group check's provider away: retry
         log.warning("oauth: refreshing a session failed: %r", e)
         await put_back(store.save_refresh(refresh_token, grant))  # with the IdP token it rotated
         raise _unavailable() from e
@@ -1516,14 +1735,17 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     issued_at = int(grant["exp"]) - _REFRESH_TTL
     # Read from storage, not this process's snapshot: a session ended a moment
     # ago on another process (or owed its revocation) mints nothing more.
-    if await store.session_ended(grant["family"]):
+    if await store.revocation_stored(grant["family"]):
         raise _invalid_grant()
     if await scim.refuses_subject(
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
+    id_token = access_token = ""
     if settings.oauth_login_provider == "oidc":
-        grant["upstream_refresh"] = await _ask_identity_provider(grant, refresh_token)
+        grant["upstream_refresh"], id_token, access_token = await _ask_identity_provider(
+            grant, refresh_token
+        )
     elif grant["upstream_refresh"]:
         # Signed in through SSO, now off: nothing vouches for the user any more.
         raise _invalid_grant("single sign-on is off here; sign in again")
@@ -1534,12 +1756,48 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
     if roles is None:
         await end_session(grant, "account no longer active")
         raise _invalid_grant()
+    # Asked only when LOOM_PLATFORM_ADMINS did not keep the role, of a session that held it.
+    if roles != ["platform_admin"] and "platform_admin" in grant["roles"]:
+        if await _still_in_admin_group(grant, id_token, access_token):
+            roles = ["platform_admin"]
+        else:
+            log.info("oauth refresh: session %s refreshes without platform_admin", grant["family"])
     return await issue_tokens(
         {**grant, "roles": roles},
         grant["client_id"],
         since=issued_at,
         generation=grant.get("generation", 0) + 1,
     )
+
+
+async def _still_in_admin_group(grant: Grant, id_token: str, access_token: str) -> bool:
+    """Whether the ID token the IdP issued with this refresh, completed from its UserInfo
+    endpoint with the access token issued beside it (`oidc.with_userinfo`), still puts the
+    session's person in `LOOM_OIDC_PLATFORM_ADMIN_GROUP`. Asked only of a session that held
+    platform_admin (`_refresh_session`), so it never promotes. A missing token, one that
+    fails verification or one for another verified email answers no: the role ends.
+    Discovery, the provider's keys or its UserInfo endpoint away raise `oidc.PROVIDER_AWAY`,
+    and the refresh is retried."""
+    from server.auth import oidc
+
+    if not settings.oidc_platform_admin_group:
+        return False
+    email = scim.normalized(str(grant.get("verified_email") or ""))
+    if not id_token or not email:
+        return False
+    try:
+        id_claims = await oidc.verify_id_token_without_nonce(id_token)
+        id_claims = await oidc.with_userinfo(id_claims, access_token)
+    except oidc.PROVIDER_AWAY:
+        raise  # the refresh is retried with its token put back
+    except Exception as e:  # noqa: BLE001 — an ID token or UserInfo that fails confers no role
+        log.warning(
+            "oauth refresh: the refreshed ID token or its UserInfo was refused: %s",
+            type(e).__name__,
+        )
+        return False
+    same = scim.normalized(oidc.verified_email(id_claims)) == email
+    return same and oidc.in_platform_admin_group(id_claims)
 
 
 def _refused(e: machines.Refused) -> OAuthError:
@@ -1591,7 +1849,9 @@ async def _token_exchange_grant(f: dict[str, str]) -> dict[str, Any]:
             own = await agents.ensure_namespace(m, agent)
     except machines.Refused as e:
         raise _refused(e) from None
-    except (GrantBusyError, BackendUnavailableError):  # its first exchange, made elsewhere now
+    except (GrantBusyError, BackendUnavailableError):
+        # Its first exchange running elsewhere now, or its trust moved to another org or
+        # changed since it was read: the retry is judged by the trust as it is then.
         raise _unavailable() from None
     # The token never outlives the proof, nor its lifetime from `since`: its
     # issue time, which revocation is judged by.
@@ -1740,21 +2000,12 @@ async def token(request: Request) -> JSONResponse:
     return JSONResponse(body, headers={"Cache-Control": "no-store", SESSIONS_HEADER: "1"})
 
 
-def _revocation_end(info: AuthInfo) -> datetime | None:
-    """How long revoking this token must last: a session as long as its refresh
-    tokens can, any other token until it expires (None: it never does)."""
-    if info.session_id:
-        return datetime.now(UTC) + timedelta(seconds=_REFRESH_TTL)
-    return datetime.fromtimestamp(info.expires_at, UTC) if info.expires_at else None
-
-
 @router.post("/oauth/revoke")
 async def revoke_token(request: Request) -> Response:
     """RFC 7009 token revocation: `loom logout`. A refresh token ends its whole
     session, an access token Loom issued ends just that token's session. The
     answer is 200 whatever the token was (§2.2), so it tells a caller nothing."""
     from server.auth.jwt import TokenError, verify_token
-    from server.auth.revocation import revoke
 
     f = await form_body(request)
     token_value = f.get("token", "")
@@ -1763,37 +2014,7 @@ async def revoke_token(request: Request) -> Response:
         # A public client names itself (RFC 7009 §2.1); without it a refresh
         # token could not be matched, and logout would quietly do nothing.
         raise OAuthError("invalid_request", description="client_id required")
-    grant: Grant | Device | None = None
-    spent: Grant | None = None  # spent by this logout
-    reason = "logout"
-    try:
-        grant = spent = await store.take_refresh(token_value, client_id)
-    except (SessionRetired, CodeReplayed) as e:
-        # A logout retried, an old copy (a later token was issued), or a
-        # refusal that may not have ended the session; the audit keeps which.
-        spent_how = "retired" if isinstance(e, SessionRetired) else "spent"
-        grant, reason = e.grant, f"logout (token already {spent_how})"
-    if grant is not None and await _ended(grant["family"]):
-        # Ended already (a logout, a replay): only confirmed, so its first
-        # reason stands. A token this logout took has nothing to replace it.
-        if spent is not None:
-            try:
-                await store.retire_refresh(spent)
-            except Exception:  # its session has ended: an unretired key refreshes nothing
-                log.exception("oauth: logout could not retire a token of ended session")
-            # The current token holds the IdP's current token, which whatever
-            # ended the session (a replay, an old copy's logout) never had.
-            await _revoke_upstream(spent)
-        return Response(status_code=200)
-    if grant is not None:
-        try:
-            await end_session(grant, reason)
-            if spent is not None:  # nothing replaces it
-                await store.retire_refresh(spent)
-        except Exception as e:  # nothing durable landed: the client must not think it did
-            log.exception("oauth: logout could not end session %s", grant["family"])
-            raise _unavailable() from e
-        await _revoke_upstream(grant)
+    if await _log_out_refresh_token(token_value, client_id):
         return Response(status_code=200)
     try:
         info = verify_token(token_value)
@@ -1806,24 +2027,99 @@ async def revoke_token(request: Request) -> Response:
         # deployment-wide: an issuer would name another org's token or subject.
         # It lives minutes; its issuer stops signing for the user instead.
         return Response(status_code=200)
-    # A session's access token ends its whole session; any other token itself.
-    key = info.session_id or info.token_id
-    if key:
-        try:
-            await revoke(
-                key, expires_at=_revocation_end(info), reason="logout", revoked_by=info.subject
-            )
-        except Exception as e:  # not revoked: the client is told to retry, not that it worked
-            log.exception("oauth: logout could not revoke %s", key)
-            raise _unavailable() from e
-        await audit.emit(
-            "auth.session_revoked",
-            org=info.org,
-            namespace="-",
-            actor=info.subject,
-            subject={"family": info.session_id, "jti": info.token_id, "reason": "logout"},
-        )
+    await _log_out_access_token(info)
     return Response(status_code=200)
+
+
+async def _log_out_refresh_token(token: str, client_id: str) -> bool:
+    """A refresh token ends its whole session; False when it is not one Loom
+    issued to `client_id`. A session that ended already is only confirmed, so its
+    first reason stands."""
+    try:
+        spent = await store.take_refresh(token, client_id)
+    except SessionEnded as e:  # its key ended: a logout, a replay, a refusal that ended it
+        if not await _record_ended_session(e, "logout (session already ended)"):
+            raise _unavailable() from None
+        return True
+    except SessionRetired as e:  # a refusal or an older build's logout: it may not have ended
+        await _log_out_spent(e.grant, "logout (token already retired)")
+        return True
+    except CodeReplayed as e:  # an old copy: a later token was issued
+        await _log_out_spent(e.grant, "logout (token already spent)")
+        return True
+    if spent is None:
+        return False
+    if await _revocation_stored(spent["family"]):
+        # Ended with its key left current (an older build, a busy Keeper):
+        # nothing replaces the token this logout took.
+        try:
+            await store.retire_refresh(spent)
+        except Exception:  # its session has ended: an unretired key refreshes nothing
+            log.exception("oauth: logout could not retire a token of ended session")
+    else:
+        await _end_for_logout(spent, "logout")
+    # The IdP's current token: a replay or an old copy that ended the session never held it.
+    await _revoke_upstream(spent)
+    return True
+
+
+async def _log_out_spent(grant: Grant | Device, reason: str) -> None:
+    """Log out through a token already spent or retired: end its session unless
+    its revocation row is stored."""
+    if not grant["family"] or await _revocation_stored(grant["family"]):
+        return
+    end = await _end_for_logout(grant, reason)
+    if end is None or not _outlived_its_tokens(end.at):  # else its key ended long ago
+        await _revoke_upstream(grant)
+
+
+async def _end_for_logout(grant: Grant | Device, reason: str) -> FamilyEnd | None:
+    try:
+        return await end_session(grant, reason)
+    except Exception as e:  # nothing durable landed: the client must not think it did
+        log.exception("oauth: logout could not end session %s", grant["family"])
+        raise _unavailable() from e
+
+
+async def _log_out_access_token(info: AuthInfo) -> None:
+    """A session's access token ends its whole session; any other token itself,
+    until it expires."""
+    from server.auth.revocation import revoke
+
+    key = info.session_id or info.token_id
+    if not key:
+        return
+    until: datetime | None
+    end: FamilyEnd | None = None
+    if info.session_id:
+        # A session with no key has no refresh token to stop (dashboard SSO, OIDC
+        # without an IdP refresh token): the ended key made for it lasts as its row.
+        end = await _end_key(info.session_id, int(time.time()) + _session_row_s())
+        until = _row_until(end)
+    else:
+        until = datetime.fromtimestamp(info.expires_at, UTC) if info.expires_at else None
+    try:
+        await revoke(key, expires_at=until, reason="logout", revoked_by=info.subject)
+    except Exception as e:  # not revoked: the client is told to retry, not that it worked
+        log.exception("oauth: logout could not revoke %s", key)
+        # The key ended all the same: audit the logout now, since the next
+        # presentation writes the row under its own reason.
+        if end is not None and end.by_this_call:
+            await _audit_logout(info)
+        raise _unavailable() from e
+    finally:  # even when the row failed: a retry finds the key naming no current token
+        await _revoke_current_upstream(end)
+    await _audit_logout(info)
+
+
+async def _audit_logout(info: AuthInfo) -> None:
+    await audit.emit(
+        "auth.session_revoked",
+        org=info.org,
+        namespace="-",
+        actor=info.subject,
+        subject={"family": info.session_id, "jti": info.token_id, "reason": "logout"},
+    )
 
 
 def _busy_response(request: Request, exc: Exception) -> JSONResponse:

@@ -1284,14 +1284,24 @@ async def test_a_replay_that_inserted_never_inserts_again_after_a_failed_repair(
     assert await list_projection_failures(org=org, ch=ch) == []
 
 
-@pytest.mark.parametrize(("copies", "want"), [(1, {"rome"}), (2, {"london", "rome"})])
+@pytest.mark.parametrize(
+    ("copies", "linked", "want"),
+    [(1, False, {"rome"}), (2, False, {"london", "rome"}), (1, True, {"london", "rome"})],
+)
 async def test_a_successor_is_judged_by_an_unredacted_copy_of_its_value(
-    ch, org, copies, want
+    ch, org, copies, linked, want, monkeypatch
 ) -> None:
+    # `linked`: the revision links the successor it carries at its new value, as this
+    # build does, so the row holds it whatever is redacted since. Without the link (a
+    # revision by a build that writes none) the replaced value's text judges the carry.
     from server.memory import store as M
     from server.memory.api.models_crud import MemoryUpdateByIdInput
+    from server.memory.app import triple_projections
     from server.memory.app.update import handle_memory_update_by_id
     from server.memory.store.redaction import redact_versions
+
+    async def no_links(*a: Any, **k: Any) -> None:
+        return None
 
     paris = await _stated(ch, org, "s1", "I currently live in Paris")
     london = await _stated(ch, org, "s2", "I currently live in London", extracted=False)
@@ -1300,9 +1310,12 @@ async def test_a_successor_is_judged_by_an_unredacted_copy_of_its_value(
     versions = [london] + [{**london, "version": M.next_version()} for _ in range(copies - 1)]
     await M.insert_memory_versions(versions[1:], ch=ch)
     value = "I currently live in London."
-    updated = await handle_memory_update_by_id(
-        MemoryUpdateByIdInput(org=org, memory_id=str(london["memory_id"]), value=value)
-    )
+    with monkeypatch.context() as unlinked:
+        if not linked:
+            unlinked.setattr(triple_projections, "link_rows", no_links)
+        updated = await handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org=org, memory_id=str(london["memory_id"]), value=value)
+        )
     # The latest copy of the value the successor was written for is scrubbed; an
     # earlier copy, if any, still says it.
     when = datetime.now(UTC).replace(tzinfo=None)
@@ -1935,6 +1948,8 @@ async def test_a_late_projections_edge_ends_when_a_bulk_retired_its_row(
     monkeypatch.setattr(projections, "write_entity_edges", _london_held)
     monkeypatch.setattr(edge_repair, "_end_edges_of", _fails_once)
     monkeypatch.setattr(conflicts, "namespace_conflict_policy", _newest_wins)
+    # A bulk write reads the policy from the namespace row it reads once.
+    monkeypatch.setattr(conflicts, "policy_from", lambda _ns_row: "newest_wins")
     written = naive_utc_now()
     london = await handle_memory_set(
         MemorySetInput(
@@ -3458,7 +3473,7 @@ async def test_triple_closes_of_long_names_go_a_parameter_at_a_time(ch, org) -> 
         ch, org=org, namespace=NS, closes=[c[:4] for c in closes], closed_at=closed_at
     )
     await projections.end_triples_now(ch, org=org, namespace=NS, triples=triples)
-    assert await graph_holders.live_holders(org, NS, triples, ch=ch) == {}
+    assert (await graph_holders.live_holders(org, NS, triples, ch=ch)).holders == {}
     await _mutations_done(ch, org)
     reopened = await ch.query_all(
         "SELECT count() AS n FROM loom.entity_triples WHERE org = {org:String}"

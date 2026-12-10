@@ -371,7 +371,14 @@ def test_constrained_calibration_does_not_read_a_small_pool_as_thin() -> None:
 def test_memo_key_includes_every_constrained_field() -> None:
     def key(**kw: Any) -> str:
         inp = CodeSearchInput(query="how are quotas parsed", **kw)
-        return memo.key_for(inp, embedding_model="m", rerank="", token_budget=3000, recent_dirs=[])
+        return memo.key_for(
+            inp,
+            embedding_model="m",
+            rerank="",
+            token_budget=3000,
+            recent_dirs=[],
+            thresholds=(0.3, 0.2, 0.6),
+        )
 
     base = key()
     assert base != key(pattern="quota")

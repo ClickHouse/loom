@@ -3,6 +3,7 @@
 from typing import Any
 from uuid import UUID
 
+from server.core.ch_names import PROVIDER_COPY_PREFIX
 from server.core.repo_base import _CHClient, _default_client
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.store.provider_rebuild import _inventory_excluding
@@ -71,7 +72,7 @@ async def preflight_snapshot_recovery(
     rows = await client.query_all(
         "SELECT name, uuid, engine, comment FROM system.tables WHERE database = currentDatabase() "
         "AND startsWith(name, {prefix:String})",
-        {"prefix": f"_provider_rebuild_{job_id.hex}_"},
+        {"prefix": f"{PROVIDER_COPY_PREFIX}{job_id.hex}_"},
     )
     owned = _recovery_copies(job_id, fingerprint, schemas, rows)
     await _inventory_excluding(owned, client)

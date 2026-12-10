@@ -8,6 +8,15 @@ const LINKS = [
   "https://drive.google.com/file/d/1ExampleSelectedPdf/view",
   "https://docs.google.com/document/d/1ExampleSelectedDoc/edit",
 ];
+/** Who reads a connected source of two single files, as the server states it on the
+ *  add answer and on the listed source: Add waits for it. */
+const ACCESS_RULE = {
+  reader_policy: "source_permission_checked",
+  reason: "",
+  stores_copy: true,
+  later_matches: false,
+  limits: ["groups_not_expanded", "link_shares_not_read"],
+};
 
 // These fixtures exercise browser wiring and ordinary-user permissions. They do not
 // qualify provider consent, ingestion, extraction or provider-permission mirroring.
@@ -117,6 +126,7 @@ async function installConnectedSource(page: Page) {
           config: {},
           dry_run: raw.dry_run,
           probe: { documents: 0, more: false, sample: [], checked: 2, sampled: false },
+          access_rule: ACCESS_RULE,
         },
       });
     }
@@ -131,6 +141,7 @@ function sourceRow(complete: boolean) {
     kind: "gdrive",
     credential_mode: "connected",
     access: "mirrored",
+    access_rule: ACCESS_RULE,
     owner_subject: SUBJECT,
     owned_by_caller: true,
     config: {},
@@ -274,16 +285,33 @@ for (const width of [1400, 375]) {
       const opener = page.getByRole("button", { name: "Add a source", exact: true });
       await opener.focus();
       await page.keyboard.press("Enter");
-      const dialog = page.getByRole("dialog", { name: "Add a document source · Research", exact: true });
+      const dialog = page.getByRole("dialog", { name: "Add a document source", exact: true });
       const name = dialog.getByLabel(/^Name /);
       const links = dialog.getByLabel("Content links (one per line)");
       const check = dialog.getByRole("button", { name: "Check", exact: true });
       const add = dialog.getByRole("button", { name: "Add source", exact: true });
       await expect(name).toBeFocused();
+      // The destination is the place the dialog opened from, with who can see it under it.
+      await expect(dialog.getByLabel("Destination", { exact: true })).toContainText("Research");
+      await expect(dialog.getByRole("group", { name: "Who can see it" })).toContainText("No one is named on it");
       await expect(dialog.getByRole("radio", { name: "My connected account", exact: true })).toBeChecked();
       await expect(dialog.getByText(`Using ${SUBJECT}.`, { exact: true })).toBeVisible();
-      await expect(dialog.getByRole("radio", { name: "Shared credential", exact: true })).toHaveCount(0);
+      // A writer is not the collection's admin: the shared credential stays listed, unavailable.
+      await expect(dialog.getByRole("radio", { name: "Shared credential", exact: true })).toBeDisabled();
+      await expect(
+        dialog.getByText("Needs admin on Research. An admin of it can grant that.", { exact: true }).first(),
+      ).toBeVisible();
+      // No grant of the collection names the writer: a connected account needs one.
+      await expect(
+        dialog.getByText(/^Research gives you access through a group or a collection above it\./),
+      ).toBeVisible();
       await expect(dialog.locator('input[type="password"]')).toHaveCount(0);
+      // Before a check the dialog states no rule of its own: the check's answer does.
+      const rule = dialog.getByText(/^Someone reads a copy only if they can see this collection/);
+      await expect(
+        dialog.getByText("Who can read the copies depends on the provider and on this account. Check states it."),
+      ).toBeVisible();
+      await expect(rule).toHaveCount(0);
       await name.fill("selected-reading");
       await links.fill(LINKS.join("\n"));
       await expect(add).toBeDisabled();
@@ -294,6 +322,9 @@ for (const width of [1400, 375]) {
       await expect(add).toBeDisabled();
       await check.click();
       await expect(dialog.getByText("Access checked for 2 items. This check does not import documents.")).toBeVisible();
+      await expect(rule).toBeVisible();
+      await expect(dialog.getByText("Of the people who can see Research:", { exact: true })).toBeVisible();
+      await expect(dialog.getByText("Only the files selected are imported.")).toBeVisible();
       await expect(add).toBeEnabled();
 
       state.connected = false;

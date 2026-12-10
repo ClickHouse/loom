@@ -6,6 +6,10 @@ cycles); `destructive` stops merges, runs OPTIMIZE or deletes whole scopes;
 `provider` needs a real embedder or LLM and skips on the fakes; `recovery`
 drives a failure and the path back from it.
 
+Under the Lite harness (`LOOM_IT_LITE=1`, set by `tests/integration/_lite_server.py`),
+a test marked `lite_differs(reason)` skips with its reason: it needs what Loom Lite does
+not have by design.
+
 Prerequisites: an unset LOOM_BASE_URL skips the suite; a set but unhealthy
 one fails it, because a configured server that does not answer is a broken
 environment, not a missing one. ClickHouse is reached only at an explicit
@@ -21,6 +25,9 @@ log line can be found by its request id.
 At session end every org minted by `unique_org` is purged from ClickHouse and
 the residue is counted; LOOM_IT_KEEP_ROWS=1 keeps the rows for debugging.
 Without LOOM_CH_HOST there is no store to purge from, and the run warns.
+A source registry row written for a source worker is deleted when its test
+ends (`worker_source_org`): `loom reconcile` refuses a deployment that holds
+one, and the restore drills run before the purge.
 """
 
 from __future__ import annotations
@@ -30,7 +37,7 @@ import collections
 import os
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import httpx
@@ -46,6 +53,7 @@ from tests.integration._resources import (
     minted_orgs,
     purge,
     purge_pg,
+    remove_worker_sources,
 )
 
 _TIERS = {
@@ -69,13 +77,34 @@ _TIER_BY_FIXTURE = {
 def pytest_configure(config: pytest.Config) -> None:
     for name, doc in _TIERS.items():
         config.addinivalue_line("markers", f"{name}: {doc}")
+    config.addinivalue_line(
+        "markers",
+        "lite_zero_server_uuid: starts a second Loom process on the store, whose "
+        "session-protection proof refuses while the engine reports a zero serverUUID(); "
+        "skips under the Lite harness while it does",
+    )
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    # Under the Lite harness, a test that needs what Lite does not have by design
+    # (another ClickHouse user, a second writer killed mid-insert) skips with its
+    # reason, and one that starts a second Loom process on the store skips while the
+    # engine reports a zero serverUUID() (the harness says so).
+    lite = os.environ.get("LOOM_IT_LITE") == "1"
+    zero_uuid = lite and os.environ.get("LOOM_IT_LITE_ZERO_SERVER_UUID") == "1"
     for item in items:
         for fixture, tier in _TIER_BY_FIXTURE.items():
             if fixture in getattr(item, "fixturenames", ()):
                 item.add_marker(tier)
+        if lite and (differs := item.get_closest_marker("lite_differs")):
+            item.add_marker(pytest.mark.skip(reason=f"Loom Lite: {differs.args[0]}"))
+        if zero_uuid and item.get_closest_marker("lite_zero_server_uuid"):
+            item.add_marker(
+                pytest.mark.skip(
+                    reason="Loom Lite: a second Loom process's session-protection proof "
+                    "refuses (LatchUnavailable) while chdb-core reports a zero serverUUID()"
+                )
+            )
 
 
 @pytest.fixture(scope="session")
@@ -185,6 +214,21 @@ def ch_client() -> Iterator[Any]:
         yield client
     finally:
         client.close()
+
+
+@pytest.fixture
+def worker_source_org(ch_client: Any) -> Iterator[Callable[[str], str]]:
+    """Call it with each org the test writes a worker-marked source row in, by an op or
+    by an insert; it answers the org. The rows are deleted when the test ends, passed
+    or failed, and a row that survives fails the test (`remove_worker_sources`)."""
+    orgs: list[str] = []
+
+    def hold(org: str) -> str:
+        orgs.append(org)
+        return org
+
+    yield hold
+    remove_worker_sources(ch_client, orgs)
 
 
 @pytest.fixture(scope="session", autouse=True)

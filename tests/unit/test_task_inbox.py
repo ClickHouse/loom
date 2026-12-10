@@ -196,6 +196,7 @@ class FakeRepo:
         namespace=None,
         statuses=None,
         kinds=None,
+        exclude_kinds=None,
         posted_by=None,
         from_subject=None,
         owner=None,
@@ -210,6 +211,8 @@ class FakeRepo:
             rows = [r for r in rows if r["status"] in statuses]
         if kinds:
             rows = [r for r in rows if r["kind"] in kinds]
+        if exclude_kinds:
+            rows = [r for r in rows if r["kind"] not in exclude_kinds]
         if posted_by:
             rows = [r for r in rows if posted_by in (r["from_subject"], r.get("from_agent"))]
         if from_subject:
@@ -226,11 +229,18 @@ class FakeRepo:
             out = [{k: v for k, v in r.items() if k in keep} for r in out]
         return out
 
-    async def claimable_candidates(self, org, inbox, *, kinds, now, limit):
-        rows = await self.list_tasks(org, inbox=inbox, statuses=["todo"], kinds=kinds, limit=limit)
+    async def claimable_candidates(self, org, inbox, *, kinds, now, limit, exclude_kinds=None):
+        rows = await self.list_tasks(
+            org,
+            inbox=inbox,
+            statuses=["todo"],
+            kinds=kinds,
+            exclude_kinds=exclude_kinds,
+            limit=limit,
+        )
         return [r for r in rows if r.get("not_before") is None or r["not_before"] <= now]
 
-    async def sweep_candidates(self, *, now, limit):
+    async def sweep_candidates(self, *, now, limit, refused):
         expired = [
             dict(r)
             for r in self.tasks.values()
@@ -253,7 +263,7 @@ class FakeRepo:
                 stale.append({**r, "after_s": after})
         return {"expired": expired, "resume": resume, "stale_triage": stale}
 
-    async def lease_strays(self, *, before, terminal, limit):
+    async def lease_strays(self, *, before, terminal, limit, refused):
         # The todo and triage tasks with no lease row; no stray rows.
         missing = [
             {"task_id": tid, "org": r["org"], "inbox": r["inbox"], "fence": int(r["fence"])}
@@ -558,7 +568,10 @@ async def test_a_create_cut_off_before_its_lease_row_is_claimable_after_one_reco
     fake.leases.rows.pop(tid)
     await _post(fake, idempotency_key="k1")
     assert tid not in fake.leases.rows
-    assert await sweep.reconcile_leases(datetime.now(UTC).replace(tzinfo=None), limit=10) == 1
+    assert (
+        await sweep.reconcile_leases(datetime.now(UTC).replace(tzinfo=None), limit=10, refused=[])
+        == 1
+    )
     assert fake.leases.rows[tid]["owner"] == "" and fake.leases.rows[tid]["fence"] == 0
 
 

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  checkQuote,
   downloadKnowledge,
   fetchKnowledgePreview,
   ingestKnowledge,
@@ -11,6 +12,8 @@ import {
   previewKind,
   searchKnowledge,
   uploadKnowledgeFile,
+  vectorSearchSet,
+  vectorSearchStatus,
 } from "./knowledge";
 import { ApiError } from "../lib/errors";
 
@@ -270,7 +273,10 @@ describe("searchKnowledge", () => {
     const hit = { source_uri: "docs/a.md", chunk_idx: 0, content: "x", section: "", score: 1 };
     const fetchMock = stubFetch(200, JSON.stringify({ results: [hit] }));
     const found = await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 20);
-    expect(found).toEqual([hit]);
+    expect(found.results).toEqual([hit]);
+    // A server older than the two fields sends neither.
+    expect(found.vector_methods).toBeUndefined();
+    expect(found.vector_index_skipped).toBeUndefined();
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toMatch(/\/v1\/knowledge\.search$/);
     // "this", not the op's default: another namespace's hit would open nothing here.
@@ -281,6 +287,57 @@ describe("searchKnowledge", () => {
       top_k: 20,
       namespace_scope: "this",
     });
+  });
+
+  // Fails when the client drops what the server said of the vector leg: the search page
+  // would then label no method.
+  it("answers the methods that ranked the vector leg and the namespaces scanned instead", async () => {
+    const skipped = [{ namespace: "team", reason: "building" }];
+    stubFetch(200, JSON.stringify({ results: [], vector_methods: ["brute_force"], vector_index_skipped: skipped }));
+    const found = await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10);
+    expect(found.vector_methods).toEqual(["brute_force"]);
+    expect(found.vector_index_skipped).toEqual(skipped);
+  });
+});
+
+describe("the document vector search method", () => {
+  const STATUS = {
+    method: "brute_force",
+    state: "off",
+    serving: false,
+    chunks_live: 250000,
+    estimate: { storage_bytes: 1, memory_bytes: 1, build_seconds: 60 },
+    reference: null,
+    eligible: true,
+    refusal: "",
+  };
+
+  it("reads the status of the namespace named", async () => {
+    const fetchMock = stubFetch(200, JSON.stringify(STATUS));
+    await expect(vectorSearchStatus({ org: "acme", namespace: "team" })).resolves.toEqual(STATUS);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toMatch(/\/v1\/knowledge\.vector_search_status$/);
+    expect(JSON.parse(String(init?.body))).toMatchObject({ org: "acme", namespace: "team" });
+  });
+
+  // Fails when a set is sent as a dry run by default (nothing would be built), or a dry
+  // run as a real call (a preview would build).
+  it("sets the method, and changes nothing on a dry run", async () => {
+    const fetchMock = stubFetch(200, JSON.stringify({ ...STATUS, method: "hnsw", state: "building", changed: true }));
+    const after = await vectorSearchSet({ org: "acme", namespace: "team" }, "hnsw");
+    expect(after.state).toBe("building");
+    await vectorSearchSet({ org: "acme", namespace: "team" }, "brute_force", true);
+    const sent = fetchMock.mock.calls.map(([url, init]) => [String(url), JSON.parse(String(init?.body))]);
+    expect(sent).toMatchObject([
+      [
+        expect.stringMatching(/\/v1\/knowledge\.vector_search_set$/),
+        { org: "acme", namespace: "team", method: "hnsw", dry_run: false },
+      ],
+      [
+        expect.stringMatching(/\/v1\/knowledge\.vector_search_set$/),
+        { org: "acme", namespace: "team", method: "brute_force", dry_run: true },
+      ],
+    ]);
   });
 });
 
@@ -362,5 +419,27 @@ describe("moveKnowledge", () => {
     expect(sent).toHaveLength(2);
     expect(r.found).toBe(false);
     expect(r.results).toHaveLength(MOVE_MAX);
+  });
+});
+
+describe("checkQuote", () => {
+  it("sends one citation of the document at the revision given, and answers its verdict", async () => {
+    const answer = { verdict: "found", reason: "", recheck: `7:27:${"0".repeat(64)}`, text_sha256: "1".repeat(64) };
+    const fetchMock = stubFetch(200, JSON.stringify({ citations: [answer], verdict_counts: { found: 1 } }));
+    await expect(checkQuote(id, "notes/billing.md", 4, "Invoices go out on Fridays.")).resolves.toEqual(answer);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/v1/knowledge.citations.check");
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      org: "dev",
+      namespace: "team",
+      citations: [{ ref: { key: "notes/billing.md", version: 4 }, quote: "Invoices go out on Fridays." }],
+    });
+  });
+
+  it("throws the server's refusal as an ApiError", async () => {
+    stubFetch(429, '{"detail":{"code":"RATE_LIMITED","message":"slow down"}}', { "X-Request-Id": "req-9" });
+    const err = await rejection(checkQuote(id, "notes/billing.md", 4, "Invoices go out on Fridays."));
+    expect(err.code).toBe("RATE_LIMITED");
+    expect(err.requestId).toBe("req-9");
   });
 });

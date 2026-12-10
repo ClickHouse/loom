@@ -40,12 +40,19 @@ The rules every quoted number follows:
 
 ## Reading a result
 
+- **Run health.** `bench/_gate.py` checks every paired comparison before it reads a
+  verdict. An arm with an item that has no result, or with more broken runs than
+  `--gate-failure-limit` allows, gives `withheld` and no accuracy or delta. Otherwise
+  the items a failed ingest, a build that wrote no memory, or a failed request or judge
+  call left unusable leave both arms, and the excluded count prints with the result.
 - **The null band.** Two identical single-trial runs of a judged bench differ by
   ±3–4 points on ~160 questions; `bench/_gate.py` (`--repeats`, the paired bootstrap
-  in `bench/bootstrap.py`, `--judge-calibration`) decides pass / fail / unresolved.
+  in `bench/bootstrap.py`, `--judge-calibration`) decides pass / fail / unresolved
+  for a comparison that passes run health.
 - **A bench read is an evaluation read.** Harnesses send `auto_touch: false` and
   `reinforce: false` (`measurement_fields()` in `_gate.py`) unless `--credit`.
-- **Bench namespaces are throwaway** (`bench/bench_namespaces.py`, `erase_on_exit`).
+- **Bench namespaces are throwaway** (`bench/bench_namespaces.py`, `erase_on_exit`):
+  erased when the run ends, 50 per purging `erasure.request`.
 - **Re-baseline after an embedder change**: a new embedder moves the distance
   distribution, so recorded thresholds no longer apply.
 - **Small slices are noisy.** On the 36-question conceptual slice of
@@ -117,7 +124,9 @@ built from it is right.
   codes, paraphrases, old and current policy versions, multi-document
   questions), and the top-hit similarity on answerable and unanswerable
   queries; `--param KEY=VALUE` sets one ranking knob of the search
-  (`SEARCH_FIELDS` in the harness); filters, scope and depth are refused.
+  (`SEARCH_FIELDS` in the harness); filters, scope, depth and the order by
+  date are refused. `--compare` pairs `--out` reports offline: a treatment's passes against a
+  baseline, with the bootstrap interval over the fixture's clusters.
 - **`beir_knowledge.py`** — BEIR passage retrieval through `knowledge.search`:
   nDCG@10, recall@10/100 and MRR@10 against the dataset's graded judgements;
   `--fetch` pulls one small dataset (checked against its published MD5) into
@@ -132,7 +141,17 @@ built from it is right.
 - **`perltqa.py`** — PerLTQA: per-character memory banks, anchor reproduction,
   reference recall and an optional correctness judge.
 - **`pi_llm.py`** — proactive interference: an attribute updated n times,
-  then asked for its current value; reports the stale-retrieval rate.
+  then asked for its value; reports the stale-retrieval rate. `--kinds` adds
+  a question that needs two facts (the project's owning team, then the latest
+  update) and both questions as of the day of an earlier update. Every
+  question is asked right after the last write and again once
+  `memory.statuses` reads the earlier rows as retired; `--gate`
+  pairs one-fact with two-fact questions inside an episode in each of the two
+  arms, and the exit code follows the settled arm's verdict (0 pass, 1 fail,
+  3 unresolved or withheld); `--out` writes
+  every answer; `--dry` checks the scorer offline. `make bench-revision` runs
+  it with `fama_forgetting.py`, `forget_switch_eval.py` and the supersession
+  audit on the one generated corpus.
 - **`dialogue_consistency.py`** — a dialogue run autoregressively through
   `memory.ask`, each turn graded by an entailment judge
   (`bench/rubrics/entailment.md`); consistency by turn index.
@@ -140,7 +159,8 @@ built from it is right.
   **already exists**; seeds nothing. Recall@k, MRR, rank@1 and
   `best_cos_rank`; `--min-recall` / `--min-mrr` gate; `--param KEY=VALUE`
   overrides any `memory.search` field. Request failures are excluded from the
-  ratios, never counted as misses.
+  ratios, never counted as misses. `served_status_fixture.py` seeds the committed
+  corpus it replays a ranking-neutral change over (`bench/fixtures/served_status/`).
 - **`relied_on_set.py`** / **`relied_on_sweep.py`** — a relevance set labelled
   by what agents actually relied on (search traces joined to usage events),
   and every ranking arm swept against it on the paired bootstrap bound.
@@ -154,13 +174,22 @@ built from it is right.
   the release gate below.
 - **`extraction_eval.py`** / **`graph_eval.py`** — frozen extraction and
   triple-extraction regressions (`make bench-algorithm-gate`).
+- **`local_relation_extraction.py`** — entity and relation extraction on a
+  labeled corpus of service ownership and dependency notes, per extractor:
+  precision, recall, span accuracy, wrong-direction relations, coverage,
+  throughput, cold start and peak memory; each arm in its own process. The
+  Loom arms write through a running server and `--check-retire` checks that
+  revising, deleting and erasing a note retires its relations. `--rescore`
+  recomputes a run file's scores, or a retirement file's verdicts, from the raw
+  output it stores, with no model and no server.
 - **`retention_curve.py`** / **`entity_drift.py`** — do seeded facts survive N
   periods of unrelated writes; how far an entity's summary moves between
   versions.
 - **`okf_roundtrip.py`** — export a namespace as an OKF bundle, import it into
   a fresh namespace, and measure what was lost.
 - **`forget_switch_eval.py`** — forget / switch / correction cases
-  through `set_from_messages`.
+  through `set_from_messages`; `--corpus-episodes N` appends one switch case
+  per episode of `pi_llm.py`'s corpus.
 
 External harnesses with loom plugged in live in their own folders:
 `memoryarena/` (MemoryArena's gym; see its README) and `memorydata/`
@@ -181,6 +210,8 @@ External harnesses with loom plugged in live in their own folders:
   resolver by arithmetic.
 - **`supersession_audit.py`** — what each supersession did to the fact
   (restates, extends, corrects, …), from `loom.memory_versions`.
+  `--namespace` repeats; `pi_llm.py --audit-out` runs it on a run's
+  namespaces before they are erased. Rates are null when no key was rewritten.
 - **`conflict_resolver_long_session.py`** — one user's twelve sessions in a
   `newest_wins` namespace, against a server with the conflict resolver on and
   one with it off: the share of changing attributes left with one live value,
@@ -190,6 +221,8 @@ External harnesses with loom plugged in live in their own folders:
 - **`fama_forgetting.py`**, **`mutation_sequence.py`**,
   **`temporal_assertions.py`** — bi-temporal invariants: a closed validity
   interval is never surfaced after it closes and stays queryable inside it.
+  `fama_forgetting.py --episodes N` checks the first two updates of N
+  episodes of `pi_llm.py`'s corpus.
 
 ## Agents, operations and cost
 
@@ -269,10 +302,15 @@ Access patterns where vector-only memory falls down.
   (wrong-abstain replay), `code_grep_handler.py`.
 - Edges and oracles: `code_python_layouts.py`, `go_scip_gold.py`,
   `code_dependents_replay.py`.
-- History and impact: `owners_precision.py`.
+- History and impact: `owners_precision.py`, `regression_record_grade.py` (a review
+  brief's regression record scored against confirmed bugs).
 - Ingest: `code_search_stage_latency.py`.
 - `code_ask_cache_threshold/` — re-measures the `code.ask` answer-cache
   threshold for the served embedder.
+- **`stale_recall_loom.py`** — exposure adapter for stale-recall-bench. Stores each
+  note with `memory.set` and prints it while any code link is not `missing`. No model
+  call. The dose, the score and the command are in
+  [stale recall](../docs/benchmarks/running.md#stale-recall-of-code-linked-notes).
 
 ## Design rationale
 
@@ -323,17 +361,72 @@ Latency, throughput and storage at scale.
   providers. Writes go under a per-run org (`write-rate-<run>`); the in-process
   run deletes its conversation rows at the end, the server run keeps its rows,
   so point it at a private ClickHouse.
+- **`write_parity.py`** — write latency of the working tree against its base
+  (`git merge-base HEAD origin/main`, or `--base`), per op, mode and storage
+  authority: both builds run from source on copies of one store of 250,000 keys
+  with ten versions each (`write_parity_store.py` builds it with
+  `scale_load.py`'s generator; under the Postgres authority the rows are copied
+  into a Postgres container of the run, kept as a template database that each
+  round's database is created from). Three pairs of the base against itself come
+  first; the rig is valid when their spread is at most 5% for p50 and 10% for
+  p95. Then six interleaved pairs: the median ratio of a hot path may reach 1.03
+  for p50 and 1.05 for p95, of `memory.promote`, `memory.demote`,
+  `memory.redact` and `knowledge.restore` 1.25, and an op whose ratio from
+  `system.query_log` disagrees by more than 0.02 is `inconclusive`. A change that
+  is `over` on a hot path does not ship on by default: the work it adds goes
+  behind one boolean setting that is off by default, and the bar is not waived;
+  `memory.promote`, `memory.demote`, `memory.redact` and `knowledge.restore` are
+  held to 1.25 and take no setting. `memory.redact` of a promoted version takes
+  no ratio bar: the p99 of the working tree's calls must be inside the op's
+  declared latency budget. Free with the fake providers; it starts and removes
+  its own ClickHouse and Postgres containers (docker).
+  `make write-parity [BASE=<rev>] [AUTHORITY=clickhouse|postgres] [OUT=<file>]`
+  (each authority in turn without `AUTHORITY`); `--noise-only`, `--keys`,
+  `--versions-per-key` and `--calls-divisor` make a smaller run.
 - **`scale_load.py`** — memory at scale: loads synthetic memories straight into
   ClickHouse (`loom.memory`, `loom.memory_versions`, `loom.memory_embeddings`) and
   copies them into the Postgres authority's heads and revisions, in one namespace or
   Zipf-sized over many orgs, then measures the memory ops through a server under either
   authority, the parts and the vector leg's read, `OPTIMIZE`, erasure by user and by
-  org, Postgres sizes, vacuum and a one-org dump, and `memory.set` at fixed rates over
-  several servers. Free with the fake providers; point it only at a private ClickHouse
-  and Postgres ([results](../docs/benchmarks/results.md#memory-at-scale)).
+  org, Postgres sizes, vacuum and a one-org dump, `memory.set` at fixed rates over
+  several servers, flush-sized inserts into the memory tables from several loops,
+  with no server, and the delivery worker's drain rate over a staged backlog (`drain`,
+  in its own process; `scale_drain.py`). Free with the fake providers; point it only
+  at a private ClickHouse and Postgres
+  ([results](../docs/benchmarks/results.md#memory-at-scale)).
+- **`documents_scale.py`** — documents at scale: loads a synthetic document corpus
+  straight into ClickHouse (`loom.chunks`, `loom.documents`,
+  `loom.chunk_supersessions`) in one of two sizes, merges it, then sends each
+  `knowledge.search` leg through a server at one and at ten searches a second and holds
+  its p95 and its statement's reads (`system.query_log`) to fixed bars. A leg the build
+  under test does not have prints "not built"; a missed bar exits 1. Free: the server
+  runs the fake 3,072-dimension embedder, and the run refuses a ClickHouse that holds
+  another organization's rows
+  ([results](../docs/benchmarks/results.md#documents-at-scale)).
+- **`source_worker_copies.py`** — how many owner-only source worker copies one Loom
+  process keeps served: sources set up through the worker setup operations, then fixed
+  sync passes, recording per-copy and per-check latency, copies confirmed per pass,
+  listing lapses, pass bound marks and the worker's 429s in one JSON file. Its fixture,
+  `source_worker_copies_fixture.py`, runs the bundled worker and two owned synthetic MCP
+  upstreams in the worker's own environment. Free; it runs in the dispatched
+  `MCP source worker copy capacity` workflow
+  ([running](../docs/benchmarks/running.md#source-worker-copy-capacity),
+  [results](../docs/benchmarks/results.md#source-worker-copies)).
 - **`ch_cost_by_op.py`** — ClickHouse cost per loom operation from
   `system.query_log`, joined through the `log_comment` tag every loom query
   carries (`"<op> <request_id>"` / `"worker.<name>"`).
+- **`knowledge_citations_cost.py`** — `knowledge.citations.check` at its bounds
+  (one document at 512 KiB; 50 documents that share granules, and 50 with a
+  granule each; 50 past the request's 2 MiB; 50 over the per-document bound;
+  four namespaces): p50 and p99 at the client and in the ledger, what each
+  request's statements read, and the event-loop wait while the compared form
+  runs. Seeds its document rows straight into ClickHouse under a per-run org
+  and deletes them when it ends, so point it at a private one. Against a server
+  of the Postgres authority it writes the cited documents with `knowledge.add`,
+  so that they have heads, and leaves their heads and chunks behind. Calls are
+  paced at the op's rate limit. Needs no provider under the ClickHouse
+  authority. Under the Postgres authority the cited documents go through the
+  server's embedder: run it against a server on the fake or a local embedder.
 - **`vector_precision.py`**, **`vector_index_health.py`**,
   **`vector_tenant_recall.py`**, **`ann_final_staleness.py`** — does a
   narrower vector change results; would an HNSW index prune anything (no
@@ -372,10 +465,10 @@ already-loaded namespace; they do not seed.
 ## Datasets
 
 `datasets/synthetic_memory_qa.json` and the fixtures in `bench/fixtures/` are
-committed and synthetic. Third-party corpora go in the gitignored `bench/datasets/`;
-where each comes from and its licence are in
-[docs/benchmarks/running.md](../docs/benchmarks/running.md#datasets). The non-commercial ones
-(LoCoMo, PerLTQA) are for research runs only.
+committed: synthetic data, or questions and labels drawn from public repositories.
+Third-party corpora go in the gitignored `bench/datasets/`; where each comes from and its
+licence are in [docs/benchmarks/running.md](../docs/benchmarks/running.md#datasets). The
+non-commercial ones (LoCoMo, PerLTQA) are for research runs only.
 
 ## Blocking a release on a retrieval regression
 
@@ -406,6 +499,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Where does loom sit on the published LoCoMo table?                             | `locomo_qa.py` (10 conversations, ~40 min, ~$5)                               |
 | Did extraction prompt output drift?                                            | `extraction_eval.py`                                                          |
 | Did graph/triple extraction drift?                                             | `graph_eval.py`                                                               |
+| Does a small local extractor match a chat model on declared types?             | `local_relation_extraction.py`                                                |
 | Why did query X miss?                                                          | `lme_diagnose.py` after longmemeval                                           |
 | Is recall holding without paying LLM-judge cost?                               | `quality.py`                                                                  |
 | Did ranking regress on a corpus that already exists?                           | `retrieval_recall.py` (recall@k + MRR + rank@1)                               |
@@ -418,6 +512,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Does the memory guidance leave a clean namespace?                              | `skill_eval.py` (graded by `namespace.audit`)                                 |
 | Did I just regress cross-tool retrieval?                                       | `cross_tool_validate.py` (fast, 6 queries)                                    |
 | Did the extractor write what the turns say, and every gold turn?               | `memory_integrity.py` (MI + FMR via `memory.evidence`)                        |
+| Does a corrected fact stay current when the question needs a second fact?      | `make bench-revision` (`make bench-revision-dry` for the offline check)       |
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
 | Does a coding agent get the right answer and reuse prior fixes?                | `coding_agent_qa.py` (`--dry` for the offline gate)                           |
 | Does write/search latency degrade at scale?                                    | `locomo.py`                                                                   |

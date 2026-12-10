@@ -148,6 +148,7 @@ async def _add(
         config=domain.id_list_config(source) or {},
         probe=KnowledgeSourceProbe(checked=probe.checked, sampled=probe.sampled),
         dry_run=input.dry_run,
+        access_rule=source_ops._access_rule(source, items_shown=True),
     )
     if input.dry_run:
         return out
@@ -250,7 +251,7 @@ async def update(
             await source_store.insert_source(change.source)
             state = await source_ops._read_state(change.source)
             await source_ops._update_state(
-                change.source, state, {"requested_at": source_ops._now_iso(), "full": True}
+                change.source, state, {"requested_at": source_ops._request_stamp(), "full": True}
             )
         return KnowledgeSourceUpdateOutput(
             name=source.name,

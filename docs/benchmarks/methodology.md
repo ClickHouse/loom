@@ -29,6 +29,7 @@ Each harness keeps its source's category labels, so a result reads per category.
 | `code_intel_qa.py`    | Row `type`: `symbol_def`, `callers`, `conceptual`, `hub`, `history`, `test_set`, `abstain_probe`; plus `lane` and `facets`.                                     |
 | `coding_agent_qa.py`  | Bug-fix landing, infra fix, refactor location, flaky test, perf leak, schema migration, multi-session causal, temporal, team convention.                        |
 | `op_planning.py`      | Each task's `class`: `instruction_type` × `structure`.                                                                                                          |
+| `pi_llm.py`           | `--kinds`: `current`, `current_2hop`, `asof`, `asof_2hop`. One fact or two, asked today or as of an earlier update's day; reported per update depth.            |
 
 ## Ground truth
 
@@ -37,6 +38,7 @@ Each harness keeps its source's category labels, so a result reads per category.
 | Substring gold keys             | `bench/datasets/synthetic_memory_qa.json`, `extraction_regressions.json`, `graph_regressions.json`   | Hand-written; a hit is any gold string in the returned `memory_key` or excerpt (case-folded, `_` as space)                         | Lenient on purpose; a verbose excerpt can match by accident                    |
 | Published gold answers          | Third-party datasets ([datasets](./running.md#datasets))                                             | The dataset's answer and evidence labels                                                                                           | Inherits the dataset's label errors and saturation                             |
 | Hand-labelled query → key pairs | `retrieval_recall.py`, `plane_ablation.py`, `hard_distractors.py` `--dataset`                        | A consumer labels queries against an existing corpus                                                                               | Small sets; labels stay out of the repository                                  |
+| Committed query → key pairs     | `bench/fixtures/served_status/` (`queries.json`, `replay_only.json`)                                 | Synthetic corpus and queries written together; gold is the row a default read serves                                               | Small and invented: holds a change to main, never an absolute                  |
 | Labelled by use                 | `relied_on_set.py` → `bench/datasets/relied_on/`                                                     | A search whose returned keys an agent later relied on (`used` / `used_cited` events) inside a short window                         | Joined by time, not id; favours what the current ranking already surfaced      |
 | Mined from merged PRs           | `bench/fixtures/code_intel_mined_*.jsonl`, `code_intel_history.jsonl`, `code_plane_ablation.py mine` | Query = issue or PR title; gold = changed `src/` files. Rows whose text names a gold path stem are dropped, and the share reported | The index contains every fix: absolutes are an upper bound, read paired deltas |
 | Model-authored, model-verified  | `bench/fixtures/code_intel_oss.jsonl`                                                                | A third-party corpus whose queries and paths a model wrote and a model judge checked                                               | A miss may be the label's; `secondary` paths are never credited                |
@@ -142,19 +144,219 @@ items cut sampling noise.
 
 ### The verdict
 
-`paired_gate` runs the bootstrap over the arms' majority labels:
+Run health is checked before the paired verdict, on every comparison the gate reads
+and whatever the flags. A pair of arms is in one of three states, and a harness
+prints by the state:
 
-| Verdict      | Condition                                                                                                                                                        |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pass`       | the 95% lower bound clears `--gate-min-delta` (0 by default; a negative value is a non-inferiority gate)                                                         |
-| `fail`       | the 95% upper bound is below the threshold                                                                                                                       |
-| `unresolved` | the interval straddles it. Inside the null band (`--gate-band`, default `DEFAULT_BAND_PP` = 4.0 pp) that is the noise floor; outside it the run is under-powered |
+| State      | When                                                                             | What the harness prints and writes                                                                                                                                 |
+| ---------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Not judged | Judging is off, or the item has no reference to judge against                    | No accuracy comparison and no gate. Such items are outside the inventory, and their count is printed                                                               |
+| Withheld   | An arm has an unfinished item, a broken share above the limit, or no usable item | The run-health lines and the reason. No accuracy of either arm in the comparison's table or record, and no delta, bound, win/tie/loss count or calibrated headline |
+| Published  | Every item has a result or a failure receipt, and each arm is within the limit   | The harness's report over the items left after exclusion, beside the run-health lines with the excluded count                                                      |
+
+`--gate` adds the statistical verdict block to a published pair. The gate's
+record is part of the report a harness writes, with or without the flag, in
+every harness but the two below. A withheld record holds the health counts and
+reasons and no numeric comparison field.
+
+Two harnesses print a report of one run beside the comparison, in every state.
+`pi_llm.py` prints its table per depth, arm and kind as each round of a depth
+finishes, before the gates run: each kind's rates over the questions that were
+answered, with the failed ones counted in `errs`, and its accuracy over the
+planned questions as `acc_planned`. It runs its gates, and records them, only under
+`--gate`. `longmemeval.py --ask-arms` prints the by-type tables and the overall
+lines of its first arm, and under `--top-k-sweep` a table per k over every arm.
+They count an item that raised or a failed judge call as WRONG, as a run with
+one arm does, and the harness writes the gate's record to no file.
+
+A run can make more than one comparison, and then exactly one of them gates.
+The gating comparison is fixed in the harness and named before the run's first
+write, so no result chooses it; the exit code follows its verdict alone. The
+others are descriptive: a harness prints and records them, labelled as such,
+and they set no exit code. `pi_llm.py --gate` asks every question in two arms
+on one ingest, right after the last write and again once the store has settled
+([corrections and time](./running.md#corrections-and-time)), and makes three
+comparisons:
+
+| Comparison                                                   | Role        |
+| ------------------------------------------------------------ | ----------- |
+| Two-fact minus one-fact questions, in the settled arm        | Gating      |
+| Two-fact minus one-fact questions, in the at-once arm        | Descriptive |
+| The settled arm minus the at-once arm, on the same questions | Descriptive |
+
+The third has no threshold and no verdict: it reports the delta and its
+interval. A row of the settled arm records whether a read found the store
+settled before it was asked, and the gating comparison is over all the arm's
+rows, settled or not: leaving out the namespaces that did not settle would
+select the episodes by their outcome.
+
+#### Run health
+
+The inventory is the `expected` keys a harness passes, every key of either arm
+and every key with a failure receipt. In each arm an item is one of:
+
+- **Unfinished**: no label and no receipt, so nothing says the item ran. One
+  unfinished item withholds the comparison at any limit.
+- **Broken**: a failure receipt from the harness, with or without a label, or
+  labels that all errored. The receipt says the item ran and why it has no
+  usable result.
+- **Usable**: at least one judged label. One judged repeat outvotes errored
+  repeats. Label disagreement is a repeat-stability reading, not a broken run,
+  and a wrong answer or an abstention is not a failure receipt.
+
+A harness that knows its plan passes it as `expected`, so an item absent from
+both arms is unfinished. Without a plan the inventory is the union of the two
+arms' keys: an item one arm lacks is unfinished, and an item both lack is not
+seen. `locomo_qa.py --compare` and `membench.py --compare` read two result files
+that carry no plan, so two files that hold different questions are withheld.
+`route_replay.py rejudge` reads the questions its replay saved in the results
+file; for a file that saved none it reads the union of the arms' rows and prints
+that the plan was not recorded.
+
+| Harness                                | Inventory                                                                                        | Receipt of a broken run, and its reason                                                                                                                                                                                                            | Receipt of a build that wrote no memory (`zero_evidence`)                                                                                                  |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `locomo_qa.py --compare`               | The union of the two files' questions                                                            | `ingest_errors` above 0 on the question's row, copied from its conversation build's `errors` (`failed_ingest`); a label of `ERROR`, from a failed search, reader or judge request (`all_repeats_errored`)                                          | `memories_written` of 0 on the question's row, copied from its conversation build's `written`. The cell is empty for a conversation with no turn to ingest |
+| `longmemeval.py --ask-arms`            | The union of the arms' judged rows                                                               | `judge_rationale` starting `item error:` (`item_error`); on a single-trial row, `judge_rationale` starting `judge error` (`judge_error`). A row with `repeat_labels` is read by its labels: a failed judge call among its repeats is a WRONG label | `built` on the item's first row, with `memories_written` of 0 and `build_segments` above 0. It marks every row of the question, in each arm                |
+| `membench.py --compare`                | The union of the two files' `qid`s                                                               | `error` on the row (`execution_error`)                                                                                                                                                                                                             | `memories_written` of 0 on a row whose `stored_chars` is above 0                                                                                           |
+| `pi_llm.py --gate`                     | In each arm, each (episode, depth, time) the run asks as both a one-fact and a two-fact question | `error` on the question's row: `namespace_not_registered` when the registration of its episode's namespace was not confirmed; else the `code` of the refusal that stopped it (the server's error code, or `NETWORK`); else `request_error`         | None: a write that returns no written row is read as an ordinary answer, and a failed write is a broken run under the receipt of the third column          |
+| `route_replay.py replay` and `rejudge` | The replayed questions that have a reference                                                     | `search.abstain_code = capture_error` on the frozen question, in both arms (`capture_error`); a verdict of `error`, from a failed ask or judge call (`all_repeats_errored`)                                                                        | None: it ingests nothing                                                                                                                                   |
+| `relied_on_sweep.py`                   | Every question of the dataset                                                                    | `Row.error` from the search request (`request_error`)                                                                                                                                                                                              | None: it ingests nothing                                                                                                                                   |
+
+An item is a broken run with the reason `zero_evidence` when the run built its
+namespace, its history had something to ingest, and the build wrote no memory:
+the item is answered from an empty namespace. The three harnesses that build a
+namespace from a dataset's history, `locomo_qa.py`, `longmemeval.py` and
+`membench.py`, record it, each in the field the table names:
+
+- The reason is recorded where the build is: on each arm of
+  `longmemeval.py --ask-arms`, which share one ingest, and under `--compare` in
+  the file of the run that built the namespace. The item leaves both arms'
+  denominators either way.
+- A row on a reused namespace (`--reuse-csv`, `--namespaces-json`,
+  `--namespace-json`) is never a `zero_evidence` receipt: that run did not
+  build the namespace, and the file of the run that did holds the build.
+  `locomo_qa.py` and `membench.py` leave its `memories_written` empty, not 0;
+  `longmemeval.py` leaves `built` empty beside a `memories_written` of 0.
+- A history with nothing to ingest, no session or no turn, is not a broken
+  run: it had no evidence to write.
+- An item has one reason. A failed ingest or a run that raised keeps its own
+  (`failed_ingest`, `item_error`, `execution_error`), whatever the count.
+
+`pi_llm.py` builds its namespaces from the episodes it generates, one
+`memory.set_from_messages` call per update, and has no such receipt: an episode
+whose writes all return no written row is asked from an empty namespace, scored
+as an ordinary answer and kept in both denominators.
+
+The receipt reads what the build wrote, not what a search recalled: an arm that
+recalls nothing has a wrong answer, not a broken run. The count is the rows the
+build's `memory.set_from_messages` calls returned as written. A deferred call
+returns none, so a build whose calls were all deferred reads as having written
+no memory: the harness asks without waiting for the queue. `membench.py`'s
+`evidence_sessions` counts the evidence steps the dataset annotates for the
+item: it is equal in both arms, and 0 is an item with no evidence to score. Zero
+evidence recalled, zero build tokens and zero annotated evidence do not
+establish a broken run, and accuracy, recall and token counts are not receipts.
+A `locomo_qa.py` or `membench.py` result file with no `memories_written` column
+reads as no count, and a conversation CSV with no `ingest_errors` column reads
+as no failed ingest: a summary's totals cannot be attributed to individual
+questions.
+
+An item unusable in either arm leaves both accuracy denominators. `excluded`
+counts distinct excluded item keys, not the sum of the arms' error counts.
+Each arm reports `expected`, `unfinished`, `broken`, `broken_share` and reason
+counts. Its broken share uses the expected item count **before** exclusions.
+A harness computes its report over the items the gate paired
+(`GateResult.keys`), so the report and the verdict read the same rows.
+
+`--gate-failure-limit` is the largest broken share an arm may have, from 0 to 1.
+The default is **0.05 (5%) per arm**, printed with every result. A share exactly
+at the limit is allowed; a share above it withholds the comparison. No value
+allows an unfinished item or a pair with no usable item, and no flag overrides a
+withheld verdict.
+
+#### Failure-limit evidence
+
+The default is a policy value. Stored outputs bracket it and do not fix it, and
+it is not a calibrated guarantee of an unbiased comparison:
+
+| Stored output                                                                                                                                                                               | Recorded failures                                                                    | Interpretation                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [Glossary curation](../../bench/results/glossary_dashboard_curation.jsonl)                                                                                                                  | 3/142 requests per arm (2.11%); 6/142 distinct pairs excluded (4.23%)                | HTTP errors, with one successful repeat for every affected question. Grouping the two repeats gives 0/71 questions with both attempts failed in each arm.                |
+| [Parser downstream](../../bench/results/docparse_downstream.json)                                                                                                                           | Text-layer failed ingests affect 17/212 queries (8.02%); 5/54 documents fail (9.26%) | Query and document denominators differ. One failed document has no query. These are parser-capability failures, not evidence of a transient infrastructure failure rate. |
+| [Conversation QA](../../bench/results/locomo_qa.summary.json), [long-memory QA](../../bench/results/longmemeval_s.csv), [multiple-choice QA](../../bench/results/membench_observation.json) | No recorded failures in the inspected outputs                                        | These establish examples with no recorded errors, not a failure-rate distribution.                                                                                       |
+
+Five percent allows the sparse request failures in the glossary example when
+each request is the comparison unit, while withholding a comparison with the
+parser example's affected-query share. It caps broken items at one in twenty
+per arm. Any limit between 2.11% and 8.02% separates those two examples, so
+the observations bracket the value and do not determine it.
+
+Do not pool these harnesses or substitute request failure rates for item rates
+after majority voting. The parser data illustrates the effect of failed ingest
+on a denominator; it does not change that harness's scoring contract. Likewise,
+agent turn-budget exhaustion is an intended task outcome in the agent benchmark,
+not an infrastructure-error sample for setting this limit.
+
+The per-arm limit does not bound selection bias. Disjoint failures can exclude
+up to 10% of the pairs when each arm loses 5%; the reported `excluded` count
+shows that union. Failures concentrated on difficult questions can bias even a
+smaller exclusion. The stored outputs hold too few runs with a known inventory
+and item-level failure receipts to calibrate the limit for the judged harnesses.
+
+Recompute the nonzero observations without provider calls:
+
+```bash
+.venv/bin/python - <<'PY'
+import json
+from collections import defaultdict
+from pathlib import Path
+
+root = Path("bench/results")
+arms = defaultdict(list)
+for line in (root / "glossary_dashboard_curation.jsonl").read_text().splitlines():
+    row = json.loads(line)
+    if "arm" in row:
+        arms[row["arm"]].append(row)
+for arm, rows in sorted(arms.items()):
+    failures = sum(bool(row.get("error")) for row in rows)
+    questions = defaultdict(list)
+    for row in rows:
+        questions[row["question"]].append(row)
+    failed_items = sum(all(row.get("error") for row in rs) for rs in questions.values())
+    print(arm, "failed requests", failures, "/", len(rows), "failed items", failed_items, "/", len(questions))
+data = json.loads((root / "docparse_downstream.json").read_text())
+for arm, states in sorted(data["states"].items()):
+    failed = sum(states.get(q["file"]) not in ("ready", "partial") for q in data["queries"])
+    print(arm, "queries with failed ingest", failed, "/", len(data["queries"]))
+PY
+```
+
+#### Statistical verdict
+
+`paired_gate` returns one of four verdicts. For a pair that passes run health it runs
+the bootstrap over the arms' majority labels:
+
+| Verdict      | Condition                                                                                                                           |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `withheld`   | run health fails: an unfinished item, a broken share above `--gate-failure-limit`, or no usable item. No interval is computed       |
+| `pass`       | the 95% lower bound clears `--gate-min-delta` (0 by default; a negative value is a non-inferiority gate)                            |
+| `fail`       | the 95% upper bound is below the threshold                                                                                          |
+| `unresolved` | the interval straddles it. Inside a measured null band (`--gate-band`) that is the noise floor; outside it the run is under-powered |
 
 Items unstable within either arm's repeats are also reported as a stable-only pair.
 
+Pass and fail read the interval alone. The reason of an unresolved verdict states the
+delta and its distance from the threshold, `|delta − threshold|`, which is the number the
+band is compared with: a delta of −2.5 against a threshold of −4 is 1.5 points from it.
+Under a band passed as `--gate-band` the reason says whether that distance is inside or
+outside the measured band. Under the default (`DEFAULT_BAND_PP` = 4.0 pp) it says the null
+band was not measured for this run and sorts the distance as neither: the run needs
+more items, or a measured band. A passed band equal to the default reads as the default.
+
 **Measure your own band.** The default came from one harness and one reader. Run the same
 configuration as arms A and B with `--repeats 3 --gate`, and pass the result's wider side
-(`band_from_null`) as `--gate-band` on the real comparison.
+(`band_from_null`) as `--gate-band` on the real comparison. A withheld pair measures no
+band.
 
 ### How wide the interval is
 
@@ -221,8 +423,10 @@ All of these must match. If one differs, label the comparison non-comparable.
 
 **Abstentions.** The judged gate counts an abstention as wrong. `route_replay.py` reports
 both: `accuracy` = correct / (correct + wrong), and `accuracy_abstain_wrong` = correct /
-(correct + wrong + abstained), the gate's denominator. Errored asks are out of both. Quote
-the one the verdict reads, and name it.
+(correct + wrong + abstained), the gate's denominator. Errored asks are out of both, and
+an abstention on a question that was never to be judged, because judging is off or the
+question has no reference, is out of the second as it is out of the gate. Quote the one
+the verdict reads, and name it.
 
 **Upper bounds and placebos.** Mined code lanes run against an index that contains every
 fix (`fix_in_index` on each ablation task): quote paired deltas, not absolutes. Recall
@@ -271,9 +475,10 @@ Harnesses that seed data create throwaway namespaces (`lme-…`, `locomo-…`, `
 
 - registers each before its first write with `traffic_class = "bench"`, `kind = "bench"`
   and `capture_generation_io = True` (default);
-- runs the work inside `erase_on_exit`, which erases every minted name with one purging
-  erasure when the run ends, fails or is interrupted. The body sets `external: false`, so
-  no external backend is touched;
+- runs the work inside `erase_on_exit`, which erases the minted names, at most 50 per
+  purging `erasure.request`, when the run ends, fails or is interrupted, so no request
+  waits on more than 50 namespaces. The body sets `external: false`, so no external
+  backend is touched;
 - with `--keep-namespaces`, keeps them for a later re-score (`--namespaces-json`) and
   registers them `kind = "memory"` so the idle collector leaves them.
 
@@ -296,34 +501,35 @@ Harnesses post through `bench/_http.py` (`post` / `apost` return the response,
 
 ## Sources of bias
 
-| Source                   | Effect                                                                             | Mitigation in the code                                               |
-| ------------------------ | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| Author-written sets      | The people tuning the system wrote the synthetic set and chose its threshold on it | Keep it a smoke gate; decide rankings on public or use-labelled sets |
-| Lenient substring gold   | A verbose excerpt can contain a gold word by accident                              | MRR, rank@1 and precision@K beside recall                            |
-| Upper-bound code lanes   | The index already contains every fix                                               | Header warnings, `fix_in_index`; quote paired deltas only            |
-| Model-authored gold      | The third-party code-search labels were written and checked by models              | `secondary` paths never credited; paired reading only                |
-| Labels by use            | A relied-on set contains only what the current ranking surfaced                    | Paired sweep on the bootstrap bound; one source among several        |
-| Judge leniency           | An LLM judge passes topical-but-wrong answers at some rate                         | `judge_calibration.py` TPR/FPR, `--second-judge-model`               |
-| Judge and reader drift   | A provider revision behind a pinned name changes labels                            | Pinned snapshots where the dataset names one; run both arms together |
-| Self-reinforcement       | Crediting reads reinforce what the next pass ranks                                 | Evaluation reads by default                                          |
-| Excluded errors          | If failures cluster on hard items, the ratio rises                                 | Error counts printed; `quality.py` aborts on any failure             |
-| Leakage in agent benches | An agent finds the fix through the network or git history                          | The ablation's exclusion ledger drops such cells, fail-closed        |
-| Saturation               | Categories most systems ace cannot rank arms                                       | Per-category results; the stable-only pair                           |
-| Harness parity           | External testbeds wrap every query in their own template for every method          | The adapters keep that parity                                        |
+| Source                   | Effect                                                                             | Mitigation in the code                                                                                                                  |
+| ------------------------ | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Author-written sets      | The people tuning the system wrote the synthetic set and chose its threshold on it | Keep it a smoke gate; decide rankings on public or use-labelled sets                                                                    |
+| Lenient substring gold   | A verbose excerpt can contain a gold word by accident                              | MRR, rank@1 and precision@K beside recall                                                                                               |
+| Upper-bound code lanes   | The index already contains every fix                                               | Header warnings, `fix_in_index`; quote paired deltas only                                                                               |
+| Model-authored gold      | The third-party code-search labels were written and checked by models              | `secondary` paths never credited; paired reading only                                                                                   |
+| Labels by use            | A relied-on set contains only what the current ranking surfaced                    | Paired sweep on the bootstrap bound; one source among several                                                                           |
+| Judge leniency           | An LLM judge passes topical-but-wrong answers at some rate                         | `judge_calibration.py` TPR/FPR, `--second-judge-model`                                                                                  |
+| Judge and reader drift   | A provider revision behind a pinned name changes labels                            | Pinned snapshots where the dataset names one; run both arms together                                                                    |
+| Self-reinforcement       | Crediting reads reinforce what the next pass ranks                                 | Evaluation reads by default                                                                                                             |
+| Excluded errors          | If failures cluster on hard items, the ratio rises                                 | Error counts printed; the gate prints the excluded count and withholds above `--gate-failure-limit`; `quality.py` aborts on any failure |
+| Leakage in agent benches | An agent finds the fix through the network or git history                          | The ablation's exclusion ledger drops such cells, fail-closed                                                                           |
+| Saturation               | Categories most systems ace cannot rank arms                                       | Per-category results; the stable-only pair                                                                                              |
+| Harness parity           | External testbeds wrap every query in their own template for every method          | The adapters keep that parity                                                                                                           |
 
 ## Source entry points
 
-- `bench/_gate.py`: `paired_gate`, `verdict_for`, `majority_label`, `flip_rate`,
-  `JudgeCalibration`, `measurement_fields`, `add_gate_arguments`.
+- `bench/_gate.py`: `paired_gate`, `RunHealth`, `WithheldResult`, `printed_lines`,
+  `verdict_for`, `majority_label`, `flip_rate`, `JudgeCalibration`,
+  `measurement_fields`, `add_gate_arguments`.
 - `bench/bootstrap.py`: `paired_bootstrap`, `cluster_of_path`.
 - `bench/judge_calibration.py`: `build_probes`.
 - `bench/bench_namespaces.py`: `register_body`, `erase_on_exit`, `erase_on_exit_sync`.
 - `bench/failure_taxonomy.py`: `classify_answer_failure`.
 - `bench/answer_scoring.py`: `token_f1`, `bleu1`, `rouge_l`, `cohen_kappa`.
-- Tests: `tests/unit/test_bench_gate.py`, `test_bench_bootstrap.py`,
-  `test_bench_judge_calibration.py`, `test_bench_namespaces.py`,
-  `test_bench_failure_taxonomy.py`, `test_answer_scoring.py`,
-  `test_bench_gate_help_renders.py`.
+- Tests: `tests/unit/test_bench_gate.py`, `test_bench_run_health_harnesses.py`,
+  `test_bench_bootstrap.py`, `test_bench_judge_calibration.py`,
+  `test_bench_namespaces.py`, `test_bench_failure_taxonomy.py`,
+  `test_answer_scoring.py`, `test_bench_gate_help_renders.py`.
 
 ## Related
 

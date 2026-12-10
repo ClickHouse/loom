@@ -21,7 +21,10 @@
 // lib/prompt-pack.mjs). In Python, C and C++, TypeScript and JavaScript, Go,
 // Rust and Java source a definition passes, and leading comments, imports
 // and module-level code do not; a unit of any other file passes whatever its
-// kind. A test or a file of a test data directory passes when the prompt asks
+// kind. Module-level code passes as the first result of an answer the pick
+// model worded `high` or `medium` (below): the model read the prompt against
+// its candidates and put that unit first. A test or a file of a test data
+// directory passes when the prompt asks
 // for tests or names its file, a document when the prompt asks for
 // documentation or names its file, and a numbered Python migration, a C or
 // C++ file in a directory below a directory named `external`, a top-level
@@ -48,19 +51,23 @@
 // of the prompt's bound, less 300 ms and 60,000 ms at most, as the server's
 // deadline, so a pick that would run late is skipped or cut and the ranking
 // comes back without it. The model says one word, which decides what is sent
-// (`pointerBlock` in lib/prompt-pack.mjs). `high` or `medium`: at most 3 of its
-// picks, and none when the first is no place to edit. `low`: none. No word (no
-// pick model, a pick skipped, cut or failed, a pick call the server's inference
-// gateway refused for the caller): the answer as any other prompt's. Under the
-// picks of a `high` answer goes the server's one sentence on the cause, when it
-// wrote one, labelled as a candidate a model wrote and nothing checked: a second
-// call of the pick model, inside the same bound.
+// (`pointerBlock` in lib/prompt-pack.mjs). `high` or `medium`: the answer opens
+// with its picks, and at most 3 pointers are sent from its top where the index
+// labels it low-risk or it meets a set LOOM_PROMPT_PACK_MIN_CONF, the first pick
+// alone where only the word admits it (the reply marks no other unit as a
+// pick), and none when the first is no place to edit. `low`:
+// none. No word (no pick model, a pick skipped, cut or failed, a pick call the
+// server's inference gateway refused for the caller): the answer as any other
+// prompt's. Under the pointers of a `high` answer goes the server's one sentence
+// on the cause, when it wrote one, labelled as a candidate a model wrote and
+// nothing checked: a second call of the pick model, inside the same bound.
 //
 //   LOOM_PROMPT_PACK=auto|on|off    as above; unset, auto
 //   LOOM_PROMPT_PACK_MIN_CONF=0.7   skip below this retrieval_confidence; unset, skip
 //                                   unless the index labels its answer low-risk (from
-//                                   0.7 by default). A search with no semantic leg
-//                                   reads 0.5: 0.5 or lower sends its pointers too
+//                                   0.7 by default) or the pick model worded it high
+//                                   or medium. A search with no semantic leg reads
+//                                   0.5: 0.5 or lower sends its pointers too
 //   LOOM_PROMPT_PACK_TOP_K=3        pointers per prompt
 //   LOOM_PROMPT_PACK_TIMEOUT_MS=2500 the bound of a prompt that asks for no pick (one
 //                                   that does not read as a bug report, and a named
@@ -105,6 +112,7 @@ import {
   pickAsked,
   pickDeadline,
   pointerBlock,
+  PROMPT_TIMEOUT_MS,
   renderPack,
 } from "../lib/prompt-pack.mjs";
 import { symbolAnswerText } from "../lib/code-shunt.mjs";
@@ -115,8 +123,8 @@ import { recalledDataBlock } from "../lib/prompt-recall.mjs";
 const POINTERS = planeEnabled("code") ? promptPointersMode() : "off";
 // The user's prompt waits on this lookup; pointers that arrive later help no one. The
 // bound of a prompt that asks for no pick: its repository lookup, answer and test line.
-const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", 2500, { min: 200 }));
-// Unset, the gate is the index's own low-risk label.
+const TIMEOUT_MS = Math.round(envNumber("LOOM_PROMPT_PACK_TIMEOUT_MS", PROMPT_TIMEOUT_MS, { min: 200 }));
+// Unset, the gate is the index's own low-risk label, which a picked answer is not held to.
 const MIN_CONF = envNumber("LOOM_PROMPT_PACK_MIN_CONF", null, { min: 0, max: 1 });
 const TOP_K = Math.round(envNumber("LOOM_PROMPT_PACK_TOP_K", 3, { min: 1, max: 5 }));
 // A prompt the listwise pick is asked for waits for the server's model call: its bound
@@ -196,9 +204,9 @@ function renderLookup(lookup, body, response, repo) {
 
 /** The test line for the pointers of a search answer that were sent, or "":
  *  for the file `checkPointer` reads from them, inside what is left of the
- *  prompt's bound, which ends at `until`. The test gate's library is loaded only
- *  for a prompt that has such a file, and the test is noted so the gate does not
- *  name it again. */
+ *  prompt's bound, which ends at `until`. It loads the test gate's library only
+ *  for a prompt that has such a file, and the test is noted so the gate does
+ *  not name it again. */
 async function testLine(pointers, prompt, root, payload, until) {
   const rel = checkPointer(pointers, prompt);
   const left = until - Date.now();
@@ -256,18 +264,16 @@ async function main() {
   // The server skips a pick it cannot finish by the deadline, cuts one that runs past it,
   // and answers with the ranking it has: without a deadline a late pick is no answer at all.
   if (pick) body.deadline_ms = pickDeadline(left);
-  const res = await requestLookup(lookup.op, body, {
-    token,
-    serverUrl: resolveServerUrl(),
-    timeoutMs: left,
-  });
+  const options = { token, serverUrl: resolveServerUrl(), timeoutMs: left };
+  const res = await requestLookup(lookup.op, body, options);
   // A search answer sends its places to edit, and the test line reads the same ones.
   const sent =
     lookup.op === "code.search" ? pointerBlock(body, res, prompt, { topK: TOP_K, minConfidence: MIN_CONF }) : null;
   const text = sent ? sent.text : renderLookup(lookup, body, res, repo);
   const check = TEST_LINE && text && sent ? await testLine(sent.pointers, prompt, root, payload, until) : "";
   scheduleExit(0);
-  return text ? packPayload(check ? `${text}\n${check}` : text) : undefined;
+  const context = [text, check].filter(Boolean).join("\n");
+  return context ? packPayload(context) : undefined;
 }
 
 runHookMain(main);

@@ -106,8 +106,8 @@ docker exec loom-server loom drops --namespace NS [--org ORG] [--hours 24]
 prints the counts by `stage` and `reason` for the window, with the last time each pair
 was seen; `SELECT * FROM loom.memory_drops WHERE namespace = '…' ORDER BY ts DESC`
 shows the items (`item` holds a key or field name, never used as a metric label).
-Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `write`,
-`entity.extract`, `consolidate.merge`, `records.field`, `chunk.split` and
+Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
+`write`, `entity.extract`, `consolidate.merge`, `records.field`, `chunk.split` and
 `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
@@ -154,12 +154,32 @@ census found rows in runs again even if the checkpoint lists it as done.
 `--completed-since`) finishes the Loom tables when an external backend keeps failing.
 `--completed-since <ISO timestamp>` takes the completed sagas whose census ran at or
 after that time instead of the failed ones (UTC unless the timestamp names an offset):
-after a rollout, the erasures the previous build ran. For those it counts, and with
-`--resume` deletes, only the orphan row links in the saga's scope (rows of
-`entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
-written since the saga's census); it runs no saga step again, so data written after the
-erasure stays, even once `memory.delete` has tombstoned it. If a saga cannot be
-recovered, issue the same `erasure.request` again; the operation is idempotent.
+after a rollout, the erasures the previous build ran, and any erasure whose census a
+read receipt landed after. For those it counts, and with `--resume` deletes, three
+things in the saga's scope: the orphan row links (rows of `entity_triple_rows` and
+`entity_edge_rows` whose memory has no live row and no row written since the saga's
+census), the read receipts that landed after the census: a namespace's stamped
+before the second its census finished in, a user's stamped up to the second the erasure
+was recorded in ([read receipts](../architecture/read-receipts.md#erasure)), and the
+rows of the history of shared copies (`loom.shared_versions`) stamped before the second
+the census finished in, which an erasure run by a build without the table left: a
+namespace's rows, or the rows of the copies promoted from a user's memories. The
+receipts leave through the saga's `read_receipts.delete` step and the history rows
+through its `shared_versions.delete` step, each bounded to that time; no other step
+runs again, so data written after the erasure stays, even once `memory.delete` has
+tombstoned it. A user saga's receipt count reads every receipt of
+the org under the DDL deadline (`LOOM_CH_TIMEOUT_DDL_S`), once per saga; with
+`--resume`, when it finds rows, the step's delete and a recount read them again:
+`--org` and `--id` narrow a run. A user saga whose directory cannot be read is reported
+and skipped, and the run exits 1. With `--completed-since`, a count that exceeds its
+deadline, or a delete still running after `LOOM_ERASURE_MUTATION_WAIT_S`
+(`MutationStillRunning`), ends the run with that error at that saga: sagas are taken
+oldest request first, and those after it are not checked. Run the command again: it
+finds a receipt delete that is still running and waits for it. When a user saga's
+receipt count timed out, set a higher `LOOM_CH_TIMEOUT_DDL_S` for the command. `--org`
+and `--id`, with ids read from `loom.erasure_requests`, reach the other sagas. If a saga
+cannot be recovered, issue the same `erasure.request` again; the operation is
+idempotent.
 
 ### ClickStack erasure index
 
@@ -187,7 +207,9 @@ Loom keeps every row until its writer deletes it. Nothing is removed by age by d
 the retention gauges (`loom.retention.*`) only count candidates.
 
 - **Per table.** `LOOM_RETENTION_<TABLE>_DAYS=N` for `audit_log`, `agent_events`,
-  `memory`, `memory_embeddings`, `conversations`, `chunks` and `documents`.
+  `memory`, `memory_embeddings`, `conversations`, `chunks` and `documents`. The memory
+  window also expires `memory_versions`, a key's version history
+  ([retention and erasure](../features/memory/retention-and-erasure.md#configured-retention)).
 - **Per namespace.** `retention_days` in the namespace's registration
   (`namespace.register`); the managed tables' TTL becomes one `multiIf` over every
   namespace that sets it. Audit deletion uses only `LOOM_RETENTION_AUDIT_LOG_DAYS`;
@@ -222,11 +244,13 @@ docker exec loom-workers loom code compact --table all --apply # OPTIMIZE … FI
 ```
 
 It runs `OPTIMIZE … FINAL` on a code vector table (`code_chunks_prefix` by default,
-`code_chunks`, `all`, or a table in `LOOM_CODE_VECTOR_TABLES`) once its physical copies
-per key reach `--min-ratio` (default `LOOM_CODE_COMPACT_MIN_RATIO`, 1.5), and waits for
-the merge (`--timeout-s`). `code_chunks` is the largest table in a code-heavy deployment;
-compact it in an announced window. Bulk passes compact on their own after
-`LOOM_CODE_COMPACT_AFTER_BULK_ROWS` rows.
+`code_chunks`, `all`, or a table in `LOOM_CODE_VECTOR_TABLES`) once its physical copies per
+key reach `--min-ratio` (default `LOOM_CODE_COMPACT_MIN_RATIO`, 1.5), and waits for the
+merge (`--timeout-s`). `code_chunks` is the largest table in a code-heavy deployment and has
+no partition key, so its `OPTIMIZE … FINAL` is one merge of the whole table: it runs long
+and needs free disk about the size of the table, and where there is less the server refuses
+it and the command reports the error. Compact it in an announced window. Bulk passes compact
+on their own after `LOOM_CODE_COMPACT_AFTER_BULK_ROWS` rows.
 
 **Changing a table's sort key, partition key or vector codec** is a rebuild, never an
 `ALTER`: `scripts/ops/table_rebuild.py` and `scripts/ops/vector_codec_rebuild.py` copy
@@ -506,6 +530,97 @@ SELECT name, formatReadableSize(free_space) FROM system.disks;
 Let merges collapse versions after large erasures, compact the code vector tables, or
 opt into per-table retention. The symptom-first version of this is in
 [troubleshooting](./troubleshooting.md#the-host-or-clickhouse-runs-out-of-disk).
+
+## Counting proposals edited while pending
+
+What is known about a pending [proposal](../features/memory/writing.md#proposals) was
+learned from the text it held at that moment: a graded run relied on that text, and a
+model's opinion was asked for it. A writer who proposes other text under the same key
+before a reviewer decides leaves that evidence about text nobody is reviewing. The
+statements below count how often that happens in one namespace. They read keys, statuses
+and stored hashes, never a value, and write nothing. They are an operator's read on the
+database, outside Loom's API and its tenant check: bind `org` and `ns` every time.
+
+A key is one identity's row: `(org, namespace, agent, user_id, session_id, memory_key)`.
+The version history keeps every version of a row with its `status` and the hash of its
+text (`content_sha256`), and a version written as a proposal has `status = 'proposed'`.
+Each statement answers two numbers:
+
+- `proposed_keys`: the keys that held a proposed version;
+- `edited_while_pending`: of those, the keys whose proposed versions hold more than one
+  hash.
+
+A pin, a tag or a lock of a pending proposal writes a version with the same hash and
+counts nothing.
+
+Under the ClickHouse memory authority, read `loom.memory_versions`. A version that two
+parts still hold is one hash, so the statement needs no `FINAL`:
+
+```sql
+SELECT count() AS proposed_keys,
+       countIf(texts > 1) AS edited_while_pending
+FROM
+(
+    SELECT agent, user_id, session_id, memory_key,
+           uniqExact(content_sha256) AS texts
+    FROM loom.memory_versions
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND status = 'proposed'
+      AND match(content_sha256, '^[0-9a-f]{64}$')
+    GROUP BY agent, user_id, session_id, memory_key
+)
+```
+
+`match(content_sha256, '^[0-9a-f]{64}$')` keeps the versions that store a hash and leaves
+out one whose hash column is at its default. Save the statement to a file and bind the two
+parameters on the command line:
+
+```bash
+clickhouse-client --param_org='<org>' --param_ns='<namespace>' --queries-file pending-edits.sql
+```
+
+Under the [Postgres memory authority](./postgres.md), read the revision journal,
+`loom.memory_revisions`. A revision keeps its key and status in typed columns, and one
+written before those columns existed has them NULL with its payload in place, so the
+statement takes each from the column or, when it is NULL, from `row`
+([revision metadata](../architecture/storage-authority.md#revision-metadata)):
+
+```sql
+SELECT count(*) AS proposed_keys,
+       count(*) FILTER (WHERE texts > 1) AS edited_while_pending
+FROM (
+    SELECT coalesce(agent, row->>'agent') AS agent,
+           user_id,
+           coalesce(session_id, row->>'session_id') AS session_id,
+           coalesce(memory_key, row->>'memory_key') AS memory_key,
+           count(DISTINCT content_sha256) AS texts
+    FROM loom.memory_revisions
+    WHERE org = :'org' AND namespace = :'ns'
+      AND coalesce(status, row->>'status', 'active') = 'proposed'
+      AND content_sha256 ~ '^[0-9a-f]{64}$'
+    GROUP BY 1, 2, 3, 4
+) AS keys;
+```
+
+```bash
+psql "$LOOM_PG_DSN" -v org='<org>' -v ns='<namespace>' -f pending-edits-journal.sql
+```
+
+Under that authority the ClickHouse statement answers the same for every revision already
+delivered; the journal is the one to trust, since ClickHouse's history follows it.
+
+What the figure says and does not say:
+
+- The share `edited_while_pending / proposed_keys` says how often evidence gathered for a
+  proposal's earlier text would stand beside other text in this queue.
+- It counts keys, not edits: a proposal edited five times counts once.
+- It overstates when a key is proposed again. A key that was proposed, then decided or
+  deleted, and proposed again with other text has two hashes among its proposed versions
+  and counts as edited, though no text changed while it was pending. A rejected key that
+  its writer proposes again is the common form. The figure is an upper bound.
+- It counts what the history still holds. Versions an [erasure](#erasure) removed are not
+  counted.
+- A namespace with no proposal answers `0, 0`.
 
 ## Related
 

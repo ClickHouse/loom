@@ -16,12 +16,14 @@ from server.llm import traits
 from server.llm.anthropic import AnthropicLLMClient
 from server.llm.client import _build_llm_client
 from server.llm.fake import FakeLLMClient
+from server.observability import cost_accumulator
 
 
 class _Response:
     def __init__(self, data: dict, status: int = 200) -> None:
         self._data = data
         self.status_code = status
+        self.reason_phrase = ""
         self.text = str(data)
         self.request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
 
@@ -317,6 +319,140 @@ async def test_a_refused_temperature_is_dropped_and_never_sent_again(
     assert "temperature" not in stub.calls[1]["json"]  # the re-send
     assert "temperature" not in stub.calls[2]["json"]  # the next call, from the start
     assert len(stub.calls) == 3
+
+
+def _cache_controls(stub: _StubHTTP) -> list[dict]:
+    return [call["json"]["system"][0]["cache_control"] for call in stub.calls]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        # The Messages API's own shape: the path leads the message.
+        {
+            "type": "invalid_request_error",
+            "message": "system.0.cache_control.ttl: Extra inputs are not permitted",
+        },
+        # A gateway that names the field in `param` and not in its message.
+        {"message": "Extra inputs are not permitted", "param": "system.0.cache_control.ttl"},
+        {"type": "invalid_request_error", "message": "unknown field `ttl`"},
+        # Prose that capitalises the field.
+        {"message": "1-hour cache TTL is not supported for this model"},
+    ],
+)
+async def test_a_refused_cache_lifetime_is_dropped_and_never_sent_again(
+    monkeypatch: pytest.MonkeyPatch, keyed, error: dict
+) -> None:
+    """A gateway or model that refuses the lifetime answers the same call on the
+    five-minute default, and later calls in the scope no longer ask."""
+    stub = _SeqHTTP([({"type": "error", "error": error}, 400), _canned(), _canned()])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+    client = AnthropicLLMClient(model="claude-sonnet-5-5")
+
+    with anthropic_mod.cache_ttl("1h"):
+        assert (await client.complete("sys", "user")).text == "hello"
+        await client.complete("sys", "user")
+
+    assert _cache_controls(stub) == [
+        {"type": "ephemeral", "ttl": "1h"},
+        {"type": "ephemeral"},  # the re-send
+        {"type": "ephemeral"},  # the next call, from the start
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message",
+    [
+        "prompt is too long",
+        # The whole object refused: a re-send without the lifetime still carries it.
+        "system.0.cache_control: Extra inputs are not permitted",
+    ],
+)
+async def test_a_400_that_does_not_name_the_cache_lifetime_keeps_it(
+    monkeypatch: pytest.MonkeyPatch, keyed, message: str
+) -> None:
+    refusal = {"type": "error", "error": {"type": "invalid_request_error", "message": message}}
+    stub = _SeqHTTP([(refusal, 400), _canned()])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+    client = AnthropicLLMClient(model="claude-sonnet-5-5")
+
+    with anthropic_mod.cache_ttl("1h"):
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.complete("sys", "user")
+        await client.complete("sys", "user")
+
+    assert _cache_controls(stub) == [{"type": "ephemeral", "ttl": "1h"}] * 2
+
+
+_TTL_REFUSAL = {
+    "type": "error",
+    "error": {
+        "type": "invalid_request_error",
+        "message": "system.0.cache_control.ttl: Extra inputs are not permitted",
+    },
+}
+
+
+@pytest.mark.asyncio
+async def test_a_400_naming_a_lifetime_the_request_did_not_send_is_not_re_sent(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    """A 400 naming `ttl` on a request that sent no lifetime raises after one request."""
+    stub = _SeqHTTP([(_TTL_REFUSAL, 400), _canned()])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await AnthropicLLMClient(model="claude-sonnet-5-5").complete("sys", "user")
+
+    assert _cache_controls(stub) == [{"type": "ephemeral"}]
+
+
+@pytest.mark.asyncio
+async def test_a_lifetime_refusal_is_re_sent_once(monkeypatch: pytest.MonkeyPatch, keyed) -> None:
+    """A re-send without the lifetime that is refused the same way raises."""
+    stub = _SeqHTTP([(_TTL_REFUSAL, 400), (_TTL_REFUSAL, 400), _canned()])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+
+    with anthropic_mod.cache_ttl("1h"), pytest.raises(httpx.HTTPStatusError):
+        await AnthropicLLMClient(model="claude-sonnet-5-5").complete("sys", "user")
+
+    assert _cache_controls(stub) == [{"type": "ephemeral", "ttl": "1h"}, {"type": "ephemeral"}]
+
+
+@pytest.mark.asyncio
+async def test_a_write_after_a_refused_lifetime_is_billed_as_a_five_minute_write(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    """The re-send asked for no lifetime, so a reply without the per-lifetime split is
+    a five-minute write, $2.50 per million tokens here, though the scope says one hour."""
+    written = _canned(tokens=(0, 0))
+    written["usage"]["cache_creation_input_tokens"] = 1_000_000
+    stub = _SeqHTTP([(_TTL_REFUSAL, 400), written])
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+    acc = cost_accumulator.begin_op()
+
+    with anthropic_mod.cache_ttl("1h"):
+        await AnthropicLLMClient(model="claude-sonnet-5-5").complete("sys", "user")
+
+    assert _cache_controls(stub) == [{"type": "ephemeral", "ttl": "1h"}, {"type": "ephemeral"}]
+    assert acc.cost_usd == pytest.approx(2.5)
+
+
+@pytest.mark.asyncio
+async def test_the_cache_lifetime_ends_with_its_scope(
+    monkeypatch: pytest.MonkeyPatch, keyed
+) -> None:
+    stub = _StubHTTP(_canned())
+    monkeypatch.setattr(anthropic_mod, "_http_client", lambda: stub)
+    client = AnthropicLLMClient(model="claude-sonnet-5-5")
+
+    with anthropic_mod.cache_ttl("1h"):
+        await client.complete("sys", "inside")
+    await client.complete("sys", "after")
+
+    assert _cache_controls(stub) == [{"type": "ephemeral", "ttl": "1h"}, {"type": "ephemeral"}]
 
 
 @pytest.mark.asyncio

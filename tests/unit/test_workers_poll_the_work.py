@@ -50,6 +50,22 @@ def test_next_interval_is_the_idle_interval_only_for_a_clean_idle_pass_on_a_spec
     assert sup.next_interval_seconds(with_idle, None) == 5.0
 
 
+def test_a_clean_pass_left_behind_waits_the_behind_interval() -> None:
+    async def _noop() -> None:
+        pass
+
+    hourly = WorkerSpec("w", 3600, _noop, behind_interval_seconds=60)
+    behind = pass_context.PassContext(worker="w", behind=True)
+    done = pass_context.PassContext(worker="w")
+    assert sup.next_interval_seconds(hourly, behind) == 60.0
+    assert sup.next_interval_seconds(hourly, done) == 3600.0
+    # A partial pass keeps the partial-retry wait.
+    assert sup.next_interval_seconds(hourly, behind, partial=True) == min(
+        3600.0, settings.worker_partial_retry_s
+    )
+    assert sup.next_interval_seconds(WorkerSpec("w", 3600, _noop), behind) == 3600.0
+
+
 def test_a_failed_leg_on_a_long_interval_worker_retries_within_the_hour_then_backs_off() -> None:
     async def _noop() -> None:
         pass
@@ -119,6 +135,7 @@ def test_the_three_workers_carry_their_idle_interval_in_the_registry(
     monkeypatch.setattr(settings, "embedding_worker_enabled", True)
     monkeypatch.setattr(settings, "entity_extract_enabled", True)
     monkeypatch.setattr(settings, "code_embed_recovery_enabled", True)
+    monkeypatch.setattr(settings, "audit_verifier_enabled", True)
     by_name = {s.name: s for s in enabled_workers()}
     assert (
         by_name["embedding_worker"].idle_interval_seconds
@@ -136,7 +153,12 @@ def test_the_three_workers_carry_their_idle_interval_in_the_registry(
     for name in ("embedding_worker", "entity_extractor", "code_embed_recovery"):
         assert by_name[name].idle_interval_seconds > by_name[name].interval_seconds
     # a worker without an idle interval keeps the interval
-    assert by_name.get("audit_verifier", WorkerSpec("x", 1, None)).idle_interval_seconds is None  # type: ignore[arg-type]
+    assert by_name["audit_verifier"].idle_interval_seconds is None
+    # the audit verifier catches up at its behind interval
+    assert (
+        by_name["audit_verifier"].behind_interval_seconds
+        == settings.audit_verifier_behind_interval_seconds
+    )
 
 
 # ------------------------------------------------------- code_embed_recovery
@@ -517,7 +539,6 @@ def ee_env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ee, "_extract", _extract)
     monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
     monkeypatch.setattr(ee, "_heal_due", lambda now=None: False)
-    monkeypatch.setattr(settings, "entity_extract_full_scan_seconds", 0)
     ee._parse_fail_streaks.clear()
     return env
 
@@ -1034,7 +1055,7 @@ def test_a_redacted_head_is_no_entity_candidate() -> None:
     from server.memory import store as mr
 
     ch = _CH(answers=[[{**_item("k1", []), "memory_type": "semantic", "value": "x"}]])
-    asyncio.run(mr.find_unentitied_memories(batch_size=5, ch=ch))
+    asyncio.run(mr.find_unentitied_memories(batch_size=5, ch=ch, exclude_orgs=frozenset()))
     keys, rows = ch.queries
     assert "argMax(m.redacted_at IS NULL, version) = 1" in keys
     assert "AND redacted_at IS NULL" in rows

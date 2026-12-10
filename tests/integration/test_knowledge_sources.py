@@ -12,11 +12,14 @@ import os
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 
+from tests import end_user_issuer
+from tests.integration._eventually import acl_change_adopted
 from tests.integration._resources import unique_org
 from tests.integration._sources import CONFIG, NAME, seed_source
 from tests.integration._spawn import loom_server
@@ -113,6 +116,74 @@ def test_list_and_inspect_read_the_registry(control_plane_url: str, tenant: Any)
     assert missing.json()["detail"]["code"] == "SOURCE_NOT_FOUND"
 
 
+def test_a_listed_source_states_who_reads_its_copies(
+    control_plane_url: str, plain_source: Any
+) -> None:
+    org, ns = plain_source
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
+    assert listed.status_code == 200, listed.text
+    [entry] = listed.json()["sources"]
+    seen = _post(
+        control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": NAME}
+    )
+    assert seen.status_code == 200, seen.text
+    # A shared-credential source of folders: every reader of the namespace reads every
+    # copy, and a later pass brings in what the folders then hold.
+    assert entry["access_rule"] == {
+        "reader_policy": "collection_wide",
+        "reason": "",
+        "stores_copy": True,
+        "later_matches": True,
+        "limits": [],
+    }
+    assert seen.json()["access_rule"] == entry["access_rule"]
+
+
+def test_a_shared_source_answers_no_evidence_state(
+    control_plane_url: str, plain_source: Any
+) -> None:
+    org, ns = plain_source
+    seen = _post(
+        control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": NAME}
+    )
+    assert seen.status_code == 200, seen.text
+    answer = seen.json()
+    assert answer["credential_mode"] == "shared"
+    # The field is on the wire, and a shared-credential source has no owner to answer a
+    # listing state to.
+    assert answer["permission_evidence"] == ""
+
+
+def _as_user(url: str, org: str, user: str, op: str, body: dict[str, Any]) -> httpx.Response:
+    headers = {"Authorization": f"Bearer {end_user_issuer.mint(org, user)}"}
+    return httpx.post(f"{url}/v1/{op}", json={"org": org, **body}, headers=headers, timeout=30.0)
+
+
+def test_a_non_member_gets_the_refusal_a_missing_collection_gives(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    if not end_user_issuer.configured():
+        pytest.skip("no test end-user issuer: run `python -m tests.end_user_issuer <dir>`")
+    org, tag = unique_org("ksrc"), uuid.uuid4().hex[:6]
+    private, missing = f"col-private-{tag}", f"col-missing-{tag}"
+    created = _as_user(
+        control_plane_url, org, "alice", "collection.create", {"namespace": private, "parent": ""}
+    )
+    assert created.status_code == 200, created.text
+    acl_change_adopted()
+    seed_source(ch_client, org, private)
+    own = _as_user(control_plane_url, org, "alice", "knowledge.source.list", {"namespace": private})
+    assert own.status_code == 200 and [s["name"] for s in own.json()["sources"]] == [NAME]
+    for op, named in (("knowledge.source.list", {}), ("knowledge.source.inspect", {"name": NAME})):
+        closed = _as_user(control_plane_url, org, "bob", op, {"namespace": private, **named})
+        absent = _as_user(control_plane_url, org, "bob", op, {"namespace": missing, **named})
+        # One answer for a place the caller cannot read and one that does not exist: no
+        # rule, no source, and nothing that tells the two apart.
+        assert closed.status_code == absent.status_code != 200, (op, closed.text, absent.text)
+        assert closed.json()["detail"]["code"] == absent.json()["detail"]["code"], op
+        assert "access_rule" not in closed.text and "sources" not in closed.json()
+
+
 def test_sync_now_and_remove_write_state_and_registry_rows(
     control_plane_url: str, tenant: Any, ch_client: Any
 ) -> None:
@@ -123,8 +194,12 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         {"org": org, "namespace": ns, "name": name, "full": True},
     )
     assert asked.status_code == 200, asked.text
-    # The server under test runs no workers: the request waits.
-    assert asked.json() == {"name": name, "enabled": False}
+    # The server under test runs no workers: the request waits. The source was never
+    # synced, so its turn may start at once.
+    answer = asked.json()
+    starts = datetime.fromisoformat(answer.pop("starts_after"))
+    assert abs(starts - datetime.now(UTC)) < timedelta(minutes=2)
+    assert answer == {"name": name, "enabled": False, "copies": ""}
     [state] = _query(
         ch_client,
         "SELECT state_value, detail FROM loom.code_index_state FINAL "
@@ -134,7 +209,10 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         key=f"knowledge_source:{name}",
     )
     detail = json.loads(state["detail"])
-    assert state["state_value"] == "" and detail["full"] is True and detail["requested_at"]
+    assert state["state_value"] == "" and detail["full"] is True
+    # To the microsecond, the fraction always written: no two requests share a stamp.
+    stamp = detail["requested_at"]
+    assert datetime.fromisoformat(stamp).isoformat(timespec="microseconds") == stamp
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
     assert listed.json()["enabled"] is False
     [entry] = [e for e in listed.json()["sources"] if e["name"] == name]
@@ -143,6 +221,14 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "requested_at": detail["requested_at"],
         "last_synced_at": "",
         "status": "",
+        "reason": "",
+        "verified_at": "",
+        "copies_expired_at": "",
+        "silent": False,
+        "copies_withheld_at": "",
+        "copies_delete_at": "",
+        "copies_withheld": None,
+        "next_due_at": "",
         "documents_seen": 0,
         "changed": 0,
         "removed": 0,
@@ -164,7 +250,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     body = {"org": org, "namespace": ns, "name": name, "confirm": name, "delete_documents": True}
     removed = _post(control_plane_url, "knowledge.source.remove", body)
     assert removed.status_code == 200, removed.text
-    assert removed.json() == {"name": name, "documents_pending": 0}
+    assert removed.json() == {"name": name, "documents_pending": 0, "copies": ""}
     rows = _query(
         ch_client,
         "SELECT kind, config_json, credential_enc, created_by, active FROM loom.knowledge_sources FINAL "

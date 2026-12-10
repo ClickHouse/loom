@@ -21,21 +21,28 @@ What you get once it is installed:
   `LOOM_INJECT_CONTEXT=false`.
 - **Ambient capture** — every tool call, every edit, every failed command
   becomes an episodic observation; the session's turns go to the
-  conversation plane and, at session end, to `memory.set_from_messages` so
-  the server extracts the durable facts (a session with under 40 bytes of
-  user and assistant text is not sent). No model call in the hooks.
+  conversation plane and, in windows of up to 200, to
+  `memory.set_from_messages` so the server extracts the durable facts: a
+  window goes before a compaction, at a `Stop` once 40 turns follow the
+  last window or once two do and it is 30 minutes old, and at the
+  session's end (a window with under 40 bytes of user and assistant text
+  is not sent). No model call in the hooks.
 - **loom-code-shunt** — in a loom-indexed repository, a `cat` of a whole file
   or an `rg` over the tree is denied with the `code.*` op to call instead.
 - **Blast radius, file context, test gate, working memory, run ledger** — as
-  in the Claude Code plugin; the README there documents every knob.
+  in the Claude Code plugin; the README there documents every knob. The run
+  the ledger keeps is not graded and names no memory as relied on; a pipeline
+  that starts a session can grade it
+  ([grade runs from CI](../../docs/guides/grade-runs-from-ci.md)).
 
 ## Data handling
 
 The hooks send prompts, tool inputs and outputs, file paths, repository identity,
 session summaries and outlines of uncommitted diffs to the configured Loom server.
-The server can keep conversation turns, extract memories from the session's last
-200 turns, and pass text to the providers its operator configures. Users whose
-grants allow them to read a stored row, and the server's operator, can read it.
+The server can keep conversation turns, extract memories from the session's turns,
+which reach it in windows of up to 200, and pass text to the providers its operator
+configures. Users whose grants allow them to read a stored row, and the server's
+operator, can read it.
 Client-side redaction of common credentials is best effort; MCP tool arguments
 and manually saved session briefs bypass it.
 

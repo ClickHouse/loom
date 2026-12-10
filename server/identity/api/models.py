@@ -9,8 +9,12 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from server.core.past_time import Coverage
+from server.memory.api.models_common import ChecksHeld
+from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
 from server.memory.domain.code_change import CodeChangePolicy
+from server.memory.domain.curator import Mode as CuratorMode
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
 from server.operations.base import GrantRoleStr
@@ -143,10 +147,19 @@ class NamespaceRegisterInput(BaseModel):
     consolidation_enabled: bool | None = None  # background memory.consolidate
     # 0.0 inherits the global cap.
     daily_cost_cap_usd: float | None = Field(default=None, ge=0.0)
-    # Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default.
+    # Separate daily cap for each named user_id, USD; 0 inherits the server default.
     daily_user_cost_cap_usd: float | None = Field(default=None, ge=0.0)
     # Existing task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = Field(default=None, max_length=128)
+    reminder_inbox: str | None = Field(
+        default=None,
+        max_length=128,
+        description=(
+            "Task inbox owned by this namespace that receives its weekly reminder, where "
+            "every reader of the inbox sees how much waits and which accounts should act; "
+            "empty turns the reminder off and None, the default, keeps the stored inbox."
+        ),
+    )
     # Omitted keeps the stored threshold; an explicit null inherits LOOM_CONFLICT_THRESHOLD.
     conflict_threshold: float | None = None
     # Days rows are kept, except memory, document and chunk rows under the Postgres
@@ -159,7 +172,8 @@ class NamespaceRegisterInput(BaseModel):
     # `private` = members-only; `public` = read-by-anyone-in-org + appears in
     # namespace.browse. Write access still requires membership.
     visibility: VisibilityStr | None = None  # fresh: private
-    # When true, writer/admin self-joins go pending; viewer stays auto-approved.
+    # Read only under `inherit`: when true, every self-join, viewer included, waits for an
+    # admin.
     requires_approval: bool | None = None
     # How the namespace is joined. None keeps the stored value
     # (a settings write never resets it); `inherit` derives the rule from
@@ -189,10 +203,12 @@ class NamespaceRegisterInput(BaseModel):
     # Empty ⇒ namespace-level defaults apply uniformly.
     tag_registry: list[NamespaceTypeConfig] = Field(default_factory=list)
     default_conflict_policy: ConflictPolicyStr | None = None  # fresh: auto_reinforce
-    # How proposals (facts written with memory.set
-    # proposed=true) are decided. None keeps the stored policy; the default
-    # ({"mode": "manual"}) clears it. Only an owner-set `auto` lets loom accept
-    # or reject a proposal on its graded runs without a person.
+    # The owner's rule for proposals (facts written with memory.set
+    # proposed=true): under mode `auto`, `run.grade` rejects one once its failed
+    # graded runs reach `reject_after_fails` (0 = never), and no policy accepts
+    # one. A human administrator who is not its proposer accepts a proposal with
+    # `memory.proposal_decide`. None keeps the stored policy; the default
+    # ({"mode": "manual"}) clears it.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat this namespace's code-linked memories when their code changes:
     # `retire_removed` (the default: search leaves out a memory whose code is all gone,
@@ -201,6 +217,25 @@ class NamespaceRegisterInput(BaseModel):
     # one that no longer holds gets a suggested correction, from the code's next edit on).
     # No policy writes the memory. None keeps the stored policy.
     code_change_policy: CodeChangePolicy | None = None
+    # A mode other than `off` is refused on a person's own namespace (PERSONAL_NAMESPACE)
+    # and on a namespace whose kind is not `memory`. The mode records the choice: a pass
+    # also needs the deployment's own switch. The description opens with what `assist`
+    # sends: the API reference prints a description's first sentence and the TypeScript
+    # SDK its first 160 characters.
+    curator_mode: CuratorMode | None = Field(
+        default=None,
+        description=(
+            "`off`, `findings` or `assist`, which calls a model: "
+            f"{curator.MODEL_SCOPE}: {curator.ASSIST_SENDS}. "
+            "The mode says whether the curator's scheduled pass reads this namespace: "
+            "none does under `off` (a fresh row), a pass under `findings` reports what "
+            "`curator.status` reports and calls no model, and a pass under `assist` "
+            "also asks a model whether each pending proposal fits the namespace's guide, "
+            "and to draft an answer to a question people keep asking from a shared "
+            "document that answers it, as a candidate an administrator reviews. "
+            "None keeps the stored mode."
+        ),
+    )
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -210,6 +245,11 @@ class NamespaceRegisterOutput(BaseModel):
     updated_at: datetime
     # The visibility stored by this write (`private` for a restricted namespace).
     visibility: VisibilityStr = "private"
+    # When a change of `retention_days` reaches the rows written before it, as an
+    # estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering
+    # deletes them after their restamp and the TTL merge it schedules. Null when the
+    # call changes no retention or the estimate could not be read.
+    retention_applies_by: datetime | None = None
 
 
 class NamespaceListInput(BaseModel):
@@ -217,8 +257,10 @@ class NamespaceListInput(BaseModel):
     # True lists active namespaces only; false includes soft-deleted ones.
     active_only: bool = True
     tags: list[str] = Field(default_factory=list)  # ANY-match filter
-    # At most this many rows, in namespace-name order; 1 to 2,000.
+    # Rows per page, in namespace-name order; 1 to 2,000.
     limit: int = Field(default=200, ge=1, le=2000)
+    # Resume after the previous page with the same filters; unset for the first page.
+    cursor: str | None = None
 
 
 class _NamespaceEntry(BaseModel):
@@ -232,10 +274,15 @@ class _NamespaceEntry(BaseModel):
     daily_cost_cap_usd: float = 0.0
     daily_user_cost_cap_usd: float = 0.0
     budget_alert_inbox: str = ""
+    # Task inbox that receives the namespace's weekly reminder; empty for none.
+    reminder_inbox: str = ""
     conflict_threshold: float | None = None
     retention_days: int = 0
     warm_days: int = 0
     visibility: VisibilityStr = "private"
+    # Whether the curator's scheduled pass reads the namespace: the stored word, `off`
+    # for a row that never set one.
+    curator_mode: str = "off"
     created_at: datetime
     updated_at: datetime
 
@@ -243,6 +290,10 @@ class _NamespaceEntry(BaseModel):
 class NamespaceListOutput(BaseModel):
     # The org's registry rows matching the filters, in namespace-name order.
     rows: list[_NamespaceEntry]
+    # Pass as `cursor` for the next page; None when this page is the last.
+    next_cursor: str | None = None
+    # True when more rows follow this page (`next_cursor` is set).
+    truncated: bool = False
 
 
 class NamespaceGetInput(BaseModel):
@@ -272,22 +323,29 @@ class NamespaceGetOutput(BaseModel):
     coverage_sweep: bool | None = None
     # True when background `memory.consolidate` runs on this namespace.
     consolidation_enabled: bool | None = None
-    # Upstream spend cap per rolling 24 hours, in USD; 0 inherits the global cap.
+    # Upstream spend cap over the current hour and the 24 before it, in USD; 0 inherits
+    # the global cap.
     daily_cost_cap_usd: float | None = None
-    # Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default.
+    # Separate daily cap for each named user_id, USD; 0 inherits the server default.
     daily_user_cost_cap_usd: float | None = None
     # Task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = None
+    # Task inbox owned by this namespace that receives its weekly reminder; empty for none.
+    reminder_inbox: str | None = None
     # Cosine at which a write is flagged `conflicted`; None inherits the server threshold.
     conflict_threshold: float | None = None
     # Rows older than this many days are deleted, except memory, document and chunk rows
     # under the Postgres authority; 0 inherits the global retention.
     retention_days: int | None = None
+    # Effective conversation TTL in days: namespace `retention_days` when non-zero,
+    # otherwise deployment `retention_conversations_days` (0 = forever).
+    effective_retention_conversations_days: int | None = None
     # Rows older than this many days move to the warm tier; 0 inherits the global tiering.
     warm_days: int | None = None
     # `private` (members only) or `public` (readable org-wide, listed by `namespace.browse`).
     visibility: VisibilityStr | None = None
-    # True when writer/admin self-joins wait for an admin's approval.
+    # Read only under `inherit`: true makes every self-join, viewer included, wait for an
+    # admin.
     requires_approval: bool | None = None
     # The stored word and the resolved one (inherit folded).
     join_policy: str | None = None
@@ -303,11 +361,17 @@ class NamespaceGetOutput(BaseModel):
     # How close writes are settled: `auto_reinforce` (the default when unset),
     # `manual_review`, `newest_wins` or `append_only`.
     default_conflict_policy: str | None = None
-    # How proposals (`memory.set proposed=true`) are decided; the manual default when unset.
+    # The owner's rule for proposals (`memory.set proposed=true`): under mode `auto`,
+    # `run.grade` rejects one once its failed graded runs reach `reject_after_fails`
+    # (0 = never), and no policy accepts one; the manual default when unset.
     proposal_policy: ProposalPolicy | None = None
     # How reads treat the namespace's code-linked memories when their code changes:
     # `retire_removed` (the default), `flag` or `revise`.
     code_change_policy: CodeChangePolicy | None = None
+    # Whether the curator's scheduled pass reads the namespace: `off` for a row that
+    # never set a mode, else the stored word (`findings`, `assist`, or a mode a newer
+    # build stored, served as it is).
+    curator_mode: str | None = None
     # Per-tag configuration rows (retention, dedup threshold, hot quota, conflict policy);
     # empty when none are registered.
     tag_registry: list[dict[str, Any]] | None = None
@@ -345,12 +409,14 @@ class NamespaceBrowseInput(BaseModel):
     # Substring match on the namespace name or description, or on a public
     # namespace's guide summary.
     query: str = ""
-    # At most this many rows, most members first; `closed` rows are dropped after the limit.
+    # At most this many rows, most members first.
     limit: int = Field(default=50, ge=1, le=500)
-    # `closed` rows (bench/scratch) are omitted unless asked for;
-    # `kinds` narrows the directory (e.g. ["code"] for the Code view).
+    # `closed` rows (bench/scratch) are omitted unless asked for, and then listed only
+    # where the caller, or a delegated token's creator, holds a grant or request, or to a
+    # flat admin.
     include_closed: bool = False
-    # Only these kinds (`memory`, `code`, `bench`); empty lists every kind.
+    # Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty
+    # lists every kind.
     kinds: list[str] = Field(default_factory=list)
 
 
@@ -362,9 +428,10 @@ class _BrowseEntry(BaseModel):
     member_count: int
     requires_approval: bool = False
     created_at: datetime
-    # The resolved join policy (open | approval | closed), the
-    # caller's standing on the row (none | pending | member), and for a code
-    # namespace the repository and branch it indexes.
+    # The resolved join policy (open | approval | closed), the caller's standing on the row
+    # (none | pending | member) and its active role there, and for a code namespace the
+    # repository and branch it indexes. A delegated token's standing is its own grant or
+    # request, and its role the one its gate admits it at.
     join_policy: str = "approval"
     visibility: str = "public"
     my_status: Literal["none", "pending", "member"] = "none"
@@ -372,8 +439,8 @@ class _BrowseEntry(BaseModel):
     repo: str = ""
     branch: str = ""
     # The current revision of the namespace's guide (the `expected_revision` of its next
-    # `namespace.guide_set`) and its one-line summary, for a public row or one the caller
-    # belongs to; 0 and "" when it never had a guide, and "" when the guide was cleared.
+    # `namespace.guide_set`) and its one-line summary, for a public row or one listed with
+    # a `my_role`; 0 and "" when it never had a guide, and "" when the guide was cleared.
     guide_revision: int = 0
     guide_summary: str = ""
 
@@ -387,29 +454,35 @@ class NamespaceBrowseOutput(BaseModel):
 class NamespaceJoinInput(BaseModel):
     org: str
     namespace: str
-    # Role to self-grant. viewer auto-activates; writer/admin ALWAYS land
-    # pending (regardless of requires_approval) — an existing admin approves
-    # via grants.approve. The creator is auto-granted admin at register time.
+    # Role to self-grant or ask for, writer by default. Viewer on an open namespace that is
+    # not restricted (by its directory row or its repository config) is active at once, and
+    # a join for more than the caller holds waits for an admin's grants.approve. A closed
+    # namespace takes none, nor does a restricted one from a caller with no grant or request
+    # there, unless it is a repository (a code directory row) whose rule resolves to
+    # approval. The creator is auto-granted admin at register time.
     role: GrantRoleStr = "writer"
     # Dev-mode override; ignored when a JWT is present.
     subject: str | None = None
 
 
 class NamespaceJoinOutput(BaseModel):
-    # True when this call granted access or recorded an elevation on an existing grant;
-    # false for a no-op or a request that left the caller with no access yet.
+    # True when this call granted access or filed a request beside a role the caller
+    # holds; false for a no-op or a request that left the caller with no access yet.
     joined: bool
     namespace: str
-    # The role that actually took effect now. A gated writer/admin request
-    # auto-grants viewer so the user is functional while waiting.
+    # The caller's role after the call, an inheriting service account's creator's where it
+    # holds none of its own; while the request of a caller holding no role waits, the role
+    # it asks for, which gives no access until an admin approves it.
     role: GrantRoleStr
-    # `active` when the role took effect, `pending` while a request waits for an admin.
+    # `active` when the role this call asked for is in effect, `pending` while it waits for
+    # an admin.
     status: str = "active"
-    # The role queued for, when a writer/admin request was gated.
+    # The role a waiting request asks for; None when no request waits.
     requested_role: GrantRoleStr | None = None
-    # Active admins who can approve the pending request; empty when nothing is pending.
+    # Active admins who can approve the pending request; empty when nothing is pending, or
+    # when the namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
-    # When the grant row was written; for a no-op, the existing grant's time.
+    # When the call ran, which is the written row's `granted_at` when it wrote one.
     joined_at: datetime
 
 
@@ -467,7 +540,8 @@ class _MineEntry(BaseModel):
     # Role queued for on a gated namespace; None when no request is outstanding.
     pending_role: str | None = None
     pending_since: datetime | None = None
-    # Admins who could approve; populated only when pending_role is set.
+    # Admins who could approve; populated only when pending_role is set, and empty when the
+    # namespace has no admin and the request waits on the org's admins.
     pending_admins: list[str] = Field(default_factory=list)
     visibility: VisibilityStr = "private"
     # `memory`, `code`, `tracker`, `qa`, `bench`, `collection` or `personal` (a `col-` name).
@@ -483,6 +557,11 @@ class _MineEntry(BaseModel):
     # role shown is the creator's. Restricted namespaces are never inherited
     # and never appear this way.
     inherited: bool = False
+    # True when the caller took the namespace up, so a session's context pack reads its
+    # guide and pinned memories; False when the caller reaches it and did not. None where
+    # nothing is judged: the kind is not `memory`, the status is not `active`, or the
+    # take-up state could not be read.
+    in_sessions: bool | None = None
 
 
 class NamespaceListMineOutput(BaseModel):
@@ -757,6 +836,47 @@ class NamespaceRollbackOutput(BaseModel):
     sample: list[dict[str, Any]] = Field(default_factory=list)
     # When the rollback was written; None on a dry run or when no key differed.
     applied_at: datetime | None = None
+    # Up to 50 reinstated keys a required regression suite holds, in plan order, each as
+    # the 409 `CHECKS_REQUIRED` lists it; `content_sha256` is '' for a row graded `high`.
+    # An apply with any is refused whole: record passing results for each hash, lift the
+    # requirement, or narrow the rollback with `memory_keys`.
+    held: list[ChecksHeld] = Field(default_factory=list)
+    # How many reinstated keys are held, listed or not.
+    held_total: int = 0
+
+
+# ------------------------------------------------------------------
+# namespace.history_coverage — what a read of the past can answer for.
+# ------------------------------------------------------------------
+
+
+class NamespaceHistoryCoverageInput(BaseModel):
+    """State what a read of a namespace at another time can answer for, without reading
+    any content: from when memory history is retained, the retention window in force,
+    whether the time is settled, and the level each kind of content is answered at.
+    Send one instant (`known_as_of`, `as_of`, both, or neither for now) or one period
+    (`since`, with `until`)."""
+
+    org: str
+    namespace: str
+    # Record time of the instant, now when unset: what the namespace held by then.
+    known_as_of: datetime | None = None
+    # World time of the instant: what held at that time, as recorded by `known_as_of`.
+    as_of: datetime | None = None
+    # Record time a period starts at, exclusive; not with `known_as_of` or `as_of`.
+    since: datetime | None = None
+    # Record time the period ends at, inclusive, now when unset; needs `since`.
+    until: datetime | None = None
+
+
+class NamespaceHistoryCoverageOutput(BaseModel):
+    # What a read at the instant, or at the end of the period, covers.
+    coverage: Coverage
+    # What a read at the start of the period covers; null for an instant.
+    coverage_start: Coverage | None = None
+    # For a period, how many keys changed in it by kind (`added`, `revised`, `retired`,
+    # `deleted`, `restored`), as `counts` of memory.changes; null for an instant.
+    changes: dict[str, int] | None = None
 
 
 # ------------------------------------------------------------------

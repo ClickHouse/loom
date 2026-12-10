@@ -737,7 +737,6 @@ async def test_http_timeouts_and_failures_keep_their_outcome(monkeypatch, spans,
     monkeypatch.setattr(http.gates, "tenant_slot", lambda *args: nullcontext())
     monkeypatch.setattr(http.llm_free, "serving", lambda *args: nullcontext())
     monkeypatch.setattr(http, "_emit_event", lambda *args, **kwargs: None)
-    monkeypatch.setattr(http, "_record_failure", lambda *args, **kwargs: None)
     op = SimpleNamespace(name="memory.search", handler=handler, idempotent=True)
     call = SimpleNamespace(
         request_id="request", raw_body={}, identity={"namespace": "ns"}, auth=None, target="ns"

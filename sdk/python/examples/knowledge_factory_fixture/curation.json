@@ -1,0 +1,25 @@
+{
+  "supporting_sentence": "The column `active_users` is retired and `active_accounts` replaces it.",
+  "candidate": {
+    "term": "active account",
+    "aliases": ["active accounts"],
+    "body": "An account that signed in at least once in the reporting week. Count it from the active_accounts column.",
+    "source_column": "active_accounts"
+  },
+  "amended": {
+    "term": "active account",
+    "aliases": ["active accounts"],
+    "body": "An account that signed in at least once in the reporting week. Count it from the active_accounts column of the weekly numbers source.",
+    "source_column": "active_accounts"
+  },
+  "personal_request": {
+    "request": "Show percentages with one decimal.",
+    "percent_decimals": 1
+  },
+  "team_note": {
+    "note": "Column names come from the data dictionary."
+  },
+  "reviewer_note": {
+    "note": "The report covers one calendar week."
+  }
+}

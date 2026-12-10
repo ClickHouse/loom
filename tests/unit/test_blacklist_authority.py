@@ -22,6 +22,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.memory.api.models_blacklist import BlacklistAddInput, BlacklistRemoveInput
+from server.memory.api.models_bulk import MemoryBulkSetOutput
 from server.memory.app.blacklist_guard import REGEX_MAX_LENGTH, compile_regex
 from server.operations.base import Role
 
@@ -382,7 +383,7 @@ def test_sweep_matrix(repo: _Repo, monkeypatch, scope: str, role: str) -> None:
         assert swept == []
 
 
-@pytest.mark.parametrize("role", ROLES)
+@pytest.mark.parametrize("role", [r for r in ROLES if r != "PLATFORM_ADMIN"])
 def test_sweep_hides_a_namespace_pattern_outside_the_callers_namespaces(
     repo: _Repo, monkeypatch, role: str
 ) -> None:
@@ -400,6 +401,17 @@ def test_sweep_hides_a_namespace_pattern_outside_the_callers_namespaces(
     assert foreign.value.detail["code"] == unknown.value.detail["code"] == "NOT_FOUND"
     assert "ns-b" not in str(foreign.value.detail)
     assert swept == []
+
+
+def test_a_platform_admin_sweeps_a_namespace_pattern_its_claim_does_not_name(
+    repo: _Repo, monkeypatch
+) -> None:
+    """Platform authority reaches every standard namespace, whatever the claim names."""
+    repo.rows["pb"] = _row("pb", "namespace", namespace="ns-b")
+    swept = _record_sweeps(monkeypatch)
+    set_current_auth(_auth("PLATFORM_ADMIN", namespaces=("ns-a",)))
+    asyncio.run(h.handle_blacklist_sweep(_sweep("pb", namespace="ns-a")))
+    assert [(c["org"], c["namespace"], c["scope"]) for c in swept] == [(ORG, "ns-b", "namespace")]
 
 
 def test_sweep_of_an_own_namespace_pattern_sweeps_that_namespace(repo: _Repo, monkeypatch) -> None:
@@ -671,7 +683,8 @@ def test_the_cache_keeps_a_scopes_oldest_regexes_within_its_program(monkeypatch)
 
 def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
     """Bytes x instructions bound what one write's regexes scan; a value past it
-    is refused, as a matched pattern is, without running them."""
+    is refused, as a matched pattern is, without running them. Inside `whole_checks`, as
+    an operator's import runs, it is checked whole and lands unless a pattern matches."""
     import server.memory.app.blacklist_guard as bl
 
     monkeypatch.setattr(bl, "_ensure_loaded", _loaded)
@@ -687,6 +700,13 @@ def test_a_value_past_the_regex_work_budget_is_refused(monkeypatch) -> None:
     # the budget is in bytes: RE2 scans UTF-8
     wide = "\u00e9" * (budget // 2 + 1)
     assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value=wide)) is not None
+    with bl.whole_checks():
+        assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * (budget + 1))) is None
+        hit = asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * budget + " ssn"))
+        assert hit is not None and hit.pattern_id == "r"
+        # What a restore's rows call (`enforce_rows`): it lets the value through.
+        asyncio.run(bl.enforce_on_insert(org=ORG, namespace=NS, value="x" * (budget + 1)))
+    assert asyncio.run(bl.find_match(org=ORG, namespace=NS, value="x" * (budget + 1)))
 
 
 def test_regexes_match_across_newlines_on_the_matcher_threads(monkeypatch) -> None:
@@ -1018,12 +1038,13 @@ def test_a_pass_that_starts_over_is_not_charged_the_regex_budget_again(monkeypat
     monkeypatch.setattr(bulk, "get_embedder", _Embedder)
     monkeypatch.setattr(write, "get_embedder", _Embedder)
     hits: list[Any] = []
+    committed = MemoryBulkSetOutput(written=[])
 
-    async def _pass(*_args: Any, **_kwargs: Any) -> str:
+    async def _pass(*_args: Any, **_kwargs: Any) -> MemoryBulkSetOutput:
         hits.append(await bl.find_match(org=ORG, namespace=NS, value="y" * 1_000))
         if len(hits) < 3:
             raise HeadMoved()
-        return "committed"
+        return committed
 
     async def _request() -> Any:
         bl.begin_request_budget()
@@ -1033,7 +1054,7 @@ def test_a_pass_that_starts_over_is_not_charged_the_regex_budget_again(monkeypat
         monkeypatch.setattr(bulk, "_bulk_set_once", _pass)
         return await bulk.handle_memory_bulk_set(_Input())
 
-    assert asyncio.run(_request()) == "committed"
+    assert asyncio.run(_request()) is committed
     assert hits == [None, None, None]
 
 

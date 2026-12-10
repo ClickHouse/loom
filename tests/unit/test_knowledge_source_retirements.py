@@ -7,6 +7,8 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import logging
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -21,8 +23,12 @@ from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.domain.sources import MIRRORED_ACCESS, WorkerSourceHistory
 from server.knowledge.store import source_retirements as queue
 from server.knowledge.store import sources as store
+from server.observability.budget_shape import current_budget_shape, note_budget_shape
+from tests.unit import test_source_worker_ops as ops
 from tests.unit.test_knowledge_sources import NS, ORG, _add
 from tests.unit.test_knowledge_sources import fake as fake
+from tests.unit.test_source_worker_ops import library as library
+from tests.unit.test_source_worker_ops import world as world
 
 
 @pytest.mark.parametrize("delete_documents", [False, True])
@@ -44,8 +50,10 @@ def test_mirrored_remove_always_queues_without_counting(
 
     monkeypatch.setattr(sources, "_queue_retirement", enqueue, raising=False)
     monkeypatch.setattr(store, "count_documents", forbidden)
-    out = asyncio.run(
-        sources.handle_knowledge_source_remove(
+
+    async def remove() -> tuple[Any, str]:
+        note_budget_shape("")
+        out = await sources.handle_knowledge_source_remove(
             KnowledgeSourceRemoveInput(
                 org=ORG,
                 namespace=NS,
@@ -54,8 +62,11 @@ def test_mirrored_remove_always_queues_without_counting(
                 delete_documents=delete_documents,
             )
         )
-    )
-    assert out.documents_pending == 0
+        return out, current_budget_shape()
+
+    out, shape = asyncio.run(remove())
+    # The request retires nothing itself, so it is held to the op's base budget.
+    assert out.documents_pending == 0 and shape == ""
     assert queued == [fake.rows[key].source_id]
     assert not fake.rows[key].active and fake.rows[key].pending_delete
     assert fake.rows[key].credential_enc == fake.rows[key].secret_enc == ""
@@ -98,17 +109,26 @@ def _seed_worker_row(fake: Any, legacy_only: bool) -> tuple[Any, Any]:
     return native_key, worker_key
 
 
+def _record_queue(fake: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """`_queue_retirement` as a recorder that sees the row still active and queues it."""
+    queued: list[str] = []
+
+    async def enqueue(src: Any) -> bool:
+        assert fake.rows[(src.org, src.namespace, src.name)].active
+        queued.append(src.source_id)
+        return True
+
+    monkeypatch.setattr(sources, "_queue_retirement", enqueue)
+    return queued
+
+
 @pytest.mark.parametrize("legacy_only", [False, True])
 def test_namespace_retirement_retires_a_worker_row_in_place(
     fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool
 ) -> None:
     native_key, worker_key = _seed_worker_row(fake, legacy_only)
     before = fake.rows.copy()
-
-    async def forbidden(*args: Any, **kwargs: Any) -> bool:
-        raise AssertionError("native retirement cannot queue worker cleanup")
-
-    monkeypatch.setattr(sources, "_queue_retirement", forbidden)
+    queued = _record_queue(fake, monkeypatch)
     push_retired: list[str] = []
 
     async def retire_push(src: Any) -> None:
@@ -125,6 +145,8 @@ def test_namespace_retirement_retires_a_worker_row_in_place(
     assert not worker.credential_enc and not worker.secret_enc
     assert before[worker_key].credential_enc
     assert worker.worker_history == before[worker_key].worker_history
+    # Its copies in the mirror are queued for retirement; the namespace source has none.
+    assert queued == [worker.source_id] and worker.pending_delete
 
 
 def test_namespace_retirement_clears_a_crawl_approval_on_a_worker_marked_row(
@@ -137,20 +159,19 @@ def test_namespace_retirement_clears_a_crawl_approval_on_a_worker_marked_row(
         approval_enc="sealed-approval",
         registrant_subject="admin",
     )
-
-    async def forbidden(*args: Any, **kwargs: Any) -> bool:
-        raise AssertionError("native retirement cannot queue worker cleanup")
-
-    monkeypatch.setattr(sources, "_queue_retirement", forbidden)
+    _record_queue(fake, monkeypatch)
     asyncio.run(sources.deactivate_namespace_sources(ORG, NS))
     worker = fake.rows[worker_key]
     assert not worker.active and not worker.approval_enc and not worker.registrant_subject
 
 
+_MIRROR = "mirror-of-the-namespace"
+
+
 def _remove_worker(
     fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool, *, admin: bool, caller: str
 ) -> tuple[Any, dict[Any, Any]]:
-    from server.knowledge.app import connected_accounts, connected_sources
+    from server.knowledge.app import connected_accounts, connected_sources, mirrors
     from server.operations.base import Role
 
     _, worker_key = _seed_worker_row(fake, legacy_only)
@@ -162,8 +183,13 @@ def _remove_worker(
     async def role(_org: str, _namespace: str, wanted: Role) -> bool:
         return admin or wanted == Role.WRITER
 
-    async def forbidden(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("a worker source queues no cleanup and counts no documents")
+    async def mirror_of(_org: str, _namespace: str) -> str:
+        return _MIRROR
+
+    async def copies(_org: str, namespace: str, _tag: str, **_: Any) -> int:
+        # Only the mirror's copies are counted, for the `copies` word of the answer.
+        assert namespace == _MIRROR, "a worker source counts no documents of its namespace"
+        return 1
 
     caller_auth = object()
     monkeypatch.setattr(sources.authz, "row_in_scope", role)
@@ -171,8 +197,8 @@ def _remove_worker(
     monkeypatch.setattr(connected_sources, "current_auth", lambda: caller_auth)
     monkeypatch.setattr(connected_sources.request_work, "mark_mirrored", lambda: True)
     monkeypatch.setattr(connected_accounts, "own_subject", AsyncMock(return_value=(ORG, caller)))
-    monkeypatch.setattr(sources, "_queue_retirement", forbidden)
-    monkeypatch.setattr(store, "count_documents", forbidden)
+    monkeypatch.setattr(mirrors, "live_mirror", mirror_of)
+    monkeypatch.setattr(fake, "count_documents", copies)
     return worker_key, before
 
 
@@ -182,6 +208,7 @@ def test_remove_retires_a_worker_row_in_place(
     fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool, admin: bool, caller: str
 ) -> None:
     worker_key, before = _remove_worker(fake, monkeypatch, legacy_only, admin=admin, caller=caller)
+    queued = _record_queue(fake, monkeypatch)
     name = worker_key[2]
     out = asyncio.run(
         sources.handle_knowledge_source_remove(
@@ -190,22 +217,27 @@ def test_remove_retires_a_worker_row_in_place(
             )
         )
     )
-    assert out.documents_pending == 0
+    # The copies are queued: the delete request is the queue's answer, and the count of
+    # the mirror's copies only chooses the answer's word.
+    assert (out.documents_pending, out.copies) == (0, "retiring")
     worker = fake.rows[worker_key]
-    assert not worker.active and not worker.pending_delete
+    assert queued == [worker.source_id]
+    assert not worker.active and worker.pending_delete
     assert not worker.credential_enc and not worker.secret_enc
     assert worker.worker_history == before[worker_key].worker_history
 
 
-def test_removing_a_retired_worker_row_keeps_a_delete_request_already_on_it(
-    fake: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("mirror", [True, False], ids=["queued", "no-mirror"])
+def test_removing_a_retired_worker_row_answers_the_queue(
+    fake: Any, monkeypatch: pytest.MonkeyPatch, mirror: bool
 ) -> None:
-    # A later build's cleanup request on the row stays; this build queues none.
+    # A retired row's copies are queued again; with no mirror there is nothing to retire.
     worker_key, _ = _remove_worker(fake, monkeypatch, False, admin=True, caller="admin")
     name = worker_key[2]
     fake.rows[worker_key] = dataclasses.replace(
         fake.rows[worker_key], active=False, pending_delete=True
     )
+    monkeypatch.setattr(sources, "_queue_retirement", AsyncMock(return_value=mirror))
     out = asyncio.run(
         sources.handle_knowledge_source_remove(
             KnowledgeSourceRemoveInput(
@@ -213,8 +245,8 @@ def test_removing_a_retired_worker_row_keeps_a_delete_request_already_on_it(
             )
         )
     )
-    assert out.documents_pending == 0
-    assert fake.rows[worker_key].pending_delete and not fake.rows[worker_key].active
+    assert (out.documents_pending, out.copies) == (0, "retiring" if mirror else "none")
+    assert fake.rows[worker_key].pending_delete is mirror and not fake.rows[worker_key].active
 
 
 @pytest.mark.parametrize("standing", ["expired", "lost"])
@@ -269,12 +301,19 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
         busy=set(),
         cleared=[],
         identities=[],
+        # An assigned source's live copies by source id, each bulk delete's addresses, and
+        # a copy that lands between a retirement's last page and the clearing scan.
+        copies={},
+        pages=[],
+        late={},
     )
 
     def row(item: queue.Retirement) -> dict[str, Any]:
+        # A mirrored entry as the previous build queued it: neither a reason nor a time.
+        stamped = {"reason": item.reason, "queued_at": item.queued_at} if item.queued_at else {}
         return {
             "org": item.org,
-            "namespace": item.mirror,
+            "namespace": item.home,
             "state_key": item.key,
             "org_cursor": hashlib.sha256(item.org.encode()).hexdigest().upper(),
             "detail": json.dumps(
@@ -283,9 +322,23 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
                     "name": item.name,
                     "source_id": item.source_id,
                     "kind": item.kind,
+                    **stamped,
                 }
             ),
         }
+
+    async def copies(org: str, ns: str, source_id: str, after: str, limit: int) -> list[str]:
+        if limit == 1 and source_id in world.late:
+            world.copies[source_id].append(world.late.pop(source_id))
+        return sorted(uri for uri in world.copies.get(source_id, []) if uri > after)[:limit]
+
+    async def bulk_delete(input: Any) -> None:
+        world.pages.append(list(input.source_uris))
+        for held in world.copies.values():
+            held[:] = [uri for uri in held if uri not in input.source_uris]
+
+    async def audit_emit(event: str, **fields: Any) -> str:
+        return ""
 
     async def page(after: tuple[str, str]) -> Any:
         rows = [row(i) for i in world.items if i.source_id in world.pending]
@@ -336,6 +389,10 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def no_erasure(*args: Any) -> None:
         pass
 
+    async def no_assigned_source(after: tuple[str, str, str]) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(cleanup.store, "assigned_sources_page", no_assigned_source)
     monkeypatch.setattr(queue, "page", page)
     monkeypatch.setattr(queue, "pending", pending)
     monkeypatch.setattr(queue, "write", write)
@@ -343,6 +400,9 @@ def work(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(cleanup.store, "source_documents", docs)
     monkeypatch.setattr(cleanup.store, "count_documents", count)
     monkeypatch.setattr(cleanup.store, "insert_source", insert)
+    monkeypatch.setattr(cleanup.store, "assigned_copies", copies)
+    monkeypatch.setattr(cleanup.writes, "handle_knowledge_bulk_delete", bulk_delete)
+    monkeypatch.setattr(cleanup.audit, "emit", audit_emit)
     monkeypatch.setattr(cleanup.documents, "publications_owed", owed)
     monkeypatch.setattr(cleanup.source_sync, "retire", retire)
     monkeypatch.setattr(cleanup.leases, "cluster_lease", lease)
@@ -366,14 +426,146 @@ def _item(n: int = 1, **kw: Any) -> queue.Retirement:
         name=kw.get("name", "decks"),
         source_id=str(UUID(int=n)),
         kind="gdrive",
-        mirror=kw.get("mirror", "acl-" + "a" * 24),
+        home=kw.get("home", "acl-" + "a" * 24),
     )
 
 
 def _put(work: Any, item: queue.Retirement, *uris: str) -> None:
     work.items.append(item)
     work.pending.add(item.source_id)
-    work.docs[(item.org, item.mirror, "source-id:" + item.source_id)] = list(uris)
+    work.docs[(item.org, item.home, "source-id:" + item.source_id)] = list(uris)
+
+
+def _ago(seconds: float) -> str:
+    return (datetime.now(UTC) - timedelta(seconds=seconds)).replace(microsecond=0).isoformat()
+
+
+def _assigned(n: int = 1, *, age: float) -> queue.Retirement:
+    """The entry of a source assigned to a worker subject, queued `age` seconds ago: its
+    home is its namespace."""
+    return queue.Retirement(
+        "acme", "team", "notes", str(UUID(int=n)), "mcp", "team", queued_at=_ago(age)
+    )
+
+
+def _put_assigned(work: Any, item: queue.Retirement, *uris: str) -> None:
+    work.items[:] = [i for i in work.items if i.source_id != item.source_id] + [item]
+    work.pending.add(item.source_id)
+    work.copies.setdefault(item.source_id, []).extend(uris)
+
+
+def _clear_bound() -> float:
+    return cleanup.settings.knowledge_source_sync_max_pass_seconds + cleanup.CLEAR_MARGIN_SECONDS
+
+
+def test_an_entry_is_cleared_only_after_an_empty_scan_and_its_age(work: Any) -> None:
+    young = _assigned(age=0)
+    _put_assigned(work, young, "source-doc:a", "source-doc:b")
+    asyncio.run(cleanup.run_once())
+    # The copies go at once, in one page; the entry waits for an upload still in flight.
+    assert work.pages == [["source-doc:a", "source-doc:b"]]
+    assert work.copies[young.source_id] == [] and work.retired == []
+    assert work.pending == {young.source_id} and work.cleared == []
+    # An empty range just short of the bound clears nothing either.
+    _put_assigned(work, _assigned(age=_clear_bound() - 30))
+    asyncio.run(cleanup.run_once())
+    assert work.pending == {young.source_id} and work.cleared == []
+    # Past the bound, a copy that landed since the last page keeps the entry a pass more.
+    aged = _assigned(age=_clear_bound() + 30)
+    _put_assigned(work, aged)
+    work.late[aged.source_id] = "source-doc:late"
+    asyncio.run(cleanup.run_once())
+    assert work.copies[aged.source_id] == ["source-doc:late"]
+    assert work.pending == {aged.source_id} and work.cleared == []
+    asyncio.run(cleanup.run_once())
+    assert work.pages[-1] == ["source-doc:late"] and work.copies[aged.source_id] == []
+    assert work.cleared == [aged.source_id] and work.pending == set()
+    assert work.failures == []
+    # The entry ran under its namespace, the home of an assigned source's copies.
+    assert work.identities[-1] == ((cleanup.WORKER,), {"org": "acme", "namespace": "team"})
+
+
+def test_an_assigned_source_retires_by_pages_inside_the_pass_time(
+    work: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    item = _assigned(age=_clear_bound() + 30)
+    uris = [f"source-doc:{n:04d}" for n in range(cleanup.ASSIGNED_PAGE * 2 + 3)]
+    _put_assigned(work, item, *uris)
+    # The per-pass document count of a mirrored source does not bound these pages.
+    monkeypatch.setattr(cleanup.settings, "knowledge_source_retire_documents_per_pass", 1)
+    asyncio.run(cleanup.run_once())
+    assert [len(page) for page in work.pages] == [cleanup.ASSIGNED_PAGE, cleanup.ASSIGNED_PAGE, 3]
+    assert work.cleared == [item.source_id]
+    # A pass out of time stops after the page in hand and leaves the entry pending.
+    _put_assigned(work, item, *uris)
+    monkeypatch.setattr(cleanup.PassBudget, "exhausted", lambda self: len(work.pages) > 3)
+    asyncio.run(cleanup.run_once())
+    assert len(work.pages) == 4 and len(work.copies[item.source_id]) == cleanup.ASSIGNED_PAGE + 3
+    assert work.pending == {item.source_id} and work.cleared == [item.source_id]
+
+
+def test_an_active_assignment_of_the_same_id_is_never_retired(work: Any) -> None:
+    # The entry is queued before the row goes inactive: a crash between the two retires
+    # nothing.
+    item = _assigned(age=_clear_bound() + 30)
+    _put_assigned(work, item, "source-doc:a")
+    work.current[(item.org, item.namespace, item.name)] = dataclasses.replace(
+        item.source(), active=True
+    )
+    asyncio.run(cleanup.run_once())
+    assert work.pages == [] and work.pending == {item.source_id}
+
+
+def test_a_mirrored_entry_still_retires_as_before(work: Any) -> None:
+    # Queued by the previous build: under a mirror, with neither a reason nor a time.
+    item = _item()
+    _put(work, item, "address#id")
+    retired = dataclasses.replace(item.source(), active=False, pending_delete=True)
+    work.current[(item.org, item.namespace, item.name)] = retired
+    asyncio.run(cleanup.run_once())
+    key = (item.org, item.home, "source-id:" + item.source_id)
+    # One document at a time by its source-id tag, no page, and cleared with no wait.
+    assert work.retired == [(key, "address#id")] and work.pages == []
+    assert work.cleared == [item.source_id] and work.failures == []
+    assert work.current[(item.org, item.namespace, item.name)].pending_delete is False
+
+
+def test_an_entry_is_filed_under_a_mirror_or_its_sources_own_namespace() -> None:
+    mirrored, assigned = _item(), _assigned(age=0)
+    assert not mirrored.assigned and assigned.assigned
+
+    def stored(item: queue.Retirement, namespace: str, **detail: Any) -> dict[str, Any]:
+        fields = {
+            "namespace": item.namespace,
+            "name": item.name,
+            "source_id": item.source_id,
+            "kind": item.kind,
+            **detail,
+        }
+        return {
+            "org": item.org,
+            "namespace": namespace,
+            "state_key": item.key,
+            "detail": json.dumps(fields),
+        }
+
+    # A mirrored entry the previous build queued reads as a removal with no time.
+    assert queue.from_row(stored(mirrored, mirrored.home)) == mirrored
+    stamp = {"reason": "removed", "queued_at": assigned.queued_at}
+    assert queue.from_row(stored(assigned, "team", **stamp)) == assigned
+    refused = [
+        stored(assigned, "team"),  # a namespace home with no time is never cleared
+        stored(assigned, "team", queued_at="yesterday"),
+        stored(assigned, "team", queued_at="2026-01-02T03:04:05"),  # no zone
+        stored(assigned, "other-team", **stamp),  # another namespace is no home
+    ]
+    for row in refused:
+        with pytest.raises(ValueError, match="SYNC_FAILED"):
+            queue.from_row(row)
+    with pytest.raises(ValueError, match="SYNC_FAILED"):
+        asyncio.run(queue.write(dataclasses.replace(assigned, queued_at=""), pending=True))
+    with pytest.raises(ValueError, match="SYNC_FAILED"):
+        asyncio.run(queue.write(dataclasses.replace(mirrored, home="other-team"), pending=True))
 
 
 def test_replacement_preserves_old_cleanup_and_new_documents(work: Any) -> None:
@@ -382,27 +574,32 @@ def test_replacement_preserves_old_cleanup_and_new_documents(work: Any) -> None:
     work.current[(new.org, new.namespace, new.name)] = dataclasses.replace(
         new.source(), active=True
     )
-    new_key = (new.org, new.mirror, "source-id:" + new.source_id)
+    new_key = (new.org, new.home, "source-id:" + new.source_id)
     work.docs[new_key] = ["same-address#new-id"]
     asyncio.run(cleanup.run_once())
     assert work.docs[new_key] == ["same-address#new-id"]
     assert work.cleared == [old.source_id]
     assert work.current[(new.org, new.namespace, new.name)].active
-    assert work.identities == [((cleanup.WORKER,), {"org": old.org, "namespace": old.mirror})]
+    assert work.identities == [((cleanup.WORKER,), {"org": old.org, "namespace": old.home})]
 
 
-@pytest.mark.parametrize("marked_at", ["never", "start", "finish"])
-def test_pending_mirror_retirement_rechecks_worker_history(
-    work: Any, monkeypatch: pytest.MonkeyPatch, marked_at: str
+@pytest.mark.parametrize("active_at", ["never", "start", "finish"])
+def test_pending_mirror_retirement_rechecks_an_active_worker_row(
+    work: Any, monkeypatch: pytest.MonkeyPatch, active_at: str
 ) -> None:
+    # A retired worker row's copies go like a native row's; an active registration of the
+    # same id stops the retirement wherever it is found.
     item = _item()
     _put(work, item, "private-address")
-    native = dataclasses.replace(item.source(), active=False, pending_delete=True)
-    worker = dataclasses.replace(
-        native, worker_history=WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}")
+    retired = dataclasses.replace(
+        item.source(),
+        active=False,
+        pending_delete=True,
+        worker_history=WorkerSourceHistory("mcp", "gdrive", "{}", "[]", "{}"),
     )
+    active = dataclasses.replace(retired, active=True)
     rereads = iter(
-        [worker if marked_at == "start" else native, worker if marked_at == "finish" else native]
+        [active if active_at == "start" else retired, active if active_at == "finish" else retired]
     )
     key = (item.org, item.namespace, item.name)
 
@@ -414,9 +611,9 @@ def test_pending_mirror_retirement_rechecks_worker_history(
     monkeypatch.setattr(cleanup.store, "latest_source", latest)
     asyncio.run(cleanup.run_once())
 
-    assert len(work.retired) == (0 if marked_at == "start" else 1)
-    assert work.pending == ({item.source_id} if marked_at != "never" else set())
-    assert work.current[key].pending_delete is (marked_at != "never")
+    assert len(work.retired) == (0 if active_at == "start" else 1)
+    assert work.pending == ({item.source_id} if active_at != "never" else set())
+    assert work.current[key].pending_delete is (active_at != "never")
 
 
 def test_crash_before_inactivation_never_deletes_active_source(work: Any) -> None:
@@ -617,3 +814,480 @@ def test_retirement_worker_runs_independently_of_content_sync_and_auth(
     assert (
         worker.idle_interval_seconds == cleanup.settings.knowledge_source_sync_idle_interval_seconds
     )
+
+
+# -- copies nobody verified within the age bound ---------------------------------------
+
+MAX_AGE = 7 * 86_400
+
+
+def _org_hash(org: str) -> str:
+    return hashlib.sha256(org.encode()).hexdigest().upper()
+
+
+@pytest.fixture
+def parked(world: Any, library: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The worker ops' world with the retirement queue and what a pass itself reads: the
+    registry page, the turn leases, the resume cursor and the clock."""
+    seen = SimpleNamespace(entries={}, cursor="", failures=[], scans=[], created={})
+
+    async def write(item: queue.Retirement, *, pending: bool, ch: Any = None) -> None:
+        if pending:
+            seen.entries[item.source_id] = item
+        else:
+            seen.entries.pop(item.source_id, None)
+
+    async def pending(item: queue.Retirement) -> bool:
+        return item.source_id in seen.entries
+
+    async def retiring(src: Any) -> bool:
+        return src.source_id in seen.entries
+
+    async def page(after: tuple[str, str]) -> list[dict[str, Any]]:
+        rows = [
+            {
+                "org": item.org,
+                "namespace": item.home,
+                "state_key": item.key,
+                "org_cursor": _org_hash(item.org),
+                "detail": json.dumps(
+                    {
+                        "namespace": item.namespace,
+                        "name": item.name,
+                        "source_id": item.source_id,
+                        "kind": item.kind,
+                        "reason": item.reason,
+                        "queued_at": item.queued_at,
+                    }
+                ),
+            }
+            for item in seen.entries.values()
+        ]
+        return sorted(
+            (r for r in rows if (r["state_key"], r["org_cursor"]) > after),
+            key=lambda r: (r["state_key"], r["org_cursor"]),
+        )
+
+    async def sources_page(after: tuple[str, str, str]) -> list[store.AssignedRow]:
+        seen.scans.append(after)
+        rows = sorted(
+            (
+                store.AssignedRow(
+                    row.org,
+                    row.namespace,
+                    row.name,
+                    row.source_id,
+                    seen.created.get(row.name, ops.START),
+                    _org_hash(row.org),
+                    # As the statement reads it: the one flag of the stored config.
+                    json.loads(json.loads(row.worker_history.config_json)["worker_assignment"])[
+                        "paused"
+                    ],
+                )
+                for row in world.rows.values()
+                if row.active
+            ),
+            key=lambda r: (r.org_cursor, r.namespace, r.name),
+        )
+        past = [r for r in rows if (r.org_cursor, r.namespace, r.name) > after]
+        return past[: world.ASSIGNED_PAGE_SIZE]
+
+    async def latest(org: str, namespace: str, name: str) -> Any:
+        return world.rows.get(name)
+
+    async def live(name: str) -> bool:
+        held = await world.turn_holder(name)
+        return held is not None and not held.stale
+
+    @contextlib.asynccontextmanager
+    async def lease(name: str, **kw: Any) -> Any:
+        if await live(name):
+            raise cleanup.leases.LeaseBusy(name)
+        yield None
+
+    async def no_erasure(*args: Any) -> None:
+        pass
+
+    world.ASSIGNED_PAGE_SIZE = store.ASSIGNED_PAGE_SIZE
+    world.assigned_sources_page = sources_page
+    world.latest_source = latest
+    monkeypatch.setattr(queue, "write", write)
+    monkeypatch.setattr(queue, "pending", pending)
+    monkeypatch.setattr(queue, "page", page)
+    monkeypatch.setattr(sources, "_retirement_pending", retiring)
+    monkeypatch.setattr(sources, "_require_no_erasure", no_erasure)
+    monkeypatch.setattr(sources, "_now_iso", lambda: world.now.replace(microsecond=0).isoformat())
+    monkeypatch.setattr(cleanup, "utc_now", lambda: world.now)
+    monkeypatch.setattr(cleanup.leases, "has_live_holder", live)
+    monkeypatch.setattr(cleanup.leases, "cluster_lease", lease)
+    monkeypatch.setattr(cleanup.pass_context, "resume_cursor", lambda: seen.cursor)
+    monkeypatch.setattr(cleanup.pass_context, "set_cursor", lambda s: setattr(seen, "cursor", s))
+    monkeypatch.setattr(
+        cleanup.pass_context, "note_failure", lambda e, what: seen.failures.append(str(e))
+    )
+    monkeypatch.setattr(cleanup, "set_worker_identity", lambda *a, **kw: None)
+    monkeypatch.setattr(cleanup.settings, "knowledge_source_worker_copy_max_age_seconds", MAX_AGE)
+    return seen
+
+
+def _verified(world: Any, name: str, ago: float, **detail: Any) -> None:
+    """The sync state of a source whose last turn ended ok `ago` seconds ago."""
+    stamp = (world.now - timedelta(seconds=ago)).replace(microsecond=0).isoformat()
+    state = {
+        "status": "ok",
+        "verified_at": stamp,
+        "turn_ended_at": stamp,
+        "last_full_at": stamp,
+        "turn_version": world.rows[name].version,
+        **detail,
+    }
+    world.states[name] = {"state_value": "", "detail": json.dumps(state)}
+
+
+def _pass() -> None:
+    asyncio.run(cleanup.run_once())
+
+
+def test_an_unverified_source_past_the_bound_is_queued_as_expired(
+    world: Any, library: Any, parked: Any
+) -> None:
+    """Fails when a source nobody verified within the bound keeps its copies, when one
+    inside the bound loses them, or when a source never verified does not count from its
+    creation."""
+    src, new = world.assign(), world.assign("fresh-notes")
+    for n in range(2):
+        library.seed(src.source_id, f"page-{n}")
+    library.seed(new.source_id, "page-1")
+    _verified(world, "notes", MAX_AGE - 60)
+    parked.created["fresh-notes"] = world.now - timedelta(seconds=MAX_AGE - 60)
+    _pass()
+    # The sentinel: the pass read the registry and both sources were inside the bound.
+    assert parked.scans == [("", "", "")]
+    assert parked.entries == {} and library.deletes == [] and world.state_writes == 0
+    world.tick(120)
+    _pass()
+    assert {(e.source_id, e.reason, e.home) for e in parked.entries.values()} == {
+        (src.source_id, "expired", ops.HOME),
+        (new.source_id, "expired", ops.HOME),
+    }
+    assert library.copies(src.source_id) == [] and library.copies(new.source_id) == []
+    retired = [(a["subject"]["source_name"], a["subject"]["documents"]) for a in library.audits]
+    assert sorted(retired) == [("fresh-notes", 1), ("notes", 2)]
+    assert {a["subject"]["reason"] for a in library.audits} == {"expired"}
+    assert parked.failures == []
+
+
+def test_a_source_with_a_live_turn_is_not_expired(world: Any, library: Any, parked: Any) -> None:
+    """Fails when the copies of a source whose turn is running are queued, or when a
+    turn lease nobody gave back keeps them past its bound."""
+    src = world.assign()
+    library.seed(src.source_id, "page-1")
+    _verified(world, "notes", MAX_AGE + 60)
+    claim = ops._claim().claim
+    _pass()
+    assert parked.entries == {} and len(library.copies(src.source_id)) == 1
+    # The turn ends without an error: the source is verified and keeps its copies.
+    ops._done(claim)
+    _pass()
+    assert parked.entries == {}
+    # A worker that claims and stops holds the lease for the turn's bound, no longer.
+    world.tick(MAX_AGE + 60)
+    assert ops._claim().status == "claimed"
+    _pass()
+    assert parked.entries == {}
+    world.tick(ops.BOUND + 1)
+    _pass()
+    assert [e.reason for e in parked.entries.values()] == ["expired"]
+    assert library.copies(src.source_id) == []
+
+
+def test_an_expired_source_stays_active_and_its_next_turn_is_full(
+    world: Any, library: Any, parked: Any
+) -> None:
+    """Fails when an expiry rewrites or removes the registration, leaves the last full
+    listing in the state so the next turn lists only what changed, or lets a turn start
+    while the entry is pending."""
+    src = world.assign()
+    first = ops._claim()
+    assert first.source.full and ops._put(first.claim).status == "stored"
+    ops._done(first.claim)
+    world.tick(ops.INTERVAL)
+    second = ops._claim()
+    assert not second.source.full  # the sentinel: a verified source lists what changed
+    ops._done(second.claim)
+    world.tick(MAX_AGE + 1)
+    _pass()
+    detail = world.detail()
+    assert world.rows["notes"] == src
+    assert detail["copies_expired_at"] == world.now.replace(microsecond=0).isoformat()
+    assert detail["last_full_at"] == "" and detail["status"] == "ok"
+    assert ops._claim().status == "none"
+    world.tick(_clear_bound() + 1)
+    _pass()
+    assert parked.entries == {}
+    again = ops._claim()
+    assert again.status == "claimed" and again.source.full
+
+
+def test_an_expired_entry_is_not_blocked_by_its_active_row(
+    world: Any, library: Any, parked: Any
+) -> None:
+    """Fails when an entry queued for the copies' age waits for its row to go inactive,
+    as a removal's does: the row never does, and the copies would be served for ever."""
+    src = world.assign()
+    library.seed(src.source_id, "page-1")
+    _verified(world, "notes", MAX_AGE + 60)
+    _pass()
+    (entry,) = parked.entries.values()
+    assert world.rows["notes"].active and entry.assigned
+    assert not cleanup._blocks_retirement(entry, world.rows["notes"])
+    assert cleanup._blocks_retirement(
+        dataclasses.replace(entry, reason="removed"), world.rows["notes"]
+    )
+    assert library.copies(src.source_id) == []
+
+
+def test_a_source_parked_past_the_bound_is_retired_and_imports_again(
+    world: Any, library: Any, parked: Any
+) -> None:
+    """Fails when a worker that stopped for longer than the bound leaves its copies
+    served, when its copies go inside the bound, when a source past the bound that holds
+    no copy is queued, or when its next turn does not import them again."""
+    src = world.assign()
+    world.assign("paused-notes", paused=True)  # as old as the other, and never imported
+    turn = ops._claim()
+    for n in (1, 2):
+        assert ops._put(turn.claim, ops._upload(f"page-{n}")).status == "stored"
+    ops._done(turn.claim)
+    world.tick(MAX_AGE - 60)
+    _pass()
+    assert len(library.copies(src.source_id)) == 2 and parked.entries == {}
+    world.tick(120)
+    _pass()
+    assert library.copies(src.source_id) == []
+    assert list(parked.entries) == [src.source_id]
+    expired_at = world.now.replace(microsecond=0).isoformat()
+    shown = sources._assigned_sync(world.rows["notes"], world.states["notes"], world.now)
+    assert (shown.copies_expired_at, shown.status) == (expired_at, "ok")
+    world.tick(_clear_bound() + 1)
+    _pass()
+    # The entry cleared and both sources are still past the bound with no copy: a pass
+    # that queued them again would hold the claim off for another entry's age, each pass.
+    writes = world.state_writes
+    _pass()
+    assert parked.entries == {} and world.state_writes == writes
+    assert world.detail("paused-notes") == {}
+    turn = ops._claim()
+    assert turn.source.full and turn.source.remaining_documents == 2000
+    for n in (1, 2):
+        assert ops._put(turn.claim, ops._upload(f"page-{n}")).status == "stored"
+    ops._done(turn.claim)
+    # Verified again: the next pass leaves the copies and the state as they are.
+    writes = world.state_writes
+    _pass()
+    assert len(library.copies(src.source_id)) == 2 and parked.entries == {}
+    assert world.state_writes == writes
+    assert world.detail()["copies_expired_at"] == expired_at
+
+
+def test_the_page_cursor_resumes_and_wraps(world: Any, library: Any, parked: Any) -> None:
+    """Fails when a pass reads the registry from its start while the last one stopped
+    inside it, never returns to the start, or leaves a cursor that a build without the
+    scan cannot read as the queue's position."""
+    world.ASSIGNED_PAGE_SIZE = 2
+    for name in ("aa", "bbb", "cccc"):
+        world.assign(name)
+        _verified(world, name, 60)
+    read: list[str] = []
+    states = world.read_states
+
+    async def reading(org: str, namespace: str, names: list[str]) -> Any:
+        read.extend(names)
+        return await states(org, namespace, names)
+
+    world.read_states = reading
+    _pass()
+    assert read == ["aa", "bbb"]
+    place = [_org_hash(ops.ORG), ops.HOME, "bbb"]
+    # Two strings, as the queue's position always was; the scan's follows the org hash.
+    key, tail = json.loads(parked.cursor)
+    assert (key, json.loads(tail)) == ("", place)
+    _pass()
+    assert read == ["aa", "bbb", "cccc"] and parked.cursor == json.dumps(["", ""])
+    _pass()
+    assert read[3:] == ["aa", "bbb"]
+    assert parked.scans == [("", "", ""), tuple(place), ("", "", "")]
+    # Beside a queue position, and as a build without the scan wrote the cursor.
+    at = ("knowledge_source_retire:x", "F" * 64)
+    parked.cursor = cleanup._cursor(at, ("A" * 64, "n", "s"))
+    assert json.loads(parked.cursor)[1].startswith("F" * 64 + "[")
+    assert cleanup._after() == (at, ("A" * 64, "n", "s"))
+    parked.cursor = json.dumps(list(at))
+    assert cleanup._after() == (at, ("", "", ""))
+    # A position the stored cursor has no room for starts the scan over.
+    assert cleanup._cursor(at, ("A" * 64, "n" * 600, "s")) == json.dumps(list(at))
+
+
+def test_a_raised_state_read_queues_nothing(
+    world: Any, library: Any, parked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a state or lease read that raises queues an entry: a state that cannot
+    be read would count as a missing one, and a page of sources would expire at once."""
+    for name in ("aa", "bbb"):
+        src = world.assign(name)
+        library.seed(src.source_id, "page-1")
+        _verified(world, name, MAX_AGE + 60)
+    states, calls = world.read_states, 0
+
+    async def unreadable(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("the store did not answer")
+
+    async def unreadable_under_the_lease(org: str, namespace: str, names: list[str]) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise OSError("the store did not answer")
+        return await states(org, namespace, names)
+
+    world.read_states = unreadable
+    _pass()
+    assert parked.entries == {} and parked.failures == ["SYNC_FAILED"]
+    # The scan stays where the read failed.
+    assert parked.cursor == json.dumps(["", ""])
+    world.read_states = unreadable_under_the_lease
+    _pass()
+    assert parked.entries == {} and parked.failures == ["SYNC_FAILED"] * 3
+    world.read_states = states
+    live = cleanup.leases.has_live_holder
+    monkeypatch.setattr(cleanup.leases, "has_live_holder", unreadable)
+    _pass()
+    assert parked.entries == {} and parked.failures == ["SYNC_FAILED"] * 4
+    assert library.deletes == [] and world.state_writes == 0
+    # The sentinel: with every read answering, both sources are past the bound.
+    monkeypatch.setattr(cleanup.leases, "has_live_holder", live)
+    _pass()
+    assert len(parked.entries) == 2 and world.state_writes == 2
+
+
+def test_the_pass_reports_what_it_expired_and_why(
+    world: Any, library: Any, parked: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the pass does not count the sources it expired by whether their worker
+    stopped or a person must act, counts a source inside the bound as expired, misses a
+    healthy source nobody verified for a day, queues a pending entry again, or names a
+    source in its report."""
+    cases = {
+        "aa": ("ok", MAX_AGE + 60, False),
+        "bbb": ("failed", MAX_AGE + 60, False),
+        "cccc": ("needs_reconnect", MAX_AGE + 60, False),
+        "ddddd": ("blocked", MAX_AGE + 60, False),
+        "eeeeee": ("ok", MAX_AGE + 60, True),
+        "fffffff": ("ok", 2 * 86_400, False),
+        "gggggggg": ("importing", 2 * 86_400, False),
+        "hhhhhhhhh": ("failed", 2 * 86_400, False),
+        "iiiiiiiiii": ("ok", 3600, False),
+    }
+    held = {}
+    for name, (status, ago, paused) in cases.items():
+        held[name] = world.assign(name, paused=paused)
+        library.seed(held[name].source_id, "page-1")
+        _verified(world, name, ago, status=status)
+
+    def reported() -> list[str]:
+        lines = [r.getMessage() for r in caplog.records if r.name == cleanup.log.name]
+        caplog.clear()
+        return lines
+
+    with caplog.at_level(logging.INFO, logger=cleanup.log.name):
+        _pass()
+        line = "knowledge_source_retire: expired_silent=2 expired_waiting=3 silent_over_day=2"
+        assert reported() == [line]
+        assert not any(name in line for name in (*cases, ops.HOME, ops.ORG))
+        assert sorted(e.name for e in parked.entries.values()) == sorted(cases)[:5]
+        # A copy that landed after the retirement: the pending entry is not queued again,
+        # which would move the age that clears it, and is not counted twice.
+        queued = {e.source_id: e.queued_at for e in parked.entries.values()}
+        library.seed(held["aa"].source_id, "page-late")
+        world.tick(60)
+        _pass()
+        assert reported() == [line.replace("=2 expired_waiting=3", "=0 expired_waiting=0")]
+        assert {e.source_id: e.queued_at for e in parked.entries.values()} == queued
+        assert library.copies(held["aa"].source_id) == []
+
+
+def test_a_paused_source_is_not_counted_silent(world: Any, library: Any, parked: Any) -> None:
+    """Fails when the pass counts a paused source inside the bound as silent: nobody
+    expects its worker to verify it, and the source list does not mark it either."""
+    world.assign("aa", paused=True)
+    world.assign("bbb")
+    for name in ("aa", "bbb"):
+        _verified(world, name, 2 * 86_400)
+    with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        _pass_in(ctx)
+    assert ctx.public_counts == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 1}
+    shown = {
+        name: sources._assigned_sync(world.rows[name], world.states[name], world.now).silent
+        for name in ("aa", "bbb")
+    }
+    assert shown == {"aa": False, "bbb": True}
+
+
+def test_a_failed_pass_declares_what_it_counted(
+    world: Any, library: Any, parked: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass that raises after its scan declares no counts, or a pass that
+    counted nothing declares none: a missing row would read as a pass that never ran."""
+    held = world.assign("aa")
+    library.seed(held.source_id, "page-1")
+    _verified(world, "aa", MAX_AGE + 60)
+    world.assign("bbb")
+    _verified(world, "bbb", 2 * 86_400)
+
+    async def unreadable(after: Any) -> Any:
+        raise OSError("the queue did not answer")
+
+    monkeypatch.setattr(queue, "page", unreadable)
+    with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        with pytest.raises(OSError):
+            _pass_in(ctx)
+    assert ctx.public_counts == {"expired_silent": 1, "expired_waiting": 0, "silent_over_day": 1}
+    # A pass over no source declares its zeros.
+    world.rows.clear()
+    with cleanup.pass_context.ensure_pass(cleanup.WORKER) as ctx:
+        with pytest.raises(OSError):
+            _pass_in(ctx)
+    assert ctx.public_counts == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 0}
+
+
+def _pass_in(ctx: Any) -> None:
+    """One pass inside the pass context `ctx`, which `asyncio.run` copies into its task."""
+    assert cleanup.pass_context.current() is ctx
+    asyncio.run(cleanup.run_once())
+
+
+def test_a_source_at_its_cap_keeps_its_copies_past_the_age_bound(
+    world: Any, library: Any, parked: Any
+) -> None:
+    """Fails when a source whose worker ends its turns without an error loses its copies
+    because Loom's own document limit refused its new documents: a refusal on Loom's
+    side is a count, and only a connection nobody checked ages out."""
+    capped = world.assign(max_documents=2)
+    idle = world.assign("idle-notes", reader="wiki")  # a reader the worker does not run
+    library.seed(idle.source_id, "page-1")
+    _verified(world, "idle-notes", 0)
+    for day in range(9):
+        turn = ops._claim()
+        assert turn.source.name == "notes"
+        assert turn.source.remaining_documents == (2 if day == 0 else 0)
+        if day == 0:
+            for n in (1, 2):
+                assert ops._put(turn.claim, ops._upload(f"page-{n}")).status == "stored"
+        assert ops._put(turn.claim, ops._upload("page-3")).status == "over_cap"
+        ops._done(turn.claim, counts={"listed": 3, "over_cap": 1})
+        world.tick(86_400)
+        _pass()
+    assert len(library.copies(capped.source_id)) == 2
+    assert "copies_expired_at" not in world.detail("notes")
+    # The sentinel: beside it, a source nobody checked for the same nine days expired.
+    assert library.copies(idle.source_id) == []
+    assert world.detail("idle-notes")["copies_expired_at"]

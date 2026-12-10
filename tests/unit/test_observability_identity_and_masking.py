@@ -144,13 +144,13 @@ def test_mcp_session_id_is_the_fallback_session() -> None:
         user_id = "u"
         session_id = "-"  # the unset sentinel
 
-    ident = _span_identity(_Op(), _In(), None, "req-1", "mcp-sess-abc")
+    ident = _span_identity(_Op(), _In(), None, "req-1", "mcp-sess-abc", {})
     assert ident["session_id"] == "mcp-sess-abc"
 
     class _InWithSession(_In):
         session_id = "real-conversation"
 
-    ident2 = _span_identity(_Op(), _InWithSession(), None, "req-2", "mcp-sess-abc")
+    ident2 = _span_identity(_Op(), _InWithSession(), None, "req-2", "mcp-sess-abc", {})
     assert ident2["session_id"] == "real-conversation", (
         "the payload session is the conversation and must win over the transport connection id"
     )
@@ -172,7 +172,7 @@ def test_sentinel_session_never_becomes_a_literal_session(
         user_id = "u"
         session_id = "-"
 
-    assert _span_identity(_Op(), _In(), None, "r", "")["session_id"] is None
+    assert _span_identity(_Op(), _In(), None, "r", "", {})["session_id"] is None
 
 
 def test_mcp_sets_span_identity_before_running_the_handler() -> None:

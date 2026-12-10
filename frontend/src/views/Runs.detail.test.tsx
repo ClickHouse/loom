@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RunGetResponse, RunRow } from "../api";
+import { ApiError, type RunGetResponse, type RunRelianceResponse, type RunRow } from "../api";
 import { useStore } from "../lib/state";
 import { must } from "../test/must";
 import { EMPTY_WHY, RUNS_FIELDS, Runs, hasNoMemoryActivity } from "./Runs";
@@ -12,6 +12,7 @@ import { EMPTY_WHY, RUNS_FIELDS, Runs, hasNoMemoryActivity } from "./Runs";
 
 const listRuns = vi.fn<typeof import("../api").listRuns>();
 const getRun = vi.fn();
+const getRunReliance = vi.fn<(...args: unknown[]) => Promise<RunRelianceResponse>>();
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
@@ -22,6 +23,7 @@ vi.mock("../api", async (importOriginal) => {
       return { runs, total: runs.length, paged: true };
     },
     getRun: (...args: unknown[]) => getRun(...args),
+    getRunReliance: (...args: unknown[]) => getRunReliance(...args),
     listMine: vi.fn(async () => []),
     isAuthDisabled: () => false,
   };
@@ -79,6 +81,15 @@ const full = row({
   goal: "fix the thing",
 });
 
+// One memory the run was served and its agent reported, as the run's read answers it.
+const served = {
+  kind: "memory",
+  key: "fact_a",
+  state: "reported",
+  revisions: [{ versions: ["1796308329123456789"] }],
+  last_served_at: "2026-09-21T17:00:01.000Z",
+};
+
 const detail = (over: Partial<RunGetResponse> = {}): RunGetResponse => ({
   found: true,
   run: null,
@@ -107,6 +118,9 @@ describe("Runs page", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getRun.mockResolvedValue(detail());
+    getRunReliance.mockResolvedValue({ found: true, items: [], truncated: false });
+    // The open run is in the address: a run the test before left open would open here.
+    window.history.replaceState(null, "", "/runs");
     useStore.setState({
       authed: true,
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },
@@ -198,6 +212,17 @@ describe("Runs page", () => {
     expect(await helpOf(dialog, "Turns")).toContain(EMPTY_WHY.noSession);
     expect(await helpOf(dialog, "Cost")).toContain(EMPTY_WHY.noSession);
     expect(within(dialog).queryByText(/inferred from a connection/)).toBeNull();
+  });
+
+  it("the replay of a hollow run the sweep closed does not say its agent completed it", async () => {
+    listRuns.mockResolvedValue([row({ metadata: { closed_by: "idle" }, duration_ms: 1 })]);
+    render(<Runs />);
+    fireEvent.click(await screen.findByText("Show runs with no memory activity"));
+    fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(getRun).toHaveBeenCalledTimes(1));
+    expect(within(dialog).getByText(/the agent started it and never completed it, naming nothing/)).toBeInTheDocument();
+    expect(within(dialog).getByText("Idle-closed")).toBeInTheDocument();
   });
 
   it("a replay that could not load says why", async () => {
@@ -373,6 +398,77 @@ describe("Runs page", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(within(dialog).queryByText("key_from_x")).toBeNull();
     expect(within(dialog).getByText("key_from_y")).toBeInTheDocument();
+  });
+
+  it("opens with what the run read, and keeps the memories the agent relied on", async () => {
+    listRuns.mockResolvedValue([full]);
+    getRunReliance.mockResolvedValue({ found: true, items: [served], truncated: false });
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByRole("table", { name: "What this run read" })).toBeInTheDocument();
+    expect(getRunReliance).toHaveBeenCalledWith({ org: "dev", namespace: "ns" }, "r-full", []);
+    const headings = within(dialog)
+      .getAllByRole("heading", { level: 3 })
+      .map((h) => h.textContent);
+    expect(headings[0]).toBe("What this run read");
+    expect(headings).toContain("Memories the agent relied on");
+    // The reported key is still a chip of its own section, beside the item's row above.
+    expect(within(dialog).getAllByRole("button", { name: "fact_a" })).toHaveLength(2);
+  });
+
+  it("a run opened in an MCP session says its list holds that session's reads", async () => {
+    listRuns.mockResolvedValue([row({ ...full, metadata: { session_run: `mcp-${"5e".repeat(20)}` } })]);
+    getRunReliance.mockResolvedValue({ found: true, items: [served], truncated: false });
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByRole("table", { name: "What this run read" });
+    expect(dialog).toHaveTextContent("The list also holds the reads that session made while the run was open");
+  });
+
+  it("a run that names no session's run is not said to list a session's reads", async () => {
+    listRuns.mockResolvedValue([full]);
+    getRunReliance.mockResolvedValue({ found: true, items: [served], truncated: false });
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByRole("table", { name: "What this run read" });
+    expect(dialog).not.toHaveTextContent("reads that session made");
+  });
+
+  it("an inferred run with reads on record is not said to have recalled nothing", async () => {
+    listRuns.mockResolvedValue([row({ metadata: { implicit: true } })]);
+    getRunReliance.mockResolvedValue({ found: true, items: [served], truncated: false });
+    render(<Runs />);
+    fireEvent.click(await screen.findByText("Show runs with no memory activity"));
+    fireEvent.click(await screen.findByRole("button", { name: "ISSUE_TRIAGE issue_114194" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByRole("table", { name: "What this run read" })).toBeInTheDocument();
+    const alert = within(dialog).getByText(/inferred from a connection/);
+    expect(alert).toHaveTextContent("the agent named nothing it relied on and wrote nothing under it");
+    expect(dialog).not.toHaveTextContent(/recalled and wrote nothing|did no memory work/);
+  });
+
+  it("the Recalled help says what the figure counts, and that what the run read can differ", async () => {
+    for (const text of [EMPTY_WHY.recalledOff, EMPTY_WHY.recalledZero]) {
+      expect(text).toContain("What this run read is recorded separately and can differ.");
+      expect(text).not.toMatch(/does not record searches|no search was recorded/);
+    }
+    expect(EMPTY_WHY.recalledOff).toContain("recall history, which this deployment does not keep");
+  });
+
+  it("a server that does not serve the read draws no section and keeps the reported chips", async () => {
+    listRuns.mockResolvedValue([full]);
+    getRunReliance.mockRejectedValue(new ApiError({ status: 404 }));
+    render(<Runs />);
+    fireEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() => expect(getRunReliance).toHaveBeenCalledTimes(1));
+    expect(await stat(dialog, "Recalled")).toHaveTextContent("0");
+    expect(within(dialog).queryByRole("heading", { name: "What this run read" })).toBeNull();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "fact_a" })).toBeInTheDocument();
   });
 
   it("recalled n/a when the trace log is off, with no link to a history that cannot exist", async () => {

@@ -6,6 +6,7 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { addKnowledge, cancelIngestion, type CollectionEntry, type Identity, type IngestCancelResult } from "../api";
 import { toast, toastError } from "../components/Toast";
+import { displayLink } from "../lib/displayLink";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
 import { DropZone } from "../components/ui/DropZone";
@@ -58,6 +59,10 @@ interface Props {
     title?: string;
     description?: string;
     tags?: string[];
+    /** The document's source link, which fills the input, and its source date, which is
+     *  sent back as read: a write that leaves either out stores the document without it. */
+    sourceLink?: string | null;
+    sourceModifiedAt?: string | null;
   };
 }
 
@@ -125,6 +130,7 @@ export function AddDocumentDialog({
   const [description, setDescription] = useState("");
   const [content, setContent] = useState("");
   const [tagsInput, setTagsInput] = useState("");
+  const [sourceLink, setSourceLink] = useState("");
   const [allowPartial, setAllowPartial] = useState(false);
   // "upload" can be cancelled (nothing is queued yet); "queue" and "save" hold the dialog
   // open (the call may have taken effect); "follow" closes, the job going on on the server.
@@ -167,15 +173,21 @@ export function AddDocumentDialog({
     };
   }, [open]);
 
-  // When opening in Replace mode, hydrate the form with the existing
-  // document's metadata so the user only has to pick the new file.
+  // Replace mode fills the form from the document, once per opening and document: the
+  // parent passes a new `replaceMode` object on each render, and a second fill would undo edits.
+  const hydrated = useRef<string | null>(null);
   useEffect(() => {
-    if (!open) return;
-    if (replaceMode) {
+    if (!open) {
+      hydrated.current = null;
+      return;
+    }
+    if (replaceMode && hydrated.current !== replaceMode.sourceUri) {
+      hydrated.current = replaceMode.sourceUri;
       setSourceUri(replaceMode.sourceUri);
       setTitle(replaceMode.title || "");
       setDescription(replaceMode.description || "");
       setTagsInput((replaceMode.tags || []).join(", "));
+      setSourceLink(replaceMode.sourceLink || "");
     }
   }, [open, replaceMode]);
 
@@ -198,6 +210,7 @@ export function AddDocumentDialog({
     setDescription("");
     setContent("");
     setTagsInput("");
+    setSourceLink("");
     setAllowPartial(false);
     setError(null);
     setBusy(null);
@@ -285,6 +298,12 @@ export function AddDocumentDialog({
   }, [initialDrop]);
 
   const tags = () => tagsFrom(tagsInput);
+  // What both writes send of the document's source: the link in the input and, on a
+  // replace, the date the document had. Neither key when there is none.
+  const sourceFields = () => ({
+    ...(sourceLink.trim() ? { source_link: sourceLink.trim() } : {}),
+    ...(replaceMode?.sourceModifiedAt ? { source_modified_at: replaceMode.sourceModifiedAt } : {}),
+  });
   const canSubmit =
     sourceUri.trim() !== "" &&
     busy === null &&
@@ -317,6 +336,7 @@ export function AddDocumentDialog({
           description: description.trim(),
           tags: tags(),
           allow_partial: allowPartial,
+          ...sourceFields(),
         },
         (line, phase) => {
           setStep(line);
@@ -359,6 +379,7 @@ export function AddDocumentDialog({
         description: description.trim(),
         content,
         tags: tags(),
+        ...sourceFields(),
       });
       // Heads-up when this text duplicates an existing doc under a different source_uri.
       if (r.duplicate_of_uri && r.duplicate_of_uri !== sourceUri.trim()) {
@@ -379,6 +400,11 @@ export function AddDocumentDialog({
 
   const onSubmit = async () => {
     if (!canSubmit) return;
+    // The server's rule for a link it stores, checked before anything is sent.
+    if (sourceLink.trim() && !displayLink(sourceLink.trim())) {
+      setError("Source link: an https link with a host and no user name, such as https://wiki.example.com/page.");
+      return;
+    }
     setError(null);
     await (mode === "file" ? submitFile() : submitText());
   };
@@ -506,7 +532,6 @@ export function AddDocumentDialog({
                   data-testid="add-doc-drop"
                   busy={busy !== null || reading !== null}
                   onDrop={(e) => onDropped(captureFileDrop(e.dataTransfer))}
-                  className="space-y-2 p-3"
                 >
                   {file && verdict && <PickedFile file={file} verdict={verdict} />}
                   <div className="flex flex-wrap items-center justify-center gap-2">
@@ -598,6 +623,14 @@ export function AddDocumentDialog({
               value={tagsInput}
               onChange={setTagsInput}
               placeholder="reference, work"
+            />
+            <TextField
+              id="add-doc-source-link"
+              disabled={busy !== null}
+              label="Source link (optional — the https address the document came from)"
+              value={sourceLink}
+              onChange={setSourceLink}
+              placeholder="https://wiki.example.com/page"
             />
             <IngestProgress step={step} />
             {error && <Alert role="alert" state="danger" text={error} />}

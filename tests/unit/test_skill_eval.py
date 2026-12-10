@@ -330,6 +330,8 @@ class FakeLoom:
             [],
             vbytes,
         )
+        # The replay's namespace is far under the scan ceiling.
+        add("namespace_over_scan_ceiling", "info", 0, 0.0, [])
 
         crit = sum(1 for f in findings if f["severity"] == "critical")
         warn = sum(1 for f in findings if f["severity"] == "warning")
@@ -436,7 +438,25 @@ def test_audit_runs_before_the_shape_reads() -> None:
 
 
 def _ops(name: str) -> list[dict[str, Any]]:
-    return se.load_replay(se.REPLAYS_DIR / name)
+    """A stream as the alert task replays it: without the lines of another task."""
+    return se.load_replay(se.REPLAYS_DIR / name, "sre_alert_investigation")
+
+
+def test_a_labelled_stream_line_is_replayed_for_its_task_alone() -> None:
+    """Fails when a line that carries `task` reaches another task's replay, where its
+    op changes that task's counts and audit; when the task it names does not get it;
+    and when a load that names no task leaves a line out, which is how a test reads a
+    whole stream."""
+    path = se.REPLAYS_DIR / "good_agent.jsonl"
+    whole = se.load_replay(path)
+    labelled = [rec for rec in whole if "task" in rec]
+    assert {rec["task"] for rec in labelled} == {"shared_fact_report"}
+    assert "knowledge.reports.submit" in {rec["op"] for rec in labelled}
+    assert len(whole) == len(path.read_text(encoding="utf-8").splitlines())
+
+    unlabelled = [rec for rec in whole if "task" not in rec]
+    assert unlabelled and se.load_replay(path, "sre_alert_investigation") == unlabelled
+    assert se.load_replay(path, "shared_fact_report") == whole
 
 
 def test_bad_fixture_reproduces_the_anti_patterns_on_purpose() -> None:
@@ -496,7 +516,8 @@ def test_replay_binds_identity_and_substitutes_placeholders() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["sre_alert_investigation", "pr_review_batch", "research_note_revisions"]
+    "name",
+    ["sre_alert_investigation", "pr_review_batch", "research_note_revisions", "shared_fact_report"],
 )
 def test_task_states_its_namespace_and_the_audit(name: str) -> None:
     task = se.load_task(name)
@@ -506,10 +527,11 @@ def test_task_states_its_namespace_and_the_audit(name: str) -> None:
     assert task.prompt.endswith("\n") and "---" not in task.prompt[:3]
 
 
-def test_three_tasks_and_the_sre_evidence_sizes() -> None:
+def test_four_tasks_and_the_sre_evidence_sizes() -> None:
     assert se.list_tasks() == [
         "pr_review_batch",
         "research_note_revisions",
+        "shared_fact_report",
         "sre_alert_investigation",
     ]
     sre = se.load_task("sre_alert_investigation").body
@@ -621,7 +643,12 @@ _DURABLE_WRITE_TOOLS = ("loom_memory_set", "loom_memory_update", "loom_op")
 
 def test_plugin_eval_cases_carry_the_task_bodies_and_trace_graders() -> None:
     cases = sorted(p.name for p in EVALS.iterdir() if p.is_dir())
-    assert cases == ["pr_review_batch", "research_note_revisions", "sre_alert_investigation"]
+    assert cases == [
+        "pr_review_batch",
+        "research_note_revisions",
+        "shared_fact_report",
+        "sre_alert_investigation",
+    ]
     for name in cases:
         prompt = (EVALS / name / "prompt.md").read_text(encoding="utf-8")
         meta, body = se.parse_frontmatter(prompt)
@@ -650,10 +677,11 @@ def test_plugin_eval_cases_carry_the_task_bodies_and_trace_graders() -> None:
             for g in absent
         ), [g["tool"] for g in absent]
         assert any(g["tool"].endswith("loom_memory_set") for g in absent)
-    mocks = PLUGIN / "evals" / "mocks" / "loom"
-    assert (mocks / "loom_memory_set.md").is_file() and (
-        mocks / "loom_working_memory_set.md"
-    ).is_file()
+    # One stand-in answers the session's writes: a memory row through
+    # `loom_memory_set`, working memory through `loom_op`.
+    stand_in = (PLUGIN / "evals" / "mocks" / "loom" / "_server.md").read_text(encoding="utf-8")
+    assert "### `loom_memory_set`, `memory.set`" in stand_in
+    assert "### `working_memory.set`" in stand_in
 
 
 def test_plugin_manifests_bumped_and_codex_copy_in_sync() -> None:

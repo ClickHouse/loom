@@ -21,14 +21,21 @@
 // notes the refusal, so no later command and no later start of the session
 // gets the option.
 //
-// No request, nothing stored in Loom, a bounded read of one private file, and
-// silence on every error. It reads the session's own record of its test runs
-// and sends nothing, so it runs in every mode.
+// Where the memory plane runs and session memory is not switched off, the
+// hook also notes what a pytest run of one test file cost, from the report's
+// head, in the session's private state (lib/test-cost.mjs): the session's end
+// hands the cost of a slow whole run to memory, and a later session's prompt
+// carries it.
+//
+// No request, a bounded read of one private file, and silence on every
+// error. It reads the session's own record of its test runs and sends
+// nothing, so it runs in every mode.
 //
 //   LOOM_TEST_REPORT=off   disable (or the `test_report` install option)
 
 import {
   commandText,
+  envSwitch,
   gitToplevel,
   planeEnabled,
   readStdinJson,
@@ -36,6 +43,7 @@ import {
   runHookMain,
   scheduleExit,
 } from "../lib/loom-client.mjs";
+import { noteCommand } from "../lib/test-cost.mjs";
 import {
   digest,
   newReport,
@@ -50,6 +58,8 @@ import {
 } from "../lib/test-report.mjs";
 
 const ENABLED = planeEnabled("ledger") && testReportOn();
+// What a run cost is memory's: noted only where the session's end may store it.
+const COST = planeEnabled("memory") && envSwitch("LOOM_SESSION_MEMORY", true);
 // True of a command the option did not reach too (one run in the sandbox).
 const REFUSED =
   "Loom: this command's pytest does not accept the report option Loom added (`--junitxml`), and a run that got it ended with `unrecognized arguments`. The option is removed for the rest of this session: run the command again if it ended that way.";
@@ -60,14 +70,16 @@ function answer(payload) {
   const seen = sessionId ? seenReport(sessionId) : null;
   if (!seen) return null;
   const output = visibleOutput(payload);
-  if (rejectsOption(commandText(payload.tool_input), output, reportPath(sessionId))) {
+  const command = commandText(payload.tool_input);
+  if (rejectsOption(command, output, reportPath(sessionId))) {
     refuseReport(sessionId);
     return reportContext(payload, REFUSED);
   }
   // Read whatever the output shows: a report left unread would be the next command's.
   const report = newReport(sessionId, seen);
-  if (!report || shownAlready(output)) return null;
   const cwd = payload.cwd || process.cwd();
+  if (COST) noteCommand(sessionId, { command, output, report, cwd });
+  if (!report || shownAlready(output)) return null;
   return reportContext(payload, digest(report.xml, { root: gitToplevel(cwd) || cwd, cwd, redact: redactSecrets }));
 }
 

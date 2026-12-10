@@ -29,6 +29,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.code.store.backport_gaps import FixStamp, GapRow, build_gap_row
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.observability import degradations
 from server.settings import settings
@@ -129,6 +130,7 @@ async def _run(
 ) -> None:
     from server.code.app.backport import run_backport_gap
     from server.code.app.index.bootstrap import awaits_first_index
+    from server.code.domain.index.repos import derived_once
     from server.code.store.backport_gaps import CodeBackportGapsRepo
     from server.code.store.index import CodeRepo
 
@@ -136,26 +138,29 @@ async def _run(
     repo = repo or CodeBackportGapsRepo()
     code_repo = code_repo or CodeRepo()
     run = runner or run_backport_gap
-    for cfg, sibs in trunks():
-        try:
-            if await awaits_first_index(cfg, code_repo):
-                continue
-            await refresh_namespace(
-                cfg,
-                sibs,
-                repo,
-                code_repo,
-                result=result,
-                now=now or _now(),
-                runner=run,
-                source_factory=source_factory,
-                started=started,
-            )
-            result.namespaces += 1
-        except Exception as e:
-            result.errors.append(f"{cfg.namespace}: {type(e).__name__}: {e}")
-            note_failure(e, f"code_backport_gaps:{cfg.namespace}")
-            logger.exception("code_backport_gaps: namespace %s failed", cfg.namespace)
+    # each trunk is asked for its tracker, each fix for its release branches
+    refused = await org_registry.work_refused()
+    with derived_once():
+        for cfg, sibs in org_registry.taken(trunks(), refused, lambda t: t[0].org):
+            try:
+                if await awaits_first_index(cfg, code_repo):
+                    continue
+                await refresh_namespace(
+                    cfg,
+                    sibs,
+                    repo,
+                    code_repo,
+                    result=result,
+                    now=now or _now(),
+                    runner=run,
+                    source_factory=source_factory,
+                    started=started,
+                )
+                result.namespaces += 1
+            except Exception as e:
+                result.errors.append(f"{cfg.namespace}: {type(e).__name__}: {e}")
+                note_failure(e, f"code_backport_gaps:{cfg.namespace}")
+                logger.exception("code_backport_gaps: namespace %s failed", cfg.namespace)
     result.wall_ms = int((time.monotonic() - started) * 1000)
 
 

@@ -14,6 +14,7 @@ from server.memory.app import lock, verify
 from server.memory.store import rows
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import AdmissionContendedError
+from tests.unit.claims_fake import keys_one_by_one
 from tests.unit.test_memory_verify import _row
 
 
@@ -230,7 +231,7 @@ def test_postgres_exact_check_distinguishes_equal_version_rows(change):
     source = _row()
     stored = memory_repo.build_memory_version_row(source, **change)
     with pytest.raises(pg_memory.HeadMoved):
-        pg_memory.heads_unchanged({rows.identity_key(source): source}, exact=True)(
+        pg_memory.heads_unchanged({rows.identity_key(source): source})(
             rows.identity_key(source), stored
         )
 
@@ -334,6 +335,7 @@ async def test_supported_batch_reaches_insert_with_live_holders(
             await super().insert(*args, **kw)
 
     monkeypatch.setattr(lease_writes.leases, "take", take)
+    keys_one_by_one(monkeypatch)  # a wave goes to the stubbed take
     monkeypatch.setattr(lease_writes.leases, "release_shielded", release)
     monkeypatch.setattr(lease_writes.leases, "work_left", work_left)
     table = []
@@ -389,6 +391,7 @@ async def test_memory_insert_respects_its_admission_deadline(
     monkeypatch.setattr(lease_writes, "time", SimpleNamespace(monotonic=clock.monotonic))
     monkeypatch.setattr(lease_writes.asyncio, "sleep", pause)
     monkeypatch.setattr(lease_writes.leases, "take", take)
+    keys_one_by_one(monkeypatch)  # a wave goes to the stubbed take
     monkeypatch.setattr(lease_writes.leases, "work_left", lambda *args: 24)
     monkeypatch.setattr(lease_writes.leases, "release_shielded", release)
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: wait_s)
@@ -407,3 +410,226 @@ async def test_memory_insert_respects_its_admission_deadline(
     assert attempts == count * (2 if stage == "retry" and admitted else 1)
     expected_releases = count if stage == "take" else count - 1 + (count if admitted else 0)
     assert release.await_count == expected_releases
+
+
+class Sent(Replica):
+    """A client of the shared table that records each statement it sends and whether a
+    memory-insert fence was held when it went."""
+
+    def __init__(self, table: list[dict[str, Any]], keeper: Any) -> None:
+        super().__init__(table)
+        self.keeper = keeper
+        self.sent: list[tuple[str, bool]] = []
+
+    async def insert(self, table: str, batch: list[dict[str, Any]], **kw: Any) -> None:
+        self.sent.append((f"insert {table}", bool(self.keeper.keys)))
+        await super().insert(table, batch, **kw)
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        kind = "refusals" if "FROM loom.memory_refusals" in sql else "head"
+        self.sent.append((kind, bool(self.keeper.keys)))
+        return await super().query_all(sql, params)
+
+    def fenced(self) -> list[str]:
+        """What went under a fence, the refusal checks every memory insert makes aside."""
+        return [kind for kind, held in self.sent if held and kind != "refusals"]
+
+
+class Revising:
+    """memory.update_by_id and memory.verify on one key, each on its own client, under
+    either authority. `between_read_and_insert` runs inside the update, after it read the
+    head and drew its version and before its insert; `after_verify_read` inside the
+    verify, after it read the head."""
+
+    def __init__(self, source: Any, keeper: Any, authority: str) -> None:
+        self.source = source
+        self.authority = authority
+        self.table = [self.stored(memory_repo.build_memory_version_row(source))]
+        self.updater, self.verifier = Sent(self.table, keeper), Sent(self.table, keeper)
+        self.documents: list[dict[str, Any]] = []
+        self.rechecks = 0
+        self.between_read_and_insert: Any = None
+        self.after_verify_read: Any = None
+
+    def stored(self, row: dict[str, Any]) -> dict[str, Any]:
+        """The row as its authority holds it: Postgres keeps it encoded and sparse."""
+        from server.memory.store import pg_memory
+
+        if self.authority != "postgres":
+            return row
+        return pg_memory.decode_row(pg_memory.sparse_row(pg_memory.encode_row(row)))
+
+    @property
+    def head(self) -> dict[str, Any]:
+        return Replica(self.table).head
+
+    def read(self) -> Any:
+        from server.memory.store.reads import _hydrate
+
+        return _hydrate(self.head)
+
+    async def commit(self, batch: Any, *, admission: Any = None, **kw: Any) -> Any:
+        """The Postgres commit as `pg_memory.commit_versions` makes it: each written key's
+        head is rechecked under its row lock, then the rows are stored."""
+        from server.memory.store import pg_memory
+
+        for row in batch:
+            self.rechecks += 1
+            admission.recheck(rows.identity_key(row), self.head)
+        stored = [self.stored(dict(row)) for row in batch]
+        self.table.extend(stored)
+        return pg_memory.Committed(rows=stored, audits=[], seqs=[], targets=[], deadline=1e12)
+
+    async def publish(self, committed: Any, *, documents: Any = (), **kw: Any) -> None:
+        self.documents.extend(documents)
+
+    def update(self, value: str) -> Any:
+        from server.memory.api.models_crud import MemoryUpdateByIdInput
+        from server.memory.app import update
+
+        return update.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org=self.source.org, memory_id=self.source.memory_id, value=value)
+        )
+
+    def verify(self) -> Any:
+        return verify.handle_memory_verify(
+            MemoryVerifyInput(
+                org=self.source.org, memory_id=self.source.memory_id, actor="human:reviewer"
+            )
+        )
+
+
+@pytest.fixture(params=["clickhouse", "postgres"])
+def revising(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, memory_insert_keeper: Any
+) -> Revising:
+    import itertools
+
+    from server.memory.app import conflicts, key_supersession, update
+    from server.memory.domain.conflicts import ConflictResult, WriteConfig
+
+    race = Revising(_row(), memory_insert_keeper, request.param)
+    versions = itertools.count(300)
+    monkeypatch.setattr(rows, "next_version", lambda: next(versions))
+    monkeypatch.setattr(verify, "_schedule_mirror", lambda *args, **kw: None)
+    monkeypatch.setattr(update, "get_client", lambda: race.updater)
+    monkeypatch.setattr(verify, "get_client", lambda: race.verifier)
+
+    async def holders(org: str, memory_id: str, *, strong: bool) -> list[str]:
+        return [race.source.namespace]
+
+    async def reach(*args: Any, **kw: Any) -> bool:
+        return True
+
+    async def update_read(memory_id: str, **kw: Any) -> Any:
+        assert kw["strong"]  # the head feeds a write
+        return race.read()
+
+    async def verify_read(input: Any) -> Any:
+        head = race.read()
+        if race.after_verify_read is not None:
+            await race.after_verify_read()
+        return head
+
+    async def guard(**kw: Any) -> None:
+        # The blacklist guard is the update's first await after it drew its version.
+        if race.between_read_and_insert is not None:
+            await race.between_read_and_insert()
+
+    async def clear(**kw: Any) -> ConflictResult:
+        return ConflictResult(verdict="clear", peers=[])
+
+    async def documents(batch: list[dict[str, Any]], **kw: Any) -> None:
+        race.documents.extend(batch)
+
+    async def nothing(*args: Any, **kw: Any) -> None:
+        return None
+
+    async def no_config(*args: Any, **kw: Any) -> WriteConfig:
+        return WriteConfig()
+
+    monkeypatch.setattr(memory_repo, "namespaces_of_id", holders)
+    monkeypatch.setattr("server.auth.authz.row_reach", reach)
+    monkeypatch.setattr(memory_repo, "get_by_id", update_read)
+    monkeypatch.setattr(verify, "_resolve_row", verify_read)
+    monkeypatch.setattr("server.memory.app.blacklist_guard.enforce_on_insert", guard)
+    monkeypatch.setattr(conflicts, "prefetch_write_config", no_config)
+    monkeypatch.setattr(conflicts, "check_on_commit", clear)
+    monkeypatch.setattr(memory_repo, "insert_embedding_rows", documents)
+    # What follows a landed revision is other tests' subject.
+    monkeypatch.setattr(update, "same_key_mark", nothing)
+    monkeypatch.setattr(update, "_record_revision", nothing)
+    monkeypatch.setattr(key_supersession, "supersede_same_key_rows", nothing)
+    monkeypatch.setattr(update, "project_revised_edges", nothing)
+    monkeypatch.setattr(update, "project_stated_relations", nothing)
+    if race.authority == "postgres":
+        from server.memory.store import pg_memory, pg_publish
+        from server.settings import settings
+
+        async def generations(org: str) -> dict[tuple[str, str], int]:
+            return {}
+
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        monkeypatch.setattr(pg_memory, "policy_generations", generations)
+        monkeypatch.setattr(pg_publish, "commit", race.commit)
+        monkeypatch.setattr(pg_publish, "publish", race.publish)
+    return race
+
+
+@pytest.mark.asyncio
+async def test_update_is_refused_when_a_verify_lands_between_its_read_and_its_insert(
+    revising: Revising,
+) -> None:
+    """Fails when the update writes without comparing the head it read with the key's
+    head: the verify read the old head and drew a later version, so the update answers
+    200 and its row sits below a head that holds the old value."""
+    revising.between_read_and_insert = revising.verify
+    with pytest.raises(AdmissionContendedError):
+        await revising.update("Mon and Wed only.")
+    attested = revising.head
+    # The verify's row landed, so the table shows a write; the update left none.
+    assert len(revising.table) == 2 and attested["verified_by"] == "human:reviewer"
+    assert attested["value"] == revising.table[0]["value"]
+    assert revising.documents == []
+    assert "insert loom.memory" not in revising.updater.fenced()
+    assert not revising.updater.keeper.keys
+
+
+@pytest.mark.asyncio
+async def test_verify_is_refused_when_an_update_lands_between_its_read_and_its_insert(
+    revising: Revising,
+) -> None:
+    """The other order of the same race. Fails when the verify's exact check lets its
+    copy of the old head in over the update: the attestation would restore the value
+    the update replaced."""
+
+    async def update() -> None:
+        assert (await revising.update("Mon and Wed only.")).updated
+
+    revising.after_verify_read = update
+    with pytest.raises(AdmissionContendedError):
+        await revising.verify()
+    revised = revising.head
+    assert len(revising.table) == 2
+    assert revised["value"] == '"Mon and Wed only."' and revised["verified_by"] == ""
+    assert [d["version"] for d in revising.documents] == [revised["version"]]
+    assert not revising.verifier.keeper.keys
+
+
+@pytest.mark.asyncio
+async def test_update_of_an_idle_key_compares_the_head_once_and_lands(revising: Revising) -> None:
+    """Fails when the head comparison refuses a head nobody wrote to, or costs a round
+    trip of its own: on ClickHouse the update sends, under the key's fence, the head read
+    every memory insert already makes and its insert; under Postgres its commit rechecks
+    the head once."""
+    out = await revising.update("Mon and Wed only.")
+    revised = revising.head
+    assert out.updated and out.new_version == revised["version"] == 300
+    assert len(revising.table) == 2 and revised["value"] == '"Mon and Wed only."'
+    assert [d["version"] for d in revising.documents] == [300]
+    if revising.authority == "postgres":
+        assert revising.rechecks == 1 and revising.updater.sent == []
+    else:
+        assert revising.updater.fenced() == ["head", "insert loom.memory"]
+        assert [kind for kind, _held in revising.updater.sent].count("head") == 1
+    assert not revising.updater.keeper.keys

@@ -248,11 +248,35 @@ def test_each_agent_read_op_records_what_its_answer_returned(
     assert [w["ns_keys"] for w in written] == [{"n": ["k"]}]
 
 
-def test_key_lookups_and_own_use_searches_record_nothing() -> None:
-    """A key lookup is the agent naming a key it knows; decision.precedents and
-    memory.apply search for their own use: their handlers are not wrapped."""
+def _records_served(handler: Any) -> bool:
+    """True when `records_served` is among the handler's wrappers (a wrapper keeps the
+    handler's name, so it is told by the file its code is in)."""
+    while handler is not None:
+        # A handler that is a callable object has no code of its own.
+        code = getattr(handler, "__code__", None)
+        if code is not None and code.co_filename == served_reads.__file__:
+            return True
+        handler = getattr(handler, "__wrapped__", None)
+    return False
+
+
+def test_recall_ops_are_the_ops_whose_handler_records_a_served_day() -> None:
+    """A count of recall reads over the read record names `RECALL_OPS`. Fails when an op
+    whose handler records a served day is missing from it, so its reads would count for
+    days and not for readers, or when it names an op that records none."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
+    wrapped = {name for name, op in OPERATIONS_BY_NAME.items() if _records_served(op.handler)}
+    assert wrapped == set(served_reads.RECALL_OPS)
+    assert len(served_reads.RECALL_OPS) == len(set(served_reads.RECALL_OPS)) == 7
+
+
+def test_key_lookups_and_own_use_searches_record_nothing() -> None:
+    """A key lookup is the agent naming a key it knows; decision.precedents and
+    memory.apply search for their own use: `records_served` wraps none of them."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    assert _records_served(OPERATIONS_BY_NAME["memory.search"].handler)
     for name in (
         "memory.get",
         "memory.bulk_get",
@@ -260,7 +284,7 @@ def test_key_lookups_and_own_use_searches_record_nothing() -> None:
         "decision.precedents",
         "memory.apply",
     ):
-        assert not hasattr(OPERATIONS_BY_NAME[name].handler, "__wrapped__"), name
+        assert not _records_served(OPERATIONS_BY_NAME[name].handler), name
 
 
 def test_an_evaluation_ask_records_nothing() -> None:

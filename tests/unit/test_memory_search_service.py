@@ -140,7 +140,6 @@ async def test_triple_match_filters_to_current_valid_triples() -> None:
         org="clickhouse",
         namespace="ns",
         query_triples=[("user", "works_at", "clickhouse")],
-        expand_synonyms=False,
     )
 
     sql, params = ch.query_all_calls[0]
@@ -149,27 +148,6 @@ async def test_triple_match_filters_to_current_valid_triples() -> None:
     assert "t.valid_to IS NULL OR t.valid_to >= now()" in sql
     assert "tm.subject = {sub0:String}" in sql
     assert params["sub0"] == "user"
-
-
-@pytest.mark.asyncio
-async def test_triple_match_as_of_uses_interval_containment() -> None:
-    from datetime import datetime
-
-    ch = StubCH()
-    as_of = datetime(2024, 6, 1)
-    await fetch_triple_matched_memories(
-        ch,
-        org="clickhouse",
-        namespace="ns",
-        query_triples=[("user", "works_at", "acme")],
-        expand_synonyms=False,
-        as_of=as_of,
-    )
-
-    sql, params = ch.query_all_calls[0]
-    assert "t.valid_from IS NULL OR t.valid_from <= {as_of:DateTime}" in sql
-    assert "t.valid_to IS NULL OR t.valid_to >= {as_of:DateTime}" in sql
-    assert params["as_of"] == as_of
 
 
 @pytest.mark.asyncio

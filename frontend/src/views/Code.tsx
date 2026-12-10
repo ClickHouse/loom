@@ -23,15 +23,20 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
+import { repoRoleWord } from "../lib/namespace";
 import { restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { hasPlatformAdminClaim, holdsAdminGrant } from "../lib/role";
-import { fmtInt, relativeTime, listTime, parseChTime, refreshDetail } from "../lib/format";
+import { fmtInt, relativeTime, listTime, parseChTime } from "../lib/format";
+import { refreshDetail } from "../lib/refreshDetail";
 import { humanizeError, errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
+import { SubjectHelp } from "../components/SubjectHelp";
+import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
+import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { IconButton } from "../components/IconButton";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
@@ -61,9 +66,6 @@ import {
   codeIndexErrors,
   codeRecentCommits,
   listCostRollup,
-  joinNamespace,
-  cancelNamespaceRequest,
-  leaveNamespace,
   approveGrant,
   reregisterNamespace,
   addCodeRepo,
@@ -90,13 +92,14 @@ import {
   type CodeWorkerStatus,
   isAuthDisabled,
 } from "../api";
+import { joinMembership, leaveMembership, withdrawRequest } from "../lib/waitingRequests";
 import { invalidateShared, sharedHealth, sharedIndexStatus } from "../lib/sharedReads";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
-import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
+import { joinTarget, withdrawTarget, leaveTarget, LEAVE_HELD, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
 import { tierCards, type TierIcon } from "../lib/compilerTiers";
-import { branchState, branchOrder, buildCards, type CodeFacet } from "../lib/repositoryCard";
+import { branchState, branchOrder, buildCards, leavable, type CodeFacet } from "../lib/repositoryCard";
 import { RepositoryCard, BranchChip, FRESH_STATE, type CodeActions, type RecordActionProps } from "./RepositoryCard";
 import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./TrackerSources";
 import { TrackersPanel } from "./TrackersPanel";
@@ -118,7 +121,7 @@ import {
   Unavailable,
 } from "../components/ui";
 import { GatedIconButton } from "../components/ui/GatedIconButton";
-import { callReason, loadingLine, needsMaintainer, scopedUnseen, serverDecides, unreadLine } from "../lib/callReason";
+import { callReason, loadingLine, manageLine, needsMaintainer, unreadLine } from "../lib/callReason";
 import { isRecord } from "../lib/guards";
 import { oneOf } from "../lib/oneOf";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -221,7 +224,6 @@ export function CodeView() {
 
 /** The two roles a repository has: viewer = reader, admin = maintainer. */
 type RepoRole = "viewer" | "admin";
-const ROLE_WORD: Record<RepoRole, string> = { viewer: "reader", admin: "maintainer" };
 const REPO_ROLES: ReadonlyArray<{ value: RepoRole; label: string }> = [
   { value: "viewer", label: "reader (read-only)" },
   { value: "admin", label: "maintainer (approves readers, sets the rule)" },
@@ -260,7 +262,7 @@ function useJoinActions(onChanged: () => void) {
   const leave = async (r: CodeRepoSummary) => {
     setBusy(r.namespace);
     try {
-      if (await leaveTarget(branchTarget(r))) onChanged();
+      if (await leaveTarget(branchTarget(r), branchState(r) === "held")) onChanged();
     } finally {
       setBusy(null);
     }
@@ -282,7 +284,7 @@ function useJoinActions(onChanged: () => void) {
       failed = 0;
     for (const b of plan.join) {
       try {
-        const res = await joinNamespace(b.org, b.namespace, { role: "viewer" });
+        const res = await joinMembership(b.org, b.namespace, { role: "viewer" });
         if (res.status === "pending") requested++;
         else joined++;
       } catch {
@@ -291,7 +293,7 @@ function useJoinActions(onChanged: () => void) {
     }
     for (const b of plan.leave) {
       try {
-        await leaveNamespace(b.org, b.namespace);
+        await leaveMembership(b.org, b.namespace);
         left++;
       } catch {
         failed++;
@@ -299,7 +301,7 @@ function useJoinActions(onChanged: () => void) {
     }
     for (const b of plan.withdraw) {
       try {
-        await cancelNamespaceRequest(b.org, b.namespace);
+        await withdrawRequest(b.org, b.namespace);
         withdrawn++;
       } catch {
         failed++;
@@ -313,11 +315,12 @@ function useJoinActions(onChanged: () => void) {
       failed && `${failed} failed`,
     ].filter((x): x is string => typeof x === "string");
     toast(parts.join(" · ") + (joined || requested ? " · read-only" : ""), failed ? "error" : "ok");
+    invalidateShared("mine:");
     setBusy(null);
     onChanged();
   };
-  const joinAll = async (branches: CodeRepoSummary[]) => {
-    const targets = branches.filter((b) => branchState(b) === "open" || branchState(b) === "approval");
+  // `targets`: the card's joinable branches (`CodeFacet.joinable`).
+  const joinAll = async (targets: CodeRepoSummary[]) => {
     if (targets.length === 0) return;
     const asks = targets.filter((b) => branchState(b) === "approval").length;
     if (
@@ -335,12 +338,16 @@ function useJoinActions(onChanged: () => void) {
     await applyPlan({ join: targets, leave: [], withdraw: [] });
   };
   const leaveAll = async (branches: CodeRepoSummary[]) => {
-    const targets = branches.filter((b) => branchState(b) === "member");
+    const targets = branches.filter(leavable);
     if (targets.length === 0) return;
     if (
       !(await confirmAction({
         title: `Leave all ${targets.length} branches of ${targets[0].repo}?`,
-        message: `${targets.map((b) => b.branch).join(", ")}. You stop seeing these indexes and new tokens no longer include them. You can join again any time.`,
+        message: `${targets.map((b) => b.branch).join(", ")}. ${
+          targets.every((b) => branchState(b) === "held")
+            ? LEAVE_HELD
+            : "You stop seeing the indexes you read and new tokens no longer include them. You can join again any time."
+        }`,
         confirmLabel: "Leave all",
         danger: true,
       }))
@@ -366,12 +373,16 @@ export function linkedToast(
 /** How `/v1/health` reports a deployment without the repository-job sandbox, where adding
  *  a repository or branch from the page is refused (`SANDBOX_UNAVAILABLE`): "warn" while
  *  LOOM_CODE_REPOS_JSON entries still index, "error" when LOOM_CODE_SANDBOX_REQUIRED
- *  refuses them too, null when the sandbox runs or health has not said. */
+ *  refuses them too, null when the sandbox runs or health has not said. Health lists it
+ *  as `info` where git goes through the operator's proxy and no background job runs
+ *  anything else; the page offers no add there either, so that reads as "warn". */
 export function sandboxProblem(health: Record<string, unknown> | null): "warn" | "error" | null {
   const problems = health?.problems;
   if (!Array.isArray(problems)) return null;
   const found = problems.find((p) => isRecord(p) && p.code === "repo_jobs_unsandboxed");
-  return isRecord(found) && (found.severity === "warn" || found.severity === "error") ? found.severity : null;
+  if (!isRecord(found)) return null;
+  if (found.severity === "error") return "error";
+  return found.severity === "warn" || found.severity === "info" ? "warn" : null;
 }
 
 const sandboxRefused = (err: unknown): boolean => err instanceof ApiError && err.code === "SANDBOX_UNAVAILABLE";
@@ -432,7 +443,8 @@ function RepositoriesHome({
   // once here and joined onto the cards by repository.
   const tracker = useTrackerSources(org);
   const record = useRecordActions(org, tracker.refresh);
-  const cards = useMemo(() => buildCards(repos ?? [], tracker.sources), [repos, tracker.sources]);
+  const delegated = useStore((s) => !!s.whoami?.delegated);
+  const cards = useMemo(() => buildCards(repos ?? [], tracker.sources, delegated), [repos, tracker.sources, delegated]);
   // The cards filter by the text a render behind the box, so a keystroke paints the box
   // first; the memoised cards render again only when what they show changes.
   const listQuery = useDeferredValue(query).trim();
@@ -943,7 +955,9 @@ function JoinDialog({
 // Choose branches: one checklist for a whole repository. Each row is a branch with where
 // you stand; the checkbox means "I read this". Ticking a branch you do not read joins it
 // (or requests it, said inline); unticking one you read leaves it; unticking a request
-// withdraws it. The footer counts what Apply will do, so nothing happens by surprise.
+// withdraws it. A grant of your own that admits no read (a delegated token's own, which its
+// gate does not count there) starts ticked too, and unticking it leaves it. The footer counts what
+// Apply will do, so nothing happens by surprise.
 // ---------------------------------------------------------------------------
 
 function BranchesDialog({
@@ -961,27 +975,31 @@ function BranchesDialog({
     if (group)
       setWant(
         new Set(
-          group.branches
-            .filter((b) => branchState(b) === "member" || branchState(b) === "pending")
-            .map((b) => b.namespace),
+          group.branches.filter((b) => ["member", "pending", "held"].includes(branchState(b))).map((b) => b.namespace),
         ),
       );
   }, [group]);
   if (!group) return null;
   const rows = group.branches;
+  // A delegated token's states: no join off a restricted branch (`joinsThroughCreator`).
+  const stateOf = (b: CodeRepoSummary) => branchState(b, group.delegated);
+  // Read through a role held with no grant of one's own (an inheriting service account's
+  // or a delegated token's creator's): ticked, and not one a leave could end.
+  const inherited = rows.filter((b) => stateOf(b) === "member" && !leavable(b));
   const plan = {
-    join: rows.filter((b) => want.has(b.namespace) && (branchState(b) === "open" || branchState(b) === "approval")),
-    leave: rows.filter((b) => !want.has(b.namespace) && branchState(b) === "member"),
-    withdraw: rows.filter((b) => !want.has(b.namespace) && branchState(b) === "pending"),
+    join: rows.filter((b) => want.has(b.namespace) && (stateOf(b) === "open" || stateOf(b) === "approval")),
+    leave: rows.filter((b) => !want.has(b.namespace) && leavable(b)),
+    withdraw: rows.filter((b) => !want.has(b.namespace) && stateOf(b) === "pending"),
   };
-  const requests = plan.join.filter((b) => branchState(b) === "approval").length;
+  const requests = plan.join.filter((b) => stateOf(b) === "approval").length;
   const changes = plan.join.length + plan.leave.length + plan.withdraw.length;
-  const selectable = rows.filter((b) => branchState(b) !== "closed");
-  const setAll = (on: boolean) => setWant(on ? new Set(selectable.map((b) => b.namespace)) : new Set());
+  const selectable = rows.filter((b) => stateOf(b) !== "closed" && !inherited.includes(b));
+  const setAll = (on: boolean) => setWant(new Set([...inherited, ...(on ? selectable : [])].map((b) => b.namespace)));
   const rowWord = (b: CodeRepoSummary) => {
-    const st = branchState(b);
+    const st = stateOf(b);
     const on = want.has(b.namespace);
     if (st === "member") return on ? "reading" : "will leave";
+    if (st === "held") return on ? "joined, not readable" : "will leave";
     if (st === "pending") return on ? "requested" : "will withdraw";
     if (st === "open") return on ? "will join" : "not joined";
     if (st === "approval") return on ? "will request" : "not joined · needs approval";
@@ -1009,23 +1027,24 @@ function BranchesDialog({
         </Button>
         <span className="text-text-muted">·</span>
         <span className="text-text-muted tabular">
-          {want.size} of {selectable.length} selected
+          {selectable.filter((b) => want.has(b.namespace)).length} of {selectable.length} selected
         </span>
       </div>
       {/* biome-ignore lint/a11y/useSemanticElements: the list of branch rows, named for assistive technology; its checkboxes carry their own labels */}
       <div role="group" aria-label="Branches">
         <div className="rounded-xl border border-border divide-y divide-border">
           {rows.map((b) => {
-            const st = branchState(b);
+            const st = stateOf(b);
             const on = want.has(b.namespace);
             const changed =
-              (st === "member" && !on) || (st === "pending" && !on) || ((st === "open" || st === "approval") && on);
+              ((st === "member" || st === "pending" || st === "held") && !on) ||
+              ((st === "open" || st === "approval") && on);
             return (
               <div key={b.namespace} className="flex items-center gap-3 px-3 py-2 text-sm">
                 <div className="min-w-0 flex-1">
                   <Checkbox
                     checked={on}
-                    disabled={st === "closed"}
+                    disabled={st === "closed" || inherited.includes(b)}
                     onCheckedChange={(x) =>
                       setWant((prev) => {
                         const n = new Set(prev);
@@ -2489,7 +2508,7 @@ function UnitCard({ u, onOpen }: { u: CodeUnit; onOpen: (symbol: string) => void
             {open ? "Hide" : "Show"} body{u.elided ? " (elided)" : ""}
           </Button>
           {open && (
-            <pre className="mt-2 p-3 rounded-lg bg-bg border border-border text-xs font-mono overflow-x-auto max-h-96">
+            <pre className="mt-2 p-3 rounded-lg bg-surface-2 border border-border text-xs font-mono overflow-x-auto max-h-96">
               {u.body}
             </pre>
           )}
@@ -2632,7 +2651,7 @@ function ExploreTab({ id }: { id: CodeId }) {
       {error && <div className="text-sm text-danger">{error}</div>}
 
       {sym && (
-        <div className="p-4 rounded-xl border border-accent/40 bg-surface space-y-4">
+        <div className="p-4 rounded-xl border border-border bg-surface space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div className="font-mono text-sm break-all inline-flex items-center gap-2 flex-wrap">
               {sym.name}
@@ -3040,6 +3059,11 @@ export function AccessTab({
   // grants.list refused the caller (a viewer read): not a reader, so not a maintainer.
   const [refused, setRefused] = useState(false);
   const [subject, setSubject] = useState("");
+  // The invitations adds made, newest first, each with its link to copy (Loom keeps only its
+  // hash, so a link taken off the screen is gone); and how many, which reads the open
+  // invitations again.
+  const [sent, setSent] = useState<{ email: string; result: InviteResult }[]>([]);
+  const [invited, setInvited] = useState(0);
   const [role, setRole] = useState<GrantRole>("viewer");
   const [busy, setBusy] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -3101,11 +3125,9 @@ export function AccessTab({
       return error ? unreadLine(false, repoName) : null;
     }
     if (!whoami) return loadingLine(repoName, id.namespace);
-    if (scopedUnseen(whoami, !!myGrant)) return serverDecides(repoName);
-    return needsMaintainer(repoName);
+    return manageLine(whoami, !!myGrant, true, repoName);
   };
   const manageReason = manageNeeds();
-  const roleWord = (r: string) => (r === "viewer" ? "reader" : r === "admin" ? "maintainer" : r);
   const active = (grants || []).filter((g) => g.status === "active");
   // Two shapes of "waiting" (namespace.join): no access yet (status pending),
   // or a reader asking to become a maintainer (active + pending_role).
@@ -3186,8 +3208,22 @@ export function AccessTab({
     if (!s || !canManage) return;
     setBusy("add");
     try {
-      await createGrant(id, s, role);
-      toast(`${s} is now a ${roleWord(role)}`, "ok");
+      // A person by handle or email goes through grants.invite, which grants at once or
+      // answers a link to copy. Any other principal goes to grants.create as typed.
+      let granted = s;
+      let told = "";
+      if (isPersonSpelling(s)) {
+        const out = await invite(id, s, role);
+        if (out.outcome === "invited") {
+          setSent((x) => [{ email: s, result: out }, ...x]);
+          setInvited((n) => n + 1);
+          setSubject("");
+          return;
+        }
+        granted = out.subject; // the handle the server granted, which may differ from what was typed
+        if (out.emailed) told = ", and was emailed";
+      } else await createGrant(id, s, role);
+      toast(`${granted} is now a ${repoRoleWord(role)}${told}`, "ok");
       setSubject("");
       load();
     } catch (err) {
@@ -3392,7 +3428,7 @@ export function AccessTab({
               >
                 <span className="font-mono flex-1 min-w-48 truncate">{g.subject}</span>
                 <span className="text-text-muted">
-                  asks to be a <span className="font-medium text-text">{ROLE_WORD[asked]}</span>
+                  asks to be a <span className="font-medium text-text">{repoRoleWord(asked)}</span>
                   {g.status !== "pending" && g.role === "viewer" && asked === "admin" ? " (reads today)" : ""}
                 </span>
                 <span className="text-text-muted tabular hidden md:inline">
@@ -3445,7 +3481,7 @@ export function AccessTab({
                       onClick={() => void decide(g, "approve")}
                       disabled={busy !== null}
                     >
-                      Approve as {ROLE_WORD[asked]}
+                      Approve as {repoRoleWord(asked)}
                     </Button>
                   </Unavailable>
                 </div>
@@ -3508,7 +3544,7 @@ export function AccessTab({
                   {
                     label: (
                       <Badge
-                        text={`${roleWord(g.role)}${g.pending_role ? " · asked to maintain" : ""}`}
+                        text={`${repoRoleWord(g.role)}${g.pending_role ? " · asked to maintain" : ""}`}
                         state="neutral"
                         size="sm"
                       />
@@ -3548,8 +3584,9 @@ export function AccessTab({
                 <TextField
                   value={subject}
                   onChange={(v) => setSubject(v)}
-                  placeholder="login handle (sign-in namespace), verified email or service-account subject"
-                  aria-label="Subject to add"
+                  placeholder="login handle or email"
+                  aria-label="Login handle or email of the reader to add"
+                  aria-describedby="add-reader-help"
                   disabled={!canManage}
                 />
               </div>
@@ -3583,10 +3620,23 @@ export function AccessTab({
                   Add
                 </Button>
               </Unavailable>
-              <span className="text-xs text-text-muted basis-full">
-                Adding someone by name works under every rule. Agents read with a token that names this repository.
-              </span>
+              <div className="basis-full space-y-1">
+                <SubjectHelp id="add-reader-help" />
+                <p className="text-xs text-text-muted">
+                  Adding someone by name works under every rule. Agents read with a token that names this repository.
+                </p>
+              </div>
             </form>
+          )}
+          {canManage && <InviteLinks links={sent} className="mt-3 space-y-2" />}
+          {canManage && (
+            <OpenInvitations
+              scope={id}
+              version={invited}
+              onJoined={() => load()}
+              onClosed={(inviteId) => setSent((s) => s.filter((x) => x.result.invite_id !== inviteId))}
+              roleWord={repoRoleWord}
+            />
           )}
         </section>
       )}

@@ -53,10 +53,9 @@ export interface LoomClientOptions extends Omit<TransportOptions, "baseUrl"> {
   baseUrl?: string;
   /**
    * The `loom login` session to use, on the server it signed in to; not with
-   * `apiKey` or another `baseUrl`. Needs Node 20.16 or later (22.3 or later
-   * on Node 22): the constructor reads the profile's server synchronously
-   * with `process.getBuiltinModule`, since the client's `baseUrl` is known
-   * from the start.
+   * `apiKey` or another `baseUrl`. Node only: the constructor reads the
+   * profile's server synchronously with `process.getBuiltinModule`, since the
+   * client's `baseUrl` is known from the start.
    */
   profile?: string;
 }
@@ -125,7 +124,7 @@ export class LoomClient {
     return this.caps.promise;
   }
 
-  /** The declared spec of an op (role, idempotency, maturity, budget), or undefined. */
+  /** The declared spec of an op (its `OPS` entry), or undefined. */
   spec(name: string): OpSpec | undefined {
     return OP_BY_NAME[name as OpName];
   }

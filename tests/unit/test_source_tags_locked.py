@@ -1,10 +1,12 @@
-"""A document the sync worker wrote keeps the `source:*` tags the worker gave it:
-another writer that keeps the worker as the author (a tag edit, a re-save of the
-same text) cannot add or drop one. A caller's own documents take any tags."""
+"""A document the sync worker wrote keeps the `source:*` tags and the `source_*`
+metadata the worker gave it: another writer that keeps the worker as the author (a tag
+edit, a re-save of the same text) cannot add, drop or change one. A caller's own
+documents take any tags and metadata."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -201,3 +203,105 @@ def test_an_add_or_upsert_resave_with_the_same_source_tags_passes(
     [row] = [r for r in rows if r["source_uri"] == "doc-a"]
     assert row["tags"] == ["source:decks", "team:storage"]
     assert row["actor"] == SYNC_WORKER_ACTOR  # the same text keeps the worker as author
+
+
+# What the worker of an assigned source records on its copy: a search hit of the copy
+# says where it came from (`synced_from`) out of these keys.
+RECORDED = {
+    "source_name": "decks",
+    "source_revision": "r1",
+    "source_document_id": "page-1",
+    "source_link": "https://pages.example.com/page-1",
+    "source_worker_subject": "sa:fleet:scout",
+}
+WORKER_COPY = {**WORKER_DOC, "metadata": json.dumps({**RECORDED, "ingested_format": "markdown"})}
+# Each changes what the sync recorded: another link, another uploader, one key dropped,
+# every key dropped, a key the sync did not write.
+FORGED = [
+    {**RECORDED, "source_link": "https://elsewhere.example.com/x"},
+    {**RECORDED, "source_worker_subject": "sa:other"},
+    {k: v for k, v in RECORDED.items() if k != "source_revision"},
+    {},
+    {**RECORDED, "source_modified_at": "2031-02-03T04:05:06+00:00"},
+]
+FORGERIES = pytest.mark.parametrize(
+    "metadata", FORGED, ids=["link", "uploader", "one-dropped", "all-dropped", "one-added"]
+)
+
+
+def _copy_resave(content: str, metadata: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "source_uri": "doc-a",
+        "title": "Old title",
+        "content": content,
+        "tags": ["source:decks"],
+        "metadata": metadata,
+    }
+
+
+@RESAVES
+@FORGERIES
+def test_an_add_or_upsert_resave_cannot_change_source_metadata(
+    monkeypatch: pytest.MonkeyPatch, model: Any, handler: Any, metadata: dict[str, Any]
+) -> None:
+    """Fails when a writer's re-save of a copy's own text, which keeps the sync as the
+    author, stores the writer's `source_*` metadata on the sync's row."""
+    rows = _capture_inserts(monkeypatch)
+    _prior(monkeypatch, **WORKER_COPY)
+    _stub_upsert_reads(monkeypatch)
+    body = model(org="o", namespace="n", **_copy_resave("body text", metadata))
+    with pytest.raises(ValidationError) as e:
+        asyncio.run(handler(body))
+    assert e.value.to_detail()["code"] == "SOURCE_METADATA_LOCKED"
+    assert rows == []
+
+
+@FORGERIES
+def test_a_bulk_resave_cannot_change_source_metadata(
+    monkeypatch: pytest.MonkeyPatch, metadata: dict[str, Any]
+) -> None:
+    rows = _capture_inserts(monkeypatch)
+    _prior(monkeypatch, **WORKER_COPY)
+    entries = [_copy_resave("body text", metadata)]
+    with pytest.raises(ValidationError) as e:
+        asyncio.run(
+            kh.handle_knowledge_bulk_add(
+                KnowledgeBulkAddInput(org="o", namespace="n", entries=entries)
+            )
+        )
+    assert e.value.to_detail()["code"] == "SOURCE_METADATA_LOCKED"
+    assert rows == []
+
+
+@RESAVES
+def test_a_resave_that_keeps_the_source_metadata_passes(
+    monkeypatch: pytest.MonkeyPatch, model: Any, handler: Any
+) -> None:
+    """Fails when the lock refuses a re-save that leaves the sync's keys as they are, a
+    write of new text (its writer is then the author), or the sync's own write."""
+    rows = _capture_inserts(monkeypatch)
+    _prior(monkeypatch, **WORKER_COPY)
+    _stub_upsert_reads(monkeypatch)
+
+    async def _one(*a: Any, **kw: Any) -> int:
+        return 1
+
+    monkeypatch.setattr(knowledge_repo, "mark_doc_superseded", _one)
+    monkeypatch.setattr(knowledge_repo, "count_matching_chunk_hashes", _one)
+
+    def _write(content: str, metadata: dict[str, Any]) -> dict[str, Any]:
+        asyncio.run(handler(model(org="o", namespace="n", **_copy_resave(content, metadata))))
+        written: dict[str, Any] = [r for r in rows if r["source_uri"] == "doc-a"][-1]
+        return written
+
+    kept = _write("body text", {**RECORDED, "reviewed": True})
+    assert kept["actor"] == SYNC_WORKER_ACTOR
+    assert json.loads(kept["metadata"]) == {**RECORDED, "reviewed": True}
+
+    own = _write("new text", {"source_link": "https://elsewhere.example.com/x"})
+    assert own["actor"] != SYNC_WORKER_ACTOR
+
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        synced = _write("body text", {**RECORDED, "source_revision": "r2"})
+    assert synced["actor"] == SYNC_WORKER_ACTOR
+    assert json.loads(synced["metadata"])["source_revision"] == "r2"

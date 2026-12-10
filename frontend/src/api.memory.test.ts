@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getMemoryById, type MemoryDetail, pinMemory, unpinMemory } from "./api";
+import { getMemoryById, type MemoryDetail, pinMemory, rowIdentity, unpinMemory, verifyMemory } from "./api";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -115,9 +115,76 @@ describe("pinMemory", () => {
     expect((await pinBody({ ...row, content_sha256: "abc" })).if_match_sha256).toBe("abc");
   });
 
+  // memory.pin answers 422 for a trace the server writes itself.
+  it("leaves out a source_trace the server reserves", async () => {
+    for (const trace of ["correction:cor-0123456789abcdef0123-01:price", "copy_rule:r1@3", "memory.delete_version:7"]) {
+      expect(await pinBody({ ...row, source_trace: trace })).not.toHaveProperty("source_trace");
+    }
+    expect((await pinBody({ ...row, source_trace: "corrections:t1" })).source_trace).toBe("corrections:t1");
+  });
+
   it("declares the row's source_class only when a caller may declare it", async () => {
     expect((await pinBody({ ...row, source_class: "imported" })).source_class).toBe("imported");
     expect(await pinBody({ ...row, source_class: "asserted" })).not.toHaveProperty("source_class");
+  });
+});
+
+describe("verifyMemory", () => {
+  const row: MemoryDetail = {
+    found: true,
+    value: "deploys freeze on Fridays",
+    memory_type: "semantic",
+    confidence: 1,
+    version: 3,
+    pinned: false,
+    created_at: "2026-09-18T09:00:00Z",
+    agent: "support-bot",
+    user_id: "alice",
+    session_id: "s1",
+    content_sha256: "abc",
+  };
+
+  async function verifyBody(detail: MemoryDetail, revoke = false): Promise<Record<string, unknown>> {
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => null),
+      setItem: vi.fn(),
+      removeItem: vi.fn(),
+      clear: vi.fn(),
+      key: vi.fn(() => null),
+      length: 0,
+    });
+    const fetchMock = vi.fn(
+      async (..._args: Parameters<typeof fetch>): Promise<Response> =>
+        new Response(JSON.stringify({ found: true, changed: true }), { status: 200 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const id = rowIdentity({ org: "dev", namespace: "local", agent: "loom-ui" }, detail);
+    await verifyMemory(id, "deploy/freeze", { revoke, ifMatchSha256: detail.content_sha256 });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("/v1/memory.verify");
+    return JSON.parse(String(init?.body));
+  }
+
+  // The hash names one row's content: the call addresses that row, not the caller's own.
+  it("sends the hash of the content shown, at the row's own agent, user and session", async () => {
+    expect(await verifyBody(row)).toEqual({
+      consumer: "loom-ui",
+      org: "dev",
+      namespace: "local",
+      agent: "support-bot",
+      user_id: "alice",
+      session_id: "s1",
+      memory_key: "deploy/freeze",
+      revoke: false,
+      if_match_sha256: "abc",
+    });
+    expect(await verifyBody(row, true)).toMatchObject({ revoke: true, if_match_sha256: "abc" });
+  });
+
+  it("sends no precondition when the read carried no hash", async () => {
+    const body = await verifyBody({ ...row, user_id: undefined, session_id: undefined, content_sha256: undefined });
+    expect(body).not.toHaveProperty("if_match_sha256");
+    expect(body).toMatchObject({ agent: "support-bot", user_id: "-", session_id: "-" });
   });
 });
 

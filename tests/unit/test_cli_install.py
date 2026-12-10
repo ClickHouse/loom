@@ -1788,3 +1788,26 @@ def test_install_with_no_client_wires_opencode_when_its_config_dir_exists(
     assert cli._cmd_install(p.parse_args(["--token", "T", "--server-url", "https://h"])) == 0
     written = json.loads((tmp_path / "config" / "opencode" / "opencode.json").read_text())
     assert written["mcp"]["servers"]["loom"] == _opencode_entry("T")
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_windsurf_install_targets_its_own_user_file(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", platform)
+    assert (
+        cli._resolve_install_path("windsurf")
+        == tmp_path / ".codeium" / "windsurf" / "mcp_config.json"
+    )
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_devin_install_targets_the_devin_user_file(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    """Windsurf is now Devin Desktop, whose user MCP file is ~/.config/devin/mcp_config.json
+    (docs.devin.ai/desktop/cascade/mcp); the Windsurf file is not read by it."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", platform)
+    assert cli._resolve_install_path("devin") == tmp_path / ".config" / "devin" / "mcp_config.json"

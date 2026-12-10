@@ -24,8 +24,14 @@ in fact exact. Both are knowable from what the handler already holds:
                                          its callers are external to the graph
                  scip_stale_files        a compiler-tier edge served from a file
                                          the fast tier rewrote after the compiler
-                                         tier's last run: its line and caller come
-                                         from content that tier never saw
+                                         tier's last run, or whose document that
+                                         run skipped: its line and caller come
+                                         from content that tier never saw; or a
+                                         seed in such a file, whose own calls
+                                         and callers may be missing; for an
+                                         incoming answer, any file the
+                                         namespace holds marked skipped, which
+                                         may hold a caller no edge shows
                  truncated               the walk stopped short of the graph (a node
                                          cap, a hop read cut at its row limit, a
                                          page): the answer lists part of it
@@ -50,17 +56,20 @@ CAUSE_EXTERNAL = "external_calls"
 # other line and the graph would not know. Cleared once the tier that answers for the
 # seed carries them.
 CAUSE_CTOR = "ctor_edges_absent"
-# A served scip edge whose file changed after the compiler tier last ran: the row
-# survives from an older tree (its call may have moved or gone), so it is no proof.
+# A served scip edge whose file changed after the compiler tier last ran, or whose
+# document that run skipped: the row survives from an older tree (its call may have
+# moved or gone), so it is no proof.
 CAUSE_STALE = "scip_stale_files"
 # The walk stopped before the graph did: whatever else holds, the rows are part of it.
 CAUSE_TRUNCATED = "truncated"
 # code.test_gate and code.impact's diff shape. A changed source line sits in no
 # definition the index holds (module-level code, text added above a definition, a file
 # with no definition or one the index does not hold), so no definition answers for it.
-# Each op counts its own: code.impact places a line the diff adds on the diff's new side
-# and counts a line of a class body outside its methods too (`symbol.diff.unmapped_lines`),
-# where code.test_gate's line touches the class.
+# Each op counts its own: code.impact places a line the diff adds on the diff's new side,
+# a C++ member line of a class body or a Python attribute or docstring line of one on the
+# class, a C++ prototype on the function it declares (in a class body on the class too),
+# and counts any other line of a class body outside its methods too
+# (`symbol.diff.place_lines`), where code.test_gate's line touches the class.
 CAUSE_UNMAPPED = "unmapped_changes"
 # code.impact's diff shape. The new side of a changed source file was asked for (an open
 # PR's overlay, `new_side_sha`) and not read: the lines the diff adds there are placed on
@@ -71,6 +80,10 @@ CAUSE_NEW_SIDE_UNREAD = "new_side_unread"
 # later call may read (a git call that raised, a mirror not ready, a parse the window did
 # not run or that could not run here); `new_side_unread` is also named.
 CAUSE_NEW_SIDE_FAILED = "new_side_failed"
+# code.impact's diff shape, with `unmapped_changes`. A file the request reads was held,
+# as the re-extraction has not healed it or the namespace's state was not read, so no line
+# was placed on it, and `code_extractor_rechunk_enabled` is on: a later call may place it.
+CAUSE_PLACEMENT_PENDING = "placement_pending"
 # code.test_gate only. No verified coverage run measured a touched definition: its status
 # comes from the static graph, which cannot show that no test runs it.
 CAUSE_NO_COVERAGE = "no_coverage"

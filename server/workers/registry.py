@@ -8,6 +8,26 @@ To add a worker: implement `async def run_pass()` in the owning domain's
 `server/<domain>/workers/<name>.py`, then add a `_Worker(...)` row to
 `_WORKERS` (a pass that needs settings reads them at pass time). Each row's
 defaults are in docs/reference/workers.md, generated from this table.
+
+On a cell, a worker's work for an org that is not active (suspended, or in a state
+this build does not know) stops by two calls a pass makes:
+
+- `org_registry.work_refused()` once, before its pick reads: None takes nothing (the
+  cell gate is shut), and every pick read leaves out the orgs it lists, so a suspended
+  org's queued work waits in place and takes no slot. This check is what the org stop
+  wait rests on: a pass that checks at its start writes until its deadline, within the
+  wait (tests/unit/test_org_stop_model.py);
+- `org_registry.takes_work(org, refused)` for every item, after it is read or claimed
+  and before the first write, outward call or provider call for it. It refuses the rows
+  a deleted org left in ClickHouse, which no pick read leaves out. Most passes filter
+  the rows once, after the read (`org_registry.taken`); a pass that checks as it reaches
+  each item also stops an org suspended mid-pass sooner, which the wait does not need.
+  A refused item gets nothing from the pass: it is not failed, parked, retried, settled
+  or deleted, and no attempt is counted; what a claim statement itself wrote stands.
+
+A leg that only deletes, and a worker that deletes by age or at its writer's request,
+are not checked: a deletion leaves nothing behind. Every worker is in `ORG_PICKS` or
+`ORG_FREE_WORKERS` below (tests/unit/test_worker_org_picks.py).
 """
 
 from __future__ import annotations
@@ -41,6 +61,11 @@ class WorkerSpec:
     # may wait on a provider retry loop), at most DEADLINE_CAP_SECONDS. A
     # pass past its deadline is cancelled and counted as a failure.
     max_pass_seconds: float | None = None
+    # How many `code_git_fetch_timeout_s` budgets the pass adds on top of
+    # `max_pass_seconds`. That is the one setting of the sum a runtime update
+    # can change (the others are read from the environment at start), so
+    # `deadline_seconds()` reads it when asked, not when the specs are built.
+    git_fetch_budgets: int = 0
     # Asked once, when the supervisor starts this worker (the
     # lease is held). True → the first pass runs now instead of after the
     # boot stagger — a weekly worker whose output table is empty or older
@@ -61,10 +86,23 @@ class WorkerSpec:
     # work arrives in bursts asks often while there is some and seldom while
     # there is none, instead of scanning its table at one cadence for both.
     idle_interval_seconds: float | None = None
+    # The sleep after a clean pass that left work it could not finish
+    # (`pass_context.mark_behind()`); None → `interval_seconds`. A worker that catches up
+    # in bounded passes runs the next one soon instead of an interval later.
+    behind_interval_seconds: float | None = None
 
-    def deadline_seconds(self) -> float:
-        if self.max_pass_seconds is not None and self.max_pass_seconds > 0:
-            return float(self.max_pass_seconds)
+    def deadline_seconds(self, git_fetch_timeout_s: float | None = None) -> float:
+        """The pass deadline. `git_fetch_timeout_s` is the timeout the budgets are
+        priced at: the supervisor reads it once at admission and gives the pass the
+        same value; None reads the live setting."""
+        seconds = self.max_pass_seconds
+        if seconds is not None and seconds > 0:
+            fetch_s = (
+                settings.code_git_fetch_timeout_s
+                if git_fetch_timeout_s is None
+                else git_fetch_timeout_s
+            )
+            return float(seconds) + self.git_fetch_budgets * float(fetch_s)
         return default_max_pass_seconds(self.interval_seconds)
 
     def first_pass_hook(self) -> Callable[[], Awaitable[bool]] | None:
@@ -109,11 +147,20 @@ class _Worker:
     also_requires: str | None = None
     # WorkerSpec.idle_interval_seconds from this settings field.
     idle_interval: str | None = None
+    # WorkerSpec.behind_interval_seconds from this settings field.
+    behind_interval: str | None = None
     # WorkerSpec.max_pass_seconds: float() of a settings field.
     max_pass_setting: str | None = None
     # Seconds added to `max_pass_setting`: a harness timeout leaves the steps
     # around the harness (fetch, submodules, apply) no time of their own.
     max_pass_headroom: float = 0.0
+    # Git attempts of a checkout move, each of which may run for
+    # `code_git_fetch_timeout_s` (a retry doubles a step); added on top of the headroom.
+    max_pass_fetch_budgets: int = 0
+    # The same count, read from a module attribute of the worker's own module, for a
+    # pass whose git sequence is a list there: the budget is derived from the list it
+    # runs (`compiler_tier.checkout_move_attempts`), never counted by hand.
+    max_pass_fetch_budgets_attr: str | None = None
     # WorkerSpec.max_pass_seconds from this module attribute.
     max_pass_attr: str | None = None
     # WorkerSpec.first_pass_due from this module attribute.
@@ -138,16 +185,23 @@ def _spec_for(row: _Worker) -> WorkerSpec:
         max_pass = float(getattr(settings, row.max_pass_setting)) + row.max_pass_headroom
     if row.max_pass_attr is not None:
         max_pass = float(getattr(mod, row.max_pass_attr))
+    fetch_budgets = row.max_pass_fetch_budgets
+    if row.max_pass_fetch_budgets_attr is not None:
+        fetch_budgets = int(getattr(mod, row.max_pass_fetch_budgets_attr))
     return WorkerSpec(
         row.name,
         row.cadence_seconds(),
         pass_callable,
         max_pass_seconds=max_pass,
+        git_fetch_budgets=fetch_budgets if row.max_pass_attr is None else 0,
         first_pass_due=getattr(mod, row.first_pass_due) if row.first_pass_due else None,
         owned_tables=mod.OWNED_TABLES if row.owned_tables else (),
         due_scope=mod.due_scope if row.owned_tables else None,
         idle_interval_seconds=(
             getattr(settings, row.idle_interval) if row.idle_interval is not None else None
+        ),
+        behind_interval_seconds=(
+            getattr(settings, row.behind_interval) if row.behind_interval is not None else None
         ),
     )
 
@@ -170,6 +224,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.insights.workers.audit_verifier",
         "audit_verifier_enabled",
         "audit_verifier_interval_seconds",
+        behind_interval="audit_verifier_behind_interval_seconds",
     ),
     _Worker(
         "adoption_telemetry",
@@ -206,6 +261,24 @@ _WORKERS: tuple[_Worker, ...] = (
     _Worker(
         "retention_reconcile",
         "server.memory.workers.retention_reconcile",
+        "retention_reconcile_enabled",
+        "retention_reconcile_interval_seconds",
+    ),
+    _Worker(
+        "retention_recalc",
+        "server.erasure.workers.retention_recalc",
+        "retention_reconcile_enabled",
+        "retention_reconcile_interval_seconds",
+    ),
+    _Worker(
+        "retention_backfill",
+        "server.erasure.workers.retention_backfill",
+        "retention_reconcile_enabled",
+        "retention_reconcile_interval_seconds",
+    ),
+    _Worker(
+        "retention_restamp",
+        "server.erasure.workers.retention_restamp",
         "retention_reconcile_enabled",
         "retention_reconcile_interval_seconds",
     ),
@@ -253,6 +326,23 @@ _WORKERS: tuple[_Worker, ...] = (
         "pg_delivery_interval_seconds",
         idle_interval="pg_delivery_idle_interval_seconds",
     ),
+    # Postgres retention: idempotency keys, deletion evidence, settled deliveries and
+    # expired ingestion jobs. Always on, whatever pg_delivery_enabled says: switching
+    # delivery off must not stop retention; idle under the ClickHouse authority.
+    _Worker(
+        "pg_retention_sweep",
+        "server.memory.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+    ),
+    _Worker(
+        "knowledge_pg_retention_sweep",
+        "server.knowledge.workers.pg_retention_sweep",
+        None,
+        "pg_delivery_interval_seconds",
+        idle_interval="pg_delivery_idle_interval_seconds",
+    ),
     # Clears the payloads of the Postgres authority's revisions every ClickHouse backup
     # holds; idle under the ClickHouse authority.
     _Worker(
@@ -267,12 +357,34 @@ _WORKERS: tuple[_Worker, ...] = (
         "usage_fold_enabled",
         "usage_fold_interval_seconds",
     ),
+    # A tick every 300 s; a namespace's pass is due once a `curator_cadence_seconds`.
+    _Worker("curator", "server.memory.workers.curator", "curator_enabled", 300),
+    # Always on: naming a namespace's reminder inbox is the opt-in, and a pass with none
+    # named is one statement. It reads neither the curator's switch nor a curator mode.
+    _Worker("namespace_reminder", "server.memory.workers.namespace_reminder", None, 3600),
+    # Always on: each pass reads the live switch `copy_rule_runs_enabled`, which a row
+    # here would read once at boot. A pass with no rule due is two statements: the fleet
+    # read and the due read.
+    _Worker("copy_rule_runs", "server.memory.workers.copy_rule_runs", None, 900),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
         "server.workers.keeper_sweep",
         None,
         "keeper_sweep_interval_seconds",
+    ),
+    # Always on: a cell's copy of its orgs' rows in the router's org directory, and the
+    # registration of the orgs placed before the directory; with LOOM_CELL unset a pass does
+    # nothing.
+    _Worker("org_directory_sync", "server.identity.workers.org_directory_sync", None, 2),
+    _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60),
+    # Always on: the exports and imports a platform admin queued over the API, one a pass.
+    _Worker(
+        "instance_transfers",
+        "server.cli.instance_jobs",
+        None,
+        "instance_transfer_interval_seconds",
+        max_pass_setting="instance_transfer_max_pass_seconds",
     ),
     # One LLM call per write the conflict check marked.
     _Worker(
@@ -281,6 +393,17 @@ _WORKERS: tuple[_Worker, ...] = (
         "memory_conflict_resolver_enabled",
         "memory_conflict_resolver_interval_seconds",
         max_pass_setting="memory_conflict_resolver_max_pass_seconds",
+    ),
+    # Always on: links the facts a row holds by its memory key's link alone to the row.
+    # A sweep is cut into passes a minute apart; the next sweep waits the setting.
+    _Worker(
+        "graph_relink",
+        "server.memory.workers.graph_relink",
+        None,
+        60,
+        idle_interval="graph_relink_interval_s",
+        max_pass_attr="MAX_PASS_SECONDS",
+        first_pass_due="first_pass_due",
     ),
     _Worker(
         "orphan_vector_reconcile",
@@ -405,6 +528,11 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_delta_interval_seconds",
         max_pass_setting="code_scip_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        # The checkout move's whole sequence: the fetch, the forced checkout and the
+        # two submodule sync-update pairs, each run once more after a timeout. The
+        # count is that list's (`compiler_tier.checkout_move_attempts`, via the
+        # worker module), so a longer sequence cannot outgrow the budget again.
+        max_pass_fetch_budgets_attr="CHECKOUT_MOVE_ATTEMPTS",
     ),
     _Worker(
         "code_scip_ts_delta",
@@ -413,6 +541,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_ts_delta_interval_seconds",
         max_pass_setting="code_scip_ts_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        # fetch and forced checkout
+        max_pass_fetch_budgets=2,
     ),
     _Worker(
         "code_scip_py_delta",
@@ -421,6 +551,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_py_delta_interval_seconds",
         max_pass_setting="code_scip_py_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        # fetch and forced checkout
+        max_pass_fetch_budgets=2,
     ),
     _Worker(
         "code_scip_go_delta",
@@ -429,6 +561,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "code_scip_go_delta_interval_seconds",
         max_pass_setting="code_scip_go_delta_timeout_seconds",
         max_pass_headroom=_TIER_HEADROOM_S,
+        # fetch and forced checkout
+        max_pass_fetch_budgets=2,
     ),
     # The C++ tier's full re-index (seeds and heals scip_commit) and the
     # SQL <-> C++ crossref.
@@ -464,11 +598,45 @@ _WORKERS: tuple[_Worker, ...] = (
         max_pass_setting="knowledge_source_sync_max_pass_seconds",
     ),
     _Worker(
+        "knowledge_source_requests",
+        "server.knowledge.workers.source_requests",
+        "knowledge_source_sync_enabled",
+        # one keys-only scan of every org's state rows a pass, which reads the whole
+        # state key column; a sync request's turn starts within it
+        60,
+        # a pass runs the sync worker's turns, under the sync pass's bound
+        max_pass_setting="knowledge_source_sync_max_pass_seconds",
+    ),
+    _Worker(
         "knowledge_source_retire",
         "server.knowledge.workers.source_retirements",
         None,
         "knowledge_source_sync_interval_seconds",
+        # a pass that found no queued entry, with the copy age scan back at its start
         idle_interval="knowledge_source_sync_idle_interval_seconds",
+        # one page of the assigned sources and their states for a quarter of it, then
+        # the retirement queue, which stops starting sources at three quarters
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Builds, verifies and drops the document vector index of each namespace whose
+    # method is `hnsw`; one read of the state table when there is none.
+    _Worker(
+        "knowledge_vector_index",
+        "server.knowledge.workers.vector_index",
+        None,
+        60,
+        # the work a pass starts inside its budget, and the statements that end it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Selects the namespaces whose memory vectors get an HNSW index, then builds,
+    # verifies and drops each one's index; one read of the state table when there is
+    # none and the index is turned off.
+    _Worker(
+        "memory_vector_index",
+        "server.memory.workers.vector_index",
+        None,
+        60,
+        # the work a pass starts inside its budget, and the statements that end it
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     _Worker(
@@ -649,3 +817,199 @@ def worker_meta() -> dict[str, dict[str, float | bool | None]]:
         }
         for row in _WORKERS
     }
+
+
+@dataclass(frozen=True)
+class OrgPicks:
+    """The dotted names of a worker's pick reads, each taking `refused` or `exclude_orgs`
+    or calling `org_registry.work_refused` itself, and of the functions that check each
+    item with `org_registry.takes_work`."""
+
+    reads: tuple[str, ...]
+    checks: tuple[str, ...]
+
+
+def _picks(reads: str | tuple[str, ...], checks: str | tuple[str, ...] = ()) -> OrgPicks:
+    """`checks` defaults to `reads`: one function that reads and checks."""
+    reads = (reads,) if isinstance(reads, str) else reads
+    checks = (checks,) if isinstance(checks, str) else checks
+    return OrgPicks(reads, checks or reads)
+
+
+# Each worker that takes no org's item, and why.
+ORG_FREE_WORKERS: dict[str, str] = {
+    "keeper_sweep": "deletes KeeperMap keys a dead process held",
+    "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
+    "recalibration": "probes the embedder for one deployment-wide row",
+    "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",
+    "erasure_reclaim": "rewrites parts without the rows an erasure already deleted",
+    "retention_reconcile": "sets table TTLs, which delete by age",
+    "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
+    "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",
+    "retention_restamp": "writes a retention change onto older rows, so TTLs delete by age",
+    "document_blob_gc": "deletes originals no live document names",
+    "namespace_gc": "erases idle bench namespaces: a deletion",
+    "pg_retention_sweep": "deletes rows past their retention, by age",
+    "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
+    "pg_payload_clear": "drops payloads ClickHouse's history holds: a deletion",
+    "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
+    "delete_version_check": "finishes deletes their writers asked for",
+    "erasure_recovery": "resumes erasures their writers asked for: a deletion",
+    "knowledge_source_retire": "finishes queued source deletions",
+    "oauth_signin_state_sweep": "deletes expired sign-in keys",
+    "org_directory_sync": "writes the org registry itself, from the router's directory",
+    "org_backfill": "registers the cell's orgs in the router's directory",
+}
+
+_CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
+
+# Every other worker: the reads its pass picks items with, and its per-item checks.
+ORG_PICKS: dict[str, OrgPicks] = {
+    "embedding_worker": _picks(
+        "server.memory.store.sweeps.find_embedding_stubs",
+        "server.memory.workers.embedding.run_pass",
+    ),
+    "code_calibration": _picks("server.code.workers.calibration._run"),
+    "knowledge_ingest": _picks(
+        ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
+        "server.knowledge.workers.ingest.run_pass",
+    ),
+    "projection_repair": _picks(
+        "server.memory.app.projection_failures.scan_active_projection_failures",
+        "server.memory.workers.projection_repair.run_pass",
+    ),
+    "pg_delivery": _picks(
+        ("server.memory.store.pg_memory.claim_due", "server.memory.store.pg_memory.claim_outbox"),
+        (
+            "server.memory.app.pg_delivery.publish_claims",
+            "server.memory.app.pg_delivery.publish_audit_outbox",
+        ),
+    ),
+    "knowledge_pg_delivery": _picks(
+        "server.knowledge.store.pg_documents.claim_due",
+        "server.knowledge.app.pg_delivery.publish_due",
+    ),
+    "usage_fold": _picks(
+        (
+            "server.memory.workers.usage_fold._fold_batch",
+            "server.memory.workers.usage_fold.acted_pass",
+        )
+    ),
+    "curator": _picks("server.memory.workers.curator._tick"),
+    "namespace_reminder": _picks("server.memory.app.reminders.run"),
+    "copy_rule_runs": _picks(
+        "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
+    ),
+    # A transfer's orgs are known only once its map is read: it waits as a whole.
+    "instance_transfers": _picks(
+        "server.identity.store.instance_transfers.open_transfers",
+        "server.cli.instance_jobs._wait_for_orgs",
+    ),
+    "conflict_resolver": _picks(
+        "server.memory.workers.conflict_resolver._queued",
+        "server.memory.workers.conflict_resolver._resolve_one",
+    ),
+    "graph_relink": _picks("server.memory.app.graph_relink.relink"),
+    "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
+    "conversation_titler": _picks(
+        "server.knowledge.store.conversations.titler_candidates",
+        "server.knowledge.workers.conversation_titler.run_pass",
+    ),
+    "query_history": _picks("server.knowledge.workers.query_history.run_pass"),
+    "knowledge_gaps": _picks("server.knowledge.workers.knowledge_gaps.run_pass"),
+    "profile_consolidation": _picks(
+        "server.memory.workers.profile_consolidation.run_pass",
+        "server.memory.workers.profile_consolidation._fold",
+    ),
+    "structured_profile": _picks(
+        "server.memory.store.profile_schemas.list_active",
+        "server.memory.workers.structured_profile.run_pass",
+    ),
+    "reflection_distill": _picks(
+        "server.memory.app.session_outcomes.run_distillation",
+        (
+            "server.memory.app.session_outcomes.label_sessions",
+            "server.memory.app.session_outcomes.distil_contrasts",
+        ),
+    ),
+    "entity_extractor": _picks(
+        (
+            "server.memory.store.entities.find_unentitied_keys",
+            "server.memory.store.entities.find_unentitied_memories",
+        ),
+        "server.memory.workers.entity_extractor.run_pass",
+    ),
+    "memory_code_links": _picks(
+        (
+            "server.memory.app.code_links.link_memories",
+            "server.memory.app.code_link_recheck.recheck_all",
+        )
+    ),
+    "memory_expiry_sweep": _picks(
+        "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
+    ),
+    "observe_extract": _picks(
+        "server.memory.workers.observe_extract.find_ready_sessions",
+        "server.memory.workers.observe_extract.run_pass",
+    ),
+    "extraction_queue": _picks(
+        "server.memory.app.extraction_queue.claim_batch",
+        "server.memory.workers.extraction_queue.run_pass",
+    ),
+    "code_ingest": _picks("server.code.app.index.ingest_pass._run"),
+    "code_scip_apply": _picks("server.code.workers.scip_apply._run"),
+    "code_scip_delta": _CODE_TIER,
+    "code_scip_ts_delta": _CODE_TIER,
+    "code_scip_py_delta": _CODE_TIER,
+    "code_scip_go_delta": _CODE_TIER,
+    "code_scip_full": _CODE_TIER,
+    "code_crossref": _picks("server.code.workers.crossref.run_pass"),
+    "code_pr_history": _picks("server.code.workers.pr_history._run"),
+    "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
+    "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
+    "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "memory_vector_index": _picks(
+        ("server.memory.app.vector_index_build.select", "server.core.vectors.index.build.run_once")
+    ),
+    "knowledge_source_push": _picks("server.knowledge.workers.source_push.run_pass"),
+    "code_embed_recovery": _picks(
+        "server.code.workers.embed_recovery._run",
+        (
+            "server.code.workers.embed_recovery._run",
+            "server.code.workers.embed_recovery._embed_rows",
+            "server.code.workers.embed_recovery._republish",
+        ),
+    ),
+    "entity_communities": _picks("server.memory.app.entity_communities.run_entity_communities"),
+    "code_graph_stats": _picks("server.code.workers.graph_stats._run"),
+    "tracker_test_daily": _picks("server.tracker.workers.test_daily._run"),
+    "code_summary": _picks("server.code.workers.summary._run"),
+    "task_lease_sweep": _picks(
+        ("server.tasks.store.repo.sweep_candidates", "server.tasks.store.repo.lease_strays"),
+        ("server.tasks.app.sweep.sweep_once", "server.tasks.app.sweep.reconcile_leases"),
+    ),
+    "mcp_session_run_sweep": _picks("server.tasks.app.run._close_each"),
+    "task_webhook_deliver": _picks("server.tasks.workers.webhook_deliver.deliver_once"),
+    "memory_webhook_deliver": _picks("server.memory.workers.webhook_deliver.deliver_once"),
+    "tracker_links": _picks("server.tracker.workers.links._run"),
+    "tracker_embed": _picks("server.tracker.workers.embed._run"),
+    "code_backport_gaps": _picks("server.code.workers.backport_gaps._run"),
+    "code_coverage_notify": _picks(
+        "server.code.store.coverage_watches.pending_watches", "server.code.app.watches.notify_once"
+    ),
+    "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
+}
+
+# Every other server function or statement constant that holds SKIP LOCKED, and why it
+# is no pick: a new Postgres claim cannot go unlisted.
+NOT_PICKS: dict[str, str] = {
+    "server.core.idempotency.sweep_expired": "deletes expired keys",
+    "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
+    "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
+    "server.knowledge.store.pg_documents.sweep_settled": "deletes settled deliveries",
+    "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
+    "server.knowledge.store.pg_jobs._TAKE": "takes by key a job `pg_jobs.due` read",
+    "server.memory.store.pg_memory.clear_payloads": "drops payloads ClickHouse holds",
+    "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
+    "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
+}

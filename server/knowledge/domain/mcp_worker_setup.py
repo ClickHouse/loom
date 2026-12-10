@@ -41,8 +41,24 @@ def proof_seconds(selected: int) -> int:
     return (math.ceil(selected / SELECTION_PARALLELISM) + 1) * SELECTION_CHECK_SECONDS
 
 
+type SetupRejection = Literal[
+    "authority_unavailable",
+    "invalid_selection",
+    "selection_unverified",
+    "invalid_setup",
+    "team_unavailable",
+    "unsupported_mode",
+    "storage_unqualified",
+    "stale_preview",
+]
+
+
 class WorkerSetupRejected(ValueError):
-    """A setup input or current authority does not allow this plan."""
+    """A setup input or current authority does not allow this plan; `reason` is its code."""
+
+    def __init__(self, reason: SetupRejection) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -108,6 +124,7 @@ class SetupState:
 
     Resolve the source ID and selection generation for this owner and destination.
     Pass no grant if its evidence is absent or superseded by denial or revocation.
+    `paused` is the held registration's flag when the plan replaces its selection.
     """
 
     caller: SetupCaller
@@ -120,6 +137,7 @@ class SetupState:
     now: int
     store_qualified: bool = False
     erasure_qualified: bool = False
+    paused: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -271,6 +289,7 @@ def plan_worker_setup(state: SetupState, intent: SetupIntent) -> WorkerSetupPlan
             mode=intent.mode,
             reader_policy=reader_policy,
             interval_seconds=intent.interval_seconds,
+            paused=state.paused,
         )
     except ValueError:
         raise WorkerSetupRejected("invalid_setup") from None

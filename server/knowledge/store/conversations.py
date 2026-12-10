@@ -9,14 +9,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any, NotRequired, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
-from server.core import bm25
+from server.core import bm25, org_registry
 from server.core.ch import caller_shaped, own_write_reads, sequential_reads
 from server.core.ch_errors import WIDTH_MISMATCH_CODE, error_code
 from server.core.ch_params import chunks
@@ -251,6 +251,7 @@ class StoredMessage(BaseModel):
 
     role: str
     content: str
+    user_id: str = "-"
     run_id: str
     ts: datetime
     saved_at: datetime | None = None
@@ -281,6 +282,7 @@ async def message_state(
             SELECT count() AS n,
                    argMax(role, ts) AS role,
                    argMax(content, ts) AS content,
+                   argMax(user_id, ts) AS last_user_id,
                    argMax(run_id, ts) AS run_id,
                    max(ts) AS last_ts,
                    max(saved_at) AS last_saved_at,
@@ -306,6 +308,7 @@ async def message_state(
     return StoredMessage(
         role=str(row["role"]),
         content=str(row["content"]),
+        user_id=str(row.get("last_user_id") or "-"),
         run_id=str(row["run_id"]),
         ts=row["last_ts"],
         saved_at=row.get("last_saved_at"),
@@ -329,6 +332,18 @@ class StoredEmbedding(BaseModel):
     foreign: int
     # Include retired versions: a repair must replace them even on a slower clock.
     version_ts: datetime | None = None
+    # Replacement-key-wide (any agent) counts for loom.conversation_embeddings,
+    # whose ORDER BY (org, namespace, embedding_model, thread_id, msg_id) omits agent.
+    key_current: int = 0
+    key_foreign: int = 0
+    # Another agent's live row under this key whose agent holds no live copy of this
+    # exact turn (role and whole content) in loom.conversations. Two agents that
+    # logged the identical turn share one row, which is no conflict; the row's
+    # excerpt never decides it, since different turns can share any prefix.
+    key_other_agent: int = 0
+    # Another agent's live user or assistant turn under this key, in
+    # loom.conversations, that is not this turn: its vector may not be written yet.
+    key_other_turn: int = 0
 
 
 async def embedding_state(
@@ -340,10 +355,13 @@ async def embedding_state(
     *,
     user_id: str,
     embedding_model: str,
+    role: str,
+    content: str,
     ch: _CHClient | None = None,
 ) -> StoredEmbedding:
     """Whether the message has an embedding row under `embedding_model`, and how
-    many of its live rows still lack the saved flag or the owner."""
+    many of its live rows still lack the saved flag or the owner. `role` and
+    `content` are the turn this agent holds under the key."""
     ch = ch or _default_client()
     with own_write_reads():
         row = await ch.query_one(
@@ -353,7 +371,28 @@ async def embedding_state(
                            AND embedding_dim > 0) AS current,
                    countIf(live AND (NOT is_saved OR user_id != {uid:String})) AS unsaved,
                    countIf(live AND user_id NOT IN ('-', '', {uid:String})) AS foreign,
-                   maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts
+                   countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
+                           AND embedding_dim > 0) AS key_current,
+                   countIf(tombstoned_at IS NULL AND embedding_model = {model:String}
+                           AND user_id NOT IN ('-', '', {uid:String})) AS key_foreign,
+                   countIf(agent != {agent:String} AND tombstoned_at IS NULL
+                           AND embedding_model = {model:String}
+                           AND agent NOT IN (
+                               SELECT agent FROM loom.conversations
+                               WHERE org = {org:String} AND namespace = {ns:String}
+                                 AND thread_id = {tid:String} AND msg_id = {mid:String}
+                                 AND tombstoned_at IS NULL AND role = {role:String}
+                                 AND lower(hex(SHA256(content))) = {sha:String}))
+                           AS key_other_agent,
+                   maxOrNullIf(ts, embedding_model = {model:String}) AS version_ts,
+                   (SELECT count() FROM loom.conversations
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND thread_id = {tid:String} AND msg_id = {mid:String}
+                      AND agent != {agent:String} AND tombstoned_at IS NULL
+                      AND role IN ('user', 'assistant')
+                      AND NOT (role = {role:String}
+                               AND lower(hex(SHA256(content))) = {sha:String}))
+                       AS key_other_turn
             FROM loom.conversation_embeddings FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND thread_id = {tid:String} AND msg_id = {mid:String}
@@ -366,6 +405,9 @@ async def embedding_state(
                 "mid": msg_id,
                 "uid": user_id,
                 "model": embedding_model,
+                "role": role,
+                # A digest keeps a long turn out of the query parameters.
+                "sha": hashlib.sha256(content.encode()).hexdigest(),
             },
         )
     if not row:
@@ -375,6 +417,10 @@ async def embedding_state(
         unsaved=int(row["unsaved"]),
         foreign=int(row["foreign"]),
         version_ts=row.get("version_ts"),
+        key_current=int(row.get("key_current") or 0),
+        key_foreign=int(row.get("key_foreign") or 0),
+        key_other_agent=int(row.get("key_other_agent") or 0),
+        key_other_turn=int(row.get("key_other_turn") or 0),
     )
 
 
@@ -1291,6 +1337,31 @@ async def thread_titles(
     return {str(t["thread_id"]): str(t.get("title") or "") for t in rows}
 
 
+async def live_threads(
+    org: str,
+    namespace: str,
+    thread_ids: list[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Those of `thread_ids` that hold a live message in the namespace. A deleted or
+    erased thread's tombstoned messages count for nothing. The caller binds a list that
+    fits one parameter."""
+    if not thread_ids:
+        return set()
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT DISTINCT thread_id FROM loom.conversations
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND thread_id IN {tids:Array(String)} AND tombstoned_at IS NULL
+        LIMIT {n:UInt32}
+        """,
+        params={"org": org, "ns": namespace, "tids": thread_ids, "n": len(thread_ids)},
+    )
+    return {str(r["thread_id"]) for r in rows}
+
+
 async def live_messages(
     org: str,
     namespace: str,
@@ -1576,15 +1647,23 @@ async def titler_candidates(
     window_hours: int,
     min_turns: int,
     limit: int,
-    exclude_orgs: frozenset[str] = frozenset(),
+    exclude_orgs: Collection[str],
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Recent threads with at least `min_turns` live messages in namespaces that record
     conversations, untitled, not deleted and not marked `title_refused`, most recent first;
-    none of `exclude_orgs` (orgs whose model calls are switched off)."""
+    none of `exclude_orgs` (orgs whose model calls are switched off, and those
+    `org_registry.work_refused` lists)."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "wh": window_hours,
+        "mt": min_turns,
+        "lim": limit,
+        "refused": TITLE_REFUSED,
+    }
+    waiting = org_registry.ch_refused_sql("c.org", sorted(exclude_orgs), params, "off")
     return await ch.query_all(
-        """
+        f"""
         SELECT c.org AS org, c.namespace AS namespace, c.thread_id AS thread_id,
                argMax(c.agent, c.ts) AS agent, count() AS n, min(c.ts) AS created_at
         FROM loom.conversations AS c
@@ -1592,8 +1671,7 @@ async def titler_candidates(
                 ON c.org = n.org AND c.namespace = n.namespace
         WHERE n.active = true AND n.conversation_logging_enabled = true
           AND c.tombstoned_at IS NULL
-          AND c.ts > now() - toIntervalHour({wh:UInt32})
-          AND NOT has({off:Array(String)}, c.org)
+          AND c.ts > now() - toIntervalHour({{wh:UInt32}}){waiting}
           -- Titled and deleted threads are not candidates: skipped after
           -- the LIMIT, they filled it every pass and older untitled
           -- threads were never reached. Nor is a thread marked
@@ -1601,20 +1679,14 @@ async def titler_candidates(
           AND (c.org, c.namespace, c.thread_id) NOT IN (
               SELECT org, namespace, thread_id FROM loom.conversation_threads FINAL
               WHERE tombstoned_at IS NOT NULL OR title != ''
-                 OR JSONExtractBool(metadata, {refused:String})
+                 OR JSONExtractBool(metadata, {{refused:String}})
           )
         GROUP BY c.org, c.namespace, c.thread_id
-        HAVING n >= {mt:UInt32}
+        HAVING n >= {{mt:UInt32}}
         ORDER BY max(c.ts) DESC
-        LIMIT {lim:UInt32}
+        LIMIT {{lim:UInt32}}
         """,
-        params={
-            "wh": window_hours,
-            "mt": min_turns,
-            "lim": limit,
-            "off": sorted(exclude_orgs),
-            "refused": TITLE_REFUSED,
-        },
+        params=params,
     )
 
 

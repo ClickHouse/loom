@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import re
 from datetime import datetime
 from typing import Any
 
@@ -211,7 +212,7 @@ async def test_label_sessions_judges_unlabelled_summaries_and_isolates_failures(
     )
     cfg = so.DistillConfig(lookback_days=7, max_judged_per_pass=5)
     result = so.DistillResult()
-    await so.label_sessions(ch, llm, cfg, result)
+    await so.label_sessions(ch, llm, cfg, result, refused=())
     assert result.sessions_scanned == 3 and result.labelled == 2
     assert result.by_outcome == {"positive": 1, "unclear": 1}
     assert len(result.failures) == 1 and "s2" in result.failures[0]
@@ -219,7 +220,7 @@ async def test_label_sessions_judges_unlabelled_summaries_and_isolates_failures(
     assert (
         "LEFT ANTI JOIN" in sql
         and "loom.session_outcomes" in sql
-        and params == {"days": 7, "lim": 5, "off": []}  # no org switched off
+        and params == {"days": 7, "lim": 5}  # no org switched off or refused
     )
     table, rows = ch.inserted[0]
     assert table == OUTCOMES_TABLE
@@ -241,11 +242,328 @@ async def test_label_sessions_judges_unlabelled_summaries_and_isolates_failures(
     )
 
 
+def _unlabelled(sid: str, user: str = "alice") -> dict[str, Any]:
+    return {
+        "org": "o",
+        "namespace": "n",
+        "agent": "cc",
+        "user_id": user,
+        "session_id": sid,
+        "summary_text": "The parser was edited.",
+        "key_facts": ["The parser was edited."],
+    }
+
+
+class RunLedgerCH(FakeCH):
+    """FakeCH whose loom.agent_runs reads match `runs` on the tuple the statement binds,
+    newest first, one per tuple under LIMIT 1 BY."""
+
+    def __init__(self, runs: list[dict[str, Any]]) -> None:
+        super().__init__()
+        self.runs = runs
+
+    async def query_all(self, sql, params=None):
+        if "FROM loom.agent_runs" not in sql:
+            return await super().query_all(sql, params)
+        flat = " ".join(sql.split())
+        self.calls.append(("all", flat, dict(params or {})))
+        cols = [c.strip() for c in re.search(r"WHERE \(([^)]*)\) IN", flat).group(1).split(",")]
+        keys = {tuple(k) for k in params["keys"]}
+        hits = [r for r in self.runs if tuple(r[c] for c in cols) in keys]
+        hits.sort(key=lambda r: r["started_at"], reverse=True)
+        if "LIMIT 1 BY" in flat:
+            firsts: dict[tuple[Any, ...], dict[str, Any]] = {}
+            for r in hits:
+                firsts.setdefault(tuple(r[c] for c in cols), r)
+            hits = list(firsts.values())
+        return [dict(r) for r in hits]
+
+
+def _ledger_run(
+    agent: str, run_id: str, goal: str, final_response: str, hour: int, **extra: Any
+) -> dict[str, Any]:
+    return {
+        "org": "o",
+        "namespace": "n",
+        "agent": agent,
+        "user_id": "alice",
+        "session_id": "s1",
+        "run_id": run_id,
+        "goal": goal,
+        "final_response": final_response,
+        "status": "completed",
+        "started_at": datetime(2026, 1, 1, hour),
+        **extra,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_the_judge_reads_the_goal_and_final_response_of_the_sessions_run() -> None:
+    ch = RunLedgerCH(
+        [
+            _ledger_run("cc", "r1", "Add a test for parse_args and run it", "Done. It passes.", 9),
+            # a run that closed with no final response
+            _ledger_run("cc", "r2", "Rename the flag", "", 9, session_id="s2"),
+        ]
+    )
+    ch.all_returns.append(
+        [
+            {**_unlabelled("s1"), "run_id": "r1"},
+            {**_unlabelled("s2"), "run_id": "-"},
+            {**_unlabelled("s3"), "run_id": "-"},
+            {**_unlabelled("-"), "run_id": "-"},
+        ]
+    )
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'] * 4)
+    await so.label_sessions(ch, llm, so.DistillConfig(), so.DistillResult(), refused=())
+    (system, user), (_, goal_only), (no_run_system, no_run), _ = llm.calls
+    assert "## Session goal\nAdd a test for parse_args and run it\n" in user
+    assert "## Final response\nDone. It passes.\n" in user
+    assert user.index("## Session goal") < user.index("## Session digest")
+    assert "final response" in system.lower() and system != so._JUDGE_SYSTEM
+    assert "## Session goal\nRename the flag\n" in goal_only
+    assert "## Final response" not in goal_only
+    # a session with no run row, or no session id, keeps the digest-only prompt
+    assert no_run_system == so._JUDGE_SYSTEM and "## Session goal" not in no_run
+    assert "## Session goal" not in llm.calls[3][1]
+    # the recorded run by the summary's whole identity; the others' newest; "-" names none
+    (_, recorded, by_id), (_, newest, by_session) = ch.calls[1:]
+    assert "FROM loom.agent_runs FINAL" in recorded and "LIMIT" not in recorded
+    assert by_id["keys"] == [("o", "n", "cc", "alice", "s1", "r1")]
+    assert "LIMIT 1 BY org, namespace, agent, user_id, session_id" in newest
+    assert by_session["keys"] == [("o", "n", "cc", "alice", s) for s in ("s2", "s3")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_the_run_text_is_judged_under_the_required_stop_rules_and_stamped_judged_v2() -> None:
+    stop = "Fixed. Not merged: the user approves every merge."
+    ch = RunLedgerCH([_ledger_run("cc", "r1", "Fix the parser and merge it", stop, 9)])
+    ch.all_returns.append([{**_unlabelled("s1"), "run_id": "r1"}])
+    llm = FakeLLM(['{"outcome":"unclear","confidence":0,"reason":"r"}'])
+    await so.label_sessions(ch, llm, so.DistillConfig(), so.DistillResult(), refused=())
+    ((system, user),) = llm.calls
+    # every stop rule stays, and the run text joins the digest those rules judge
+    assert system == so._JUDGE_SYSTEM + so._JUDGE_RUN_NOTE
+    assert "Judge only from the digest" in system and "part of the digest" in system
+    assert user.index(stop) < user.index("## Session digest")
+    assert [(r["source"], r["run_id"]) for r in ch.inserted[0][1]] == [(so.JUDGED_SOURCE, "r1")]
+    # a label the earlier judge wrote still counts: the session is not judged twice
+    anti_join = ch.calls[0][1].split("LEFT ANTI JOIN")[1].split(" AS o ")[0]
+    assert "source" not in anti_join
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_the_judge_gets_trimmed_run_text_and_never_a_credential() -> None:
+    ch = RunLedgerCH(
+        [
+            _ledger_run("cc", "r1", "g" * 3000, "f" * 5000, 9),
+            _ledger_run(
+                "cc", "r2", "Charge the card 4111 1111 1111 1111", "Charged.", 9, session_id="s2"
+            ),
+        ]
+    )
+    ch.all_returns.append([_unlabelled("s1"), _unlabelled("s2")])
+    llm = FakeLLM(['{"outcome":"unclear","confidence":0,"reason":""}'] * 2)
+    await so.label_sessions(ch, llm, so.DistillConfig(), so.DistillResult(), refused=())
+    trimmed, held = llm.calls[0][1], llm.calls[1][1]
+    assert "g" * 1000 in trimmed and "g" * 1001 not in trimmed
+    assert "f" * 2000 in trimmed and "f" * 2001 not in trimmed
+    assert "4111 1111" not in held and "## Session goal" not in held
+    assert "## Final response\nCharged.\n" in held
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_each_agent_is_judged_from_its_own_run_of_a_shared_session() -> None:
+    ch = RunLedgerCH(
+        [
+            _ledger_run("cc", "r1", "Fix the parser", "The parser test passes.", 9),
+            _ledger_run("codex", "r2", "Draft the release notes", "Notes drafted.", 10),
+            _ledger_run("cc", "r3", "Rename the flag", "Renamed.", 11),
+        ]
+    )
+    named = {**_unlabelled("s1"), "run_id": "r1"}
+    unnamed = {**_unlabelled("s1"), "agent": "codex", "run_id": "-"}
+    ch.all_returns.append([named, unnamed])
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'] * 2)
+    await so.label_sessions(ch, llm, so.DistillConfig(), so.DistillResult(), refused=())
+    cc, codex = llm.calls[0][1], llm.calls[1][1]
+    # the run the summary records, not the session's later run under the same agent
+    assert "## Session goal\nFix the parser\n" in cc and "Rename the flag" not in cc
+    # no run recorded: the newest run under the summary's own agent
+    assert "## Session goal\nDraft the release notes\n" in codex and "Rename" not in codex
+    rows = ch.inserted[0][1]
+    assert [(r["agent"], r["run_id"]) for r in rows] == [("cc", "r1"), ("codex", "r2")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_a_session_whose_run_is_still_open_is_judged_after_it_completes() -> None:
+    # `pending` stands for what the statement computes from the status, the start and the wait
+    open_run = _ledger_run("cc", "r1", "Add a test", "", 9, status="active", pending=1)
+    stale = _ledger_run(
+        "cc", "r9", "Port the CLI", "", 8, status="active", pending=0, session_id="s9"
+    )
+    ch = RunLedgerCH([open_run, stale])
+    summaries = [
+        {**_unlabelled("s1"), "run_id": "r1"},
+        {**_unlabelled("s9"), "run_id": "r9"},
+    ]
+    ch.all_returns.append(summaries)
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'] * 2)
+    cfg = so.DistillConfig()
+    first = so.DistillResult()
+    await so.label_sessions(ch, llm, cfg, first, refused=())
+    # the open run waits and takes no label; one active past the wait is judged as it stands
+    assert [r["session_id"] for r in ch.inserted[0][1]] == ["s9"]
+    assert "## Session goal\nPort the CLI\n" in llm.calls[0][1]
+    assert first.deferred == 1 and first.labelled == 1
+    waits = {p["wait"] for _, sql, p in ch.calls if "agent_runs" in sql}
+    assert waits == {cfg.active_run_wait_hours}
+    # the completion lands; the next pass reads the same unlabelled summary and its ending
+    open_run.update(status="completed", final_response="Done. The new test passes.", pending=0)
+    ch.all_returns.append(summaries[:1])
+    second = so.DistillResult()
+    await so.label_sessions(ch, llm, cfg, second, refused=())
+    assert second.deferred == 0 and second.labelled == 1
+    assert "## Final response\nDone. The new test passes.\n" in llm.calls[1][1]
+    assert [(r["session_id"], r["run_id"]) for r in ch.inserted[1][1]] == [("s1", "r1")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_a_gone_run_and_an_open_run_past_the_wait_are_judged_as_they_stand() -> None:
+    ch = RunLedgerCH(
+        [
+            # r9 is another session's run; s2's newest run is still open past the wait
+            _ledger_run("cc", "r9", "Ship the release", "Shipped.", 9, session_id="s9"),
+            _ledger_run(
+                "cc", "r2", "Port the CLI", "", 8, status="active", pending=0, session_id="s2"
+            ),
+        ]
+    )
+    ch.all_returns.append(
+        [{**_unlabelled("s1"), "run_id": "r9"}, {**_unlabelled("s2"), "run_id": "-"}]
+    )
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'] * 2)
+    result = so.DistillResult()
+    await so.label_sessions(ch, llm, so.DistillConfig(), result, refused=())
+    gone, stale = llm.calls[0][1], llm.calls[1][1]
+    assert "## Session goal" not in gone and "Shipped" not in gone
+    assert "## Session goal\nPort the CLI\n" in stale and "## Final response" not in stale
+    assert result.deferred == 0
+    assert [(r["session_id"], r["run_id"]) for r in ch.inserted[0][1]] == [
+        ("s1", "-"),
+        ("s2", "r2"),
+    ]
+
+
+class SummaryLedgerCH(RunLedgerCH):
+    """RunLedgerCH that serves the unlabelled summaries newest first, after the `after`
+    cursor when one is bound, `lim` at a time."""
+
+    def __init__(self, runs: list[dict[str, Any]], summaries: list[dict[str, Any]]) -> None:
+        super().__init__(runs)
+        self.summaries = summaries
+
+    async def query_all(self, sql, params=None):
+        if "FROM loom.session_summaries" not in sql:
+            return await super().query_all(sql, params)
+        self.calls.append(("all", " ".join(sql.split()), dict(params or {})))
+        rows = sorted(self.summaries, key=_page_key, reverse=True)
+        if (params or {}).get("after") is not None:
+            rows = [r for r in rows if _page_key(r) < tuple(params["after"])]
+        return [dict(r) for r in rows[: params["lim"]]]
+
+
+def _page_key(r: dict[str, Any]) -> tuple[Any, ...]:
+    cols = ("created_at", "org", "namespace", "agent", "user_id", "session_id", "embedding_model")
+    return tuple(r[c] for c in cols)
+
+
+def _summary(sid: str, run_id: str, hour: int, model: str = "e") -> dict[str, Any]:
+    return {
+        **_unlabelled(sid),
+        "run_id": run_id,
+        "created_at": datetime(2026, 1, 1, hour),
+        "embedding_model": model,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_open_runs_take_no_slot_from_the_completed_session_behind_them() -> None:
+    runs = [
+        _ledger_run("cc", "r1", "Add a test", "", 9, status="active", pending=1, session_id="s1"),
+        _ledger_run("cc", "r2", "Port the CLI", "", 9, status="active", pending=1, session_id="s2"),
+        _ledger_run("cc", "r3", "Fix the parser", "The parser test passes.", 8, session_id="s3"),
+    ]
+    summaries = [_summary("s1", "r1", 12), _summary("s2", "r2", 11), _summary("s3", "r3", 10)]
+    ch = SummaryLedgerCH(runs, summaries)
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'])
+    result = so.DistillResult()
+    # a whole page of sessions waiting on their run, and the completed one on the next page
+    await so.label_sessions(ch, llm, so.DistillConfig(max_judged_per_pass=2), result, refused=())
+    assert [r["session_id"] for _, rows in ch.inserted for r in rows] == ["s3"]
+    assert "## Final response\nThe parser test passes.\n" in llm.calls[0][1]
+    assert (result.sessions_scanned, result.deferred, result.labelled) == (3, 2, 1)
+    # the pages a pass reads stay bounded
+    bounded = SummaryLedgerCH(runs, summaries)
+    cfg = so.DistillConfig(max_judged_per_pass=2, max_pages_per_pass=1)
+    await so.label_sessions(bounded, FakeLLM([]), cfg, so.DistillResult(), refused=())
+    assert bounded.inserted == []
+    assert sum("loom.session_summaries" in sql for _, sql, _ in bounded.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_unproven_summaries_take_no_slot_from_the_proven_one_behind_them(
+    monkeypatch,
+) -> None:
+    async def proven(ch, rows):
+        return [r for r in rows if r["session_id"] == "s1"]
+
+    monkeypatch.setattr("server.memory.store.summary_sources.verified_summary_batch", proven)
+    # one creation time, so the page ends inside it: s3 and s2 first, then s1
+    ch = SummaryLedgerCH([], [_summary(s, "-", 12) for s in ("s1", "s2", "s3")])
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'])
+    await so.label_sessions(
+        ch, llm, so.DistillConfig(max_judged_per_pass=2), so.DistillResult(), refused=()
+    )
+    assert [r["session_id"] for _, rows in ch.inserted for r in rows] == ["s1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("qualified_sessions")
+async def test_a_session_with_two_summaries_is_judged_or_deferred_once() -> None:
+    ch = SummaryLedgerCH(
+        [
+            _ledger_run("cc", "r1", "Add a test", "", 9, status="active", pending=1),
+            _ledger_run("cc", "r2", "Fix the parser", "Done.", 8, session_id="s2"),
+        ],
+        # one summary per embedding model; s2's second lands on the next page
+        [
+            _summary("s1", "r1", 12, "e2"),
+            _summary("s1", "r1", 11, "e1"),
+            _summary("s2", "r2", 10, "e2"),
+            _summary("s2", "r2", 9, "e1"),
+        ],
+    )
+    llm = FakeLLM(['{"outcome":"positive","confidence":0.9,"reason":"r"}'] * 2)
+    result = so.DistillResult()
+    await so.label_sessions(ch, llm, so.DistillConfig(max_judged_per_pass=3), result, refused=())
+    assert len(llm.calls) == 1
+    assert [r["session_id"] for _, rows in ch.inserted for r in rows] == ["s2"]
+    assert (result.sessions_scanned, result.deferred, result.labelled) == (2, 1, 1)
+
+
 @pytest.mark.asyncio
 async def test_label_sessions_writes_nothing_when_everything_is_labelled() -> None:
     ch = FakeCH()
     result = so.DistillResult()
-    await so.label_sessions(ch, FakeLLM([]), so.DistillConfig(), result)
+    await so.label_sessions(ch, FakeLLM([]), so.DistillConfig(), result, refused=())
     assert result.sessions_scanned == 0 and result.labelled == 0 and ch.inserted == []
 
 
@@ -301,7 +619,7 @@ async def test_distil_pairs_a_failed_session_with_its_nearest_success_and_writes
         min_confidence=0.7, min_pair_similarity=0.55, lookback_days=14, max_contrasts_per_pass=3
     )
     result = so.DistillResult()
-    await so.distil_contrasts(ch, llm, cfg, result, writer=writer)
+    await so.distil_contrasts(ch, llm, cfg, result, writer=writer, refused=())
     assert (
         result.contrast_candidates == 1 and result.reflections_written == 1 and result.unpaired == 0
     )
@@ -358,7 +676,7 @@ async def test_distil_skips_when_no_neighbour_is_close_enough_or_nothing_was_lea
         written.append(kw)
 
     result = so.DistillResult()
-    await so.distil_contrasts(ch, llm, so.DistillConfig(), result, writer=writer)
+    await so.distil_contrasts(ch, llm, so.DistillConfig(), result, writer=writer, refused=())
     assert result.contrast_candidates == 3 and result.unpaired == 3 and written == []
     assert len(llm.calls) == 1  # only the paired session cost a model call
 
@@ -371,7 +689,7 @@ async def test_a_negative_the_earlier_judge_wrote_seeds_no_reflection() -> None:
     # A client's own label and the current judge's label still do.
     ch = FakeCH()
     ch.all_returns.append([])
-    await so.distil_contrasts(ch, FakeLLM([]), so.DistillConfig(), so.DistillResult())
+    await so.distil_contrasts(ch, FakeLLM([]), so.DistillConfig(), so.DistillResult(), refused=())
     _, sql, params = ch.calls[0]
     assert params["seed"] == ["client", so.JUDGED_SOURCE]
     assert "judged" not in params["seed"]
@@ -411,6 +729,8 @@ async def test_writer_lands_one_hidden_reflection_with_its_witnesses(monkeypatch
     assert key == "reflection:contrast:bad"
     inp = captured[0]
     assert inp.memory_type == "reflection" and inp.memory_key == key and inp.session_id == "bad"
+    # under the failed session's own identity, so its user's or namespace's erasure removes it
+    assert (inp.namespace, inp.agent, inp.user_id) == ("n", "cc", "u")
     assert inp.value["supports"] == ["good"] and inp.value["contradicts"] == ["bad"]
     assert inp.value["lessons"] == ["Run the tests."] and inp.value["source"] == "contrast"
     assert inp.value["pair_similarity"] == 0.8123
@@ -563,9 +883,9 @@ async def test_an_unproven_session_never_reaches_judgement_or_contrast(contrast)
     llm = FakeLLM(["{}"])
     result = so.DistillResult()
     if contrast:
-        await so.distil_contrasts(ch, llm, so.DistillConfig(), result)
+        await so.distil_contrasts(ch, llm, so.DistillConfig(), result, refused=())
         assert result.contrast_candidates == 0
     else:
-        await so.label_sessions(ch, llm, so.DistillConfig(), result)
+        await so.label_sessions(ch, llm, so.DistillConfig(), result, refused=())
         assert result.sessions_scanned == 0
     assert llm.calls == [] and ch.inserted == []

@@ -1,0 +1,496 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, type MyNamespaceEntry, type RunRelianceItem, type RunRelianceResponse } from "../api";
+import { useStore } from "../lib/state";
+import { must } from "../test/must";
+import { opNames } from "../test/opNames";
+import { RunReliance } from "./RunReliance";
+
+// What a run read: one row per item with the revisions the run was served and one label
+// that joins the recall on record with the agent's report. The server derives the state;
+// the section words it and never infers one.
+
+const getRunReliance = vi.fn<typeof import("../api").getRunReliance>();
+vi.mock("../api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api")>();
+  return { ...actual, getRunReliance: (...args: Parameters<typeof actual.getRunReliance>) => getRunReliance(...args) };
+});
+
+const identity = { org: "dev", namespace: "team" };
+// 2026-12-03 14:32:09 UTC and one second later, as epoch nanoseconds.
+const V1 = "1796308329123456789";
+const V2 = "1796308330123456789";
+
+const item = (over: Partial<RunRelianceItem> = {}): RunRelianceItem => ({
+  kind: "memory",
+  key: "deploy_window",
+  state: "returned",
+  revisions: [{ versions: [V1] }],
+  last_served_at: "2026-12-03T15:00:00.000Z",
+  ...over,
+});
+const answer = (items: RunRelianceItem[], over: Partial<RunRelianceResponse> = {}): RunRelianceResponse => ({
+  found: true,
+  items,
+  truncated: false,
+  ...over,
+});
+
+const NOT_LISTED =
+  "A read that is not listed may still have happened: its record can expire, fail to be written, be filed under another run, or name an item of a namespace that was not read.";
+const STANDING = `Lists the reads Loom recorded under this run for items of this namespace. ${NOT_LISTED}`;
+const IGNORED_NOTE = "Other namespaces were not read: this server reads the run's namespace alone.";
+
+/** A namespace row of the signed-in person, as the app holds it. */
+const mine = (namespace: string, over: Partial<MyNamespaceEntry> = {}): MyNamespaceEntry => ({
+  namespace,
+  role: "viewer",
+  visibility: "private",
+  description: "",
+  joined_at: null,
+  is_new: false,
+  ...over,
+});
+const REPORT_NOTE =
+  "A report names no revision, so for a reported memory the revisions shown are what this run was served, not which one the agent relied on.";
+const CUT_NOTE =
+  "This list is cut: it keeps every reported item, the items read most recently, and the newest revisions of each.";
+const EMPTY =
+  "No read is on record for this run, and the agent reported no memory it relied on. A read is listed when its request names this run, as the coding-agent plugins and the SDK's run scope do.";
+const SESSION_NOTE =
+  "This run was opened in an MCP session. The list also holds the reads that session made while the run was open, which Loom recorded under the session's run.";
+// An MCP session's run id, as a run opened in that session stores it in its metadata.
+const SESSION_RUN = `mcp-${"5e".repeat(20)}`;
+
+async function table(): Promise<HTMLElement> {
+  return screen.findByRole("table", { name: "What this run read" });
+}
+/** The table row that holds `key`'s chip. */
+async function rowOf(key: string): Promise<HTMLElement> {
+  const cell = within(await table()).getByText(key);
+  return must(cell.closest("tr"), `row of ${key}`);
+}
+
+describe("RunReliance", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useStore.setState({
+      authed: true,
+      identity: { ...identity, agent: "loom-ui" },
+      view: "runs",
+      myNamespaces: null,
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ identity: null, inspectedMemoryKey: null, pendingDocSourceUri: null, myNamespaces: null });
+  });
+
+  it("reads the run once, in the namespace the page reads", async () => {
+    getRunReliance.mockResolvedValue(answer([item()]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    expect(getRunReliance).toHaveBeenCalledTimes(1);
+    expect(getRunReliance).toHaveBeenCalledWith(identity, "r1", []);
+    expect(screen.getByRole("heading", { name: "What this run read" })).toBeInTheDocument();
+    for (const header of ["Item", "Revision", "Recall and report", "Last read"]) {
+      expect(screen.getByRole("columnheader", { name: header })).toBeInTheDocument();
+    }
+    // A run that read its own namespace keeps its four columns.
+    expect(screen.queryByRole("columnheader", { name: "Namespace" })).toBeNull();
+  });
+
+  it("shows the namespace of an item read elsewhere", async () => {
+    useStore.setState({
+      myNamespaces: [mine("team"), mine("platform"), mine("personal-ada"), mine("repo", { kind: "code" })],
+    });
+    getRunReliance.mockResolvedValue(
+      answer([
+        item({ key: "own_note", namespace: "team" }),
+        item({ key: "shared_runbook", namespace: "platform" }),
+        item({ kind: "document", key: "file:///guide.md", namespace: "platform", revisions: [] }),
+      ]),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    // The person's own place leads; the run's namespace and a repository are never named.
+    expect(getRunReliance).toHaveBeenCalledTimes(1);
+    expect(getRunReliance).toHaveBeenCalledWith(identity, "r1", ["personal-ada", "platform"]);
+    const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
+    expect(headers).toEqual(["Item", "Namespace", "Revision", "Recall and report", "Last read"]);
+    expect(within(await rowOf("shared_runbook")).getByText("platform")).toBeInTheDocument();
+    expect(within(await rowOf("own_note")).getByText("team")).toBeInTheDocument();
+    // An item of another namespace opens nothing: the inspector opens the namespace the page reads.
+    expect(within(await rowOf("shared_runbook")).queryByRole("button")).toBeNull();
+    expect(within(await rowOf("file:///guide.md")).queryByRole("button")).toBeNull();
+    fireEvent.click(within(await rowOf("own_note")).getByRole("button", { name: "own_note" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("own_note");
+    expect(
+      screen.getByText(
+        `Lists the reads Loom recorded under this run for items of this namespace and of personal-ada, platform. ${NOT_LISTED}`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("two namespaces that hold one key are two rows", async () => {
+    useStore.setState({ myNamespaces: [mine("platform")] });
+    getRunReliance.mockResolvedValue(
+      answer([
+        item({ key: "deploy_window", namespace: "team" }),
+        item({ key: "deploy_window", namespace: "platform" }),
+      ]),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    const rows = within(await table()).getAllByText("deploy_window");
+    expect(rows).toHaveLength(2);
+  });
+
+  it("offers the run's namespace alone after a refusal", async () => {
+    useStore.setState({ myNamespaces: [mine("platform"), mine("research")] });
+    getRunReliance
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 403,
+          code: "AUTH_INSUFFICIENT",
+          message: "this token cannot read namespace 'research'",
+          requestId: "req-3",
+        }),
+      )
+      .mockResolvedValueOnce(answer([item({ namespace: "team" })]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Couldn't load what this run read: this token cannot read namespace 'research'");
+    expect(screen.queryByRole("table")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Read this namespace alone" }));
+    await table();
+    expect(getRunReliance).toHaveBeenCalledTimes(2);
+    expect(getRunReliance).toHaveBeenLastCalledWith(identity, "r1", []);
+    expect(screen.getByText(STANDING)).toBeInTheDocument();
+    expect(screen.getByText("2 other namespaces you can read were not read.")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Read this namespace alone" })).toBeNull();
+  });
+
+  it("a refusal of a read that named nothing offers no second read", async () => {
+    getRunReliance.mockRejectedValue(new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "no" }));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("button", { name: "Read this namespace alone" })).toBeNull();
+  });
+
+  it("sends at most a hundred names and says how many it left out", async () => {
+    const rows = Array.from({ length: 103 }, (_, i) => mine(`ns-${String(i).padStart(3, "0")}`));
+    useStore.setState({ myNamespaces: rows });
+    getRunReliance.mockResolvedValue(answer([item({ namespace: "team" })]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    const sent = must(getRunReliance.mock.calls[0], "the read")[2];
+    expect(sent).toHaveLength(100);
+    expect(sent[0]).toBe("ns-000");
+    expect(sent[99]).toBe("ns-099");
+    expect(
+      screen.getByText("3 other namespaces you can read were not read: one read names at most 100."),
+    ).toBeInTheDocument();
+    // The line names five and counts the rest.
+    expect(
+      screen.getByText(
+        `Lists the reads Loom recorded under this run for items of this namespace and of ns-000, ns-001, ns-002, ns-003, ns-004 and 95 more. ${NOT_LISTED}`,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says other namespaces were not read when the server ignored them", async () => {
+    useStore.setState({ myNamespaces: [mine("platform")] });
+    // A server a release behind: no namespace on an item, and the argument named as ignored.
+    getRunReliance.mockResolvedValue(answer([item()], { ignored_args: ["namespaces"] }));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    expect(getRunReliance).toHaveBeenCalledWith(identity, "r1", ["platform"]);
+    expect(screen.getByText(IGNORED_NOTE)).toBeInTheDocument();
+    expect(screen.getByText(STANDING)).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Namespace" })).toBeNull();
+    // The item is the run's own: it opens as before.
+    fireEvent.click(within(await rowOf("deploy_window")).getByRole("button", { name: "deploy_window" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("deploy_window");
+  });
+
+  it("the same namespace rows read the run once", async () => {
+    useStore.setState({ myNamespaces: [mine("platform")] });
+    getRunReliance.mockResolvedValue(answer([item({ namespace: "team" })]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    // The rows reload with the same names: a new array, the same read.
+    useStore.setState({ myNamespaces: [mine("platform")] });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(getRunReliance).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(IGNORED_NOTE)).toBeNull();
+  });
+
+  it("words each state in full", async () => {
+    getRunReliance.mockResolvedValue(
+      answer([
+        item({ key: "k_returned", state: "returned" }),
+        item({ key: "k_both", state: "reported_and_served" }),
+        item({ key: "k_reported", state: "reported" }),
+        item({ key: "k_missing", state: "not_recorded", revisions: [], last_served_at: "" }),
+      ]),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    const label = async (key: string) => within(await rowOf(key)).getByText(/Recalled|Reported/).textContent;
+    expect(await label("k_returned")).toBe("Recalled");
+    expect(await label("k_both")).toBe("Recalled, and reported as relied on");
+    expect(await label("k_reported")).toBe("Reported as relied on");
+    expect(await label("k_missing")).toBe("Reported as relied on, recall not recorded");
+  });
+
+  it("names a memory revision by the time its lowest version was written", async () => {
+    getRunReliance.mockResolvedValue(answer([item({ revisions: [{ versions: [V1, V2] }] })]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    const row = await rowOf("deploy_window");
+    expect(within(row).getByText("Dec 3, 2026, 14:32 UTC").closest("time")).toHaveAttribute(
+      "datetime",
+      "2026-12-03T14:32:09.123Z",
+    );
+    expect(row).toHaveTextContent("Written Dec 3, 2026, 14:32 UTC");
+    expect(row).not.toHaveTextContent(V1);
+  });
+
+  it("shows the digits of a memory version that is no write time", async () => {
+    getRunReliance.mockResolvedValue(answer([item({ revisions: [{ versions: ["42"] }] })]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    expect(await rowOf("deploy_window")).toHaveTextContent("Version 42");
+  });
+
+  it("names a document revision by its number", async () => {
+    getRunReliance.mockResolvedValue(
+      answer([item({ kind: "document", key: "docs://runbook", revisions: [{ versions: ["7"] }] })]),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    expect(await rowOf("docs://runbook")).toHaveTextContent("Revision 7");
+  });
+
+  it("says a revision held with no version, and an item held with no revision", async () => {
+    getRunReliance.mockResolvedValue(
+      answer([
+        item({ key: "by_hash", revisions: [{ versions: [] }] }),
+        item({ key: "no_revision", revisions: [] }),
+        item({ key: "no_record", state: "not_recorded", revisions: [], last_served_at: "" }),
+      ]),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    expect(within(await rowOf("by_hash")).getByText("Version not recorded")).toBeInTheDocument();
+    expect(within(await rowOf("no_revision")).getByText("Revision not recorded")).toBeInTheDocument();
+    // A report with no record shows no revision, never the item's latest, and no time.
+    const missing = await rowOf("no_record");
+    // Click UI's table repeats the column's header in each cell, for its phone layout.
+    expect(missing.querySelectorAll("td")[1]).toHaveTextContent(/^Revision$/);
+    expect(missing.querySelector("time")).toBeNull();
+  });
+
+  it("shows five revisions of an item and counts the rest", async () => {
+    const revisions = Array.from({ length: 7 }, (_, i) => ({ versions: [String(7 - i)] }));
+    getRunReliance.mockResolvedValue(
+      answer([
+        item({ kind: "document", key: "docs://long", revisions }),
+        item({ kind: "document", key: "docs://six", revisions: revisions.slice(0, 6) }),
+      ]),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    const row = await rowOf("docs://long");
+    for (const n of [7, 6, 5, 4, 3]) expect(within(row).getByText(String(n))).toBeInTheDocument();
+    expect(within(row).queryByText("2")).toBeNull();
+    expect(within(row).getByText("and 2 earlier revisions")).toBeInTheDocument();
+    expect(within(await rowOf("docs://six")).getByText("and 1 earlier revision")).toBeInTheDocument();
+  });
+
+  it("a memory opens in the inspector and a document in the Library", async () => {
+    getRunReliance.mockResolvedValue(
+      answer([item(), item({ kind: "document", key: "docs://runbook", revisions: [{ versions: ["7"] }] })]),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    fireEvent.click(within(await table()).getByRole("button", { name: "deploy_window" }));
+    expect(useStore.getState().inspectedMemoryKey).toBe("deploy_window");
+    fireEvent.click(within(await table()).getByRole("button", { name: "docs://runbook" }));
+    expect(useStore.getState().pendingDocSourceUri).toBe("docs://runbook");
+    expect(useStore.getState().view).toBe("knowledge");
+  });
+
+  it("an item of a kind it does not know opens nothing and shows its kind", async () => {
+    getRunReliance.mockResolvedValue(answer([item({ kind: "ticket", key: "T-1", revisions: [] })]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    const row = await rowOf("T-1");
+    expect(within(row).queryByRole("button")).toBeNull();
+    expect(within(row).getByText("ticket")).toBeInTheDocument();
+  });
+
+  it("a state it has no label for draws no badge", async () => {
+    getRunReliance.mockResolvedValue(answer([item({ state: "superseded" })]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    const row = await rowOf("deploy_window");
+    expect(row).not.toHaveTextContent(/superseded|Recalled|Reported/);
+  });
+
+  it("says what the list covers under the table, in view", async () => {
+    getRunReliance.mockResolvedValue(answer([item()]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    const tableEl = await table();
+    const line = screen.getByText(STANDING);
+    expect(tableEl.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    expect(screen.queryByText(REPORT_NOTE)).toBeNull();
+    expect(screen.queryByText(CUT_NOTE)).toBeNull();
+  });
+
+  it("explains a reported row's revisions only when a row is reported, and a cut list only when cut", async () => {
+    getRunReliance.mockResolvedValue(answer([item({ state: "reported" })], { truncated: true }));
+    render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    expect(screen.getByText(REPORT_NOTE)).toBeInTheDocument();
+    expect(screen.getByText(CUT_NOTE)).toBeInTheDocument();
+    expect(screen.getByText(STANDING)).toBeInTheDocument();
+  });
+
+  it("a run that names its MCP session's run says the session's reads are listed too", async () => {
+    getRunReliance.mockResolvedValue(answer([item()]));
+    render(<RunReliance identity={identity} runId="r1" metadata={{ session_run: SESSION_RUN }} />);
+    await table();
+    const line = screen.getByText(SESSION_NOTE);
+    // Under what the list covers: the standing line reads first.
+    expect(screen.getByText(STANDING).compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("a run with nothing listed that names its MCP session's run still says so", async () => {
+    getRunReliance.mockResolvedValue(answer([]));
+    render(<RunReliance identity={identity} runId="r1" metadata={{ session_run: SESSION_RUN }} />);
+    expect(await screen.findByText(EMPTY)).toBeInTheDocument();
+    expect(screen.getByText(SESSION_NOTE)).toBeInTheDocument();
+  });
+
+  // The server lists a session's reads only for a stored value of the session-run form.
+  it.each([
+    ["no metadata", undefined],
+    ["no such key", { pr: 7 }],
+    ["another run's id", { session_run: "r2" }],
+    ["upper case", { session_run: SESSION_RUN.toUpperCase() }],
+    ["one digit more", { session_run: `${SESSION_RUN}0` }],
+    ["a number", { session_run: 7 }],
+  ])("a run that names no session's run (%s) is not said to list a session's reads", async (_, metadata) => {
+    getRunReliance.mockResolvedValue(answer([item()]));
+    render(<RunReliance identity={identity} runId="r1" metadata={metadata} />);
+    await table();
+    expect(screen.getByText(STANDING)).toBeInTheDocument();
+    expect(screen.queryByText(SESSION_NOTE)).toBeNull();
+  });
+
+  it("a run with nothing read or reported says what would fill the list", async () => {
+    getRunReliance.mockResolvedValue(answer([]));
+    render(<RunReliance identity={identity} runId="r1" />);
+    expect(await screen.findByText(EMPTY)).toBeInTheDocument();
+    expect(screen.getByText(STANDING)).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("a run the namespace does not hold says so", async () => {
+    getRunReliance.mockResolvedValue(answer([], { found: false }));
+    render(<RunReliance identity={identity} runId="r1" />);
+    expect(await screen.findByText("This run was not found in this namespace.")).toBeInTheDocument();
+    expect(screen.queryByText(EMPTY)).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  it("a failed read is an alert that says why, never the empty text or a label", async () => {
+    getRunReliance.mockRejectedValue(
+      new ApiError({
+        status: 503,
+        code: "BACKEND_UNAVAILABLE",
+        message: "the store did not answer",
+        requestId: "req-9",
+      }),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/^Couldn't load what this run read: .*the store did not answer/);
+    expect(alert).toHaveTextContent("req-9");
+    expect(screen.getByRole("heading", { name: "What this run read" })).toBeInTheDocument();
+    expect(screen.queryByText(EMPTY)).toBeNull();
+    expect(screen.queryByText(/Recalled|Reported/)).toBeNull();
+  });
+
+  it.each([
+    ["404", new ApiError({ status: 404 })],
+    ["405", new ApiError({ status: 405 })],
+    ["an unknown-operation code", new ApiError({ status: 400, code: "UNKNOWN_OP" })],
+  ])("a server that does not serve the read (%s) draws no section", async (_name, error) => {
+    getRunReliance.mockRejectedValue(error);
+    const { container } = render(<RunReliance identity={identity} runId="r1" />);
+    await waitFor(() => expect(getRunReliance).toHaveBeenCalled());
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
+    expect(screen.queryByRole("heading")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("draws ten of twelve items, then the rest on Show more", async () => {
+    const items = Array.from({ length: 12 }, (_, i) => item({ key: `key_${String(i).padStart(2, "0")}` }));
+    getRunReliance.mockResolvedValue(answer(items));
+    render(<RunReliance identity={identity} runId="r1" />);
+    const tableEl = await table();
+    expect(within(tableEl).getAllByRole("button")).toHaveLength(10);
+    expect(within(tableEl).queryByText("key_10")).toBeNull();
+    expect(screen.getByText("Showing 10 of 12")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
+    expect(await within(tableEl).findByText("key_11")).toBeInTheDocument();
+    expect(within(tableEl).getAllByRole("button")).toHaveLength(12);
+    expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
+    expect(screen.queryByText(/^Showing /)).toBeNull();
+    // The press removed its button: the focus lands on the first row it added.
+    await waitFor(() => expect(within(tableEl).getByRole("button", { name: "key_10" })).toHaveFocus());
+  });
+
+  it("ten items draw no Show more", async () => {
+    getRunReliance.mockResolvedValue(answer(Array.from({ length: 10 }, (_, i) => item({ key: `key_${i}` }))));
+    render(<RunReliance identity={identity} runId="r1" />);
+    expect(within(await table()).getAllByRole("button")).toHaveLength(10);
+    expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
+    expect(screen.queryByText(/^Showing /)).toBeNull();
+  });
+
+  it("run Y never shows run X's items when X's answer lands last", async () => {
+    let answerX: (v: RunRelianceResponse) => void = () => {};
+    getRunReliance
+      .mockImplementationOnce(() => new Promise((r) => (answerX = r)))
+      .mockResolvedValueOnce(answer([item({ key: "key_from_y" })]));
+    const { rerender } = render(<RunReliance key="x" identity={identity} runId="x" />);
+    rerender(<RunReliance key="y" identity={identity} runId="y" />);
+    expect(await within(await table()).findByText("key_from_y")).toBeInTheDocument();
+    answerX(answer([item({ key: "key_from_x" })]));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByText("key_from_x")).toBeNull();
+    expect(screen.getByText("key_from_y")).toBeInTheDocument();
+  });
+
+  it("no rendered text names a state or an operation", async () => {
+    getRunReliance.mockResolvedValue(
+      answer(
+        [
+          item({ key: "k1", state: "returned" }),
+          item({ key: "k2", state: "reported_and_served" }),
+          item({ key: "k3", state: "reported" }),
+          item({ key: "k4", state: "not_recorded", revisions: [], last_served_at: "" }),
+          item({ key: "k5", state: "superseded", revisions: [{ versions: [] }] }),
+        ],
+        { truncated: true },
+      ),
+    );
+    const { container } = render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    const text = container.textContent ?? "";
+    for (const state of ["reported_and_served", "not_recorded", "returned", "superseded"]) {
+      expect(text).not.toContain(state);
+    }
+    // "reported" is also a plain word of the labels: only the bare state is ruled out.
+    expect(text).not.toMatch(/\breported\b(?! as relied on| item| memory| no memory)/);
+    const { names } = await opNames();
+    expect(names.has("run.get")).toBe(true);
+    for (const op of names) expect(text).not.toContain(op);
+  });
+});

@@ -16,10 +16,11 @@ import { Select } from "@clickhouse/click-ui/Select";
 import {
   getMemory,
   pinMemory,
-  deleteMemory,
+  deleteMemoryVersion,
   restoreMemory,
   conflictKeys as fetchConflictKeys,
   isAuthDisabled,
+  storedToken,
   type MemoryListEntry,
 } from "../api";
 import { useStore, useIdentity } from "../lib/state";
@@ -46,18 +47,31 @@ import { MemoryTabs } from "../components/MemoryTabs";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { NamespaceGuideButton } from "../components/NamespaceGuideButton";
 import { Unavailable } from "../components/ui";
-import { useNamespaceRoleRead } from "../lib/namespaceRole";
+import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { type GatedNamespaceOp, callReason, codeMember, needsLine } from "../lib/callReason";
 import { canCall } from "../lib/canCall";
-import { parseSearchQuery, type SearchQuery, takePendingSearch, toggleQueryToken } from "../lib/memoriesSearch";
+import { parseSearchQuery, type SearchQuery, namesWriter, rowIdOf, toggleQueryToken } from "../lib/memoriesSearch";
+import { narrowedToken } from "./assistant/tokenScope";
 import { oneOf } from "../lib/oneOf";
 import { isPublicationPending } from "../lib/errors";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
 import { useRowSelection } from "../lib/useRowSelection";
 import { sameFilter, useMemoryListRead, useMemorySearch, useSameFilter, type TagAgentFilter } from "./memoryListReads";
+import { PastTimeControl, timeChosen, usePastTime, type PastTime } from "../components/PastTimeControl";
+import { CHANGED_SINCE, MemoriesChanged } from "../components/ChangeList";
+import { useUrlParam } from "../lib/useUrlParam";
+import { MemoriesAtTime } from "./MemoriesAtTime";
+
+/** No time chosen: the live list. */
+const NO_TIME: PastTime = { knownAsOf: null, asOf: null };
+
+const NARROWED_DELETE =
+  "This token is narrowed to one user or session, and Delete here needs one that reads the whole namespace. Open the memory to delete it.";
 
 const MembersDialog = lazy(() => import("../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
+// Its chunk loads on the first open, so the page's first load does not carry it.
+const BulkExpireDialog = lazy(() => import("../flows/BulkExpireDialog").then((m) => ({ default: m.BulkExpireDialog })));
 
 // The cards the first screen shows. A page of a hundred mounts them all in one task
 // (395–681 ms of long tasks at 4x CPU, LCP 0.9–1.4 s); the first screen is about two
@@ -76,6 +90,9 @@ const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
   { value: "deleted", label: "Recently deleted" },
 ];
 const EVERY_AGENT = "*";
+/** Why a search's passage hit (`chunk:` key) opens no drawer: it is a piece of a conversation,
+ *  with no writer and no revision, so the drawer has no row to read or act on. */
+const PASSAGE_PREVIEW = "Preview only: this passage has no memory of its own to open.";
 
 /** The tags and agent a parsed search filters the list by. */
 function filterOf({ tags, agent }: SearchQuery): TagAgentFilter {
@@ -85,7 +102,15 @@ function filterOf({ tags, agent }: SearchQuery): TagAgentFilter {
 /** Memories: the list. What the namespace's usage says, read as a whole (the audit, the
  *  mentor, the inventory), is the assistant's starters: the page's Insights button. */
 export function Recent() {
-  return <MemoryList />;
+  // A time in the address (`?known_as_of=`, `?as_of=`) shows the list as recorded then,
+  // whichever control wrote it: Show under a memory's History switches the list behind it.
+  // The live list is not mounted beside it, so its 8-second refresh does not run.
+  const [time, setTime] = usePastTime();
+  // `?changed_since=` shows what changed after that record time in place of a list.
+  const changedSince = useUrlParam(CHANGED_SINCE);
+  if (changedSince) return <MemoriesChanged since={changedSince} />;
+  if (timeChosen(time)) return <MemoriesAtTime time={time} onTime={setTime} />;
+  return <MemoryList onTime={setTime} />;
 }
 
 /** Opens the assistant on its starters, nothing asked; while an answer streams the panel
@@ -112,8 +137,10 @@ function InsightsButton() {
   );
 }
 
-function MemoryList() {
+function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
   const identity = useIdentity();
+  // The two time fields wait behind the toolbar's button, so the first memory keeps its place.
+  const [timeOpen, setTimeOpen] = useState(false);
   // Add memory stays in view for a role that cannot write, unavailable with why. A role known
   // to fall short (`needsLine`) reads the viewer's empty state. The checklist, which adds a
   // memory itself, shows only where Add memory is available, so it never shows and then goes.
@@ -127,11 +154,25 @@ function MemoryList() {
   // Restore stays in view for a role that cannot call it, unavailable with why; Pin and Delete
   // live in the selection, which waits for a role that can.
   const pinReason = why("memory.pin");
-  const deleteReason = why("memory.delete");
+  // Delete tombstones the listed revision (`memory.delete_version`), which the server refuses
+  // to a token narrowed to one user or session: it stays in the selection, unavailable with
+  // why. The drawer's Delete (`memory.delete`) is open to such a token.
+  const deleteRoleReason = why("memory.delete_version");
+  const deleteReason = deleteRoleReason ?? (narrowedToken(storedToken()) ? NARROWED_DELETE : null);
   const restoreReason = why("memory.restore");
-  const selectable = !pinReason && !deleteReason;
+  // Expire by filter stays in view for a role that cannot call it, unavailable with why.
+  const expireReason = why("memory.apply");
+  const [expireOpen, setExpireOpen] = useState(false);
+  // A reason that appears while it is open closes it, so nothing is sent below the gate.
+  useEffect(() => {
+    if (expireReason) setExpireOpen(false);
+  }, [expireReason]);
+  const selectable = !pinReason && !deleteRoleReason;
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
   const inspect = useStore((s) => s.inspect);
+  const inspectedAgent = useStore((s) => s.inspectedAgent);
+  const inspectedOwner = useStore((s) => s.inspectedOwner);
+  const inspectedScope = useStore((s) => s.inspectedScope);
   // Bumped on memory writes from any surface so we re-fetch immediately
   // instead of waiting for the polling cycle.
   const memoriesVersion = useStore((s) => s.memoriesVersion);
@@ -170,7 +211,8 @@ function MemoryList() {
   const [query, setQuery] = useState("");
   // Another namespace's conflict keys and agents are not this one's: they go during render,
   // before the new namespace's first read or paint can use them (useMemorySearch drops its
-  // results the same way).
+  // results the same way). An open bulk expire closes with them: its preview was of the
+  // namespace the page has left, and its write would go to this one.
   const namespaceKey = `${identity.org}/${identity.namespace}`;
   const [stateFor, setStateFor] = useState(namespaceKey);
   if (stateFor !== namespaceKey) {
@@ -178,6 +220,7 @@ function MemoryList() {
     setConflictKeys(new Set());
     setAgentFilter(null);
     setSeenAgents([]);
+    setExpireOpen(false);
   }
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -225,12 +268,13 @@ function MemoryList() {
     if (typedNow.tags.some((t) => t.toLowerCase() === memoryTagFilter.toLowerCase())) return;
     applyQuery(`${query} tag:${memoryTagFilter}`.trim());
   }, [memoryTagFilter, setMemoryTagFilter, query, typedNow, applyQuery]);
-  // A search another surface opened the page with (an assistant card's agent).
-  const navSeq = useStore((s) => s.navSeq);
+  // A search another surface opened the page with (an assistant card's agent) replaces it.
+  const pendingSearch = useStore((s) => s.pendingMemoriesSearch);
   useEffect(() => {
-    const pending = takePendingSearch();
-    if (pending !== null) applyQuery(pending);
-  }, [navSeq, applyQuery]);
+    if (pendingSearch === undefined) return;
+    useStore.setState({ pendingMemoriesSearch: undefined });
+    applyQuery(pendingSearch);
+  }, [pendingSearch, applyQuery]);
   // Typing waits for a pause.
   useEffect(() => {
     const t = setTimeout(() => setTyped((prev) => (sameFilter(prev, typedNow) ? prev : typedNow)), 250);
@@ -301,7 +345,7 @@ function MemoryList() {
   // are still the last read's, and count for nothing.
   const mine = useStore((s) => s.myNamespaces);
   const authOff = isAuthDisabled();
-  const onboarding = useOnboarding(whoami?.subject ?? (authOff ? "local" : ""), namespaceKey);
+  const onboarding = useOnboarding(whoami?.subject ?? "", namespaceKey);
   const plainRead =
     entries !== null &&
     listedIn === namespaceKey &&
@@ -346,29 +390,13 @@ function MemoryList() {
     searchWhy,
     searchExtra,
     searchAbstain,
+    rankedError,
     keywordTotal,
     keywordKeys,
     keywordFor,
     searching,
     ranking,
   } = useMemorySearch(identity, rawQuery, searchFilter, entries, memoriesVersion);
-  // Each hit's scores and "Why this result", made when the results change rather than in
-  // every render: an element made in render is a new prop each time, and every memoised card
-  // would render again on each keystroke.
-  const { searchScores, searchAsides } = useMemo(() => {
-    const scores = new Map<string, ReactNode>();
-    const asides = new Map<string, ReactNode>();
-    searchHits?.forEach((key, i) => {
-      const hit = searchWhy.get(key);
-      if (keywordKeys.has(key)) asides.set(key, <SearchWhy contains={keywordFor} />);
-      else if (hit) {
-        scores.set(key, <SearchScores hit={hit} />);
-        asides.set(key, <SearchWhy hit={hit} rank={i + 1} />);
-      }
-    });
-    return { searchScores: scores, searchAsides: asides };
-  }, [searchHits, searchWhy, keywordKeys, keywordFor]);
-
   // Fetch conflicts once per identity change; cards consult this set to
   // flag rows that need review. One namespace-wide read beats N per-card calls.
   // Only when the role here is known to allow it: an unknown role sends nothing and the
@@ -400,8 +428,8 @@ function MemoryList() {
     // Fold in search hits fetched from outside the preloaded window so the
     // same filters + ranking below apply to them uniformly.
     if (searchHits != null && searchExtra.size > 0) {
-      const have = new Set(all.map((e) => e.memory_key));
-      const extras = [...searchExtra.values()].filter((e) => !have.has(e.memory_key));
+      const have = new Set(all.map((e) => rowIdOf(identity.namespace, e)));
+      const extras = [...searchExtra.values()].filter((e) => !have.has(rowIdOf(identity.namespace, e)));
       if (extras.length > 0) all = [...all, ...extras];
     }
     // When "Recently deleted" is on, show only tombstoned rows; otherwise
@@ -433,13 +461,35 @@ function MemoryList() {
     }
     if (searchHits != null) {
       // Re-order to the server's relevance ranking; drop entries outside top_k.
-      const rank = new Map(searchHits.map((k, i) => [k, i] as const));
-      all = all
-        .filter((e) => rank.has(e.memory_key))
-        .sort((a, b) => (rank.get(a.memory_key) ?? Infinity) - (rank.get(b.memory_key) ?? Infinity));
+      // A row is ranked by its own id; a hit that names less than its writer is resolved first.
+      const rank = new Map(searchHits.map((id, i) => [id, i] as const));
+      const at = (e: MemoryListEntry) => rank.get(rowIdOf(identity.namespace, e)) ?? Infinity;
+      all = all.filter((e) => at(e) !== Infinity).sort((a, b) => at(a) - at(b));
     }
     return all;
-  }, [entries, searchHits, searchExtra, status, showDeleted, agentFilter, typed.agent, activeTags]);
+  }, [entries, searchHits, searchExtra, status, showDeleted, agentFilter, typed.agent, activeTags, identity.namespace]);
+
+  // Each row's scores and "Why this result", made when the results or the rows change rather
+  // than in every render: an element made in render is a new prop each time, and every
+  // memoised card would render again on each keystroke. A ranked hit is shown only on the row
+  // it names in full (agent, user and session) and only while that row is at the revision the
+  // hit was read at: not on a namesake from another session, a row that names no writer, or a
+  // row since written again. A row holding the typed words and no such hit says what it holds.
+  const { searchScores, searchAsides } = useMemo(() => {
+    const scores = new Map<string, ReactNode>();
+    const asides = new Map<string, ReactNode>();
+    const rank = new Map((searchHits ?? []).map((id, i) => [id, i + 1] as const));
+    for (const row of searchHits ? flatList : []) {
+      const id = rowIdOf(identity.namespace, row);
+      const hit = searchWhy.get(id);
+      const at = rank.get(id);
+      if (hit && at && hit.version_text && hit.version_text === row.version_text) {
+        scores.set(id, <SearchScores hit={hit} />);
+        asides.set(id, <SearchWhy hit={hit} rank={at} />);
+      } else if (keywordKeys.has(id)) asides.set(id, <SearchWhy contains={keywordFor} />);
+    }
+    return { searchScores: scores, searchAsides: asides };
+  }, [searchHits, searchWhy, keywordKeys, keywordFor, flatList, identity.namespace]);
 
   // The agents the namespace's rows were written by, gathered as pages and filters load
   // (sentinels "*" and "-" are not writers); a new namespace starts again.
@@ -451,15 +501,24 @@ function MemoryList() {
     });
   }, [entries]);
 
-  // A memory's identity is (org, namespace, agent, user_id, session_id) +
-  // memory_key, and this list spans agents (there is an agent filter chip). The
-  // page identity carries the *session's* agent, so addressing a row by it
-  // misses anything another agent wrote: reads 404 and `memory.delete` returns
-  // `tombstoned: false`. The inspector already solves this by overriding agent
-  // with the row's writer (App.tsx) — bulk actions need the same, per row.
-  // Sentinel agents ("*", "-") are not real writers, so leave those alone.
-  const identityForRow = (rowAgent: string | undefined) =>
-    rowAgent && !SENTINEL_AGENTS.has(rowAgent) ? { ...identity, agent: rowAgent } : identity;
+  const rowById = (id: string) => flatList.find((e) => rowIdOf(identity.namespace, e) === id);
+  // A ranked preview from another readable namespace acts in its own, under that namespace's role.
+  // A listed row's tuple is exact, a namespace-wide definition's `-/-/-` included; only a
+  // preview that resolved to no row (`namesWriter`'s placeholders) has no writer to act as.
+  const actionIdentity = (e: MemoryListEntry) =>
+    e.agent && e.agent !== "*" && e.agent !== "_shared" && e.user_id && e.session_id
+      ? {
+          ...identity,
+          namespace: e.namespace || identity.namespace,
+          agent: e.agent ?? "",
+          user_id: e.user_id,
+          session_id: e.session_id,
+        }
+      : null;
+  const rowReason = (op: GatedNamespaceOp, e: MemoryListEntry) =>
+    !e.namespace || e.namespace === identity.namespace
+      ? null
+      : callReason(op, { ...roleRead, role: roleOnNamespace(whoami, roleRead.rows, e.namespace) }, whoami, e.namespace);
 
   const bulkPin = async () => {
     if (selected.size === 0 || busy || pinReason) return;
@@ -472,19 +531,24 @@ function MemoryList() {
     let lagging: unknown = null;
     let failure: unknown = null;
     for (const k of keys) {
-      const entry = flatList.find((e) => e.memory_key === k);
-      if (!entry) {
+      const entry = rowById(k);
+      const rowId = entry && actionIdentity(entry);
+      if (!entry?.version_text || !rowId || rowReason("memory.pin", entry)) {
         fail++;
         continue;
       }
-      const rowId = identityForRow(entry.agent);
       try {
-        // pinMemory writes the whole row back; the list view doesn't carry it, so
-        // refetch the row before pinning, by its own user and session.
-        const readId = { ...rowId, user_id: entry.user_id || "-", session_id: entry.session_id || "-" };
-        const got = await getMemory(readId, k);
-        if (got && got.found) {
-          await pinMemory(rowId, k, got);
+        // A point read can fall back to another writer or follow a redirect.
+        const got = await getMemory(rowId, entry.memory_key);
+        if (
+          got?.found &&
+          !got.resolved_from &&
+          got.agent === rowId.agent &&
+          got.user_id === rowId.user_id &&
+          got.session_id === rowId.session_id &&
+          got.version_text === entry.version_text
+        ) {
+          await pinMemory(rowId, entry.memory_key, got);
           ok++;
         } else {
           fail++;
@@ -526,12 +590,14 @@ function MemoryList() {
     let ok = 0,
       fail = 0;
     for (const k of keys) {
-      const entry = flatList.find((e) => e.memory_key === k);
+      const entry = rowById(k);
+      const rowId = entry && actionIdentity(entry);
+      if (!entry?.version_text || !rowId || rowReason("memory.delete_version", entry)) {
+        fail++;
+        continue;
+      }
       try {
-        // `tombstoned: false` is a 200, not a throw — counting only the absence
-        // of an exception is what made this report "Deleted N" and then show
-        // every row again on refresh.
-        const r = await deleteMemory(identityForRow(entry?.agent), k);
+        const r = await deleteMemoryVersion(rowId, entry.memory_key, entry.version_text);
         if (r.tombstoned) ok++;
         else fail++;
       } catch {
@@ -555,7 +621,12 @@ function MemoryList() {
     () => (listFiltered && !searchActive ? flatList.slice(page * pageSize, (page + 1) * pageSize) : flatList),
     [flatList, listFiltered, searchActive, page, pageSize],
   );
-  const pageKeys = useMemo(() => pageList.map((e) => e.memory_key), [pageList]);
+  // A checkbox names a row by its whole identity, not its key: two rows of a key are two boxes.
+  // A search's chunk preview has no writer or revision to act on, so it has no box.
+  const pageKeys = useMemo(
+    () => pageList.filter((e) => !e.memory_key.startsWith("chunk:")).map((e) => rowIdOf(identity.namespace, e)),
+    [pageList, identity.namespace],
+  );
   // Checkboxes: one row, a Shift-click range, every row on the page; Escape clears them
   // while the drawer is closed (it owns Escape while open).
   const selection = useRowSelection(pageKeys, { enabled: !inspectedKey && selectable });
@@ -564,8 +635,19 @@ function MemoryList() {
   // A selection made before the role fell short is not acted on: the bar goes with the boxes.
   const selecting = selectable && selected.size > 0;
   const openCard = useCallback(
-    (e: MemoryListEntry) => (selecting ? toggleSelect(e.memory_key) : inspect(e.memory_key, { agent: e.agent })),
-    [selecting, toggleSelect, inspect],
+    (e: MemoryListEntry) => {
+      if (selecting) return toggleSelect(rowIdOf(identity.namespace, e));
+      // Every row opens in the namespace it was read in. One that names its writer is held to
+      // that writer; a namespace-wide or shared row names none, and opens by its key there.
+      const namespace = e.namespace || identity.namespace;
+      inspect(
+        e.memory_key,
+        namesWriter(e)
+          ? { agent: e.agent, userId: e.user_id, sessionId: e.session_id, namespace, exact: true }
+          : { agent: e.agent, namespace },
+      );
+    },
+    [selecting, toggleSelect, inspect, identity.namespace],
   );
 
   // Keyboard nav, active when no inspector is open and not typing: the list is one tab
@@ -655,6 +737,19 @@ function MemoryList() {
   const countShown = searching || refreshing ? lastCount.current : countText;
   const busyList = refreshing || searching || ranking;
 
+  // Opens the time fields. The toolbar draws it from the `sm` width up, and a phone in
+  // the row its Filters button opens: a phone's toolbar has room for the search only.
+  const timeButton = (className: string) => (
+    <Button
+      type="empty"
+      htmlType="button"
+      className={className}
+      aria-expanded={timeOpen}
+      onClick={() => setTimeOpen((v) => !v)}
+    >
+      Another time
+    </Button>
+  );
   const statusSelect = (className: string) => (
     <Select
       value={status}
@@ -714,6 +809,15 @@ function MemoryList() {
                 on an empty conversation (New chat starts one). */}
             {!phone && <InsightsButton />}
             <NamespaceGuideButton identity={identity} compact={phone} />
+            {/* Not on a phone, for the same reason; an empty namespace keeps it, and its
+                preview says that nothing matches. */}
+            {!phone && (
+              <Unavailable reason={expireReason}>
+                <Button type="secondary" htmlType="button" onClick={() => setExpireOpen(true)}>
+                  Expire by filter
+                </Button>
+              </Unavailable>
+            )}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyNamespace && (
               <Unavailable reason={addReason}>
@@ -739,6 +843,18 @@ function MemoryList() {
         reason={addReason}
         onAdded={() => bumpMemoriesVersion()}
       />
+      {expireOpen && !expireReason && (
+        <Suspense fallback={null}>
+          <BulkExpireDialog
+            identity={identity}
+            agents={seenAgents}
+            // The agent the list is filtered by, else the only agent seen.
+            agent={listFilter.agent || (seenAgents.length === 1 ? seenAgents[0] : "")}
+            onClose={() => setExpireOpen(false)}
+            onExpired={bumpMemoriesVersion}
+          />
+        </Suspense>
+      )}
 
       {/* The search, the filters and where the list stands, in the one bar that stays at
           the top as the list scrolls, in every state: nothing moves when the rows land. A
@@ -760,6 +876,7 @@ function MemoryList() {
                     icon: "trash",
                     danger: true,
                     disabled: busy,
+                    reason: deleteReason,
                     onClick: bulkDelete,
                   },
                 ],
@@ -795,20 +912,38 @@ function MemoryList() {
             Clear filters
           </Button>
         )}
+        {timeButton("hidden shrink-0 sm:inline-flex")}
       </ListToolbar>
-      {/* A phone's toolbar has room for the search only; the filters open under it. */}
+      {/* A phone's toolbar has room for the search only; the filters open under it, and
+          Another time on a line of its own, which leaves the two selects their width. */}
       {phoneFilters && (
-        <div className="-mt-1 mb-3 flex items-center gap-2 sm:hidden">
-          {statusSelect("min-w-0 flex-1")}
-          {agentSelect("min-w-0 flex-1")}
-          {filtering && (
-            <Button type="empty" htmlType="button" onClick={clearFilters} aria-label="Clear filters">
-              Clear
-            </Button>
-          )}
+        <div className="-mt-1 mb-3 flex flex-col items-start gap-2 sm:hidden">
+          <div className="flex w-full items-center gap-2">
+            {statusSelect("min-w-0 flex-1")}
+            {agentSelect("min-w-0 flex-1")}
+            {filtering && (
+              <Button type="empty" htmlType="button" onClick={clearFilters} aria-label="Clear filters">
+                Clear
+              </Button>
+            )}
+          </div>
+          {timeButton("shrink-0")}
         </div>
       )}
-      {!searching && searchAbstain && (
+      {/* Under the phone's row, so the fields open below the button that opened them. */}
+      {timeOpen && (
+        <div className="mb-3">
+          <PastTimeControl time={NO_TIME} onChange={onTime} />
+        </div>
+      )}
+      {!searching && !ranking && rankedError && (
+        <p role="status" className="mb-3 text-xs text-text-muted">
+          {flatList.length > 0
+            ? `Ranked search failed (${rankedError}); showing the keyword matches only.`
+            : `Search failed (${rankedError}).`}
+        </p>
+      )}
+      {!searching && !ranking && searchAbstain && (
         <Alert
           role="status"
           state="warning"
@@ -904,6 +1039,8 @@ function MemoryList() {
         !emptyNamespace &&
         flatList.length === 0 &&
         !searching &&
+        !ranking &&
+        !rankedError &&
         filterRead &&
         !filterPending &&
         (showDeleted && !narrowed ? null : (
@@ -946,26 +1083,35 @@ function MemoryList() {
             <div className={`space-y-2 ${day ? "mt-2" : ""}`}>
               {items.map((e) => {
                 const isNew = newKeys.has(e.memory_key);
-                const isSelected = selected.has(e.memory_key);
+                const rowId = rowIdOf(identity.namespace, e);
+                const isSelected = selected.has(rowId);
                 const isTombstoned = !!e.tombstoned_at;
-                const isActive = inspectedKey === e.memory_key;
+                // The open row is the one opened, not another row of its key.
+                const isActive =
+                  inspectedKey === e.memory_key &&
+                  (e.namespace || identity.namespace) === (inspectedScope?.namespace || identity.namespace) &&
+                  (!inspectedAgent || inspectedAgent === "*" || inspectedAgent === e.agent) &&
+                  (!inspectedOwner ||
+                    (inspectedOwner.user_id === (e.user_id || "-") &&
+                      inspectedOwner.session_id === (e.session_id || "-")));
                 return (
                   <ListRow
-                    key={e.memory_key}
+                    key={rowId}
                     data-card=""
                     // Back to this page focuses the card that had the focus.
-                    data-focus-key={`memory:${e.memory_key}`}
+                    data-focus-key={`memory:${rowId}`}
                     checked={isSelected}
                     active={isActive}
                     deleted={isTombstoned}
                     className={isNew ? "animate-fade-in" : ""}
                     leading={
-                      selectable && (
+                      selectable &&
+                      !e.memory_key.startsWith("chunk:") && (
                         <Checkbox
                           checked={isSelected}
                           onClick={(ev) => {
                             ev.stopPropagation();
-                            toggleSelect(e.memory_key, ev.shiftKey);
+                            toggleSelect(rowId, ev.shiftKey);
                           }}
                           aria-label={`Select ${e.memory_key}`}
                           className="list-row-control"
@@ -975,16 +1121,19 @@ function MemoryList() {
                   >
                     <MemoryCard
                       embedded
-                      hasConflict={conflictKeys.has(e.memory_key)}
+                      // A ranked preview is judged by its own status, as the Conflicted filter
+                      // judges it: the key set also holds another writer's conflict on the key.
+                      hasConflict={searchActive ? e.status === "conflicted" : conflictKeys.has(e.memory_key)}
                       identity={identity}
                       entry={e}
-                      value={e.value !== undefined ? e.value : bulkValues.get(e.memory_key)}
+                      value={e.value !== undefined ? e.value : bulkValues.get(rowId)}
                       active={isActive}
                       onSelect={openCard}
+                      readOnly={e.memory_key.startsWith("chunk:") ? PASSAGE_PREVIEW : undefined}
                       onTagClick={toggleTag}
                       activeTags={activeTags}
-                      meta={searchScores.get(e.memory_key)}
-                      aside={searchAsides.get(e.memory_key)}
+                      meta={searchScores.get(rowId)}
+                      aside={searchAsides.get(rowId)}
                     />
                     {isTombstoned && (
                       <div className="flex items-center justify-between mt-1 py-1 text-xs text-text-muted">

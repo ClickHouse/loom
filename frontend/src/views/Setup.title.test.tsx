@@ -87,6 +87,14 @@ describe("Settings", () => {
     await waitFor(() => expect(screen.getByRole("tab", { name: "Tokens" })).toHaveAttribute("aria-selected", "true"));
   });
 
+  it("drops a tab another page wrote to the address", async () => {
+    seed("team");
+    window.history.replaceState(null, "", "/settings?namespace=team&tab=proposals");
+    render(<Setup />);
+    expect(await screen.findByRole("tab", { name: "Tokens" }, WAIT)).toHaveAttribute("aria-selected", "true");
+    expect(window.location.search).toBe("?namespace=team");
+  });
+
   it("announces a missing namespace from the alert itself, with no wrapper", async () => {
     seed("");
     render(<Setup />);

@@ -92,10 +92,13 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
     monkeypatch.setattr(w.settings, "code_scip_checkout_dir", str(checkout))
     monkeypatch.setattr(w.settings, "code_git_dir", str(bare))
     monkeypatch.setattr(w.settings, "code_scip_python_path", sys.executable)
+    monkeypatch.setattr(w.settings, "code_git_fetch_timeout_s", 7777.0)
     git_calls: list[tuple[str, ...]] = []
+    git_kwargs: list[dict[str, Any]] = []
 
     async def fake_git(cwd, *args, **kw):
         git_calls.append(args)
+        git_kwargs.append(kw)
 
     harness_calls: list[tuple[str, str]] = []
 
@@ -121,7 +124,7 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     applied: list[str] = []
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         applied.append(delta.commit)
         from server.code.app.index.scip_delta import ScipApplyStats
 
@@ -136,6 +139,9 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
     assert harness_calls == [("--full", "b" * 40)]
     assert git_calls[0][:2] == ("fetch", "--recurse-submodules=no") and str(bare) in git_calls[0]
     assert git_calls[1] == ("checkout", "--force", "b" * 40)
+    # the fetch and the forced checkout get the configured budget, not the helper default
+    assert git_kwargs[0]["timeout_s"] == 7777.0
+    assert git_kwargs[1]["timeout_s"] == 7777.0
     assert applied == ["b" * 40]
     repo.set_state.assert_awaited_with("org", "code-py", "scip_commit_py", "b" * 40)
 
@@ -189,7 +195,7 @@ async def test_a_refused_delta_holds_the_tier_until_the_cap_is_raised(monkeypatc
         files = [{"path": "pkg/a.py", "symbols": [], "edges": []}]
         delta_path.write_text(json.dumps({"delta_version": 1, "commit": head, "files": files}))
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=1)
@@ -244,7 +250,7 @@ def _held_tier(monkeypatch, tmp_path: Path, state: dict[str, str]) -> tuple[Asyn
         files = [{"path": f"pkg/m{i}.py", "symbols": [], "edges": []} for i in range(n)]
         delta_path.write_text(json.dumps({"delta_version": 1, "commit": head, "files": files}))
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)

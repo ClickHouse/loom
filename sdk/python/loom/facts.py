@@ -12,6 +12,11 @@ the extractor emits alongside memories.
 The data is populated by `memory.set_from_messages`: its extractor
 emits a triple when the source text asserts a verb between named
 things ("user works at acme" -> ("user","works_at","acme")).
+
+`as_of` on `list`, `related`, `traverse` and `path` filters today's graph by
+that date: the graph keeps no history. An answer to a call that sent it
+carries `coverage`, whose graph kind is at level `today_only` and whose
+`complete` is false.
 """
 
 from __future__ import annotations

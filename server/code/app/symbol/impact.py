@@ -5,9 +5,11 @@ linked to it, owners and the verdict of what the radius can vouch for.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
-from typing import Any
+from collections.abc import Iterable
+from typing import Any, NamedTuple
 
 from server.code.api.models_symbol import CodeImpactInput, CodeImpactOutput
 from server.code.app.common import (
@@ -23,21 +25,21 @@ from server.code.app.index.pr_overlay import parse_symbols, reads_post_image
 from server.code.app.index.symbol_forms import resolved_by_of
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.coverage import (
+    _coverage_and_marks,
     _declined_safe,
     _env_fields,
     _graph_paths,
-    _scip_coverage,
     _unindexed_paths,
 )
 from server.code.app.symbol.diff import (
     DEFINITION_KINDS,
     NewSide,
     _parse_unified_diff_full,
-    _touched_rows_for_diff,
+    new_side_paths,
     paired_extents,
-    unmapped_lines,
+    touched_by_diff,
 )
-from server.code.app.symbol.dispatch import _dispatch_missing, _dispatch_seeds
+from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S, _dispatch_missing, _dispatch_seeds
 from server.code.app.symbol.edges import (
     _IMPACT_READ_LIMIT,
     _expand_impact,
@@ -55,9 +57,19 @@ from server.code.app.symbol.test_links import (
     link_tests,
     touched_of,
 )
+from server.code.domain.extract.extractor_stamp import (
+    extractor_stamp,
+    heal_families,
+    heal_stages,
+    language_family_of_path,
+    stage_stamps,
+)
+from server.code.domain.extract.treesitter import lang_for_path
+from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.epistemic import (
     CAUSE_NEW_SIDE_FAILED,
     CAUSE_NEW_SIDE_UNREAD,
+    CAUSE_PLACEMENT_PENDING,
     CAUSE_UNMAPPED,
 )
 from server.code.domain.index.epistemic import envelope as _envelope
@@ -70,8 +82,12 @@ from server.code.domain.index.verdicts import (
     verdict_is_exact,
 )
 from server.code.domain.index.verdicts import paths_seen as _paths_seen
+from server.code.domain.spread import round_robin_by_file
 from server.code.store.index import CodeRepo
-from server.core.errors import NotFoundError
+from server.code.store.index.symbols import FUNCTION_KINDS
+from server.core.ch import shared_work
+from server.core.errors import NotFoundError, caller_text
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -112,10 +128,20 @@ def _page_by_hop(
     return page, truncated
 
 
-def _touched_wire(touched_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The touched rows on the wire: the index's rows (first 200) and then every function
-    the PR adds (at most 200 more). The added seeds are the rows a pre-merge reader came
-    for, so a wide PR's master rows never push them off the list."""
+# The most index rows `touched_symbols` lists, and the most functions the PR adds after
+# them; `touched_source_left_out` counts the source rows past it.
+# not a setting: it bounds one answer's list
+TOUCHED_ROWS = 200
+
+
+def _touched_wire(
+    touched_rows: list[dict[str, Any]], *, ids: bool = False
+) -> tuple[list[dict[str, Any]], int]:
+    """(the touched rows on the wire, how many source rows it left out): the index's rows,
+    and then the functions the PR adds, each list cut by `_cap_touched`; with `ids` each
+    row's end line and id too, and the tier ids of a row both tiers hold. The added seeds
+    are the rows a pre-merge reader came for, so a wide PR's master rows never push them
+    off."""
     wire = [
         {
             "qualified_name": str(r["qualified_name"]),
@@ -123,11 +149,41 @@ def _touched_wire(touched_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "start_line": int(r["start_line"] or 0),
             "tier": str(r["tier"]),
             "via": r["via"],
+            **(
+                {
+                    "end_line": int(r.get("end_line") or 0),
+                    "symbol_id": str(r["symbol_id"]),
+                    **({"tier_ids": [str(t) for t in r["tier_ids"]]} if r.get("tier_ids") else {}),
+                }
+                if ids
+                else {}
+            ),
         }
         for r in touched_rows
     ]
-    index_rows = [r for r in wire if r["via"] != "added"][:200]
-    return index_rows + [r for r in wire if r["via"] == "added"][:200]
+    index_rows, index_left = _cap_touched([r for r in wire if r["via"] != "added"])
+    added, added_left = _cap_touched([r for r in wire if r["via"] == "added"])
+    return index_rows + added, index_left + added_left
+
+
+def _cap_touched(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """(`rows`, or `TOUCHED_ROWS` of them past the cap; how many source rows it left out).
+    Past the cap the source rows come before the test files', so a test takes no source
+    row's place, and each part is picked one per file before a second and listed in
+    `rows`' order. A test is never a brief's subject, so the tests left out are not
+    counted."""
+    if len(rows) <= TOUCHED_ROWS:
+        return rows, 0
+    source = [r for r in rows if not is_test_path(r["path"])]
+    tests = [r for r in rows if is_test_path(r["path"])]
+    kept = _spread(source, TOUCHED_ROWS)
+    return kept + _spread(tests, TOUCHED_ROWS - len(kept)), len(source) - len(kept)
+
+
+def _spread(rows: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
+    """`n` of `rows`, picked by `round_robin_by_file` and listed in their order."""
+    picked = round_robin_by_file(range(len(rows)), lambda i: rows[i]["path"])[:n]
+    return [rows[i] for i in sorted(picked)]
 
 
 async def _impact_inputs(
@@ -150,6 +206,148 @@ async def _impact_inputs(
     return overlay, in_files, in_diff
 
 
+# The most definition rows impact reads for the diff's files, and the most parser-tier
+# struct and function rows it reads of their C++ files for placement.
+# not a setting: a bound on one request's reads; at that many rows no line is placed
+_ROWS_LIMIT = 2000
+
+
+class SymbolStage(NamedTuple):
+    """Which files' rows the namespace's state says come from the running symbol extraction
+    (`current`), and the error that kept the state from being read."""
+
+    # every file's rows are the running parser's
+    converged: bool
+    # a re-extraction onto the running stamps has healed every path of `languages` up to
+    # this one, in sorted order ('' when it has healed none or names none)
+    through: str = ""
+    # the families the heal re-extracts: a file of another family is current
+    languages: frozenset[str] = frozenset()
+    error: str = ""
+
+    def current(self, path: str) -> bool:
+        """Whether the rows of `path` are the running parser's: the namespace converged, or
+        a re-extraction onto the running stamps healed the file or leaves its family alone.
+        A file a commit changed during the heal is the running parser's too, and still reads
+        as held until the heal passes it."""
+        if self.converged:
+            return True
+        if not self.languages:  # no re-extraction this build can read
+            return False
+        return language_family_of_path(path) not in self.languages or path <= self.through
+
+
+# How long a namespace's stage read is kept.
+# not a setting: the five minutes the docs promise a stage read and a held rebuild
+STAGE_READ_TTL_S = 300.0
+# Per namespace, what its state says of its rows' symbol extraction.
+_SYMBOL_STAGE_CACHE: TtlCache[tuple[str, str], SymbolStage] = TtlCache(
+    STAGE_READ_TTL_S, name="code.symbol_stage"
+)
+
+
+def _symbol_stage_migrating(state: dict[str, Any]) -> bool:
+    """Whether the state records a re-extraction of the symbol stage under way: the
+    `extractor_stamp` row names a target, and the stages it re-runs hold `symbol`
+    (`heal_stages`, the ingest's own rule). A detail that is no JSON object reads as one
+    under way. This sees a re-extraction only once its first batch is recorded, and no
+    row an older build writes as it ingests a commit."""
+    detail = _stamp_detail(state)
+    if detail is None:
+        return True
+    return bool(detail.get("target")) and "symbol" in heal_stages(detail)
+
+
+def _stamp_detail(state: dict[str, Any]) -> dict[str, Any] | None:
+    """The `extractor_stamp` row's detail, None when it is no JSON object."""
+    raw = str((state.get("extractor_stamp") or {}).get("detail") or "{}")
+    try:
+        detail = json.loads(raw)
+    except ValueError:
+        return None
+    return detail if isinstance(detail, dict) else None
+
+
+def _stage_of(state: dict[str, Any]) -> SymbolStage:
+    """`SymbolStage` of a state read. A re-extraction places a file once the heal passed
+    it, only when it is onto the running stamps (its target is the running combined
+    stamp) and its detail names the last path healed and the families healed; a detail
+    an older build wrote names neither, and holds every file. A list naming no family
+    this build knows holds by `through` in every family."""
+    recorded = state_value(state, "extractor_stamp_symbol")
+    if (
+        bool(recorded)
+        and recorded == stage_stamps()["symbol"]
+        and not _symbol_stage_migrating(state)
+    ):
+        return SymbolStage(True)
+    detail = _stamp_detail(state) or {}
+    through, languages = detail.get("through"), detail.get("languages")
+    if (
+        detail.get("target") != extractor_stamp()
+        or not isinstance(through, str)
+        or not isinstance(languages, list)
+        or not languages
+    ):
+        return SymbolStage(False)
+    return SymbolStage(False, through, heal_families(languages))
+
+
+async def placement_held(repo: CodeRepo, org: str, ns: str, paths: list[str] | None) -> bool:
+    """Whether `code.impact` may place no line of a change to `paths` now and a later call
+    may: one of them is a source file the index reads whose rows may not be the running
+    parser's (`SymbolStage.current`), or with `paths` unknown (None) the namespace has not
+    converged, and `code_extractor_rechunk_enabled` is on (`placement_pending`)."""
+    if not settings.code_extractor_rechunk_enabled:
+        return False  # no re-extraction runs: no later call places more
+    stage = await _symbol_stage(repo, org, ns)
+    if paths is None:
+        return not stage.converged
+    return bool(_held(stage, paths, _indexed_prefixes(org, ns)))
+
+
+def _held(
+    stage: SymbolStage,
+    paths: Iterable[str],
+    prefixes: tuple[str, ...],
+    *,
+    read: Iterable[str] = (),
+) -> set[str]:
+    """The source files of `paths`, and of `read` (those whose rows were read), whose rows
+    may not be the running parser's, so no placement reads them now. A test file and one
+    outside the call graph hold nothing, nor does a path of `paths` outside the indexed
+    `prefixes`, as no row of it is read."""
+    inside = [p for p in paths if not prefixes or p.startswith(prefixes)]
+    return {
+        p
+        for p in [*inside, *read]
+        if is_graphed_path(p) and not is_test_path(p) and not stage.current(p)
+    }
+
+
+async def _symbol_stage(repo: CodeRepo, org: str, ns: str) -> SymbolStage:
+    """What the namespace's state says of its rows' symbol extraction (`SymbolStage`). While
+    the ingest re-extracts after a parser change, a file's rows are the old parser's until
+    the heal passes it: a type or a method it gave no row reads as part of the class around
+    it, so a line is placed only on rows of the running parser. One state read per namespace
+    per five minutes; an unreadable state places nothing, and that answer is kept only
+    `PROBE_ERROR_TTL_S`, so one transient error does not hold the namespace."""
+    hit = _SYMBOL_STAGE_CACHE.get((org, ns))
+    if hit is None:
+        ttl: float | None = None
+        try:
+            with shared_work():
+                state = await repo.all_state(org, ns)
+        except Exception as e:  # noqa: BLE001 — state unreadable: place no line
+            hit, ttl = SymbolStage(False, error=caller_text(e)), PROBE_ERROR_TTL_S
+        else:
+            hit = _stage_of(state)
+        _SYMBOL_STAGE_CACHE.put((org, ns), hit, ttl_s=ttl)
+    if hit.error:
+        degradations.partial("code_index", "symbol_stage_unread", hit.error)
+    return hit
+
+
 async def _diff_seeds(
     repo: CodeRepo,
     org: str,
@@ -170,18 +368,20 @@ async def _diff_seeds(
     ids the walk seeds, the definitions the diff touches and those of its files as
     code.test_gate reads them: classes included, the index's rows only, none of a test
     file; the causes that say a changed line was not placed, `new_side_unread`,
-    `new_side_failed` and `unmapped_changes`). The changed lines narrow whole files to the
-    functions actually edited, which is what makes this sharper than a flat file-level
-    reaching set; the functions an open PR adds are seeds the index lacks, appended as
-    tier `overlay`. A line the diff adds is placed on its new side (`_new_side`), read
-    from an open PR's overlay or at `new_side_sha`."""
+    `new_side_failed`, `unmapped_changes` and `placement_pending`). The changed lines
+    narrow whole files to the functions actually edited, which is what makes this sharper
+    than a flat file-level reaching set; the functions an open PR adds are seeds the index
+    lacks, appended as tier `overlay`. A line the diff adds is placed on its new side
+    (`_new_side`), read from an open PR's overlay or at `new_side_sha`."""
     with code_span("impact.diff_parse") as sp:
         hunks, _, changes = _parse_unified_diff_full(in_diff) if in_diff else ({}, {}, {})
         span_attrs(sp, results=len(hunks))
     seed_paths = list(dict.fromkeys([*in_files, *hunks.keys()]))[:200]
     with code_span("impact.functions_for_paths", seeds=len(seed_paths)) as sp:
         definitions = (
-            await repo.functions_for_paths(org, ns, seed_paths, limit=2000, kinds=DEFINITION_KINDS)
+            await repo.functions_for_paths(
+                org, ns, seed_paths, limit=_ROWS_LIMIT, kinds=DEFINITION_KINDS
+            )
             if seed_paths
             else []
         )
@@ -189,33 +389,90 @@ async def _diff_seeds(
     # Only the files the index reads: a path outside its prefixes holds no function
     prefixes = _indexed_prefixes(org, ns)
     changes = {p: h for p, h in changes.items() if not prefixes or p.startswith(prefixes)}
-    new_side, unread, failed = await _new_side(
-        repo, org, ns, changes, definitions, overlay, new_side_sha
+    # a line is placed by the rows around it: a file past the 200 read has no rows at all,
+    # so its class-body lines would read as file scope, and with either read cut at its
+    # limit a missing row (a method, a struct) would leave its lines in the class around it
+    read = set(seed_paths)
+    within = all(p in read for p in changes)
+    (new_side, unread, failed), parsed, stage = await asyncio.gather(
+        _new_side(repo, org, ns, changes, definitions, overlay, new_side_sha),
+        _parser_rows(repo, org, ns, changes if within else {}),
+        _symbol_stage(repo, org, ns),
     )
-    # Classes are read so that a line of a class body is not taken for the method below it;
-    # the radius is seeded by functions only.
-    touched_rows, _, _ = _touched_rows_for_diff(definitions, changes, new_side=new_side)
     added_rows = _overlay_added_rows(overlay)
+    complete = within and len(definitions) < _ROWS_LIMIT and len(parsed) < _ROWS_LIMIT
+    # held: the files whose rows may be an older parser's, of those whose rows are read and
+    # every other file the request reads or changes, one it deletes included: a file with no
+    # rows yet may get one before the diff merges
+    row_paths = {str(r["path"]) for r in [*definitions, *parsed]}
+    held_paths = _held(stage, [*seed_paths, *changes], prefixes, read=row_paths)
+    structs = [r for r in parsed if str(r.get("kind")) == "struct"]
+    signatures = {
+        str(r["symbol_id"]): str(r.get("signature") or "")
+        for r in parsed
+        if str(r.get("kind")) in FUNCTION_KINDS
+    }
+    touched_rows, gate_touched, unmapped = touched_by_diff(
+        [*definitions, *structs],
+        changes,
+        new_side=new_side,
+        added=added_rows,
+        placing=complete,
+        held=held_paths,
+        signatures=signatures,
+    )
     causes = [CAUSE_NEW_SIDE_UNREAD] if unread else []
     if failed:
         causes.append(CAUSE_NEW_SIDE_FAILED)
-    # a changed line in no function: the touched functions are then a floor
-    if unmapped_lines(definitions, changes, new_side=new_side):
+    # a changed line in no function and on no definition its text names: the touched
+    # functions are then a floor
+    if unmapped:
         causes.append(CAUSE_UNMAPPED)
+        # a held file's rows place no line, its own or another file's prototype
+        if held_paths and settings.code_extractor_rechunk_enabled:
+            causes.append(CAUSE_PLACEMENT_PENDING)
     # The radius is seeded by a changed test function too. The test links are not: a
     # changed test file is a row on its own evidence, as in code.test_gate.
     gate_rows = (
-        [r for r in touched_rows if not is_test_path(str(r["path"]))],
+        [r for r in gate_touched if not is_test_path(str(r["path"]))],
         [r for r in definitions if not is_test_path(str(r["path"]))],
     )
-    touched_rows = [r for r in touched_rows if str(r.get("kind")) != "class"]
-    seed_ids = list(dict.fromkeys(sid for r in touched_rows for sid in r["tier_ids"]))
+    seed_ids = _seed_ids_of(touched_rows)
     symbol_rows = [r for r in definitions if str(r.get("kind")) != "class"]
     if added_rows:
-        touched_rows = [*touched_rows, *added_rows]
+        # a prototype placed on an added function names it already
+        touched = {(str(r["path"]), str(r["symbol_id"])) for r in touched_rows}
+        touched_rows = [
+            *touched_rows,
+            *(r for r in added_rows if (str(r["path"]), str(r["symbol_id"])) not in touched),
+        ]
         seed_ids = list(dict.fromkeys([*seed_ids, *(str(r["symbol_id"]) for r in added_rows)]))
         symbol_rows = [*symbol_rows, *(s.row() for s in overlay.symbols)]
     return seed_paths, symbol_rows, touched_rows, seed_ids, gate_rows, causes
+
+
+async def _parser_rows(
+    repo: CodeRepo, org: str, ns: str, changes: dict[str, list[Any]]
+) -> list[dict[str, Any]]:
+    """The parser tier's struct and function rows of the diff's C++ files, which
+    `place_lines` reads alone. A struct is no definition impact reads, but a line of its
+    body declares in it, not in the class or the file around it; a function's parser row
+    holds its parameter list, which a prototype is matched by, where the compiler tier's
+    signature names an overload by a hash."""
+    cpp = [p for p in changes if lang_for_path(p) == "cpp"]
+    if not cpp:
+        return []
+    with code_span("impact.parser_rows", seeds=len(cpp)) as sp:
+        rows = await repo.functions_for_paths(
+            org,
+            ns,
+            cpp,
+            limit=_ROWS_LIMIT,
+            kinds=("struct", *FUNCTION_KINDS),
+            source_only=True,
+        )
+        span_attrs(sp, results=len(rows))
+    return list(rows)
 
 
 async def _new_side(
@@ -236,13 +493,7 @@ async def _new_side(
     its lines on itself. Neither: None, and no line the diff adds is placed."""
     if overlay is None and not sha:
         return None, [], False
-    wanted = [
-        p
-        for p, hunks in changes.items()
-        if is_graphed_path(p)
-        and not is_test_path(p)
-        and any(b.added for h in hunks for b in h.blocks)
-    ][:50]
+    wanted = new_side_paths(changes)[:50]
     functions: dict[str, list[tuple[int, int, str, str]]] = {}
     failed = False
     if overlay is not None:
@@ -369,6 +620,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     if diff_shaped and not (in_files or in_diff):
         route = "impact_diff"
     touched_symbols: list[dict[str, Any]] = []
+    touched_source_left_out = 0
     co_change_missing: list[dict[str, Any]] = []
     dispatch_n = 0
     dispatch_rows: list[dict[str, Any]] = []
@@ -381,7 +633,9 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
             repo, org, ns, in_files, in_diff, overlay, input.new_side_sha
         )
         seeds = touched_rows
-        touched_symbols = _touched_wire(touched_rows)
+        touched_symbols, touched_source_left_out = _touched_wire(
+            touched_rows, ids=input.touched_ids
+        )
     else:
         seeds, seed_ids, seed_paths, dispatch_rows, dispatch_n = await _symbol_seeds(
             repo, org, ns, input
@@ -398,7 +652,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         (
             (impacted, capped),
             (unresolved_n, ambiguous_n),
-            scip_paths,
+            (scip_paths, marked),
             unindexed,
             dispatch_missing,
             (linked_rows, links),
@@ -414,7 +668,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
                 overlay=overlay,
             ),
             _declined_safe(repo, org, ns, seeds),
-            _scip_coverage(repo, org, ns, known_paths, symbol_rows if diff_shaped else seeds),
+            _coverage_and_marks(repo, org, ns, known_paths, symbol_rows if diff_shaped else seeds),
             _unindexed_paths(repo, org, ns, bare_paths),
             _dispatch_missing(repo, org, ns, seeds, dispatch_rows, attempted=True)
             if not diff_shaped
@@ -439,14 +693,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     )
 
     if diff_shaped:
-        # "You changed these files; these often change WITH them and are absent from this
-        # change." Same precision floor as the PR pack (support >= 4 of the PRs considered,
-        # confidence >= 15%, at most 5): a looser floor (2-of-50, up to 15 leads) measured
-        # 25% precision and a PR reviewer agent chased every lead (+63% cost, findings
-        # unchanged); this floor measures ~36%.
-        from server.code.app.index.packs import render_co_change_gaps
-
-        co_change_missing = render_co_change_gaps(co_changed, list(seed_paths))
+        co_change_missing = _co_change_gaps(co_changed, seed_paths)
 
     impacted_sorted, paged = _page_by_hop(
         impacted, per_hop_limit=input.per_hop_limit, offset=input.offset
@@ -460,6 +707,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         scip_paths=scip_paths,
         unindexed_paths=unindexed,
         dispatch_missing=dispatch_missing,
+        scip_stale=bool(marked),
         truncated=truncated,
     )
     if unplaced:
@@ -488,12 +736,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     if verdict_is_exact(verdict, seen_paths):
         env.epistemic, env.causes = "exact", []
     abstain = is_abstain(verdict)
-    if impacted_rows:
-        risk = risk_for(impacted_rows)
-    elif abstain:
-        risk = "abstain"
-    else:
-        risk = risk_for(seeds) if seeds else "low"
+    risk = _impact_risk(impacted_rows, seeds, abstain=abstain)
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
         org=org,
@@ -538,6 +781,7 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
         co_change_files=[{"path": p, "prs": n} for p, n in co_ranked[:20]],
         blast_radius_score=round(min(1.0, len(impacted) / 50.0 + len(tests) / 40.0), 3),
         touched_symbols=touched_symbols,
+        touched_source_left_out=touched_source_left_out,
         co_change_missing=co_change_missing,
         owners=owners,
         reverts=reverts,
@@ -554,6 +798,34 @@ async def handle_code_impact(input: CodeImpactInput) -> CodeImpactOutput:
     )
     out._paths = list(seed_paths)
     return out
+
+
+def _co_change_gaps(
+    co_changed: list[dict[str, Any]], seed_paths: list[str]
+) -> list[dict[str, Any]]:
+    """The files that often change WITH the files a change touches and leaves out.
+
+    "You changed these files; these often change WITH them and are absent from this
+    change." Same precision floor as the PR pack (support >= 4 of the PRs considered,
+    confidence >= 15%, at most 5): a looser floor (2-of-50, up to 15 leads) measured
+    25% precision and a PR reviewer agent chased every lead (+63% cost, findings
+    unchanged); this floor measures ~36%.
+    """
+    from server.code.app.index.packs import render_co_change_gaps
+
+    return render_co_change_gaps(co_changed, list(seed_paths))
+
+
+def _impact_risk(
+    impacted_rows: list[dict[str, Any]], seeds: list[dict[str, Any]], *, abstain: bool
+) -> str:
+    """The answer's retrieval risk: the radius's tier, an abstain, or the seeds' tier when
+    nothing calls them."""
+    if impacted_rows:
+        return risk_for(impacted_rows)
+    if abstain:
+        return "abstain"
+    return risk_for(seeds) if seeds else "low"
 
 
 async def _symbol_seeds(

@@ -1,0 +1,227 @@
+// A regression suite's unpublished changes: a list, applied to whichever revision is
+// current when it is sent. A publish refused as stale applies the list to the newer
+// revision, so neither side's work is lost and nothing is overwritten. Pure.
+import type { SuiteCase, SuiteDocument } from "../api/suites";
+import { fmtInt } from "./format";
+
+/** One case's change: the case as it will be sent, or its removal. */
+export type CaseChange =
+  | { case_id: string; change: "add" | "edit"; next: SuiteCase }
+  | { case_id: string; change: "remove" };
+
+/** The names added to and removed from one of a suite's two selections. */
+export interface NameChanges {
+  added: string[];
+  removed: string[];
+}
+
+export interface SuiteChanges {
+  /** At most one per case id. */
+  cases: CaseChange[];
+  keys: NameChanges;
+  prefixes: NameChanges;
+  /** The requirement to publish, when it differs from the suite's. */
+  required?: boolean;
+}
+
+export const NO_CHANGES: SuiteChanges = {
+  cases: [],
+  keys: { added: [], removed: [] },
+  prefixes: { added: [], removed: [] },
+};
+
+export const changeCount = (c: SuiteChanges): number =>
+  c.cases.length +
+  c.keys.added.length +
+  c.keys.removed.length +
+  c.prefixes.added.length +
+  c.prefixes.removed.length +
+  (c.required === undefined ? 0 : 1);
+
+/** The requirement as one of the changes, or nothing when `held`, the suite's own, is it. */
+const requirement = (required: boolean | undefined, held: boolean | undefined) =>
+  required === undefined || required === (held ?? false) ? {} : { required };
+
+/** The changes with the requirement set to `required`: no change when `base`, the
+ *  revision the page read, holds it. */
+export const setRequired = (base: SuiteDocument, c: SuiteChanges, required: boolean): SuiteChanges => ({
+  cases: c.cases,
+  keys: c.keys,
+  prefixes: c.prefixes,
+  ...requirement(required, base.required),
+});
+
+const byId = (a: SuiteCase, b: SuiteCase) => (a.case_id < b.case_id ? -1 : a.case_id > b.case_id ? 1 : 0);
+const cased = (doc: SuiteDocument) => new Map(doc.cases.map((c) => [c.case_id, c]));
+
+/** Whether two cases ask and expect the same. The origin is the server's: it is set when a
+ *  case is first published and a publish cannot change it. */
+export function sameCase(a: SuiteCase | undefined, b: SuiteCase | undefined): boolean {
+  if (!a || !b) return a === b;
+  return a.kind === b.kind && a.prompt === b.prompt && a.expectation === b.expectation && a.withdrawn === b.withdrawn;
+}
+
+const applyNames = (head: string[], c: NameChanges): string[] =>
+  [...new Set([...head, ...c.added])].filter((n) => !c.removed.includes(n)).sort();
+
+/** The document to send: `head` with exactly the changes. A removal of a case the head no
+ *  longer holds removes nothing, and a case the head holds keeps the origin the head was
+ *  served with, which the server accepts back. */
+export function applyChanges(head: SuiteDocument, changes: SuiteChanges): SuiteDocument {
+  const cases = cased(head);
+  for (const c of changes.cases) {
+    const held = cases.get(c.case_id);
+    if (c.change === "remove") cases.delete(c.case_id);
+    else cases.set(c.case_id, held ? { ...c.next, origin: held.origin } : c.next);
+  }
+  return {
+    memory_keys: applyNames(head.memory_keys, changes.keys),
+    memory_key_prefixes: applyNames(head.memory_key_prefixes, changes.prefixes),
+    cases: [...cases.values()].sort(byId),
+    ...requirement(changes.required, head.required),
+  };
+}
+
+/** The ids of the cases changed here and, between `base` and `head`, by someone else,
+ *  where the two changes differ: the ones a person has to look at before publishing over
+ *  `head`. Two sides that made the same change have nothing to choose between. */
+export function bothChanged(base: SuiteDocument, head: SuiteDocument, changes: SuiteChanges): string[] {
+  const was = cased(base);
+  const now = cased(head);
+  return changes.cases
+    .filter((c) => {
+      const theirs = now.get(c.case_id);
+      if (sameCase(was.get(c.case_id), theirs)) return false;
+      return c.change === "remove" ? theirs !== undefined : !sameCase(theirs, c.next);
+    })
+    .map((c) => c.case_id)
+    .sort();
+}
+
+const rebaseNames = (head: string[], c: NameChanges): NameChanges => ({
+  added: c.added.filter((n) => !head.includes(n)),
+  removed: c.removed.filter((n) => head.includes(n)),
+});
+
+/** The changes as they read on `head`: one the head already holds is dropped, an added
+ *  case whose id the head holds is an edit of it, and an edit of a case the head no longer
+ *  holds adds it. `applyChanges(head, …)` gives the same document before and after. */
+export function rebase(head: SuiteDocument, changes: SuiteChanges): SuiteChanges {
+  const now = cased(head);
+  const cases: CaseChange[] = [];
+  for (const c of changes.cases) {
+    const held = now.get(c.case_id);
+    if (c.change === "remove") {
+      if (held) cases.push(c);
+    } else if (!sameCase(held, c.next)) {
+      cases.push({
+        case_id: c.case_id,
+        change: held ? "edit" : "add",
+        next: held ? { ...c.next, origin: held.origin } : c.next,
+      });
+    }
+  }
+  return {
+    cases,
+    keys: rebaseNames(head.memory_keys, changes.keys),
+    prefixes: rebaseNames(head.memory_key_prefixes, changes.prefixes),
+    ...requirement(changes.required, head.required),
+  };
+}
+
+/** The changes with `next` saved. `was` is the id the case was opened under, or null for
+ *  a case being added: a case not published yet may take another id. A case put back as
+ *  `base` holds it is no change. */
+export function saveCase(
+  base: SuiteDocument,
+  changes: SuiteChanges,
+  next: SuiteCase,
+  was: string | null,
+): SuiteChanges {
+  const rest = changes.cases.filter((c) => c.case_id !== next.case_id && c.case_id !== was);
+  const published = cased(base).get(next.case_id);
+  if (published && sameCase(published, next)) return { ...changes, cases: rest };
+  const change: CaseChange = published
+    ? { case_id: next.case_id, change: "edit", next: { ...next, origin: published.origin } }
+    : { case_id: next.case_id, change: "add", next };
+  return { ...changes, cases: [...rest, change] };
+}
+
+/** The changes with the case removed: a removal of a published case, or an added case
+ *  taken back. */
+export function removeCase(base: SuiteDocument, changes: SuiteChanges, caseId: string): SuiteChanges {
+  const rest = changes.cases.filter((c) => c.case_id !== caseId);
+  const published = base.cases.some((c) => c.case_id === caseId);
+  return { ...changes, cases: published ? [...rest, { case_id: caseId, change: "remove" }] : rest };
+}
+
+/** One selection's changes with `name` covered, or with `covered` false, not covered. */
+export function setName(base: string[], c: NameChanges, name: string, covered: boolean): NameChanges {
+  const held = base.includes(name);
+  return {
+    added: [...c.added.filter((n) => n !== name), ...(covered && !held ? [name] : [])],
+    removed: [...c.removed.filter((n) => n !== name), ...(!covered && held ? [name] : [])],
+  };
+}
+
+/** The server's patterns for a suite's name and a case's id. */
+export const SUITE_NAME = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
+const CASE_ID = /^[a-zA-Z0-9_.:-]{1,128}$/;
+
+/** The server's bounds on a suite (`server/knowledge/api/models_suites.py`): the characters
+ *  of a text, and how many keys, prefixes and cases one revision holds. */
+export const LIMITS = {
+  prompt: 4000,
+  expectation: 4000,
+  withdrawn: 2000,
+  key: 1024,
+  prefix: 256,
+  keys: 200,
+  prefixes: 50,
+  cases: 200,
+} as const;
+
+/** A text's length as the server counts it, in characters: a string's own length counts
+ *  some characters twice, and would refuse text the server takes. */
+export const chars = (text: string): number => [...text].length;
+
+/** What a text over `max` characters is told, or undefined. */
+function tooLong(text: string, max: number): string | undefined {
+  const length = chars(text);
+  return length > max ? `At most ${fmtInt(max)} characters; this has ${fmtInt(length)}.` : undefined;
+}
+
+export type CaseErrors = Partial<Record<"case_id" | "prompt" | "expectation" | "withdrawn", string>>;
+
+/** What the page refuses in a case before it sends it: the id's pattern, an id one of
+ *  `others` (the suite's other cases) has, the field its kind needs and a text over its
+ *  length. Each is a check the server makes too; every other refusal is the server's. */
+export function caseErrors(c: SuiteCase, others: readonly string[]): CaseErrors {
+  const errors: CaseErrors = {};
+  if (!CASE_ID.test(c.case_id)) errors.case_id = "Use letters, digits, _ . : and -, at most 128 characters.";
+  else if (others.includes(c.case_id)) errors.case_id = "Another case of this suite has this id.";
+  // The server takes a prompt of spaces, so the page does.
+  const prompt = c.prompt ? tooLong(c.prompt, LIMITS.prompt) : "Enter the prompt.";
+  const expectation =
+    c.kind === "expect" && !c.expectation.trim()
+      ? "An expected answer needs the expected behaviour or a rubric."
+      : tooLong(c.expectation, LIMITS.expectation);
+  const withdrawn =
+    c.kind === "must_not_state" && !c.withdrawn.trim()
+      ? "Enter the statement the answer must not make."
+      : tooLong(c.withdrawn, LIMITS.withdrawn);
+  if (prompt) errors.prompt = prompt;
+  if (expectation) errors.expectation = expectation;
+  if (withdrawn) errors.withdrawn = withdrawn;
+  return errors;
+}
+
+/** Why a document cannot be published as it stands, or null. */
+export function documentProblem(doc: SuiteDocument): string | null {
+  if (doc.memory_keys.length > LIMITS.keys) return `A suite covers at most ${fmtInt(LIMITS.keys)} memory keys.`;
+  if (doc.memory_key_prefixes.length > LIMITS.prefixes)
+    return `A suite covers at most ${fmtInt(LIMITS.prefixes)} key prefixes.`;
+  if (doc.cases.length > LIMITS.cases) return `A suite holds at most ${fmtInt(LIMITS.cases)} cases.`;
+  const covers = doc.memory_keys.length + doc.memory_key_prefixes.length > 0;
+  return covers && doc.cases.length === 0 ? "A suite that covers a key holds at least one case." : null;
+}

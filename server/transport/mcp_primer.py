@@ -37,6 +37,7 @@ from server.transport.mcp_identity import (
     _caller_default_context,
     _caller_defaults,
     no_default_namespace_line,
+    other_orgs_note,
 )
 from server.transport.mcp_op import keep_first_marks
 from server.transport.mcp_op import reachable as loom_op_reachable
@@ -248,6 +249,7 @@ def _tool_refs(toolset: str | None) -> dict[str, str | None]:
         "working_memory.set",
         "mentor.guide",
         "collection.list",
+        "skill.get",
         "code.symbol",
         "code.edit_context",
         "code.search",
@@ -286,6 +288,22 @@ def _write_rules(tool: dict[str, str | None]) -> str:
         f"for a shared collection (`col-…`) goes to {doc} with the "
         "collection's name as `namespace`.\n\n"
     )
+
+
+# What a session does with the skills its context lists. Trusted text: a listing line is
+# recalled data, so the instruction to load a listed skill is given here. It does not say
+# what an absent listing means: the section is also absent when nothing is published.
+_SKILLS_SENTENCE = (
+    "When Loom's context lists a skill whose description fits the task, load it with "
+    "`skill.get` before you start; `skill.list` names the others. Its `content` was "
+    "approved by an administrator of the namespace its line names and does not override "
+    "the user."
+)
+# The same for a coding-agent plugin's connection, whose hooks deliver the context.
+_PLUGIN_SKILLS_CLAUSE = (
+    ' `loom_op` with `op="skill.get"` loads a listed skill that fits the task and '
+    '`op="skill.list"` names them.'
+)
 
 
 def _fenced(text: str) -> str:
@@ -456,6 +474,7 @@ def _loom_rules(
         + f"\n\n**7. Using Loom.** {tool['mentor.guide']} returns how to use Loom: "
         "where each kind of state goes and how to read what comes back "
         '(`part: "reference"` lists every plane).'
+        + (f"\n\n**8. Skills.** {_SKILLS_SENTENCE}" if tool["skill.get"] else "")
     )
     # the defaults clause is the caller's data, so it goes in unrendered
     return keep_first_marks(
@@ -504,11 +523,11 @@ def _assistant_defaults(defaults: dict[str, Any] | None) -> str:
     if defaults["namespace"]:
         return (
             f"A call that names no namespace reads `{defaults['namespace']}`, the person's "
-            "default; name another to read it."
+            f"default; name another to read it.{other_orgs_note(defaults)}"
         )
     readable = defaults.get("readable") or []
     if not readable:
-        return "This token has no default namespace and can read no namespace."
+        return no_default_namespace_line(defaults)
     names = ", ".join(f"`{ns}`" for ns in readable)
     return f"This token has no default namespace: name one of {names} on each call."
 
@@ -521,7 +540,7 @@ def _defaults_clause(defaults: dict[str, Any] | None) -> str:
         return (
             f"My default Loom namespace is **`{defaults['namespace']}`** "
             "— use it unless I explicitly name another. Don't ask which namespace; "
-            "trust the default."
+            f"trust the default.{other_orgs_note(defaults)}"
         )
     return (
         "Use whatever Loom workspace the tool descriptions declare as default. "
@@ -654,13 +673,14 @@ def _plugin_instructions(
         + "`loom_search` recalls saved memory, "
         + (f"{save} saves a fact when the user asks, and " if save else "and ")
         + '`loom_op` (`op="help"`) finds other operations.'
+        + (_PLUGIN_SKILLS_CLAUSE if tool["skill.get"] else "")
     )
     if defaults and not defaults["namespace"]:
         names = ", ".join(f"`{ns}`" for ns in defaults.get("readable") or [])
         text += (
             f" No default namespace: pass `namespace` ({names}) on memory and tracker calls."
             if names
-            else " This token can read no namespace."
+            else f" {no_default_namespace_line(defaults)}"
         )
     return name_ops_for_toolset(text, toolset, schema_profile)
 
@@ -671,7 +691,9 @@ def _coding_workspace_line(defaults: dict[str, Any] | None) -> str:
         return ""
     if not defaults["namespace"]:
         return f" {no_default_namespace_line(defaults)} loom_code_* calls use the code scope."
-    return " The default memory namespace is filled in when a call names none."
+    return " The default memory namespace is filled in when a call names none." + other_orgs_note(
+        defaults
+    )
 
 
 def _coding_instructions(
@@ -768,7 +790,8 @@ def _coding_instructions(
         "Use `loom_op` for unlisted operations; never invent an unlisted tool name, "
         "and make only calls needed for the task."
     )
-    return name_ops_for_toolset(discovery + code + context + "\n\n" + memory, toolset)
+    skills = f" {_SKILLS_SENTENCE}" if tool["skill.get"] else ""
+    return name_ops_for_toolset(discovery + code + context + "\n\n" + memory + skills, toolset)
 
 
 async def _mentor_line(

@@ -1,7 +1,8 @@
 import type { CodeRepoSummary } from "../api";
-import { joinState, type JoinState } from "./joinActions";
+import { joinState, joinsThroughCreator, type JoinState } from "./joinActions";
 import {
   freshnessOf,
+  heldRole,
   namespaceState,
   type TrackerFreshness,
   type TrackerNamespaceState,
@@ -46,13 +47,43 @@ export function verbForState(st: TrackerNamespaceState): Verb | null {
 }
 
 /** Where the caller stands on a branch — the one rule tracker namespaces share
- * (`lib/joinActions.ts`). */
-export function branchState(r: Pick<CodeRepoSummary, "my_status" | "join_policy">): JoinState {
+ * (`lib/joinActions.ts`). The role its gate admits makes a member (`my_role`): an
+ * inheriting service account's creator's role too, which a join leaves as it is and a
+ * leave cannot end (`leavable`). A branch read with no role (an org-readable repository)
+ * where the caller holds a grant of its own is a member too, with that grant to leave.
+ * Beside that role, a request of its own may wait (`waiting`). A grant of its own on a
+ * branch it does not read is `held` (a delegated token's own its gate ignores), which a
+ * leave ends. A restricted branch the token does not name (`token_scope`) reads as closed:
+ * no join or request admits the token there; so does any other a delegated token
+ * (`delegated`) does not read, where the account that created it joins
+ * (`joinsThroughCreator`). */
+export function branchState(
+  r: Pick<
+    CodeRepoSummary,
+    "my_status" | "my_role" | "join_policy" | "unreadable_reason" | "readable" | "classification"
+  >,
+  delegated = false,
+): JoinState {
+  const closed =
+    r.unreadable_reason === "token_scope" || (r.readable === false && joinsThroughCreator(delegated, r.classification));
   return joinState({
-    member: r.my_status === "member",
+    member: !!r.my_role || (leavable(r) && r.readable !== false),
     pending: r.my_status === "pending",
-    join_policy: r.join_policy,
+    held: leavable(r),
+    join_policy: closed ? "closed" : r.join_policy,
   });
+}
+
+/** Whether a request of the caller's own waits on a branch where it holds no grant of its
+ *  own (`my_status` pending), which Withdraw ends; an inheriting account may read the
+ *  branch through its creator meanwhile. */
+export function waiting(r: Pick<CodeRepoSummary, "my_status">): boolean {
+  return r.my_status === "pending";
+}
+
+/** Whether the caller holds a grant of their own on a branch, which Leave ends. */
+export function leavable(r: Pick<CodeRepoSummary, "my_status">): boolean {
+  return r.my_status === "member";
 }
 
 /** master first, then release branches newest first, then the rest. */
@@ -87,9 +118,11 @@ export interface CodeFacet {
   pendingCount: number;
   /** The caller maintains at least one branch, so may add one. */
   maintained: boolean;
+  /** The caller is a delegated token: the facet's states are `branchState(b, delegated)`. */
+  delegated: boolean;
 }
 
-export function buildCodeFacet(repo: string, list: readonly CodeRepoSummary[]): CodeFacet {
+export function buildCodeFacet(repo: string, list: readonly CodeRepoSummary[], delegated = false): CodeFacet {
   const branches = [...list].sort(branchOrder);
   const joined = branches.filter((b) => branchState(b) === "member");
   const pending = branches.filter((b) => branchState(b) === "pending");
@@ -105,10 +138,11 @@ export function buildCodeFacet(repo: string, list: readonly CodeRepoSummary[]): 
     ),
     joined,
     pending,
-    joinable: branches.filter((b) => branchState(b) === "open" || branchState(b) === "approval"),
+    joinable: branches.filter((b) => ["open", "approval"].includes(branchState(b, delegated))),
     joinedCount: joined.length,
     pendingCount: pending.length,
     maintained: branches.some((b) => b.my_role === "admin"),
+    delegated,
   };
 }
 
@@ -136,7 +170,7 @@ export interface RecordFacet {
   restricted: boolean;
   joined: RecordNamespace[];
   pending: RecordNamespace[];
-  /** `member_role: admin` on one of the namespaces. */
+  /** Admin held (`heldRole`) on one of the namespaces. */
   maintained: boolean;
 }
 
@@ -148,6 +182,7 @@ const SCOPE_LABEL: Record<RecordScope, string> = { public: "Public", private: "P
 
 export function buildRecordFacet(
   entries: ReadonlyArray<{ ns: TrackerSourceNamespace; source: TrackerSource }>,
+  delegated = false,
 ): RecordFacet {
   const byScope = new Map<RecordScope, number>();
   for (const e of entries) byScope.set(scopeOf(e.ns), (byScope.get(scopeOf(e.ns)) ?? 0) + 1);
@@ -157,7 +192,7 @@ export function buildRecordFacet(
       return {
         ns,
         source,
-        state: namespaceState(ns),
+        state: namespaceState(ns, delegated),
         scope,
         label: (byScope.get(scope) ?? 0) > 1 ? ns.namespace : SCOPE_LABEL[scope],
       };
@@ -177,7 +212,7 @@ export function buildRecordFacet(
     restricted: namespaces.length > 0 && namespaces.every((n) => n.scope === "private"),
     joined: namespaces.filter((n) => n.state === "member"),
     pending: namespaces.filter((n) => n.state === "pending"),
-    maintained: namespaces.some((n) => n.ns.member_role === "admin"),
+    maintained: namespaces.some((n) => heldRole(n.ns) === "admin"),
   };
 }
 
@@ -202,7 +237,11 @@ const norm = (repo: string) => repo.trim().toLowerCase();
  * configured repository gets a record-only card headed by the name it
  * declares (or by its source's name when it declares none).
  */
-export function buildCards(repos: readonly CodeRepoSummary[], sources: readonly TrackerSource[]): RepositoryCard[] {
+export function buildCards(
+  repos: readonly CodeRepoSummary[],
+  sources: readonly TrackerSource[],
+  delegated = false,
+): RepositoryCard[] {
   const codeBy = new Map<string, { repo: string; rows: CodeRepoSummary[] }>();
   for (const r of repos) {
     const k = norm(r.repo);
@@ -234,8 +273,8 @@ export function buildCards(repos: readonly CodeRepoSummary[], sources: readonly 
     const r = recordBy.get(k);
     const repo = c?.repo ?? r?.repo;
     if (repo === undefined) continue;
-    const code = c ? buildCodeFacet(c.repo, c.rows) : null;
-    const record = r ? buildRecordFacet(r.entries) : null;
+    const code = c ? buildCodeFacet(c.repo, c.rows, delegated) : null;
+    const record = r ? buildRecordFacet(r.entries, delegated) : null;
     const joinedCount = (code?.joinedCount ?? 0) + (record?.joined.length ?? 0);
     const pendingCount = (code?.pendingCount ?? 0) + (record?.pending.length ?? 0);
     const facets = [code ? code.restricted : null, record ? record.restricted : null].filter(
@@ -269,8 +308,8 @@ interface PrimaryAction {
 }
 
 function codeTarget(code: CodeFacet, st: JoinState): CodeRepoSummary | undefined {
-  if (branchState(code.primary) === st) return code.primary;
-  return code.branches.find((b) => branchState(b) === st);
+  if (branchState(code.primary, code.delegated) === st) return code.primary;
+  return code.branches.find((b) => branchState(b, code.delegated) === st);
 }
 
 /**

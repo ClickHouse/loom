@@ -9,9 +9,9 @@ subject, the returned keys and a query digest — never the query text, which is
 the trace log off — so it can stay on by default, and a materialized view keeps that
 metric (distinct keys per actor per hour) current.
 
-Fire-and-forget: observability only, never read by retrieval; a failed
-write is logged and swallowed. Gated by
-`LOOM_MEMORY_EXPOSURE_LEDGER_ENABLED` (default on).
+Fire-and-forget, never waited (docs/architecture/clickhouse.md#batched-inserts says
+why): observability only, never read by retrieval; a failed write is logged and
+swallowed. Gated by `LOOM_MEMORY_EXPOSURE_LEDGER_ENABLED` (default on).
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ import hashlib
 import logging
 from typing import Any
 
+from server.core.ch_writes import encodable_row
 from server.core.datetimes import naive_utc_now
 
 log = logging.getLogger(__name__)
@@ -62,25 +63,27 @@ def build_row(
     request_id: str | None = None,
 ) -> dict[str, Any]:
     """Pure builder for one ledger row; unit-tested without ClickHouse."""
-    return {
-        "ts": naive_utc_now(),
-        "org": org,
-        "namespace": namespace,
-        "actor": str(getattr(auth, "subject", "") or "") if auth is not None else "",
-        "token_id": str(getattr(auth, "token_id", "") or "") if auth is not None else "",
-        "agent": str(agent or ""),
-        "user_id": _ident(user_id),
-        "session_id": _ident(session_id),
-        "run_id": _ident(run_id),
-        "operation": operation,
-        "request_id": str(request_id or ""),
-        "read_scope": str(read_scope or "namespace"),
-        "query_digest": query_digest(query),
-        "top_k": int(top_k or 0),
-        "returned_keys": [str(k) for k in keys],
-        "returned_count": len(keys),
-        "below_floor_count": int(below_floor or 0),
-    }
+    return encodable_row(
+        {
+            "ts": naive_utc_now(),
+            "org": org,
+            "namespace": namespace,
+            "actor": str(getattr(auth, "subject", "") or "") if auth is not None else "",
+            "token_id": str(getattr(auth, "token_id", "") or "") if auth is not None else "",
+            "agent": str(agent or ""),
+            "user_id": _ident(user_id),
+            "session_id": _ident(session_id),
+            "run_id": _ident(run_id),
+            "operation": operation,
+            "request_id": str(request_id or ""),
+            "read_scope": str(read_scope or "namespace"),
+            "query_digest": query_digest(query),
+            "top_k": int(top_k or 0),
+            "returned_keys": [str(k) for k in keys],
+            "returned_count": len(keys),
+            "below_floor_count": int(below_floor or 0),
+        }
+    )
 
 
 def enabled() -> bool:
@@ -191,11 +194,6 @@ ORDER BY distinct_keys DESC
 LIMIT {{lim:UInt32}}
 """
 
-NAMESPACE_ROWS_SQL = """
-SELECT count() AS n FROM loom.memory FINAL
-WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
-"""
-
 
 async def summarize(
     org: str, namespace: str, *, since_hours: int = 24, limit: int = 50
@@ -203,6 +201,7 @@ async def summarize(
     """Per-(actor, agent) distinct keys and calls over the window, plus the
     namespace's live row count so the caller can report the fraction —
     distinct keys extracted over memory size."""
+    import server.memory.store as memory_repo
     from server.core.ch import get_client
 
     ch = get_client()
@@ -210,5 +209,4 @@ async def summarize(
         SUMMARY_SQL,
         params={"org": org, "ns": namespace, "hours": int(since_hours), "lim": int(limit)},
     )
-    total = await ch.query_one(NAMESPACE_ROWS_SQL, params={"org": org, "ns": namespace})
-    return rows, int((total or {}).get("n") or 0)
+    return rows, await memory_repo.live_row_count(org, namespace, ch=ch)

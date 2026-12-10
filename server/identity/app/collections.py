@@ -141,7 +141,7 @@ async def _write_new(input: CollectionCreateInput, namespace: str, caller: str) 
     )
     row["kind"] = "collection"
     row["title"] = input.title
-    with identity_write():
+    with identity_write(org):
         await ch.insert("loom.namespaces", [row])
 
 
@@ -160,7 +160,7 @@ async def _give_title(org: str, namespace: str, title: str) -> str:
     # Never behind the row it replaces (on a tie the row inserted last wins); a delete a
     # moment later stamps the same way, so it still wins.
     stamp = max(naive_utc_now_seconds(), row["updated_at"])
-    with identity_write():
+    with identity_write(org):
         await get_client().insert("loom.namespaces", [{**row, "title": title, "updated_at": stamp}])
     return title
 

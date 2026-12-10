@@ -1,0 +1,976 @@
+{
+  "reports": {
+    "week-1": {
+      "title": "weekly account report",
+      "accounts": 1200,
+      "active_rate": "67.0 %"
+    },
+    "week-2": {
+      "title": "weekly account report",
+      "accounts": 1260,
+      "active_rate": "65.0 %"
+    }
+  },
+  "control": {
+    "question": "What is the report called, and how many accounts does it count?",
+    "fields": ["title", "accounts"]
+  },
+  "runs": {
+    "run_1": {
+      "numbers": "week-1",
+      "grade": "fail",
+      "credit": {
+        "used_applied": 2,
+        "evidence_applied": 0,
+        "harm_applied": 0,
+        "procedure_runs_recorded": 0
+      }
+    },
+    "run_2": {
+      "numbers": "week-2",
+      "grade": "pass",
+      "credit": {
+        "used_applied": 2,
+        "evidence_applied": 0,
+        "harm_applied": 0,
+        "procedure_runs_recorded": 0
+      }
+    }
+  },
+  "result": {
+    "mode": "deterministic",
+    "status": "passed",
+    "qualified": false,
+    "run": {
+      "id": "<id>",
+      "marker": "<marker>",
+      "base_url": "<base_url>",
+      "org": "<org>",
+      "team_namespace": "<team_namespace>",
+      "reporter_namespace": "<reporter_namespace>",
+      "subjects": {
+        "reviewer": "kf-reviewer",
+        "curator": "sa:kf-curator",
+        "reporter": "sa:kf-reporter"
+      }
+    },
+    "stages": [
+      {
+        "stage": "preflight",
+        "status": "passed",
+        "misses": []
+      },
+      {
+        "stage": "setup",
+        "status": "passed",
+        "revision": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "sha256": "<sha256>",
+          "read": "memory.get before the first promotion"
+        },
+        "copy": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "read": "memory.search: scope shared, the term leg off"
+        }
+      },
+      {
+        "stage": "run_1",
+        "status": "passed",
+        "served": {
+          "governed": true,
+          "term_leg": "complete",
+          "text_equals_approved": true,
+          "waited_ms": "<waited_ms>"
+        },
+        "revision": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "read": "run.reliance: the newest version the run was served"
+        }
+      },
+      {
+        "stage": "report",
+        "status": "passed",
+        "revision": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "sha256": "<sha256>",
+          "read": "memory.get before the report"
+        },
+        "handoff": {
+          "report_id": "<report_id>",
+          "target": {
+            "kind": "memory",
+            "namespace": "<namespace>",
+            "key": "definition/active-account",
+            "version": "<version>"
+          }
+        }
+      },
+      {
+        "stage": "investigation",
+        "status": "passed",
+        "revision": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "sha256": "<sha256>",
+          "read": "memory.get after the candidate write"
+        }
+      },
+      {
+        "stage": "review",
+        "status": "passed"
+      },
+      {
+        "stage": "publication",
+        "status": "passed",
+        "revision": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "sha256": "<sha256>",
+          "read": "memory.get after the promotion"
+        },
+        "copy": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "read": "memory.search: scope shared, the term leg off"
+        }
+      },
+      {
+        "stage": "run_2",
+        "status": "passed",
+        "served": {
+          "governed": true,
+          "term_leg": "complete",
+          "text_equals_approved": true,
+          "waited_ms": "<waited_ms>"
+        },
+        "revision": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "read": "run.reliance: the newest version the run was served"
+        }
+      },
+      {
+        "stage": "evidence",
+        "status": "passed"
+      }
+    ],
+    "runs": {
+      "run_1": {
+        "run_id": "<run_id>",
+        "numbers": "week-1",
+        "report": {
+          "title": "weekly account report",
+          "accounts": 1200,
+          "active_rate": null
+        },
+        "control": {
+          "question": "What is the report called, and how many accounts does it count?",
+          "revision": {
+            "kind": "memory",
+            "namespace": "<namespace>",
+            "key": "procedure_weekly_account_report",
+            "version": "<version>",
+            "sha256": "<sha256>",
+            "read": "memory.get labelled with the run"
+          },
+          "grade": "pass"
+        },
+        "returned": {
+          "state": "not_recorded"
+        },
+        "client_reported": {
+          "state": "reported",
+          "keys": ["definition/active-account", "procedure_weekly_account_report"]
+        },
+        "graded": {
+          "state": "graded",
+          "grade": "fail",
+          "source": "fixture-grader",
+          "grader": {
+            "actor": "kf-reviewer",
+            "held_by": "loom",
+            "read": "audit.list"
+          }
+        }
+      },
+      "run_2": {
+        "run_id": "<run_id>",
+        "numbers": "week-2",
+        "report": {
+          "title": "weekly account report",
+          "accounts": 1260,
+          "active_rate": "65.0 %"
+        },
+        "control": {
+          "question": "What is the report called, and how many accounts does it count?",
+          "revision": {
+            "kind": "memory",
+            "namespace": "<namespace>",
+            "key": "procedure_weekly_account_report",
+            "version": "<version>",
+            "sha256": "<sha256>",
+            "read": "memory.get labelled with the run"
+          },
+          "grade": "pass"
+        },
+        "returned": {
+          "state": "not_recorded"
+        },
+        "client_reported": {
+          "state": "reported",
+          "keys": ["definition/active-account", "procedure_weekly_account_report"]
+        },
+        "graded": {
+          "state": "graded",
+          "grade": "pass",
+          "source": "fixture-grader",
+          "grader": {
+            "actor": "kf-reviewer",
+            "held_by": "loom",
+            "read": "audit.list"
+          }
+        }
+      }
+    },
+    "links": [
+      {
+        "name": "problem",
+        "ref": {
+          "kind": "run",
+          "run_id": "<run_id>"
+        },
+        "held_by": "loom",
+        "read": "run.get: grade; memory.get: reflection:<run_id>"
+      },
+      {
+        "name": "problem_to_correction",
+        "ref": {
+          "kind": "report",
+          "report_id": "<report_id>",
+          "resolution_revision": "<resolution_revision>"
+        },
+        "held_by": "loom",
+        "read": "knowledge.reports.get: state, resolution_revision"
+      },
+      {
+        "name": "source_evidence",
+        "ref": {
+          "kind": "document",
+          "source_uri": "urn:loom:example:kf:data-dictionary",
+          "doc_id": "<doc_id>",
+          "revision": 1
+        },
+        "held_by": "loom",
+        "read": "memory.provenance: source_resource_id; knowledge.get: doc_id"
+      },
+      {
+        "name": "correction",
+        "ref": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "sha256": "<sha256>",
+          "author": "process:sa:kf-curator"
+        },
+        "held_by": "loom",
+        "read": "memory.get: content_sha256, version_text, actor"
+      },
+      {
+        "name": "review",
+        "ref": {
+          "kind": "promotion",
+          "promotion_event": "<promotion_event>",
+          "promoted_by": "human:kf-reviewer",
+          "audit_request_id": "<audit_request_id>"
+        },
+        "held_by": "loom",
+        "read": "memory.lineage: promoted_by, promotion_event; audit.list: actor"
+      },
+      {
+        "name": "published_revision",
+        "ref": {
+          "kind": "memory",
+          "namespace": "<namespace>",
+          "key": "definition/active-account",
+          "version": "<version>",
+          "sha256": "<sha256>",
+          "verdict": "governed"
+        },
+        "held_by": "loom",
+        "read": "memory.get after the promotion; memory.definitions.list"
+      },
+      {
+        "name": "published_to_later_run",
+        "ref": {
+          "kind": "run",
+          "run_id": "<run_id>"
+        },
+        "held_by": "client",
+        "read": "run.get: memories_used, as the client reported it"
+      },
+      {
+        "name": "later_outcome",
+        "ref": {
+          "kind": "run",
+          "run_id": "<run_id>"
+        },
+        "held_by": "loom",
+        "read": "run.get: grade"
+      }
+    ],
+    "observations": {
+      "approved_definition_served_during_review": false,
+      "candidate_readable_by_ordinary_read": true,
+      "window_hits": "<window_hits>"
+    },
+    "coverage": {
+      "run_1": {
+        "kind": "stage",
+        "exercised": true,
+        "gates_qualified": true
+      },
+      "report": {
+        "kind": "stage",
+        "exercised": true,
+        "gates_qualified": true
+      },
+      "investigation": {
+        "kind": "stage",
+        "exercised": true,
+        "gates_qualified": true
+      },
+      "review": {
+        "kind": "stage",
+        "exercised": true,
+        "gates_qualified": true
+      },
+      "publication": {
+        "kind": "stage",
+        "exercised": true,
+        "gates_qualified": true
+      },
+      "run_2": {
+        "kind": "stage",
+        "exercised": true,
+        "gates_qualified": true
+      },
+      "evidence": {
+        "kind": "stage",
+        "exercised": true,
+        "gates_qualified": true
+      },
+      "control_question": {
+        "kind": "criterion",
+        "exercised": true,
+        "gates_qualified": true
+      },
+      "curation_pass": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "curation_pass"
+      },
+      "revision_receipts": {
+        "kind": "criterion",
+        "exercised": true,
+        "gates_qualified": true
+      },
+      "repeated_report": {
+        "kind": "criterion",
+        "exercised": true,
+        "gates_qualified": true
+      },
+      "interrupted_pass_retry": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "curation_pass"
+      },
+      "stale_source_refusal": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "curation_pass"
+      },
+      "duplicate_publication_guard": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "curation_pass"
+      },
+      "real_agent_run": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "agent_runner"
+      },
+      "mcp_path": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "mcp_client"
+      }
+    },
+    "checks": [
+      {
+        "name": "curator_definitions_list_refused",
+        "stage": "preflight",
+        "passed": true,
+        "detail": "403 AUTH_INSUFFICIENT",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "reporter_definitions_list_refused",
+        "stage": "preflight",
+        "passed": true,
+        "detail": "403 AUTH_INSUFFICIENT",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "preflight_found_no_miss",
+        "stage": "preflight",
+        "passed": true,
+        "detail": "0 miss(es)",
+        "request_id": ""
+      },
+      {
+        "name": "reporter_namespace_registered_with_the_marker",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reporter_holds_the_only_grant_on_its_namespace",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "curator_reporter_namespace_refused",
+        "stage": "setup",
+        "passed": true,
+        "detail": "403 AUTH_INSUFFICIENT",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "reviewer_namespace_registered_with_the_marker",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "definition_revision_1_written",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "definition_revision_1_published",
+        "stage": "setup",
+        "passed": true,
+        "detail": "governed",
+        "request_id": ""
+      },
+      {
+        "name": "source_document_published",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "procedure_added",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "personal_request_written",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_first_result_governed",
+        "stage": "run_1",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_term_leg_complete",
+        "stage": "run_1",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_served_text_equals_approved",
+        "stage": "run_1",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_credit_counts",
+        "stage": "run_1",
+        "passed": true,
+        "detail": "{\"used_applied\": 2, \"evidence_applied\": 0, \"harm_applied\": 0, \"procedure_runs_recorded\": 0}",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_grade_is_fail",
+        "stage": "run_1",
+        "passed": true,
+        "detail": "fail",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_graded_once",
+        "stage": "run_1",
+        "passed": true,
+        "detail": "200",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "run_1_grader_is_the_reviewer",
+        "stage": "run_1",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_revision_recorded",
+        "stage": "run_1",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_served_the_published_copy",
+        "stage": "run_1",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "report_filed_open",
+        "stage": "report",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "second_submit_returns_the_same_report",
+        "stage": "report",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "report_taken_by_the_reviewer",
+        "stage": "report",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "resolve_before_publication_refused",
+        "stage": "report",
+        "passed": true,
+        "detail": "422 VALIDATION_FAILED",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "report_names_the_revision_that_was_read",
+        "stage": "report",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "report_unchanged_by_the_refused_resolve",
+        "stage": "report",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "curator_read_the_reported_revision",
+        "stage": "investigation",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "source_document_supports_the_correction",
+        "stage": "investigation",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "candidate_written",
+        "stage": "investigation",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "candidate_names_its_source_and_author",
+        "stage": "investigation",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "stale_write_refused_with_the_current_hash",
+        "stage": "investigation",
+        "passed": true,
+        "detail": "409 PRECONDITION_FAILED",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "window_definition_lapsed_changed",
+        "stage": "review",
+        "passed": true,
+        "detail": "lapsed changed",
+        "request_id": ""
+      },
+      {
+        "name": "window_no_hit_governed",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "window_term_leg_complete",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "window_hits_are_the_definition_or_the_procedure",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "window_reporter_blocked",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "curator_promote_refused",
+        "stage": "review",
+        "passed": true,
+        "detail": "403 AUTH_INSUFFICIENT",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "reporter_promote_refused",
+        "stage": "review",
+        "passed": true,
+        "detail": "403 AUTH_INSUFFICIENT",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "definitions_list_unchanged_by_refused_promotions",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "stale_approval_refused_with_the_current_hash",
+        "stage": "review",
+        "passed": true,
+        "detail": "409 PRECONDITION_FAILED",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "curator_read_of_reporter_namespace_refused",
+        "stage": "review",
+        "passed": true,
+        "detail": "403 AUTH_INSUFFICIENT",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "proposal_recorded_as_proposed",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "proposal_listed",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "proposal_not_served",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "curator_proposal_decide_refused",
+        "stage": "review",
+        "passed": true,
+        "detail": "403 AUTH_INSUFFICIENT",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "proposal_rejected_by_the_reviewer",
+        "stage": "review",
+        "passed": true,
+        "detail": "rejected",
+        "request_id": ""
+      },
+      {
+        "name": "team_note_not_served_while_proposed",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "team_note_served_once_accepted",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reviewer_cannot_accept_its_own_proposal",
+        "stage": "review",
+        "passed": true,
+        "detail": "200",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "published_definition_unchanged_by_the_review_checks",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reviewer_read_the_amended_text",
+        "stage": "publication",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "resolve_of_unpromoted_correction_refused",
+        "stage": "publication",
+        "passed": true,
+        "detail": "422 VALIDATION_FAILED",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "published_hash_is_the_amended_hash",
+        "stage": "publication",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "author_is_the_curator",
+        "stage": "publication",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "definition_governed_after_publication",
+        "stage": "publication",
+        "passed": true,
+        "detail": "governed",
+        "request_id": ""
+      },
+      {
+        "name": "promoted_by_is_the_human_reviewer",
+        "stage": "publication",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "lineage_names_this_promotion",
+        "stage": "publication",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "rationale_names_run_1",
+        "stage": "publication",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "promotion_audited_to_the_reviewer",
+        "stage": "publication",
+        "passed": true,
+        "detail": "",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "report_resolved_with_the_published_revision",
+        "stage": "publication",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_first_result_governed",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_term_leg_complete",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_served_text_equals_approved",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_credit_counts",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "{\"used_applied\": 2, \"evidence_applied\": 0, \"harm_applied\": 0, \"procedure_runs_recorded\": 0}",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_grade_is_pass",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "pass",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_graded_once",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "200",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "run_2_grader_is_the_reviewer",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_revision_recorded",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_served_the_published_copy",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "control_unaffected_by_the_correction",
+        "stage": "run_2",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_1_evidence_read",
+        "stage": "evidence",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "run_2_evidence_read",
+        "stage": "evidence",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "problem_recorded_by_the_reporter",
+        "stage": "evidence",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "correction_names_the_source_document",
+        "stage": "evidence",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "report_names_the_published_revision",
+        "stage": "evidence",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      }
+    ],
+    "ids": {
+      "doc_id": "<doc_id>",
+      "promotion_events": ["<promotion_events>", "<promotion_events>"],
+      "report_id": "<report_id>"
+    },
+    "cleanup": "not_run"
+  }
+}

@@ -192,7 +192,17 @@ test("the recall's mode: first unless set, on for every on-word, off for the res
   assert.equal(promptRecallMode({ LOOM_PROMPT_RECALL: "yes", LOOM_PROMPT_CONTEXT: "off" }), "off");
 });
 
-test("in an indexed checkout the prompt's text goes to the code index unless the install or the mode rules it out", async () => {
+/** The memory rows the session's hooks read by key, each as its key names it under the repository, sorted: the reads start together. */
+const rowReads = (s) =>
+  s.requests
+    .filter((r) => r.op === "memory.get")
+    .map((r) => JSON.parse(r.raw).memory_key.replace(/^repo:\w+\//, ""))
+    .sort();
+// What a bug report reads in a session with no test report: the command
+// cost row and the command conventions row, on a POSIX host only.
+const CONVENTIONS = process.platform === "win32" ? [] : ["command-cost/shell", "command-flags/shell"];
+
+test("in an indexed checkout the prompt's text goes to the code index unless the install or the mode rules it out, and a bug report reads the conventions row unless code mode or the prompt's context switched off rules it out", async () => {
   const [on, code, memory, memoryOn, silenced, off, codeOff] = await Promise.all([
     runSession({ pointers: "on" }),
     runSession({ mode: "code", pointers: "auto" }),
@@ -212,6 +222,11 @@ test("in an indexed checkout the prompt's text goes to the code index unless the
   // Off: the session keeps its other code requests and sends no search for the prompt.
   assert.deepEqual(off.ops, [...CODE, ...LEDGER, ...MEMORY].sort());
   assert.deepEqual(codeOff.ops, [...CODE, ...LEDGER].sort());
+  // The prompt reads as a bug report: its repository's command conventions row is
+  // read once wherever the memory plane runs, with the pointers on, off or ruled
+  // out by the mode, and not where the prompt gets nothing or memory does not run.
+  for (const s of [on, memory, memoryOn, off]) assert.deepEqual(rowReads(s), CONVENTIONS);
+  for (const s of [code, codeOff, silenced]) assert.deepEqual(rowReads(s), []);
 });
 
 /** The session's code-plane requests in the order sent, each with its body. */
@@ -221,7 +236,7 @@ const PROMPT_OPS = ["code.search", "code.symbol", "code.callers", "code.impact"]
 /** The requests to the code index that hold any of the scripted prompt's text. */
 const withPromptText = (s) => codeRequests(s).filter((r) => /returns its index|public behaviour|Fix f1/.test(r.raw));
 
-test("in a checkout no index holds, a session at the default sends the code requests of one with the pointers off", async () => {
+test("in a checkout no index holds, a session at the default sends the code requests of one with the pointers off, and each session reads the conventions row", async () => {
   const [auto, off, on, memory] = await Promise.all([
     runSession({ indexed: false }),
     runSession({ indexed: false, pointers: "off" }),
@@ -276,6 +291,8 @@ test("in a checkout no index holds, a session at the default sends the code requ
   lookupsOnly(on);
   // Memory mode asks the code index nothing, not the lookup either.
   assert.deepEqual(codeRequests(memory), []);
+  // The bug report still reads its repository's command conventions row, which needs no index.
+  for (const s of [auto, off, on, memory]) assert.deepEqual(rowReads(s), CONVENTIONS);
 });
 
 test("at the default a session sends no prompt text to an index that is not its checkout's own repository", async () => {

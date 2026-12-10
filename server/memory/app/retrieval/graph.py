@@ -5,12 +5,9 @@ triple weights the graph rank reads.
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from datetime import datetime
 from typing import Any
 
-from server.memory.app.search_llm import expand_verb_synonyms
 from server.memory.domain.graph_paths import extend_paths
 from server.memory.domain.graph_quality import canonical_entity_text
 from server.observability import degradations
@@ -244,22 +241,17 @@ async def fetch_triple_matched_memories(
     namespace: str,
     query_triples: list[tuple[str, str, str]],
     max_keys: int = 50,
-    expand_synonyms: bool = False,
-    as_of: datetime | None = None,
-    on_llm_call: Any = None,
+    verb_sets: list[list[str]] | None = None,
 ) -> list[str]:
     """For each query triple, look up memory_keys in
-    loom.entity_triple_memories whose stored triple is currently valid
-    (or valid at `as_of`).
+    loom.entity_triple_memories whose stored triple is currently valid.
 
     '?' wildcards on subject or object are translated to "any value"
     via omitted WHERE clauses.
 
-    With `expand_synonyms=True` (off by default), each query verb is widened
-    via `expand_verb_synonyms` so stored triples with semantically
-    equivalent verbs ("likes" / "prefers" / "enjoys") all match.
-    Synonyms are extracted via one LLM call per unique verb, cached
-    process-wide.
+    `verb_sets` holds one relation set per query triple, in the same order,
+    so stored triples with equivalent verbs ("likes" / "prefers" / "enjoys")
+    all match. None matches each triple's own verb.
 
     Returns deduplicated memory_keys, capped at `max_keys`, ordered by
     match count desc (stronger triples first). Closed intervals are
@@ -268,28 +260,13 @@ async def fetch_triple_matched_memories(
     """
     if not query_triples:
         return []
-    # Pre-expand all query verbs in parallel; misses fan out to concurrent
-    # LLM calls.
-    if expand_synonyms:
-        verb_sets = await asyncio.gather(
-            *[expand_verb_synonyms(v, on_llm_call=on_llm_call) for (_, v, _) in query_triples[:6]]
-        )
-    else:
-        verb_sets = [[v] for (_, v, _) in query_triples[:6]]
+    if verb_sets is None:
+        verb_sets = [[v] for (_, v, _) in query_triples]
 
     params: dict[str, Any] = {"org": org, "ns": namespace}
-    if as_of is not None:
-        validity_predicate = (
-            "AND (t.valid_from IS NULL OR t.valid_from <= {as_of:DateTime}) "
-            "AND (t.valid_to IS NULL OR t.valid_to >= {as_of:DateTime})"
-        )
-        params["as_of"] = as_of
-    else:
-        validity_predicate = "AND (t.valid_to IS NULL OR t.valid_to >= now())"
+    validity_predicate = "AND (t.valid_to IS NULL OR t.valid_to >= now())"
     selects: list[str] = []
-    for i, ((s, _v, o), vset) in enumerate(
-        zip(query_triples[:6], verb_sets, strict=True),
-    ):
+    for i, ((s, _v, o), vset) in enumerate(zip(query_triples, verb_sets, strict=True)):
         where = [
             "tm.org = {org:String}",
             "tm.namespace = {ns:String}",

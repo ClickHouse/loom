@@ -15,6 +15,7 @@ Error codes are listed in docs/reference/errors.md.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -23,6 +24,7 @@ from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from pydantic import ValidationError
+from starlette.requests import ClientDisconnect
 
 from server.auth.authz import ActedForRefused
 from server.auth.bearer import missing_bearer, verify_bearer_header
@@ -31,7 +33,7 @@ from server.auth.jwt import AuthInfo
 from server.code.app.common import (
     schedule_code_trace_validation_failure,
 )
-from server.core import idempotency, llm_free
+from server.core import admission, idempotency, llm_free, request_work
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
@@ -67,9 +69,9 @@ from server.settings import settings
 from server.transport import access_refusal as ar
 from server.transport import gates
 from server.transport._common import (
-    ANONYMOUS_ACTOR,
     bind_request,
     ledger_identity,
+    op_audit_actor,
     request_id_from,
     request_identity,
     sli_columns,
@@ -146,10 +148,12 @@ async def _extract_auth(request: Request) -> AuthInfo | None:
     tokens when auth_required=True.
     """
     # Counts its own refusals; an end-user token is served here.
-    auth = await verify_bearer_header(request.headers.get("Authorization"), acts_for_end_users=True)
+    auth = await verify_bearer_header(
+        request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
+    )
     if auth is None:
         if settings.auth_actually_required():
-            raise missing_bearer()
+            raise missing_bearer(surface="op")
         return None
 
     from server.auth.gateway import effective_auth
@@ -164,7 +168,7 @@ def _refused_assertion(e: PermissionError) -> HTTPException:
     """403 for an `X-Loom-On-Behalf-Of` the bearer may not send, counted as an auth refusal."""
     from server.observability.metrics import record_auth_refusal
 
-    record_auth_refusal(e, transport="http")
+    record_auth_refusal(e, transport="http", surface="op")
     return HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": str(e)})
 
 
@@ -194,7 +198,8 @@ def server_timing_header(elapsed_ms: int) -> str:
     """`Server-Timing` for this request: `app` is the
     handler's wall time; `ch` is the ClickHouse time the work bag summed
     from every statement's summary, with the statement count and bytes read
-    in its description. Absent bag → `app` alone. Never raises."""
+    in its description; `pg` is the time of the statements on pooled Postgres
+    connections, with their count. Absent bag → `app` alone. Never raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
     try:
         from server.core.request_work import current
@@ -206,6 +211,10 @@ def server_timing_header(elapsed_ms: int) -> str:
             n = bag.ch_statements
             plural = "s" if n != 1 else ""
             parts.append(f'ch;dur={bag.ch_elapsed_ms:.1f};desc="{n} statement{plural}, {size}"')
+        if bag is not None and bag.pg_statements:
+            n = bag.pg_statements
+            plural = "s" if n != 1 else ""
+            parts.append(f'pg;dur={bag.pg_elapsed_ms:.1f};desc="{n} statement{plural}"')
     except Exception:  # noqa: BLE001 — a header is never worth a failed response
         pass
     return ", ".join(parts)
@@ -213,8 +222,7 @@ def server_timing_header(elapsed_ms: int) -> str:
 
 def _stamp_timing(response: Response, elapsed_ms: int) -> None:
     """`Server-Timing` on a successful answer, which the browser's network
-    panel renders and the SDKs read: handler time, and the ClickHouse time
-    and bytes the work bag summed."""
+    panel renders and the SDKs read (`server_timing_header`)."""
     response.headers["Server-Timing"] = server_timing_header(elapsed_ms)
 
 
@@ -267,7 +275,23 @@ async def _read_body(
     is the op's validation 422, and a field removed from the wire is a named
     422."""
     try:
-        parsed = await request.json()
+        body = await request.body()
+    except ClientDisconnect as e:
+        # The caller closed the connection before the body arrived: the request was
+        # never invalid, so its row says so; nobody is left to read the answer.
+        _emit_event(op, request_id, {}, 0, success=False, error_code="CLIENT_DISCONNECTED", error=e)
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "CLIENT_DISCONNECTED",
+                "message": "The client closed the connection before the body arrived",
+            },
+        ) from e
+    # Its parsed size is reserved before it is parsed: 429 SERVER_BUSY or 413 when the
+    # process cannot hold it.
+    admission.reserve_json(body)
+    try:
+        parsed = json.loads(body)
     except Exception as e:
         _emit_event(op, request_id, {}, 0, success=False, error_code="VALIDATION_FAILED", error=e)
         raise HTTPException(
@@ -350,6 +374,7 @@ async def _idempotency_gate(
         response.headers["X-Idempotent-Replay"] = "true"
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
+        request_work.mark_replayed()  # no handler ran: the usage meter bills it once
         _emit_event(op, request_id, raw_body, elapsed_ms, success=True, error_code="")
     return replay
 
@@ -398,6 +423,8 @@ async def _resolve_branch_name(
         return await gates.with_branch_name(op, args, call.auth)
     except UnknownBranchError as e:
         raise _refuse(op, call, e.status_code, error_code=e.code, e=e, detail=e.extra) from e
+    except ActedForRefused as e:  # a refused subject, answered as `_authorize` answers it
+        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e) from e
     except PermissionError as e:
         # Refused as `_authorize` refuses a code index whose check could not run: the
         # server's failure, worth a retry, never a branch that is not there.
@@ -462,8 +489,8 @@ async def _authorize(
         await gates.authorize(op, auth, target, transport="http")
     except IdentityIncompleteError as e:
         # NOT a permissions failure — the request did not say which
-        # namespace or org it is for.
-        raise _refuse(op, call, 400, error_code="IDENTITY_INCOMPLETE", e=e) from e
+        # namespace or org it is for. A code call's refusal lists the ones to name.
+        raise _refuse(op, call, 400, error_code="IDENTITY_INCOMPLETE", e=e, detail=e.extra) from e
     except PermissionError as e:
         # A code/tracker index says why, as MCP's refusal does; a subject a trusted
         # caller may not act for is not an index's refusal.
@@ -564,26 +591,6 @@ async def _bind_context_and_policy(
     return payload
 
 
-def _record_failure(
-    op: Operation, identity: dict[str, str], elapsed_ms: int, error_code: str
-) -> None:
-    # Failures must reach the same counter as successes — as mcp.py
-    # already does — or `loom.requests{success="false"}` is permanently
-    # empty for HTTP and every error-rate panel reads clean while the
-    # dashboard's users see 500s. Same attribute set as the success
-    # tick in _finish_success, so the two series divide.
-    try:
-        otel.record_op(
-            op.name,
-            namespace=identity["namespace"],
-            success=False,
-            duration_ms=elapsed_ms,
-            error_code=error_code,
-        )
-    except Exception:  # noqa: BLE001 — telemetry never changes a response
-        pass
-
-
 def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
     """Stamp the authorized tenant on the call span and the span it runs under."""
     request_id, auth, identity = call.request_id, call.auth, call.identity
@@ -623,8 +630,8 @@ async def _grant_capture_level(op: Operation, call: _HttpCall) -> None:
 
 
 async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[Any, int]:
-    """The handler call. A failure leaves its ledger row and the failure tick,
-    and answers with its status: the handler's own
+    """The handler call. A failure leaves its ledger row (which ticks the request
+    metrics), and answers with its status: the handler's own
     HTTPException as raised, a LoomServerError as its code, anything else a
     500 INTERNAL_ERROR. Returns the result and the elapsed milliseconds."""
     request_id, raw_body, identity = call.request_id, call.raw_body, call.identity
@@ -644,12 +651,12 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
             # The row names the status and the detail's code, so a refused
             # request is not a mute row.
             error=_http_exception_note(he),
+            answered=he,
         )
-        code = he.detail.get("code") if isinstance(he.detail, dict) else None
-        _record_failure(op, identity, elapsed_ms, str(code or "HANDLER_HTTP_ERROR"))
         detail = handler_failure_detail(he.detail, he.status_code, op.idempotent)
         raise HTTPException(he.status_code, detail=detail, headers=he.headers) from he
     except LoomServerError as le:
+        le = await gates.handler_refusal(op, le, call.auth)
         elapsed_ms = int((time.perf_counter() - start) * 1000)
         _emit_event(
             op,
@@ -662,7 +669,6 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
             # HANDLER_HTTP_ERROR rows say what failed.
             error=le,
         )
-        _record_failure(op, identity, elapsed_ms, le.code)
         detail = handler_failure_detail(le.to_detail(), le.status_code, op.idempotent)
         raise HTTPException(status_code=le.status_code, detail=detail, headers=le.headers()) from le
     except Exception as e:
@@ -685,7 +691,6 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
             error_code="INTERNAL_ERROR",
             error=e,
         )
-        _record_failure(op, identity, elapsed_ms, "INTERNAL_ERROR")
         raise HTTPException(
             status_code=500,
             detail={
@@ -707,7 +712,7 @@ async def _finish_success(
     elapsed_ms: int,
     idem: tuple[idempotency.Scope | None, str | None],
 ) -> Any:
-    """After a successful handler: the ledger row, the success tick, the
+    """After a successful handler: the ledger row (which ticks the request metrics), the
     retrieval-quality metrics, the op.ok log line, the response body (with
     its ignored_args) and the post-handler rows. Returns
     the response body."""
@@ -722,12 +727,6 @@ async def _finish_success(
         success=True,
         error_code="",
         result=result,
-    )
-    otel.record_op(
-        op.name,
-        namespace=identity["namespace"],
-        success=True,
-        duration_ms=elapsed_ms,
     )
     # Retrieval-quality metrics. Duck-typed on the response, so every
     # search-shaped op is covered without a per-op branch here; a no-op for
@@ -769,7 +768,7 @@ async def _finish_success(
         org=identity["org"],
         namespace=identity["namespace"],
         agent=identity["agent"],
-        actor=auth.subject if auth is not None else ANONYMOUS_ACTOR,
+        actor=op_audit_actor(auth),
         input_obj=payload,
         elapsed_ms=elapsed_ms,
         response_body=response_body,
@@ -830,8 +829,12 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         # Bound before the body is read, as MCP binds it before validation:
         # a refusal's ledger row reads the token's org and pins from it.
         from server.auth.context import set_current_auth
+        from server.auth.single_user import bind_http_peer
 
         set_current_auth(auth)
+        # The peer as uvicorn reports it, after the X-Forwarded-For of a trusted proxy
+        # (`single_user.reachable_only_locally`): whether the single user decides here.
+        bind_http_peer(request.client.host if request.client else "")
         otel.stamp_token_identity(auth, op.name, request_id)
         bind_claimed_class(auth)
         await gates.session_content(op, auth)
@@ -842,6 +845,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         payload = _validate_payload(
             op, request_id, gates.with_resolved_org(op, raw_body, auth), auth
         )
+        admission.hold_long_poll(op, payload)
         payload, raw_body = _resolve_personal(op, call, payload, raw_body, auth)
         call.raw_body = raw_body
 
@@ -866,7 +870,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
             op_name=op.name,
             identity=ledger_identity(raw_body),
             request_id=request_id,
-            run_id=run_id_of(raw_body),
+            run_id=run_id_of(raw_body, op.input_model.model_fields),
             impersonated_by=(auth.impersonated_by or "") if auth is not None else "",
             **sli_columns(op.name, "http"),
         ):
@@ -949,6 +953,7 @@ def _emit_event(
     error_code: str,
     result: Any = None,
     error: BaseException | None = None,
+    answered: BaseException | None = None,
 ) -> None:
     identity = ledger_identity(raw_body)
     # memory_key (memory.* family) lets cost.summary roll up per key; empty
@@ -970,6 +975,7 @@ def _emit_event(
         raw_args=raw_body,
         result=result,
         error=error,
+        answered=answered,
         server_fault=answered_unverified(),
         **sli_columns(op.name, "http"),
     )
@@ -1009,8 +1015,8 @@ def me_operation_name(path: str) -> str:
 
 async def me_route_measured(request: Request, call_next: Any) -> Response:
     """A `/v1/me/*` route is an operation. It gets the
-    request id, the query tag, the work bag, `Server-Timing` (`app`, `ch`
-    with statements and bytes) and one ledger row (`operation = me.<route>`,
+    request id, the query tag, the work bag, `Server-Timing`
+    (`server_timing_header`) and one ledger row (`operation = me.<route>`,
     `kind = request`, the verified subject the handler recorded on
     `request.state.loom_caller`), the same as every registered operation.
     Other paths pass straight through."""

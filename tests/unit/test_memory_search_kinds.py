@@ -608,6 +608,8 @@ def test_loom_search_judges_its_lead_in_rank_order_then_serves_the_kinds_first(m
     monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory_leg)
     payload = _sections(["false_positive"])
     assert _keys(payload["memory"]["results"]) == ["review/false_positive/ttl", "other/fact"]
+    # beside the dumped rows, their search models in served order, for the read receipt
+    assert [id(m) for m in payload[fanout.SERVED_MEMORY_HITS]] == [id(lesson), id(foreign)]
     assert "withheld" not in payload
     assert len(payload["conversations"]["results"]) == 1
     # the memory search ran in rank order; loom_search ordered its kept rows
@@ -640,6 +642,9 @@ def test_search_query_serves_the_kinds_first(monkeypatch):
     )
     out = asyncio.run(handler.handle_search(query))
     assert _keys(out.memory["results"]) == ["fp", "other/fact"]
+    # the answer keeps the served rows' models for its receipt and serves none of them
+    assert [id(m) for m in out._memory_hits] == [id(rows[1]), id(rows[0])]
+    assert set(out.model_dump()) >= {"memory"} and "_memory_hits" not in out.model_dump()
 
 
 def test_loom_search_leaves_a_lesson_moved_for_stale_code_where_it_is(monkeypatch):
@@ -749,12 +754,26 @@ def test_explain_with_a_tracker_verdict_lifts_no_lesson_past_the_verdict_cap(mon
     ]
 
 
+def _heads_at(monkeypatch: pytest.MonkeyPatch, version: int) -> None:
+    """Every fact a later page asks about still has the revision `version` as its head: a
+    parked fact is served only on that evidence."""
+    from server.memory.app.search import guidance
+
+    async def heads(keys: list[Any]) -> dict[Any, dict[str, Any]]:
+        return {key: {"version": version, "status": "active"} for key in keys}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+
+
 def test_loom_search_serves_a_later_page_in_its_parked_order(search_state, monkeypatch):
     from server.memory.app import search_pages as sp
 
     # a chunk, so no home fact leads and holds its place
     older = _hit("older", 0.50, source="chunk", ns="ns")
-    tail = [older, _hit("fp", 0.45, "kind:false_positive", ns="ns")]
+    fact = _hit("fp", 0.45, "kind:false_positive", ns="ns")
+    fact.version, fact._row_identity = 3, ("a", "-", "-")
+    _heads_at(monkeypatch, 3)
+    tail = [older, fact]
     content = sp.encode_page(
         query="q",
         top_k=2,
@@ -800,8 +819,9 @@ def test_a_summary_parked_for_a_later_page_names_its_row_there(search_state, mon
     summary = _svc("pr/7", 0.50, "kind:summary", text=LONG_SUMMARY)
     search_state.hits_by_ns["ns"] = [
         _svc("fp", 0.60, "kind:false_positive"),
-        replace(summary, identity=("pr-bot", "-", "s2")),
+        replace(summary, identity=("pr-bot", "-", "s2"), version=3),
     ]
+    _heads_at(monkeypatch, 3)
     shape = {"top_k": 1, "bodies": "full", "short_summaries": True}
     first = _search(**shape, paging=True)
     assert _keys(first.results) == ["fp"] and first.next_page and len(parked) == 1
@@ -900,8 +920,10 @@ def _shared_copies(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     """loom.shared answers every key with `value` (stored as JSON text)."""
     from server.memory.store import shared as shared_repo
 
-    async def shared_values(org: str, namespace: str, keys: list[str]) -> dict[str, str]:
-        return {k: json.dumps(value) for k in keys}
+    async def shared_values(
+        org: str, namespace: str, keys: list[str]
+    ) -> dict[str, tuple[str, int]]:
+        return {k: (json.dumps(value), 1) for k in keys}
 
     monkeypatch.setattr(shared_repo, "shared_values", shared_values)
 

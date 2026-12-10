@@ -64,6 +64,11 @@ def test_every_process_actor_the_server_writes_is_a_registered_pipeline() -> Non
                     found.add(node.value)
     assert found, "the scan found no pipeline actor"
     assert {a for a in found if not provenance.is_pipeline_actor(a)} == set()
+    # A vector index's build actor is computed from its worker's name, which the scan
+    # of literals above cannot see.
+    from server.memory.domain.vector_index import INDEX_SPECS
+
+    assert all(provenance.is_pipeline_actor(spec.actor) for spec in INDEX_SPECS)
 
 
 def test_the_embedding_worker_calls_for_each_stubs_writer(writers: _Directory) -> None:
@@ -119,7 +124,7 @@ def test_observe_extract_calls_for_the_agent_that_recorded_the_session(
         "session_id": "s1",
     }
 
-    async def sessions(cfg: Any, ch: Any) -> list[dict[str, Any]]:
+    async def sessions(cfg: Any, ch: Any, **_: Any) -> list[dict[str, Any]]:
         return [session]
 
     async def observations(session: Any, cfg: Any, ch: Any) -> list[Any]:
@@ -335,7 +340,9 @@ def test_a_reflection_judges_a_session_for_its_writer(
 
     monkeypatch.setattr(so, "session_writers", session_writers)
     monkeypatch.setattr(so, "insert_outcomes", insert)
-    asyncio.run(so.label_sessions(_CH(), _LLM(), so.DistillConfig(), so.DistillResult()))
+    asyncio.run(
+        so.label_sessions(_CH(), _LLM(), so.DistillConfig(), so.DistillResult(), refused=())
+    )
     assert seen == [AS_AGENT_8]
 
 

@@ -83,6 +83,10 @@ and have `curl` and `jq` installed. Set `LOOM_BASE_URL`, `LOOM_ORG` and
 respectively. Use the same shell for the commands below.
 [Create scoped tokens](../guides/tokens-and-grants.md#mint-a-token)
 
+This walkthrough is a shell session over one document and one lesson. To correct a
+published definition through review and publication with three tokens, on one command,
+[run a correction through review and publication](../guides/knowledge-factory-workflow.md).
+
 ### Check what the reader can find
 
 ```sh

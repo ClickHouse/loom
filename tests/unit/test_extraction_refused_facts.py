@@ -103,8 +103,8 @@ async def test_a_fact_whose_value_its_writer_deleted_is_skipped_and_the_rest_are
     monkeypatch: pytest.MonkeyPatch, write: _Write
 ) -> None:
     """The deleted value and a sentence that contains it are listed, ahead of the entry
-    bulk_set refused. One read finds a deletion in the batch; each fact is then read
-    alone."""
+    bulk_set refused. One read finds a deletion in the batch, then reads by halves find
+    each deleted fact (`refusals.refused_rows`)."""
     ch = _policy(monkeypatch, DELETED)
     write.blacklisted = {"user_snack"}
     state = await pipeline._step_bulk_write(
@@ -123,7 +123,21 @@ async def test_a_fact_whose_value_its_writer_deleted_is_skipped_and_the_rest_are
         {"memory_key": "note", "verdict": "forgotten"},
         {"memory_key": "user_snack", "verdict": "blacklisted"},
     ]
-    assert ch.reads == 1 + 4
+    # The batch, its first half, that half's two facts, and its second half.
+    assert ch.reads == 1 + 1 + 2 + 1
+
+
+async def test_the_batch_is_read_by_halves_not_once_per_fact(
+    monkeypatch: pytest.MonkeyPatch, write: _Write
+) -> None:
+    """Of eight facts with one deleted, the batch is read once, then by halves down to
+    that fact: 7 reads, where one read per fact would take 9."""
+    ch = _policy(monkeypatch, DELETED)
+    facts = [("phrase", DELETED)] + [(f"user_fact_{i}", f"User fact number {i}.") for i in range(7)]
+    state = await pipeline._step_bulk_write(_state(*facts), {})
+    assert write.calls == [[key for key, _ in facts[1:]]]
+    assert state.refused == [{"memory_key": "phrase", "verdict": "forgotten"}]
+    assert ch.reads == 7
 
 
 async def test_a_capture_whose_every_fact_was_deleted_writes_nothing_and_lists_them(

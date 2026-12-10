@@ -117,10 +117,13 @@ async def test_missing_toolchain_skips_with_the_reason(monkeypatch, tmp_path: Pa
 @pytest.mark.asyncio
 async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkeypatch, tmp_path):
     checkout, bare = _host(monkeypatch, tmp_path)
+    monkeypatch.setattr(w.settings, "code_git_fetch_timeout_s", 7777.0)
     git_calls: list[tuple[str, ...]] = []
+    git_kwargs: list[dict[str, Any]] = []
 
     async def fake_git(cwd, *args, **kw):
         git_calls.append(args)
+        git_kwargs.append(kw)
 
     harness_calls: list[tuple[str, str, list[str]]] = []
 
@@ -152,7 +155,7 @@ async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkey
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=["lib", "svc"]))
     applied: list[str] = []
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         applied.append(delta.paths[0])
         from server.code.app.index.scip_delta import ScipApplyStats
 
@@ -167,6 +170,9 @@ async def test_first_run_is_full_over_every_module_and_applies_each_delta(monkey
     assert harness_calls == [("--full", "b" * 40, [])]  # no watermark: every module
     assert git_calls[0][:2] == ("fetch", "--recurse-submodules=no") and str(bare) in git_calls[0]
     assert git_calls[1] == ("checkout", "--force", "b" * 40)
+    # the fetch and the forced checkout get the configured budget, not the helper default
+    assert git_kwargs[0]["timeout_s"] == 7777.0
+    assert git_kwargs[1]["timeout_s"] == 7777.0
     assert sorted(applied) == ["lib/a.go", "svc/a.go"]
     assert res.modules_skipped == ["code-go: experiments/broken: go mod download failed: x"]
     repo.set_state.assert_any_await("org", "code-go", "scip_commit_go", "b" * 40)
@@ -258,7 +264,7 @@ async def test_a_changed_generated_rule_releases_a_refused_delta(monkeypatch, tm
         )
         return Unmasked(b"done lib\n")
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -293,16 +299,20 @@ async def test_a_changed_generated_rule_releases_a_refused_delta(monkeypatch, tm
     assert state["scip_commit_go"] == "b" * 40
 
 
-def test_harness_env_carries_the_entrys_generated_rule_and_the_modules(monkeypatch, tmp_path):
+def test_harness_env_carries_the_entrys_generated_rule_and_the_module_list(monkeypatch, tmp_path):
+    """The selected modules go in a NUL-separated file, not a newline-joined variable: a
+    module directory is a path, and one ending in a newline would be cut by the join."""
     monkeypatch.setenv("PATH", "/usr/local/go/bin:/host/go/bin:/usr/bin")
     monkeypatch.setattr(w.settings, "code_scip_go_bin_dir", str(tmp_path))
     monkeypatch.setattr(w.settings, "code_scip_go_private", "go.example.com")
-    env = w._harness_env(tmp_path, ["svc", "lib"], _Cfg())
-    assert env["MODULES"] == "svc\nlib" and env["EXCLUDE_GENERATED"] == "1"
+    env = w._harness_env(tmp_path, ["svc", "svc/e\n"], _Cfg())
+    assert "MODULES" not in env
+    assert Path(env["MODULES_FILE"]).read_bytes() == b"svc\0svc/e\n\0"
+    assert env["EXCLUDE_GENERATED"] == "1"
     assert env["GOPRIVATE"] == "go.example.com" and env["GOFLAGS"] == "-mod=mod"
     assert env["PATH"].startswith(str(tmp_path))
     assert "/usr/local/go/bin" in env["PATH"] and "/host/go/bin" in env["PATH"]
-    assert "MODULES" not in w._harness_env(tmp_path, [], _Cfg())
+    assert "MODULES_FILE" not in w._harness_env(tmp_path, [], _Cfg())
 
 
 def test_harness_env_carries_no_credential_into_module_downloads(monkeypatch, tmp_path):
@@ -347,7 +357,9 @@ def test_registry_gives_the_go_worker_its_own_deadline(monkeypatch):
     monkeypatch.setattr(settings, "code_scip_delta_enabled", False, raising=False)
     monkeypatch.setattr(settings, "code_scip_ts_delta_enabled", False, raising=False)
     spec = next(w for w in registry.enabled_workers() if w.name == "code_scip_go_delta")
-    assert spec.deadline_seconds() == 7200.0 + registry._TIER_HEADROOM_S
+    # the fetch and the forced checkout each run under `code_git_fetch_timeout_s`
+    fetch_s = float(settings.code_git_fetch_timeout_s)
+    assert spec.deadline_seconds() == 7200.0 + registry._TIER_HEADROOM_S + 2 * fetch_s
     assert spec.interval_seconds == settings.code_scip_go_delta_interval_seconds
 
 
@@ -770,7 +782,7 @@ async def test_a_refused_retry_holds_its_own_run_not_the_window(
             )
         return Unmasked("".join(f"done {m}\n" for m in modules).encode())
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -826,7 +838,7 @@ async def test_two_refused_retries_are_both_held_and_the_window_runs(
             )
         return Unmasked("".join(f"done {m}\n" for m in modules).encode())
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -898,7 +910,7 @@ async def test_a_held_retry_keeps_the_tier_failing_whatever_its_window_does(
             log += _WINDOW_LOGS[window] if m == "lib" else "done svc\n"
         return Unmasked(log.encode())
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -1064,7 +1076,7 @@ async def test_a_pass_writes_the_record_its_own_modules_give_whatever_was_stored
             log += line
         return Unmasked(log.encode())
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)
@@ -1180,7 +1192,7 @@ async def test_the_refusals_cap_line_survives_a_module_failing_then_building_bes
                 )
         return Unmasked((log[0] if "lib" in modules else "done svc\n").encode())
 
-    async def fake_apply(repo, org, ns, delta):
+    async def fake_apply(repo, org, ns, delta, **_):
         from server.code.app.index.scip_delta import ScipApplyStats
 
         return ScipApplyStats(files=0)

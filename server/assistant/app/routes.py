@@ -30,9 +30,8 @@ from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth
 from server.auth.jwt import AuthInfo
-from server.core import fail_open, request_tail, request_work, shielded, tenant_slots
+from server.core import admission, fail_open, request_tail, request_work, shielded, tenant_slots
 from server.core.errors import (
-    AssistantUnavailableError,
     AuthInsufficientError,
     LoomServerError,
     ValidationError,
@@ -71,15 +70,13 @@ def _refusal(e: BaseException) -> LoomServerError | HTTPException:
 
 
 async def _bearer(request: Request) -> AuthInfo:
-    auth = await verify_bearer_header(request.headers.get("Authorization"), acts_for_end_users=True)
-    if auth is None:
-        if not settings.auth_actually_required():
-            # Each answer reads under a token delegated from the caller's.
-            raise AssistantUnavailableError(
-                "the assistant answers as its caller: it needs auth on", reason="auth_off"
-            )
-        raise missing_bearer()
-    return auth
+    # `op`: the route's rows count as assistant.ask's in the request metrics.
+    auth = await verify_bearer_header(
+        request.headers.get("Authorization"), acts_for_end_users=True, surface="op"
+    )
+    if auth is None and settings.auth_actually_required():
+        raise missing_bearer(surface="op")  # a 401, so the dashboard signs in again
+    return runtime.caller(auth)
 
 
 class _Row:
@@ -106,6 +103,12 @@ class _Row:
             operation=runtime.ASSISTANT_OP,
             capture_level="off",
         )
+
+    async def authorize(self, auth: AuthInfo, org: str, namespace: str) -> None:
+        await runtime.authorize(auth, org, namespace)
+        # Admitted as an op's gate admits (`gates.authorize`): the usage meter bills an
+        # answer that ends, once, under this org.
+        self.work.admitted = (org, namespace)
 
     def _write(self, error: BaseException | None) -> None:
         if self.written:
@@ -258,7 +261,7 @@ async def chat_completions(request: Request) -> Any:
         row.auth = auth
         runtime.refuse_org_wide(auth)  # before anything reads under the org
         try:
-            payload = await request.json()
+            payload = await admission.json_body(request)
         except ValueError as e:
             raise ValidationError("the body must be JSON") from e
         if not isinstance(payload, dict):
@@ -270,7 +273,7 @@ async def chat_completions(request: Request) -> Any:
         row.bind_identity(auth, org, namespace)
         messages = runtime.admitted_messages(payload.get("messages"))
         await check_acted_for(auth, org)
-        await runtime.authorize(auth, org, namespace)
+        await row.authorize(auth, org, namespace)
         await _classify(auth, org, namespace, payload)
         # Drawn once the caller is authorized and before any cost check, as the op
         # transport draws them; the org's in-flight slot too, before a token is minted.

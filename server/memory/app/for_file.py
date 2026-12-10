@@ -12,8 +12,11 @@ from typing import TYPE_CHECKING, Any
 
 from server.code.app.common import repo_relative
 from server.code.domain.anchor import local_name, names_symbol
+from server.code.domain.index.repos import derived_once
+from server.core import pg
 from server.core.ch import get_client, statement_timeout
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, parse_iso_dt
+from server.core.hashing import as_valid_unicode, hash_text
 from server.core.repo_base import query_all_sliced
 from server.memory.api.models_for_file import (
     MemoryForFileInput,
@@ -21,21 +24,24 @@ from server.memory.api.models_for_file import (
     _MemoryForFileHit,
     _MemoryForFilePrintedRow,
 )
-from server.memory.app.code_link_reads import relocated
+from server.memory.app.code_link_reads import guidance_code_states, relocated
+from server.memory.app.read_receipts import note_selected
+from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import code_change, fix_record, session_change
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
     FAILURE_TAG,
     SCHEMA_NAME,
-    SOURCE_CHANGED_TAG,
     is_decision,
     is_whole_row,
 )
 from server.memory.domain.files import names_file
 from server.memory.domain.memory_types import KEY_IDENTIFIED_TYPES
 from server.memory.domain.trust import row_verification
-from server.memory.store.sql import FILE_LISTING_VISIBLE
+from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.store import reads as memory_reads
+from server.memory.store.sql import FILE_LISTING_VISIBLE, PROCEDURE_GUIDANCE_FIELDS
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -91,10 +97,12 @@ def _select(scope: str, columns: str = "") -> str:
 SELECT
     memory_key, memory_type,
     if({{full_values:UInt8}}, value, substring(value, 1, {_READ_BYTES})) AS value,
+    {PROCEDURE_GUIDANCE_FIELDS},
     tags, confidence, pinned, CAST(status AS String) AS status_text, agent, updated_at, actor,
     created_at,
-    memory_id, conflict_with, source_resource_id,
-    verified_by, verified_sha256, content_sha256,
+    memory_id, user_id, session_id, version, files, conflict_with,
+    source_resource_id, source_trace, source_class, requires_review,
+    verified_by, verified_sha256, content_sha256, redacted_at,
     if({{include_source_links:UInt8}}, files, []) AS source_files,
     if({{include_source_links:UInt8}}, user_id, '') AS source_user_id,
     if({{include_source_links:UInt8}}, session_id, '') AS source_session_id,
@@ -144,7 +152,7 @@ def value_text(hit: dict[str, Any]) -> str:
             value = json.loads(raw)
         except ValueError:
             return raw  # memory.set always stores JSON; any other text prints as stored
-        return _encodable(
+        return as_valid_unicode(
             value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         )
     if not raw.startswith('"'):
@@ -158,13 +166,8 @@ def value_text(hit: dict[str, Any]) -> str:
         # A cut between the two escapes of a surrogate pair leaves half of one.
         text = text[:-1] if text and "\ud800" <= text[-1] <= "\udbff" else text
         # Escaped text decodes to far fewer characters than the line holds: mark the cut.
-        return _encodable(text.rstrip()) + "…"
+        return as_valid_unicode(text.rstrip()) + "…"
     return raw
-
-
-def _encodable(text: str) -> str:
-    """`text` with any lone surrogate (JSON can hold one; UTF-8 cannot) as `?`."""
-    return text.encode("utf-8", "replace").decode("utf-8")
 
 
 def _one_line(text: str, limit: int) -> str:
@@ -299,8 +302,8 @@ def _shown_state(hit: dict[str, Any]) -> str:
 
 
 def _status_notes(hit: dict[str, Any], *, decision: bool) -> str:
-    """`(pinned)` for a pinned row, `(source changed)` for a decision tagged
-    `source-changed`, `(outcome: failed)` for a decision whose recorded outcome failed,
+    """`(pinned)` for a pinned row, `(source changed)` for a decision with a readable
+    changed source, `(outcome: failed)` for a decision whose recorded outcome failed,
     and, for a row whose code state is not `fresh`, that state with the commit its link
     was anchored at and the day the row was first written (`first_written` of
     `code_change.lead`; a pin, a lock or a write of the text moves `updated_at`, never
@@ -309,7 +312,8 @@ def _status_notes(hit: dict[str, Any], *, decision: bool) -> str:
     An extracted decision nobody pinned is the normal case and carries no pin mark."""
     tags = hit.get("tags") or []
     out = " (pinned)" if hit.get("pinned") else ""
-    if decision and SOURCE_CHANGED_TAG in tags:
+    freshness = (hit.get("use_guidance") or {}).get("freshness", {})
+    if decision and freshness.get("source") == "changed":
         out += " (source changed)"
     if decision and FAILURE_TAG in tags:
         out += " (outcome: failed)"
@@ -830,12 +834,13 @@ async def _merged_rows(
     whole_only: bool = False,
     full_values: bool = False,
     include_source_links: bool = False,
-) -> tuple[list[dict[str, Any]], bool]:
-    """(rows, links skipped): the caller's namespace, plus each readable extra namespace
-    (tag filter on the caller's only), merged in constraint-first order, deduplicated by
-    (namespace, memory_key), cut at top_k; and whether the code-links read failed, so a
-    row reached only by a link is missing. An extra namespace's failed read is dropped;
-    the caller's own raises."""
+) -> tuple[list[dict[str, Any]], bool, int]:
+    """(rows, links skipped, dropped): the caller's namespace, plus each readable extra
+    namespace (tag filter on the caller's only), merged in constraint-first order,
+    deduplicated by (namespace, memory_key), cut at top_k; whether the code-links read
+    failed, so a row reached only by a link is missing; and how many of the selected rows
+    the head filter dropped (`current_file_rows`). An extra namespace's failed read is
+    dropped; the caller's own raises."""
     extras = await _readable_extras(input)
     linked = asyncio.ensure_future(_linked(input, path, [input.namespace, *extras]))
     try:
@@ -852,7 +857,8 @@ async def _merged_rows(
         )
         skipped = linked.result() is None  # read by the own read above
         if not extras:
-            return _supersede_order(own), skipped
+            current, dropped = await current_file_rows(input.org, own)
+            return _supersede_order(current), skipped, dropped
         got = await asyncio.gather(
             *(
                 _rows_for(
@@ -885,20 +891,25 @@ async def _merged_rows(
         if k not in seen:
             seen.add(k)
             merged.append(r)
-    return _supersede_order(merged[: int(input.top_k)]), skipped
+    current, dropped = await current_file_rows(input.org, merged[: int(input.top_k)])
+    return _supersede_order(current), skipped, dropped
 
 
-async def _own_rows(input: MemoryForFileInput, path: str) -> list[dict[str, Any]] | None:
-    """The rows for the file that the caller wrote in other namespaces of their own,
-    marked `own`, in the block's order: where the deployment's default scope is `all_mine`
-    (`memory_search_default_namespace_scope`), the namespaces a search with no named scope
-    reads (`server.auth.fanout`: its kinds, its cap), so a lesson prompt recall serves is
-    also served for the file it is about. Only for a request that names its repository:
-    those namespaces hold the rows of every repository the caller works in, and a path
-    alone is in each of them, so the rows are asked for by the request's `repo:` tags.
+async def _own_rows(
+    input: MemoryForFileInput, path: str
+) -> tuple[list[dict[str, Any]], int] | None:
+    """(rows, dropped): the rows for the file that the caller wrote in other namespaces of
+    their own, marked `own`, in the block's order, and how many of the selected rows the
+    head filter dropped (`current_file_rows`). Where the deployment's default scope is
+    `all_mine` (`memory_search_default_namespace_scope`), they are the namespaces a search
+    with no named scope reads (`server.auth.fanout`: its kinds, its cap), so a lesson
+    prompt recall serves is also served for the file it is about. Only for a request that
+    names its repository: those namespaces hold the rows of every repository the caller
+    works in, and a path alone is in each of them, so the rows are asked for by the
+    request's `repo:` tags.
     Only the caller's own writes: another person's row in a shared namespace is a team's,
     and a team's rows are read from the namespaces the request names. None when no such
-    namespace is read; [] also when the read fails or takes longer than
+    namespace is read; no rows and no drop also when the read fails or takes longer than
     `_OWN_ROWS_SECONDS`: it only adds to the request's own."""
     tags = [t for t in input.tags or [] if t.startswith("repo:")]
     if not tags or settings.memory_search_default_namespace_scope != "all_mine":
@@ -911,16 +922,16 @@ async def _own_rows(input: MemoryForFileInput, path: str) -> list[dict[str, Any]
     except Exception as e:  # noqa: BLE001 — additive; the request's own namespaces stand
         degradations.partial("memory.for_file", "other_namespaces_dropped", e)
         log.warning("memory.for_file: the caller's other namespaces skipped: %r", e)
-    return []
+    return [], 0
 
 
 async def _read_own(
     input: MemoryForFileInput, path: str, tags: list[str]
-) -> list[dict[str, Any]] | None:
+) -> tuple[list[dict[str, Any]], int] | None:
     """One statement over the caller's other namespaces for the rows that name the file,
     beside the read of their links to code in it, then one for the rows those links
-    reach, whatever the number of namespaces. None with no such namespace, or with a
-    token that names no principal."""
+    reach, whatever the number of namespaces: the rows past the head filter, and how many
+    it dropped. None with no such namespace, or with a token that names no principal."""
     from server.auth.fanout import namespaces_to_search
     from server.memory.app.provenance import writer_actor
     from server.memory.app.search.trace import reader_actors
@@ -983,7 +994,8 @@ async def _read_own(
                 "links": held,
             }
         )
-    return _supersede_order(sorted(rows, key=_order_key))
+    # Postgres owns what is current: among the rows read, a redacted head never reaches guidance.
+    return await current_file_rows(input.org, _supersede_order(sorted(rows, key=_order_key)))
 
 
 def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
@@ -1007,8 +1019,74 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
         source_resource_id=str(r.get("source_resource_id") or ""),
         verification=row_verification(r),
         code_state=r.get("code_state", ""),
+        use_guidance=r["use_guidance"],
         code_moved=relocated(r.get("links", [])),
     )
+
+
+async def current_file_rows(
+    org: str, rows: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], int]:
+    """(kept, dropped): Postgres owns visibility and metadata when enabled, so a row its
+    head no longer serves at the revision read is dropped and counted. Every row and 0
+    with ClickHouse as the only authority."""
+    if not rows or not pg.enabled():
+        return rows, 0
+    keys = [
+        (org, r["namespace"], r["agent"], r["user_id"], r["session_id"], r["memory_key"])
+        for r in rows
+    ]
+    heads = await memory_reads.guidance_heads(keys)
+    now = naive_utc_now()
+    kept = []
+    for row, key in zip(rows, keys, strict=True):
+        head = heads.get(key)
+        if (
+            head
+            and int(head.get("version") or 0) == int(row["version"])
+            and str(head.get("memory_id")) == str(row["memory_id"])
+            and hash_text(head.get("content_sha256")) == hash_text(row.get("content_sha256"))
+            and head.get("status") in ("active", "conflicted")
+            and head.get("sensitivity") != "high"
+            and head.get("tombstoned_at") is None
+            and head.get("redacted_at") is None
+            and all(
+                head.get(column) is None
+                or ((end := parse_iso_dt(head[column])) is not None and end > now)
+                for column in ("expires_at", "valid_to")
+            )
+        ):
+            kept.append(row | head | {"status_text": head["status"]})
+    return kept, len(rows) - len(kept)
+
+
+async def guided_file_rows(
+    org: str,
+    rows: list[dict[str, Any]],
+    *,
+    local_code_changes: set[str] | None = None,
+    unchecked: frozenset[str] = frozenset(),
+) -> None:
+    """Project guidance from visible memory revisions, independently of their path links.
+    A row in `unchecked` was served from trunk's state, so no code state vouches for it."""
+    code_states, source_states = await asyncio.gather(
+        guidance_code_states(org, rows), guidance_source_states(org, rows)
+    )
+    for row, state, source_state in zip(rows, code_states, source_states, strict=True):
+        if (
+            local_code_changes
+            and str(row["memory_id"]) in local_code_changes
+            and state not in code_change.DEMOTED
+        ):
+            state = "changed"
+        if unchecked and str(row["memory_id"]) in unchecked and state not in code_change.DEMOTED:
+            state = "unknown"
+        row["use_guidance"] = guidance_for_row(
+            row,
+            code_state=state,
+            source_state=source_state,
+            procedure_status=procedure_status_for_row(row),
+        )
 
 
 async def listing_rows(
@@ -1022,13 +1100,14 @@ async def listing_rows(
     or `constraint`). `include_source_links` carries private checked link metadata for
     callers that match the listing to retained source windows."""
     path = repo_relative(input.path)
-    rows, skipped = await _merged_rows(
+    rows, skipped, _dropped = await _merged_rows(
         input,
         path,
         whole_only=whole_only,
         full_values=True,
         include_source_links=include_source_links,
     )
+    await guided_file_rows(input.org, rows)
     return [
         _with_ids(_hit(r, input), r)
         | {"code_symbols": _located_names(r.get("links", []))}
@@ -1075,15 +1154,23 @@ def _as_printed(row: dict[str, Any]) -> dict[str, Any]:
 
 async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutput:
     path = repo_relative(input.path)
-    # The rows the caller wrote in their other namespaces are read beside the request's
-    # own and take the places `top_k` leaves after them: a wider read never costs a row
-    # the narrower one served.
-    (rows, _skipped), others = await asyncio.gather(
-        _merged_rows(input, path), _own_rows(input, path)
-    )
+    # each extra namespace, each link and each trunk is asked for its entry and its gate
+    with derived_once():
+        # The rows the caller wrote in their other namespaces are read beside the request's
+        # own and take the places `top_k` leaves after them: a wider read never costs a row
+        # the narrower one served.
+        (rows, _skipped, stale_dropped), others = await asyncio.gather(
+            _merged_rows(input, path), _own_rows(input, path)
+        )
     if others is not None:
         note_budget_shape("own_namespaces")
-        rows = rows + others[: max(int(input.top_k) - len(rows), 0)]
+        own, own_dropped = others
+        rows = rows + own[: max(int(input.top_k) - len(rows), 0)]
+        stale_dropped += own_dropped
+    await guided_file_rows(input.org, rows)
+    # The rows the answer carries, past the head filter (`current_file_rows`): a row it
+    # dropped has no receipt. Each row carries its namespace.
+    note_selected(input.namespace, rows)
 
     hits: list[_MemoryForFileHit] = []
     to_render: list[dict[str, Any]] = []
@@ -1112,4 +1199,5 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
             )
             for h in shown
         ],
+        stale_dropped=stale_dropped,
     )

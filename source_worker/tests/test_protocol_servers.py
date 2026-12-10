@@ -291,6 +291,10 @@ async def test_read_and_proof_with_two_accounts(mode: str, monkeypatch: pytest.M
 async def test_upstream_http_refusal_at_sdk_boundary(
     mode: str, phase: str, status: int, code: mcp_client.ErrorCode, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Only a 403 to the read itself is the upstream's word on the account's access; one to
+    # initialize or discovery may be a network policy in front of it.
+    if status == 403 and phase == "read":
+        code = "forbidden"
     reads = 0
 
     def on_read() -> None:
@@ -404,8 +408,13 @@ async def test_upstream_http_refusal_at_sdk_boundary(
         ("dns-unavailable", 503, "unavailable"),
         ("dns-timeout", 504, "timeout"),
         ("dns-prohibited", 403, "denied"),
+        # The upstream's own refusal of the read names its reason; one at session opening
+        # does not.
+        ("upstream-403", 403, "denied"),
+        ("initialize-403", 403, "denied"),
         # Revoked while the upstream fails: the current refusal outranks the failure.
         ("revoked-at-upstream-503", 403, "denied"),
+        ("revoked-at-upstream-403", 403, "denied"),
         ("revoked-at-expired-session", 403, "denied"),
         # One credential lookup fails during the read, the next succeeds.
         ("backend-blip", 503, "unavailable"),
@@ -463,13 +472,20 @@ async def test_signed_route_distinguishes_transport_failure_from_unsupported(
         if method == "initialize" and faulted and fault == "network":
             raise httpx.ConnectError("synthetic private network detail")
         refused = None
-        upstream = {"upstream-503": 503, "upstream-429": 429, "missing-endpoint": 404}
+        upstream = {
+            "upstream-503": 503,
+            "upstream-429": 429,
+            "initialize-403": 403,
+            "missing-endpoint": 404,
+        }
         if method == "initialize" and faulted and upstream_fault in upstream:
             assert session is None
             refused = upstream[upstream_fault]
         elif method == "resources/read":
             assert session
-            if faulted and upstream_fault == "expired-session":
+            if faulted and upstream_fault == "upstream-403":
+                refused = 403
+            elif faulted and upstream_fault == "expired-session":
                 stale_session = session
                 refused = 404
             else:
@@ -545,7 +561,8 @@ async def test_signed_route_distinguishes_transport_failure_from_unsupported(
     ):
         failed = await worker.post(f"/v1/{route}", headers=headers())
         assert failed.status_code == status
-        assert failed.json() == {"status": code}
+        named = {"reason": "upstream_access"} if fault == "upstream-403" else {}
+        assert failed.json() == {"status": code, **named}
         assert failed.headers["Cache-Control"] == "no-store"
         assert not successful_sessions
         assert sorted(queries) == ["A", "AAAA"]

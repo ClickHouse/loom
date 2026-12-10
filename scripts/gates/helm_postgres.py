@@ -4,7 +4,9 @@
 same password-less verify-full DSN, reads the password from the Secret as
 PGPASSWORD and mounts the CA bundle its `sslrootcert` names, and the
 NetworkPolicy lets it out on the Postgres port; without it, no pod carries any
-of that. The names the block renders are refused anywhere else beside it.
+of that. The names the block renders are refused anywhere else beside it. With
+`postgres.connectionBudget` set, the render refuses values whose pods could open more
+connections than the budget, and the names that shape a pod's processes.
 
     python -m scripts.gates.helm_postgres
 
@@ -28,18 +30,38 @@ from scripts.gates.helm_metadata_egress import (
     sets,
     web_policies,
 )
+from server.core.web_workers import MAX_WORKERS
 
 CHART = Path(__file__).resolve().parents[2] / "deploy" / "helm" / "loom"
 CLOUD = ("-f", str(CHART / "values-eks.yaml"), "-f", str(CHART / "values-clickhouse-cloud.yaml"))
 # The pods that get `loom.config`: every Loom pod but helm test's.
 CONFIGURED = LOOM_PODS - {"Pod/loom-test-health"}
+EXPORT = (
+    "analyticsExport.enabled=true",
+    "analyticsExport.bucket=ci",
+    "analyticsExport.nameKeySecret.name=ci",
+)
+# The connection sizes, each pod's own (`loom.pgFigures`): a workers pod runs the
+# workers.pg* values, every other pod the web ones.
+SIZES = (
+    "LOOM_PG_POOL_MAX_SIZE",
+    "LOOM_PG_DEDICATED_MAX_SESSIONS",
+    "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS",
+    "LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE",
+    "LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS",
+    "LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS",
+)
+WEB_SIZES = ("4", "2", "1", "8", "2", "2")
+WORKER_SIZES = ("8", "2", "2", "8", "2", "2")
 RENDERED = (
     "LOOM_STORAGE_AUTHORITY",
     "LOOM_PG_DSN",
     "LOOM_PG_DURABILITY",
-    "LOOM_PG_POOL_MAX_SIZE",
     "PGPASSWORD",
+    *SIZES,
 )
+# The names that decide how many processes a pod runs, refused with a budget set.
+SHAPE = ("LOOM_WEB_WORKERS", "LOOM_BACKGROUND_WORKERS", "LOOM_WORKERS_PROCESS")
 
 
 def loom_container(pod: dict[str, Any]) -> dict[str, Any]:
@@ -55,7 +77,8 @@ def check_configured(docs: list[dict[str, Any]], what: str) -> None:
         env = {e["name"]: e for e in container["env"]}
         assert env["LOOM_STORAGE_AUTHORITY"]["value"] == "postgres", (what, name)
         assert env["LOOM_PG_DURABILITY"]["value"] == "synchronous", (what, name)
-        assert env["LOOM_PG_POOL_MAX_SIZE"]["value"] == "5", (what, name)
+        sizes = WORKER_SIZES if name == "StatefulSet/loom-workers" else WEB_SIZES
+        assert tuple(env[n]["value"] for n in SIZES) == sizes, (what, name)
         dsn = urlsplit(env["LOOM_PG_DSN"]["value"])
         assert dsn.password is None, f"{what}: {name}'s DSN carries a password"
         assert (dsn.username, dsn.hostname, dsn.port, dsn.path) == (
@@ -108,6 +131,122 @@ def refused(want: str, *args: str) -> None:
     assert want in done.stderr, f"unexpected refusal for {args}: {done.stderr}"
 
 
+FIGURE = "loom.clickhouse.com/pg-connections"
+
+
+def annotation(doc: dict[str, Any]) -> tuple[int, int]:
+    """A workload's figure and its pods' (`loom.clickhouse.com/pg-connections`)."""
+    pod = doc["spec"]["template"]["metadata"]["annotations"][FIGURE]
+    return int(doc["metadata"]["annotations"][FIGURE]), int(pod)
+
+
+def figures(doc: dict[str, Any]) -> set[str]:
+    """The figure annotations a workload and its pod template carry."""
+    template = doc["spec"]["template"]["metadata"]
+    found = {"workload"} if FIGURE in doc["metadata"].get("annotations", {}) else set()
+    return found | ({"pod"} if FIGURE in template.get("annotations", {}) else set())
+
+
+def deployments(*args: str) -> dict[str, dict[str, Any]]:
+    docs = render(*args)
+    return {
+        d["metadata"]["name"]: d for d in docs if d.get("kind") in ("Deployment", "StatefulSet")
+    }
+
+
+def budgeted(budget: int, *args: str) -> tuple[str, ...]:
+    return (*CLOUD, *sets(f"postgres.connectionBudget={budget}", *args))
+
+
+def check_budget() -> None:
+    """The figures the chart records and the totals it refuses, at the chart's sizes:
+    a web process opens 4 pooled + 2 + 1 sessions + 1 proof = 8, a workers process
+    8 + 2 + 2 + 1 = 13, and each pod runs webWorkers processes (the image's most when
+    unset, server/core/web_workers.py)."""
+    # Under the ClickHouse authority no pod connects to Postgres, and none records a figure.
+    for doc in deployments(*sets("workers.enabled=true")).values():
+        assert not figures(doc), (doc["metadata"]["name"], figures(doc))
+    # webWorkers unset: 3 pods of MAX_WORKERS processes.
+    unset = deployments(*CLOUD, *sets("webWorkers="))["loom"]
+    assert annotation(unset) == (3 * MAX_WORKERS * 8, MAX_WORKERS * 8), annotation(unset)
+    # The cloud overlay: 3 pods of 2 processes and two workers pods, 74 in all. A rollout
+    # adds the old web pods' 48 and no workers pod (the StatefulSet stops each before
+    # starting its replacement), a hook Job 8 and the operator reserve 16.
+    cloud = deployments(*CLOUD, *sets("networkPolicy.enabled=false"))
+    assert annotation(cloud["loom"]) == (48, 16), annotation(cloud["loom"])
+    assert annotation(cloud["loom-workers"]) == (26, 13), annotation(cloud["loom-workers"])
+    render(*budgeted(146))
+    refused(
+        "postgres.connectionBudget 145 is below 146: "
+        "2 x web 48 + workers 26 + jobs 8 + operator 16",
+        *budgeted(145),
+    )
+    # The analytics export is a second Job pod at the web values.
+    refused("is below 154", *budgeted(153, *EXPORT))
+    render(*budgeted(154, *EXPORT))
+    # Autoscaling counts the most pods it may run; the surge never changes the count.
+    refused("2 x web 96 + workers 26", *budgeted(146, "autoscaling.enabled=true"))
+    render(*budgeted(146, "strategy.rollingUpdate.maxSurge=3"))
+    # A render without the cluster counts the old pods at postgres.previousConnections.
+    refused(
+        "during this rollout: the running pods' 120 + (web 48 + workers 26) + jobs 8",
+        *budgeted(146, "postgres.previousConnections=120"),
+    )
+    render(*budgeted(146, "postgres.previousConnections=48"))
+    # The upgrade that replaces a workers Deployment also counts that Deployment's 13.
+    refused("is below 159 during this rollout", *budgeted(158, "postgres.previousConnections=61"))
+    render(*budgeted(159, "postgres.previousConnections=61"))
+    # Without the workers StatefulSet, one web pod runs the child at the workers sizes:
+    # the Deployment counts it once, and no pod's own figure does.
+    off = deployments(*CLOUD, *sets("workers.enabled=false"))
+    assert annotation(off["loom"]) == (48 + 13, 16) and "loom-workers" not in off
+    # Sizes below the floors boot refuses fail the render, rather than a pod at start.
+    for value, want in (
+        ("postgres.poolMaxSize=1", "postgres.poolMaxSize must be at least 2"),
+        ("workers.pgPoolMaxSize=0", "workers.pgPoolMaxSize must be at least 2"),
+        ("postgres.dedicatedMax=0", "postgres.dedicatedMax must be at least 1"),
+        ("workers.pgDedicatedLongMax=0", "workers.pgDedicatedLongMax must be at least 1"),
+    ):
+        refused(want, *sets("workers.enabled=false", value))
+    render(*CLOUD, *sets("postgres.poolMaxSize=2", "workers.pgDedicatedMax=1"))
+    # A release upgraded with --reuse-values from a chart without the sizes renders them
+    # at the defaults, and the budget counts the same.
+    unset = (
+        "postgres.dedicatedMax=null",
+        "postgres.dedicatedLongMax=null",
+        "postgres.operatorReserve=null",
+        "workers.pgPoolMaxSize=null",
+        "workers.pgDedicatedMax=null",
+        "workers.pgDedicatedLongMax=null",
+    )
+    assert render(*budgeted(146, *unset)) == render(*budgeted(146)), "sizes unset"
+    # The budget's preconditions, and the names that would change what it counts.
+    refused(
+        "postgres.connectionBudget needs postgres.host",
+        *sets("postgres.host=", "postgres.connectionBudget=900"),
+    )
+    refused("postgres.connectionBudget needs webWorkers set", *budgeted(900, "webWorkers="))
+    for name in SHAPE:
+        want = f"set {name} through webWorkers and workers.enabled"
+        refused(f"{want}, not env", *budgeted(900, f"env.{name}=x"))
+        refused(f"{want}, not secrets.extra", *budgeted(900, f"secrets.extra.{name}=x"))
+        refused(
+            f"{want}, not extraEnv",
+            *budgeted(900, f"extraEnv[0].name={name}", "extraEnv[0].value=x"),
+        )
+        field = name.removeprefix("LOOM_").lower()
+        refused(f"set {field} through", *budgeted(900, f"settingsFile.{field}=x"))
+        render(*CLOUD, *sets(f"extraEnv[0].name={name}", "extraEnv[0].value=x"))
+    # With a budget, the web pods run their workers as the one child the budget counts.
+    web = deployments(*budgeted(900))["loom"]["spec"]["template"]
+    env = {e["name"]: e.get("value") for e in loom_container(web)["env"]}
+    assert env["LOOM_WORKERS_PROCESS"] == "child", env.get("LOOM_WORKERS_PROCESS")
+    # The pool's minimum is not counted, so it stays the operator's to set.
+    warm = deployments(*budgeted(900, "env.LOOM_PG_POOL_MIN_SIZE=1"))["loom"]["spec"]["template"]
+    env = {e["name"]: e.get("value") for e in loom_container(warm)["env"]}
+    assert env["LOOM_PG_POOL_MIN_SIZE"] == "1", env.get("LOOM_PG_POOL_MIN_SIZE")
+
+
 def main() -> None:
     docs = render(*CLOUD, *sets(*EVERYTHING))
     check_configured(docs, "cloud overlay")
@@ -139,6 +278,7 @@ def main() -> None:
             "settingsFile.pg_pool_max_size=5",
         ),
     )
+    check_budget()
     for name in RENDERED:
         want = f"set {name} through postgres.*"
         refused(f"{want}, not env", *sets(f"env.{name}=x"))
@@ -148,7 +288,8 @@ def main() -> None:
     refused("postgres.database goes into the DSN as written", *sets("postgres.database=2024"))
     for field, bad in (("user", "lo@m"), ("database", "a/b"), ("host", "h?x")):
         refused(f"postgres.{field} goes into the DSN as written", *sets(f"postgres.{field}={bad}"))
-    for field in ("storage_authority", "pg_dsn", "pg_durability", "pg_pool_max_size"):
+    sized = [n.removeprefix("LOOM_").lower() for n in SIZES]
+    for field in ("storage_authority", "pg_dsn", "pg_durability", *sized):
         refused(
             f"set {field} through postgres.*, not settingsFile", *sets(f"settingsFile.{field}=x")
         )

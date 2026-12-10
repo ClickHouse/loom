@@ -5,8 +5,7 @@ import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Table } from "@clickhouse/click-ui/Table";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { useStore, useIdentity } from "../../lib/state";
-import { canCall } from "../../lib/canCall";
-import { hasAdminClaim, hasOrgAdminClaim } from "../../lib/role";
+import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
 import {
   getJson,
   listConsolidations,
@@ -30,13 +29,16 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { ScopeBadge } from "../../components/ScopeBadge";
 import { PageContainer } from "../../layout/PageContainer";
 import { Alert, LoadingSkeleton, PageHeader, Stat, TabTrigger } from "../../components/ui";
-import { useNamespaceRoleRead } from "../../lib/namespaceRole";
+import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
 import { isCollectionName } from "../../lib/namespace";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
 import { ProjectionFailuresPanel } from "./ProjectionFailures";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
+
+// The worker whose row carries what its passes counted (`counts`, `counts_28d`).
+const RETIRE_WORKER = "knowledge_source_retire";
 
 // Friendly label + blurb per worker; unknown workers fall through to
 // a default rendering (raw name + "background worker").
@@ -65,6 +67,18 @@ const WORKER_INFO: Record<string, { label: string; blurb: string }> = {
     label: "Conflict detection",
     blurb: "Flags memories that disagree with each other.",
   },
+  knowledge_source_requests: {
+    label: "Sync requests",
+    blurb: "Starts a source's sync when someone asks for it.",
+  },
+  copy_rule_runs: {
+    label: "Copy rule schedules",
+    blurb: "Runs each scheduled copy rule when it is due.",
+  },
+  [RETIRE_WORKER]: {
+    label: "Source copy retirement",
+    blurb: "Removes the copies of removed sources and of sources nobody verified.",
+  },
 };
 
 interface WorkerRow {
@@ -74,6 +88,8 @@ interface WorkerRow {
   interval_seconds?: number;
   // The wait after a pass that found no work, when the worker has one.
   idle_interval_seconds?: number;
+  // How long one pass may run before it reports again.
+  max_pass_seconds?: number;
   // last_run_at: latest tick regardless of outcome (success iff
   // consecutive_failures==0); last_error: set only on a failed tick.
   last_run_at?: string;
@@ -91,6 +107,12 @@ interface WorkerRow {
   // ran ("manual" = an operator ran it).
   namespace?: string;
   trigger?: string;
+  // What the newest stored pass counted, and the reading of the passes of 28 days; each
+  // absent when the server sent none.
+  counts?: Record<string, number>;
+  counts_28d?: Record<string, number>;
+  // When the oldest pass of that reading started.
+  first_pass_at?: string;
 }
 
 type PassStatus = "ok" | "failed" | "timeout" | "partial" | "cancelled" | "idle";
@@ -106,6 +128,11 @@ interface WorkersStore {
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const isPassStatus = (v: unknown): v is PassStatus => typeof v === "string" && Object.hasOwn(PASS_PILL, v);
+// The numbers of an object; undefined for anything that is not an object.
+const numbers = (v: unknown): Record<string, number> | undefined =>
+  isRecord(v)
+    ? Object.fromEntries(Object.entries(v).filter((e): e is [string, number] => num(e[1]) !== undefined))
+    : undefined;
 
 function parseWorkerRow(name: string | undefined, b: unknown): WorkerRow | null {
   if (name === undefined || !isRecord(b)) return null;
@@ -115,6 +142,7 @@ function parseWorkerRow(name: string | undefined, b: unknown): WorkerRow | null 
     disabled_reason: str(b.disabled_reason),
     interval_seconds: num(b.interval_seconds),
     idle_interval_seconds: num(b.idle_interval_seconds),
+    max_pass_seconds: num(b.max_pass_seconds),
     last_run_at: str(b.last_run_at),
     last_duration_ms: num(b.last_duration_ms),
     consecutive_failures: num(b.consecutive_failures),
@@ -125,7 +153,41 @@ function parseWorkerRow(name: string | undefined, b: unknown): WorkerRow | null 
     rows_written: num(b.rows_written),
     namespace: str(b.namespace),
     trigger: str(b.trigger),
+    counts: numbers(b.counts),
+    counts_28d: numbers(b.counts_28d),
+    first_pass_at: isRecord(b.counts_28d) ? str(b.counts_28d.first_pass_at) : undefined,
   };
+}
+
+/** What the retirement of source copies counted, as `loom workers status` words it: the
+ *  newest stored pass and the passes of 28 days, or that no count is recorded. */
+function RetirementCounts({ w }: { w: WorkerRow }) {
+  const last = w.counts;
+  const reading = w.counts_28d;
+  if (!last && !reading) return <span className="block mt-0.5">No counts recorded</span>;
+  return (
+    <>
+      {last && (
+        <span className="block mt-0.5">
+          Last pass: {last.expired_silent ?? 0} expired (worker stopped), {last.expired_waiting ?? 0} expired (waiting
+          for a person), {last.silent_over_day ?? 0} not verified for over a day
+        </span>
+      )}
+      {reading && (
+        <span className="block mt-0.5">
+          Last {reading.days ?? 28} days: at most {reading.silent_over_day_max ?? 0} not verified for over a day in one
+          pass; {reading.expired_silent ?? 0} and {reading.expired_waiting ?? 0} expired;{" "}
+          {(reading.passes ?? 0).toLocaleString()} passes
+          {w.first_pass_at && (
+            <>
+              {" "}
+              since <ListTime time={w.first_pass_at} quiet />
+            </>
+          )}
+        </span>
+      )}
+    </>
+  );
 }
 
 /** A `/v1/admin/workers.status` body: `workers` keyed by name (or a list of named rows),
@@ -165,22 +227,28 @@ export function Health() {
   const identity = useIdentity();
   const [hasConsolidations, setHasConsolidations] = useState(false);
   // Each operator tab follows the gate of the endpoint it reads: Workers is
-  // /v1/admin/workers.status (an ADMIN claim), Operation mix is ops.health (ORG_ADMIN).
+  // /v1/admin/workers.status (PLATFORM_ADMIN), Operation mix is ops.health (ORG_ADMIN).
   const whoami = useStore((s) => s.whoami);
-  const seesWorkers = hasAdminClaim(whoami);
+  const seesWorkers = hasPlatformAdminClaim(whoami);
   const seesOpMix = hasOrgAdminClaim(whoami);
   // Namespace reads memory.health (VIEWER); every repair is ADMIN, as memory.sweep_expired
   // is, and none reads on open; Projection failures is ORG_ADMIN, like Operation mix.
   // Both are this namespace's, so they stay for every role: a role that cannot read or
   // repair sees the tab with what it needs, and nothing is read for it.
   const roleRead = useNamespaceRoleRead(identity.namespace);
-  const namespaceReason = callReason("memory.health", roleRead, whoami, identity.namespace);
-  const repairsReason = callReason("memory.sweep_expired", roleRead, whoami, identity.namespace);
+  // With no namespace picked neither has a namespace to read or repair.
+  const noNamespace = identity.namespace ? null : NO_NAMESPACE_PICKED;
+  const namespaceReason = noNamespace ?? callReason("memory.health", roleRead, whoami, identity.namespace);
+  const repairsReason = noNamespace ?? callReason("memory.sweep_expired", roleRead, whoami, identity.namespace);
   const [tab, setTab] = useState<HealthTab>(seesWorkers ? "workers" : "extraction");
 
-  // Drop the consolidations sub-tab entirely until a run has landed.
+  // Drop the consolidations sub-tab entirely until a run has landed, and with no namespace.
   useAbortableEffect(
     (signal, live) => {
+      if (!identity.namespace) {
+        setHasConsolidations(false);
+        return;
+      }
       listConsolidations({ org: identity.org, namespace: identity.namespace }, { limit: 1, signal })
         .then((r) => {
           if (live()) setHasConsolidations((r.rows || []).length > 0);
@@ -272,7 +340,7 @@ export function Health() {
           )}
         </Tabs.Content>
         <Tabs.Content value="repairs">
-          <RepairsPanel unavailable={repairsReason} />
+          <RepairsPanel key={`${identity.org}/${identity.namespace}`} unavailable={repairsReason} />
         </Tabs.Content>
         {seesOpMix && (
           <Tabs.Content value="projections">
@@ -306,11 +374,12 @@ function statusOf(w: WorkerRow): WorkerStatus {
   if (!lastRun) return "waiting";
   // Stalled = last tick older than 3× the longer of its waits: the interval, or the idle
   // interval a worker that runs back to back (interval 0) keeps when it finds no work.
-  // Neither known → healthy.
+  // Neither known → healthy. A worker reports when a pass ends, so one whose pass may
+  // outlast two waits is given one wait and one whole pass instead.
   const cadence = Math.max(w.interval_seconds ?? 0, w.idle_interval_seconds ?? 0);
   if (cadence > 0) {
     const ageMs = Date.now() - lastRun.getTime();
-    if (ageMs > cadence * 1000 * 3) return "stalled";
+    if (ageMs > Math.max(cadence * 3, cadence + (w.max_pass_seconds ?? 0)) * 1000) return "stalled";
   }
   return "healthy";
 }
@@ -339,6 +408,10 @@ function fmtDuration(ms: number): string {
   return `${Math.round(ms / 60000)} min`;
 }
 
+/** What the Workers panel says to a token short of platform admin, in place of the workers. */
+const NEEDS_PLATFORM_ADMIN =
+  "Needs platform admin: the workers serve every org on this Loom. An operator of it can grant that.";
+
 // A worker's interval is in its own column ("Every"), so the pass line keeps to the pass.
 const WORKER_HEADERS = [
   { label: "Worker" },
@@ -353,21 +426,18 @@ export function WorkersPanel() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [showAll, setShowAll] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  // workers.status is a /v1/admin/* handler: the JWT claim alone opens it. Without the
-  // claim there is no request — the panel's empty state says the page could not read the
-  // workers' status (the dashboard never issues a request the token cannot make).
+  // workers.status is on `admin_router`, which admits a platform admin alone
+  // (`server/insights/app/admin_routes.py::require_admin`). Without that claim the panel
+  // says what it needs and reads nothing (the dashboard never issues a request the token
+  // cannot make).
   const whoami = useStore((s) => s.whoami);
-  const canReadWorkers = canCall("admin/workers.status", null, whoami);
+  const canReadWorkers = hasPlatformAdminClaim(whoami);
   // Refresh keeps the workers on screen, marked busy, until the read answers.
   const [refreshing, setRefreshing] = useState(false);
 
   useAbortableEffect(
     (signal, live) => {
-      if (!canReadWorkers) {
-        setRows([]);
-        setStore(null);
-        return;
-      }
+      if (!canReadWorkers) return;
       setRefreshing(true);
       setError(null);
       getJson<unknown>("/v1/admin/workers.status", { signal })
@@ -386,6 +456,8 @@ export function WorkersPanel() {
     },
     [refreshKey, canReadWorkers],
   );
+
+  if (!canReadWorkers) return <p className="m-0 text-sm text-text-muted">{NEEDS_PLATFORM_ADMIN}</p>;
 
   const issues = (rows || []).filter((w) => {
     const s = statusOf(w);
@@ -588,6 +660,7 @@ export function WorkersPanel() {
                           {w.last_error && status !== "healthy" && (
                             <span className="block text-danger mt-0.5">Error: {w.last_error.slice(0, 200)}</span>
                           )}
+                          {w.name === RETIRE_WORKER && <RetirementCounts w={w} />}
                         </div>
                       ),
                   },
@@ -679,7 +752,9 @@ export function parseOpMix(d: unknown): OpMixData | null {
  *  check). Any other failed read is said as one. */
 export function OpMixPanel() {
   const identity = useIdentity();
-  const [scope, setScope] = useState<"namespace" | "org">("namespace");
+  const [pickedScope, setPickedScope] = useState<"namespace" | "org">("namespace");
+  // With no namespace picked the org is the only scope there is.
+  const scope = identity.namespace ? pickedScope : "org";
   const [op, setOp] = useState<
     { check: OpsHealthCheck; data: OpMixData | null; scope: typeof scope } | null | undefined
   >(undefined);
@@ -743,15 +818,17 @@ export function OpMixPanel() {
       ) : (
         <Badge size="sm" state="neutral" text={`org · ${identity.org}`} />
       )}
-      <ButtonGroup
-        aria-label="Operation mix scope"
-        options={[
-          { value: "namespace", label: "This namespace" },
-          { value: "org", label: "Whole org" },
-        ]}
-        selected={scope}
-        onClick={(value) => setScope(value === "org" ? "org" : "namespace")}
-      />
+      {identity.namespace && (
+        <ButtonGroup
+          aria-label="Operation mix scope"
+          options={[
+            { value: "namespace", label: "This namespace" },
+            { value: "org", label: "Whole org" },
+          ]}
+          selected={scope}
+          onClick={(value) => setPickedScope(value === "org" ? "org" : "namespace")}
+        />
+      )}
       {summary}
     </div>
   );

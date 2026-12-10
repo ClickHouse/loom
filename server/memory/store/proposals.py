@@ -1,0 +1,199 @@
+"""The reads behind `memory.proposals`: a namespace's pending proposals.
+
+A proposal is a `loom.memory` row with `status = 'proposed'`. The status is not in the
+sort key, so under FINAL a statement that selects the value reads it for the rows it
+scans, not for the page it keeps (181.5 MB for a page of 50 in a namespace of 60,000
+rows of 8,000 bytes). The listing locates the rows under FINAL with no value, then reads
+a preview by (memory_id, version) without FINAL for the rows it returns (13.4 MB for
+the same page).
+
+The locate statement does read the columns of a proposal's origin,
+`cross_promoted_from_namespace`, `source_trace` and `source_class`: a `high` row has an
+origin too, and the preview read names no `high` row. With a 49-byte trace on every row
+of such a namespace the lineage and the trace add at most 0.7 MB to the 2.3 MB the
+statement reads, and a 1,023-byte trace on every row adds up to 12.4 MB.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, NamedTuple
+
+from server.core.hashing import hash_text
+from server.core.repo_base import _CHClient, query_all_sliced
+from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
+
+
+def _pending(
+    org: str,
+    namespace: str,
+    *,
+    prefix: str,
+    tags: list[str],
+    keys: list[str],
+    scope: ReadFilters,
+) -> tuple[str, dict[str, Any]]:
+    """The WHERE of the pending proposals inside `scope`, narrowed by prefix, tags and
+    keys, with its parameters."""
+    where = [
+        "org = {org:String}",
+        "namespace = {ns:String}",
+        "tombstoned_at IS NULL",
+        "status = 'proposed'",
+    ]
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    if prefix:
+        where.append("startsWith(memory_key, {p:String})")
+        params["p"] = prefix
+    if tags:
+        where.append("hasAny(tags, {tags:Array(String)})")
+        params["tags"] = list(tags)
+    if keys:
+        where.append("memory_key IN {keys:Array(String)}")
+        params["keys"] = list(keys)
+    where.extend(scope_where(scope, params))
+    return " AND ".join(where), params
+
+
+async def count_pending(
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    *,
+    prefix: str,
+    tags: list[str],
+    keys: list[str],
+    scope: ReadFilters,
+) -> int:
+    """Every pending proposal that matches, past any cap, with no column read beyond the
+    filter's."""
+    where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
+    rows = await ch.query_all(
+        f"""
+        SELECT count() AS n
+        FROM loom.memory FINAL
+        WHERE {where}
+        """,
+        params=params,
+    )
+    return int((rows[0] if rows else {}).get("n") or 0)
+
+
+async def locate_pending(
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    *,
+    prefix: str,
+    tags: list[str],
+    keys: list[str],
+    scope: ReadFilters,
+    cap: int,
+    oldest_first: bool = False,
+    after: tuple[datetime, str] | None = None,
+) -> list[dict[str, Any]]:
+    """The newest `cap` pending proposals that match, newest first, or with `oldest_first`
+    the oldest `cap`, oldest first; with `after`, the `created_at` and the id of a located
+    row, the `cap` that follow that row in the same order. `created_at` holds whole
+    seconds, so the id orders those of one second, in the same direction: neither changes
+    when a row is written again, so a row keeps its place between two reads. Each comes
+    without its text: the key, the id (`mid`), the version, the stored hash, agent, actor,
+    type, sensitivity, tags, `created`, `conflict_with`, the namespace in its lineage
+    (`copied_from`), `source_trace` and `source_class`."""
+    where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
+    params["cap"] = int(cap)
+    direction, past = ("ASC", ">") if oldest_first else ("DESC", "<")
+    if after is not None:
+        where += f" AND (created_at, memory_id) {past} ({{at:DateTime}}, {{mid:UUID}})"
+        params["at"], params["mid"] = after
+    return await ch.query_all(
+        f"""
+        SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent, actor,
+               memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with,
+               cross_promoted_from_namespace AS copied_from, source_trace, source_class
+        FROM loom.memory FINAL
+        WHERE {where}
+        ORDER BY created_at {direction}, memory_id {direction}
+        LIMIT {{cap:UInt32}}
+        """,
+        params=params,
+    )
+
+
+class Preview(NamedTuple):
+    """What the listing reads of a returned row: the first 400 bytes of its value, and
+    its `grounding` and `evidence` columns, which hold a citing proposal's references."""
+
+    text: str
+    grounding: str
+    evidence: str
+
+
+async def fetch_previews(
+    ch: _CHClient,
+    org: str,
+    namespace: str,
+    pairs: list[tuple[str, int]],
+    scope: ReadFilters,
+) -> dict[tuple[str, int], Preview]:
+    """The `Preview` of each located (memory_id, version) in `pairs`, read without
+    FINAL. No pair, no statement. A `high` row answers nothing even when it is named:
+    its value is readable by key only, so the caller leaves it out. Neither does a pair
+    whose row was written again and merged since the locate, which keeps the newer
+    version alone: the caller serves that row as not read."""
+    if not pairs:
+        return {}
+    params: dict[str, Any] = {"org": org, "ns": namespace, "pairs": pairs}
+    rows = await ch.query_all(
+        f"""
+        SELECT toString(memory_id) AS mid, version, substring(value_preview, 1, 400) AS preview,
+               grounding, evidence
+        FROM loom.memory
+        WHERE org = {{org:String}}
+          AND namespace = {{ns:String}}
+          AND (memory_id, version) IN {{pairs:Array(Tuple(UUID, UInt64))}}
+          AND sensitivity != 'high'{scope_and(scope, params)}
+        LIMIT 1 BY memory_id, version
+        """,
+        params=params,
+    )
+    return {
+        (str(r["mid"]), int(r["version"])): Preview(
+            str(r.get("preview") or ""), str(r.get("grounding") or ""), str(r.get("evidence") or "")
+        )
+        for r in rows
+    }
+
+
+async def same_text(
+    ch: _CHClient, org: str, namespace: str, hashes: list[str], scope: ReadFilters
+) -> dict[str, tuple[int, list[str]]]:
+    """For each content hash of `hashes` that more than one key holds among the pending
+    proposals inside `scope`: how many keys hold it, and the first six of them in key
+    order. Equal text is an equal stored hash: no value is read. The prefix, tags and
+    keys a listing was narrowed by do not narrow it. A `high` row is neither counted
+    nor named, and two pending rows of one key are one key. The hashes are bound a slice
+    at a time, each hash in one slice, which answers its whole group; none, no statement."""
+    where, params = _pending(org, namespace, prefix="", tags=[], keys=[], scope=scope)
+    params["hashes"] = list(hashes)
+    rows = await query_all_sliced(
+        ch,
+        f"""
+        SELECT hash, count() AS n, groupArraySorted(6)(memory_key) AS first_keys
+        FROM (
+            SELECT content_sha256 AS hash, memory_key
+            FROM loom.memory FINAL
+            WHERE {where}
+              AND sensitivity != 'high'
+              AND content_sha256 IN {{hashes:Array(String)}}
+            GROUP BY hash, memory_key
+        )
+        GROUP BY hash
+        HAVING n > 1
+        """,
+        params,
+        "hashes",
+    )
+    return {
+        hash_text(r["hash"]): (int(r["n"]), [str(key) for key in r["first_keys"]]) for r in rows
+    }

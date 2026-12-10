@@ -15,8 +15,7 @@ import { useStore } from "../lib/state";
 import { isNamespaceAdmin } from "../lib/role";
 import { canUpdateNamespace, restrictedMisses, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
-import { needsRole } from "../lib/namespaceRole";
-import { holdsDirectRow, needsMaintainer, scopedUnseen, serverDecides, unreadLine } from "../lib/callReason";
+import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "../components/Toast";
 import { confirmAction } from "../components/ConfirmDialog";
 import { useAbortableEffect } from "../lib/hooks";
@@ -25,6 +24,10 @@ import { Modal } from "../components/ui/Modal";
 import { Loading, Unavailable } from "../components/ui";
 import { COST_CAP_EFFECT } from "../lib/costCap";
 import { NamespaceBudgetAlerts, type BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
+import { NamespaceCuratorControl } from "./NamespaceCuratorControl";
+import { NamespaceExtractionRules } from "./NamespaceExtractionRules";
+import { NamespacePolicyControls, type PolicyControlsHandle } from "./NamespacePolicyControls";
+import { NamespaceVectorSearchControl } from "./NamespaceVectorSearchControl";
 
 const REPO_JOIN_RULES = [
   ["open", "Open", "Anyone in the org joins instantly as a reader."],
@@ -64,6 +67,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // previous namespace is never shown under this one or used to build its save.
   const key = JSON.stringify([org, namespace]);
   const budgetAlertsRef = useRef<BudgetAlertsHandle>(null);
+  const policyRef = useRef<PolicyControlsHandle>(null);
   const keyRef = useRef(key);
   keyRef.current = key;
   const [loaded, setLoaded] = useState<{ key: string; info: NamespaceInfo | null } | null>(null);
@@ -109,13 +113,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // A repository's admins are its maintainers, and it is named by its label.
   const name = isRepo ? (label ?? namespace) : namespace;
   const adminWord = isRepo ? "maintainer" : "admin";
-  // A token scoped per namespace with no direct grant here may be an admin the client cannot
-  // see; a direct grant caps it.
-  const needsAdmin = scopedUnseen(whoami, holdsDirectRow(rows, namespace))
-    ? serverDecides(name)
-    : isRepo
-      ? needsMaintainer(name)
-      : needsRole("admin", name);
+  const needsAdmin = manageLine(whoami, holdsDirectRow(rows, namespace), isRepo, name);
 
   // Why the fields are locked. While the grants or whoami are unread (or the read failed),
   // say so, never a role the caller may well hold. On a restricted row, from what its gate
@@ -201,9 +199,10 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       title={`Settings · ${namespace}`}
       className="w-full max-w-[600px]"
       onEscapeKeyDown={(e) => {
-        // Escape while editing the cap restores it; the next Escape closes the dialog.
+        // Escape while editing a number restores it; the next Escape closes the dialog.
         const cancelledBudgetDraft = budgetAlertsRef.current?.cancelDrafts() ?? false;
-        if (capDraft === null && !cancelledBudgetDraft) return;
+        const cancelledPolicyDraft = policyRef.current?.cancelDrafts() ?? false;
+        if (capDraft === null && !cancelledBudgetDraft && !cancelledPolicyDraft) return;
         e.preventDefault();
         setCapEdit(null);
       }}
@@ -384,6 +383,34 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                     minute.
                   </p>
                 </div>
+
+                <NamespacePolicyControls
+                  ref={policyRef}
+                  key={`${key}:${open}`}
+                  namespace={ns}
+                  locked={locked}
+                  save={save}
+                />
+
+                {/* The server takes a mode on a memory namespace only. */}
+                {(ns.kind ?? "memory") === "memory" && (
+                  <NamespaceCuratorControl
+                    key={`${key}:${open}`}
+                    org={org}
+                    namespace={ns}
+                    locked={locked}
+                    save={save}
+                  />
+                )}
+
+                {/* Read-only, and only for a caller the dialog judges able to manage the
+                namespace: anyone else would send a read the server refuses. */}
+                {(ns.kind ?? "memory") === "memory" && canManage && (
+                  <NamespaceExtractionRules key={`${key}:${open}`} org={org} namespace={namespace} />
+                )}
+
+                {/* Builds and removes the index with its own calls, never through `save`. */}
+                <NamespaceVectorSearchControl key={`${key}:${open}`} org={org} namespace={namespace} />
               </>
             )}
 
