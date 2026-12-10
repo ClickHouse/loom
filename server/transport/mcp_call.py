@@ -131,11 +131,13 @@ async def _ratelimit_retry_once(
     wait = float(rl.retry_after_s or 0.0)
     if wait <= 0 or wait > float(_settings.mcp_ratelimit_retry_max_wait_s):
         return rl
-    # Wait in the held pool when it has room: sleeping calls must not fill the request pool.
+    # Sleep in the held pool when it has room, so sleeping calls do not fill the request
+    # pool, and run the handler back in the request pool.
     running = admission.current()
-    if running is not None:
-        running.hold()
+    moved = running is not None and running.hold()
     await asyncio.sleep(wait)
+    if moved and running is not None:
+        running.unhold()
     return gates.rate_limit(op, auth, target, traffic_class)
 
 

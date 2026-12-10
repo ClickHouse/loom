@@ -189,11 +189,14 @@ def default_workers(
         proc_cgroup = _read(Path("/proc/self/cgroup")) or ""
     if meminfo is None:
         meminfo = _read(Path("/proc/meminfo")) or ""
-    mem = min(
-        _min_limit(_cgroup_dirs(proc_cgroup, root, ""), _v2_mem_free if free else _v2_mem),
-        _min_limit(_cgroup_dirs(proc_cgroup, root, "memory"), _v1_mem_free if free else _v1_mem),
-        _meminfo_bytes(meminfo, "MemAvailable" if free else "MemTotal"),
-    )
+    if free:
+        mem = min(
+            _min_limit(_cgroup_dirs(proc_cgroup, root, ""), _v2_mem_free),
+            _min_limit(_cgroup_dirs(proc_cgroup, root, "memory"), _v1_mem_free),
+            _meminfo_bytes(meminfo, "MemAvailable"),
+        )
+    else:
+        mem = memory_limit(proc_cgroup=proc_cgroup, meminfo=meminfo, root=root)
     n = float(min(cpu_limit(cpus=cpus, proc_cgroup=proc_cgroup, root=root), MAX_WORKERS))
     if mem == math.inf:
         return 1 if free else int(n)

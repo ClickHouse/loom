@@ -362,10 +362,7 @@ def warn_body_pools(memory: float | None = None) -> bool:
         share = memory / 2
     else:
         share = memory / max(1, settings.web_workers)
-    upload = settings.max_in_flight_upload_bytes or (
-        admission.upload_factor() * settings.knowledge_upload_max_bytes
-    )
-    pools = settings.max_in_flight_body_bytes + upload
+    pools = admission.limit(admission.BODY_BYTES) + admission.limit(admission.UPLOAD_BYTES)
     if pools <= share / 2:
         return False
     logging.getLogger(__name__).warning(

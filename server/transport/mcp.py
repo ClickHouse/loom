@@ -73,8 +73,8 @@ from server.transport.mcp_config import (
     META_SERVER_INFO,
     METHOD_NOT_FOUND,
     PARSE_ERROR,
+    SERVER_ERROR,
     SERVER_INFO,
-    TOOL_EXEC_FAILED,
     UNSUPPORTED_PROTOCOL_VERSION,
     _err,
     _ok,
@@ -484,7 +484,9 @@ async def _parsed_body(request: Request) -> Any:
     the body cannot be read or is not JSON."""
     try:
         body = await request.body()
-    except Exception as e:  # any body read failure answers PARSE_ERROR
+    except Exception as e:
+        # Any read failure answers PARSE_ERROR. A body the guard refused for the pools
+        # (`_Refused`) lands here too, and the guard sends its 429 or 413 instead.
         raise ValueError("the body could not be read") from e
     admission.reserve_json(body)
     return admission.parse_json(body)
@@ -511,7 +513,7 @@ def _busy_answer(req: Any, e: ServerBusyError) -> dict[str, Any] | None:
     if req.get("method") == "tools/call":
         return classify_tool_errors(_ok(req["id"], refusal_result(e)))
     body = {**e.to_detail(), "status": e.status_code}
-    return classify_tool_errors(_err(req["id"], TOOL_EXEC_FAILED, e.message, body))
+    return classify_tool_errors(_err(req["id"], SERVER_ERROR, e.message, body))
 
 
 def attach(app: FastAPI) -> None:

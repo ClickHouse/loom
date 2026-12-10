@@ -38,6 +38,7 @@ from server.core import admission
 from server.core.admission import PayloadTooLargeError, ServerBusyError
 from server.core.errors import LoomServerError, classified
 from server.insights.api.models_cell_admin import MAX_BODY_BYTES
+from server.settings import settings
 
 CODE = "PAYLOAD_TOO_LARGE"
 
@@ -73,9 +74,8 @@ class _Refused(Exception):
         self.body = body
 
 
-def _refusal(error: Exception) -> tuple[dict[str, Any], bytes]:
+def _refusal(error: LoomServerError) -> tuple[dict[str, Any], bytes]:
     """A ServerBusyError or PayloadTooLargeError as the response the app's would be."""
-    assert isinstance(error, LoomServerError)
     detail = classified(error.to_detail(), error.status_code)
     body = json.dumps({"detail": detail}).encode()
     headers = [
@@ -180,6 +180,12 @@ class _BodyGuard:
         self.refused: _Refused | None = None
         self.sent_start = False
 
+    def _cap(self) -> int:
+        """The most this body may carry: the route's cap, or an upload's own."""
+        if self.adm.upload and self.limit <= 0:
+            return settings.knowledge_upload_max_bytes
+        return self.limit
+
     def _trip(self, start: dict[str, Any], body: bytes) -> _Refused:
         self.refused = _Refused(start, body)
         return self.refused
@@ -195,10 +201,15 @@ class _BodyGuard:
                 self.seen += len(message.get("body") or b"")
                 if self.limit > 0 and self.seen > self.limit:
                     raise self._trip(*_too_large_response(self.limit, None))
-                if self.declared is None or self.seen > self.declared:
-                    # Only what arrived, in whole steps.
-                    steps = -(-self.seen // admission.STEP_BYTES)
-                    self.adm.reserve(self.factor * steps * admission.STEP_BYTES)
+                if not message.get("more_body", False):
+                    # The whole body has arrived: exactly its size.
+                    self.adm.settle(self.factor * max(self.seen, self.declared or 0))
+                elif self.declared is None or self.seen > self.declared:
+                    # Only what arrived, in whole steps, never past the cap.
+                    arrived = -(-self.seen // admission.STEP_BYTES) * admission.STEP_BYTES
+                    if (cap := self._cap()) > 0:
+                        arrived = max(self.seen, min(arrived, cap))
+                    self.adm.reserve(self.factor * arrived)
         except (ServerBusyError, PayloadTooLargeError) as e:
             raise self._trip(*_refusal(e)) from e
         return message

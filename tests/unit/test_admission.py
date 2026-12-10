@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import inspect
 import json
 import tracemalloc
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -143,7 +145,7 @@ def test_the_defaults() -> None:
     assert fields["max_in_flight_held"].default == 1024
     assert fields["max_in_flight_body_bytes"].default == 256 * MIB
     assert fields["max_in_flight_uploads"].default == 4
-    assert fields["max_in_flight_upload_bytes"].default == 0  # 4 x 64 MiB on a server
+    assert fields["max_in_flight_upload_bytes"].default == 0  # 5 x 64 MiB
     assert LITE_DEFAULTS["max_in_flight_uploads"] == 1
 
 
@@ -165,6 +167,41 @@ async def test_a_chunked_body_holds_only_what_arrived_and_releases_it() -> None:
         assert _in_use("body_bytes") == MIB
         gate.open.set()
         assert (await first).status_code == 200
+
+
+async def test_a_chunked_body_settles_to_its_size_once_it_ends() -> None:
+    gate = _Gate()
+
+    async def small() -> AsyncIterator[bytes]:
+        yield b"[1,2]"
+
+    async with _client(_app(gate)) as c:
+        sent = asyncio.create_task(c.post("/raw", content=small(), headers={"x-wait": "1"}))
+        await _until(lambda: gate.entered == 1)
+        assert _in_use("body_bytes") == 5  # not the 1 MiB step it took as it arrived
+        gate.open.set()
+        assert (await sent).status_code == 200
+
+
+async def test_a_chunked_upload_under_its_cap_fits_the_default_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cap that is not a whole number of MiB: stepping never reserves past it."""
+    cap = 2 * MIB - 1000
+    monkeypatch.setattr(settings, "knowledge_upload_max_bytes", cap)
+    gate = _Gate()
+
+    async def chunks() -> AsyncIterator[bytes]:
+        for _ in range(3):
+            yield b"u" * (MIB // 2)
+        yield b"u" * (MIB // 2 - 2000)
+
+    async with _client(_app(gate)) as c:
+        sent = asyncio.create_task(c.post(admission.UPLOAD_PATH, content=chunks()))
+        await _until(lambda: gate.entered == 1)
+        assert _in_use("upload_bytes") == admission.UPLOAD_PEAK_FACTOR * (cap - 1000)
+        gate.open.set()
+        assert (await sent).status_code == 200
 
 
 async def test_a_cancelled_request_gives_its_bytes_and_slot_back() -> None:
@@ -564,11 +601,12 @@ def test_a_nested_request_takes_no_tenant_slot(monkeypatch: pytest.MonkeyPatch) 
 @pytest.mark.parametrize(
     "storage,workers,memory,warns",
     [
-        # 256 + 256 MiB against half of a 1 GiB share: no warning.
-        ("clickhouse", 1, 1024 * MIB, False),
-        ("clickhouse", 4, 1024 * MIB, True),
+        # 256 + 5 x 64 MiB of bodies against half of a 2 GiB share: no warning.
+        ("clickhouse", 1, 2048 * MIB, False),
+        ("clickhouse", 1, 1024 * MIB, True),
+        ("clickhouse", 4, 2048 * MIB, True),
         ("clickhouse", 4, 8192 * MIB, False),
-        # chDB: the engine takes half the process; 256 + 5 x 64 MiB of bodies.
+        # chDB: the engine takes half the process.
         ("chdb", 1, 4096 * MIB, False),
         ("chdb", 1, 1024 * MIB, True),
     ],
@@ -600,3 +638,74 @@ def test_the_memory_limit_reads_the_cgroup(tmp_path: Path) -> None:
         proc_cgroup="0::/pod", meminfo="MemTotal: 8388608 kB", root=tmp_path
     )
     assert limit == 512 * MIB
+
+
+@pytest.mark.usefixtures("_anonymous")
+def test_an_mcp_long_poll_moves_to_the_held_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A real task.pull through `_call_tool`, its inbox faked: with `wait_seconds` it
+    runs in the held pool, without it in the request pool."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call, mcp_outcome
+
+    base = OPERATIONS_BY_NAME["task.pull"]
+    seen: list[str] = []
+
+    async def inbox(payload: Any) -> Any:
+        running = admission.current()
+        seen.append(running.slot if running else "")
+        return base.output_model.model_construct()
+
+    op = dataclasses.replace(base, handler=inbox)
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, op)
+    monkeypatch.setattr(mcp_call, "_emit_mcp_event", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
+
+    async def pull(wait: int) -> dict[str, Any]:
+        args = {"org": "o", "namespace": "n", "inbox": "i", "wait_seconds": wait}
+        with admission.admitted(admission.Admission()), admission.entry():
+            return await mcp_call._call_tool(1, {"name": op.mcp_tool_name, "arguments": args})
+
+    for wait in (30, 0):
+        out = asyncio.run(pull(wait))
+        assert out["result"]["isError"] is False, out
+    assert seen == [admission.HELD, admission.REQUESTS]
+
+
+def test_an_mcp_call_sleeps_out_its_rate_limit_in_the_held_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The wait for the namespace rate limit sleeps in the held pool, and the call goes
+    back to the request pool to run its handler."""
+    import server.core.ratelimit as rl_mod
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from server.transport.gates import Target
+
+    slept_in: list[str] = []
+
+    async def sleep(_s: float) -> None:
+        running = admission.current()
+        slept_in.append(running.slot if running else "")
+
+    class _Allows:
+        allowed = True
+        retry_after_s = 0.0
+
+        def check(self, *_a: Any, **_k: Any) -> Any:
+            return self
+
+    monkeypatch.setattr(mcp_call.asyncio, "sleep", sleep)
+    monkeypatch.setattr(rl_mod, "get_limiter", _Allows)
+    monkeypatch.setattr(settings, "mcp_ratelimit_retry_max_wait_s", 2.0)
+    refused = SimpleNamespace(allowed=False, retry_after_s=0.5)
+    target = Target(org="o", namespace="n", named_namespace="n", register_namespace="n")
+
+    async def retry() -> str:
+        with admission.admitted(admission.Admission()) as running, admission.entry():
+            await mcp_call._ratelimit_retry_once(
+                refused, OPERATIONS_BY_NAME["memory.set"], None, target, traffic_class=""
+            )
+            return running.slot
+
+    assert asyncio.run(retry()) == admission.REQUESTS
+    assert slept_in == [admission.HELD]

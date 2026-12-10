@@ -488,7 +488,7 @@ def int_param(request: Request, name: str, default: int) -> int:
 async def read_body(request: Request) -> dict[str, Any]:
     try:
         body = await admission.json_body(request)
-    except (ValueError, RecursionError):  # not JSON, or nested too deep to parse
+    except ValueError:  # not JSON, or nested too deep to parse
         raise ScimError(400, "the body is not JSON", "invalidSyntax") from None
     if not isinstance(body, dict):
         raise ScimError(400, "the body must be a JSON object", "invalidSyntax")

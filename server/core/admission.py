@@ -1,29 +1,7 @@
 """Process admission: how many requests, held calls and request-body bytes one server
-process takes at once.
-
-Five pools, each a count in this process (0 in a setting turns its pool off, but for the
-upload bytes, whose 0 sizes the pool from the upload cap):
-
-* requests (`max_in_flight_requests`): every request that is not held, an upload or a
-  `POST /mcp`, from arrival to its last byte sent; on `/mcp` each JSON-RPC entry takes
-  one for its own run (`entry`);
-* held calls (`max_in_flight_held`): the stream routes (`STREAM_PATHS`) and long-polls.
-  A long-poll arrives as an ordinary op and moves here once its input validates
-  (`hold_long_poll`): it lasts up to its wait and re-reads ClickHouse every few seconds
-  while it waits, so in the request pool a few hundred agents waiting on their inboxes
-  would refuse every other op. When the held pool is full the call stays in the request
-  pool and waits there, as every long-poll did before this pool existed;
-* body bytes (`max_in_flight_body_bytes`): a JSON body's wire bytes as they arrive, then
-  its parsed size before it is parsed (`reserve_json`);
-* upload bytes and uploads (`max_in_flight_upload_bytes`, `max_in_flight_uploads`):
-  `POST /v1/knowledge.upload`, at its peak factor (`upload_factor`).
-
-A request over a pool gets 429 SERVER_BUSY with a `retry_after_s`: nothing ran, so every
-SDK resends it after the hint, as it resends any 429. A body larger than its whole pool
-gets 413 PAYLOAD_TOO_LARGE, since no retry would admit it. A request made inside an
-admitted one (an assistant's tool call through the in-process transport) shares the outer
-request's admission: it takes no slot and reserves no bytes, so an answer admitted once is
-never refused halfway. `server.transport.body_limit` applies the pools to every request.
+process takes at once, in five pools that `server.transport.body_limit` applies to every
+request. What each pool counts and how a refusal answers:
+docs/architecture/failure-and-recovery.md#process-admission.
 """
 
 from __future__ import annotations
@@ -48,8 +26,9 @@ JSON_VALUE_BYTES = 320  # not a setting: measured
 # An upload's peak memory over its size against a ClickHouse server, measured on the
 # process's resident high-water mark (tests/integration/test_upload_peak_memory.py): the
 # bytes read and the copy that holds them, then the ClickHouse client's block and its
-# compressed copy beside them, about 3.9x.
-UPLOAD_PEAK_FACTOR = 4  # not a setting: measured
+# compressed copy beside them, about 4.0x. 5 leaves a quarter of headroom for a different
+# client block size or allocator.
+UPLOAD_PEAK_FACTOR = 5  # not a setting: measured
 # On chDB the engine runs in the server's own process, so its copy of the block and its
 # part writes are this process's memory too; the same test pins it on chDB.
 CHDB_UPLOAD_PEAK_FACTOR = 5  # not a setting: measured
@@ -107,7 +86,8 @@ class PayloadTooLargeError(LoomServerError):
         )
 
 
-def _limit(pool: str) -> int:
+def limit(pool: str) -> int:
+    """The size of `pool` in this process; 0 is no limit."""
     if pool == REQUESTS:
         return settings.max_in_flight_requests
     if pool == HELD:
@@ -127,8 +107,8 @@ def upload_factor() -> int:
 
 
 def _room(pool: str, n: int) -> bool:
-    limit = _limit(pool)
-    return limit <= 0 or _IN_USE[pool] + n <= limit
+    size = limit(pool)
+    return size <= 0 or _IN_USE[pool] + n <= size
 
 
 def _refuse(reason: str) -> ServerBusyError:
@@ -165,14 +145,24 @@ class Admission:
         _take(slot, 1)
         self.slot = slot
 
-    def hold(self) -> None:
+    def hold(self) -> bool:
         """Move a request slot to the held pool when it has room; when it has none the
-        call keeps its request slot."""
+        call keeps its request slot. True when it moved."""
         if self.slot != REQUESTS or not _room(HELD, 1):
-            return
+            return False
         _IN_USE[HELD] += 1
         _IN_USE[REQUESTS] -= 1
         self.slot = HELD
+        return True
+
+    def unhold(self) -> None:
+        """Move a held slot back to the request pool when it has room; when it has none
+        the call keeps its held slot."""
+        if self.slot != HELD or not _room(REQUESTS, 1):
+            return
+        _IN_USE[REQUESTS] += 1
+        _IN_USE[HELD] -= 1
+        self.slot = REQUESTS
 
     def release_slot(self) -> None:
         if self.slot:
@@ -182,24 +172,38 @@ class Admission:
     def reserve(self, total: int) -> None:
         """Hold `total` bytes of the request's pool in all: 413 PAYLOAD_TOO_LARGE when
         that is more than the whole pool, ServerBusyError when the pool cannot take it
-        now. A reservation only grows."""
+        now. It only grows the reservation; `settle` sets it once the size is known."""
         if self.nested or total <= self.reserved:
             return
-        pool = UPLOAD_BYTES if self.upload else BODY_BYTES
-        limit = _limit(pool)
-        if limit > 0 and total > limit:
+        pool = self._byte_pool()
+        size = limit(pool)
+        if size > 0 and total > size:
             _REFUSED[TOO_LARGE] += 1
-            raise PayloadTooLargeError(total, limit)
+            raise PayloadTooLargeError(total, size)
         if self.upload and not self.counted_upload:
             _take(UPLOADS, 1)
             self.counted_upload = True
         _take(pool, total - self.reserved)
         self.reserved = total
 
+    def settle(self, total: int) -> None:
+        """Hold exactly `total` bytes, once the body's size is known: gives back what a
+        reservation in steps took beyond it."""
+        if self.nested:
+            return
+        if total > self.reserved:
+            self.reserve(total)
+            return
+        _IN_USE[self._byte_pool()] -= self.reserved - total
+        self.reserved = total
+
+    def _byte_pool(self) -> str:
+        return UPLOAD_BYTES if self.upload else BODY_BYTES
+
     def release(self) -> None:
         self.release_slot()
         if self.reserved:
-            _IN_USE[UPLOAD_BYTES if self.upload else BODY_BYTES] -= self.reserved
+            _IN_USE[self._byte_pool()] -= self.reserved
             self.reserved = 0
         if self.counted_upload:
             _IN_USE[UPLOADS] -= 1

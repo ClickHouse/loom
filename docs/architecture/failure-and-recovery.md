@@ -428,20 +428,20 @@ every request by `server/transport/body_limit.py`). A request over a cap gets 42
 `SERVER_BUSY` with a jittered `Retry-After` of 1 to 3 s and runs nothing, so every SDK
 resends it for any op, as it resends any 429. Health checks take nothing.
 
-| Pool         | Setting (default)                                                                             | Counts                                                                                                                                                                                                                        |
-| ------------ | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Requests     | `LOOM_MAX_IN_FLIGHT_REQUESTS` (512)                                                           | Every request that is not held, an upload or a `POST /mcp`, until its last byte is sent; on `/mcp`, each JSON-RPC entry of a batch for its own run                                                                            |
-| Held calls   | `LOOM_MAX_IN_FLIGHT_HELD` (1024)                                                              | `task.watch`, assistant answers and `knowledge.download` for as long as they stream; `task.pull` and `task.updates` with `wait_seconds` above 0, once their input validates; an MCP call waiting out its namespace rate limit |
-| Body bytes   | `LOOM_MAX_IN_FLIGHT_BODY_BYTES` (256 MiB)                                                     | A JSON body's bytes as they arrive (a chunked one in 1 MiB steps), then its parsed size before it is parsed                                                                                                                   |
-| Upload bytes | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` (0: one `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` file at its peak) | `knowledge.upload` bodies at 4x their size on a ClickHouse server, 5x on chDB                                                                                                                                                 |
-| Uploads      | `LOOM_MAX_IN_FLIGHT_UPLOADS` (4; 1 on Loom Lite)                                              | `knowledge.upload` calls reading or storing a body                                                                                                                                                                            |
+| Pool         | Setting (default)                                                                             | Counts                                                                                                                                                                                                                               |
+| ------------ | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Requests     | `LOOM_MAX_IN_FLIGHT_REQUESTS` (512)                                                           | Every request that is not held, an upload or a `POST /mcp`, until its last byte is sent; on `/mcp`, each JSON-RPC entry of a batch for its own run                                                                                   |
+| Held calls   | `LOOM_MAX_IN_FLIGHT_HELD` (1024)                                                              | `task.watch`, assistant answers and `knowledge.download` for as long as they stream; `task.pull` and `task.updates` with `wait_seconds` above 0, once their input validates; an MCP call while it waits out its namespace rate limit |
+| Body bytes   | `LOOM_MAX_IN_FLIGHT_BODY_BYTES` (256 MiB)                                                     | A JSON body's bytes as they arrive (a chunked one in 1 MiB steps until its last chunk, then its size), then its parsed size before it is parsed                                                                                      |
+| Upload bytes | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` (0: one `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` file at its peak) | `knowledge.upload` bodies at 5x their size, their measured peak with headroom                                                                                                                                                        |
+| Uploads      | `LOOM_MAX_IN_FLIGHT_UPLOADS` (4; 1 on Loom Lite)                                              | `knowledge.upload` calls reading or storing a body                                                                                                                                                                                   |
 
 - **Held calls have their own pool** because they last: a long-poll waits up to 30 s and
   a stream up to 10 minutes, re-reading ClickHouse every few seconds. In the request pool,
   agents waiting on their inboxes would refuse every other op. When the held pool is full
-  a long-poll keeps its request slot and waits there, as long-polls did before the pool
-  existed; it is never refused or cut to an immediate answer, which would turn each
-  client's inbox loop into back-to-back calls. A stream past the pool gets 429.
+  a long-poll keeps its request slot and waits there; it is never refused or cut to an
+  immediate answer, which would turn each client's inbox loop into back-to-back calls. A
+  stream past the pool gets 429.
 - **A JSON body reserves its parsed size.** The parsed objects and the validated model
   outweigh the wire for small values (over 100x for a list of empty items), so before
   parsing the transport tops the reservation up to 3x the wire plus 320 bytes per JSON
