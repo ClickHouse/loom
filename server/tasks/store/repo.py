@@ -24,10 +24,12 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, cast
 
+from server.core import org_registry
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_where
@@ -492,30 +494,33 @@ async def claimable_candidates(
 
 
 async def sweep_candidates(
-    *, now: datetime, limit: int, ch: _CHClient | None = None
+    *, now: datetime, limit: int, refused: Sequence[str], ch: _CHClient | None = None
 ) -> SweepCandidates:
     """What the sweeper acts on, org-wide: leases past ``lease_until``,
     deferred tasks past ``resume_at``, triage rows older than their inbox's
-    escalation threshold (joined here so the worker makes one read)."""
+    escalation threshold (joined here so the worker makes one read). The `refused`
+    orgs' tasks (`org_registry.work_refused`) are left out, so they take no slot."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"now": now, "limit": int(limit)}
+    left_out = org_registry.ch_refused_sql("org", refused, params)
     expired = cast(
         "list[TaskRow]",
         await ch.query_all(
-            f"SELECT {TASK_COLS} FROM loom.tasks FINAL WHERE is_deleted = 0 "
+            f"SELECT {TASK_COLS} FROM loom.tasks FINAL WHERE is_deleted = 0{left_out} "
             "AND status = 'in_progress' AND lease_until IS NOT NULL "
             "AND lease_until < {now:DateTime} ORDER BY lease_until LIMIT {limit:UInt32} "
             "SETTINGS select_sequential_consistency = 1",
-            params={"now": now, "limit": int(limit)},
+            params=params,
         ),
     )
     resume = cast(
         "list[TaskRow]",
         await ch.query_all(
-            f"SELECT {TASK_COLS} FROM loom.tasks FINAL WHERE is_deleted = 0 "
+            f"SELECT {TASK_COLS} FROM loom.tasks FINAL WHERE is_deleted = 0{left_out} "
             "AND status = 'deferred' AND resume_at IS NOT NULL "
             "AND resume_at <= {now:DateTime} ORDER BY resume_at LIMIT {limit:UInt32} "
             "SETTINGS select_sequential_consistency = 1",
-            params={"now": now, "limit": int(limit)},
+            params=params,
         ),
     )
     stale_triage = cast(
@@ -524,35 +529,45 @@ async def sweep_candidates(
             "SELECT t.org AS org, t.inbox AS inbox, t.namespace AS namespace, "
             "t.task_id AS task_id, t.from_subject AS from_subject, t.created_at AS created_at, "
             "i.triage_escalate_after_seconds AS after_s "
-            "FROM (SELECT * FROM loom.tasks FINAL WHERE is_deleted = 0 AND status = 'triage') AS t "
+            "FROM (SELECT * FROM loom.tasks FINAL WHERE is_deleted = 0 AND status = 'triage'"
+            f"{left_out}) AS t "
             "INNER JOIN (SELECT * FROM loom.task_inboxes FINAL WHERE is_deleted = 0) AS i "
             "ON t.org = i.org AND t.inbox = i.inbox "
             "WHERE t.created_at + toIntervalSecond(i.triage_escalate_after_seconds)"
             " < {now:DateTime} "
             "AND NOT JSONHas(t.outcome, 'escalated_at') "
             "ORDER BY t.created_at LIMIT {limit:UInt32}",
-            params={"now": now, "limit": int(limit)},
+            params=params,
         ),
     )
     return {"expired": expired, "resume": resume, "stale_triage": stale_triage}
 
 
 async def lease_strays(
-    *, before: datetime, terminal: list[str], limit: int, ch: _CHClient | None = None
+    *,
+    before: datetime,
+    terminal: list[str],
+    limit: int,
+    refused: Sequence[str],
+    ch: _CHClient | None = None,
 ) -> tuple[list[MissingLeaseRow], list[StrayLeaseRow]]:
     """What the lease reconcile acts on, org-wide, among rows last written before
     `before` (a transition still in flight keeps its own rows): todo and triage tasks
     with no lease row, and idle or expired rows whose task is gone, ended or at another
     fence. One statement each, bounded in SQL by `limit`; each reads the other table
-    server-side, so a task created after `before` is in neither."""
+    server-side, so a task created after `before` is in neither. A missing row of the
+    `refused` orgs' tasks waits; a stray row is given back or deleted whatever its org,
+    since it holds no claim."""
     ch = ch or _default_client()
+    params: dict[str, Any] = {"before": before, "limit": int(limit)}
+    left_out = org_registry.ch_refused_sql("org", refused, params)
     missing = await ch.query_all(
         "SELECT toString(task_id) AS task_id, org, inbox, fence FROM loom.tasks FINAL "
         "WHERE is_deleted = 0 AND status IN ('todo', 'triage') AND updated_at < {before:DateTime} "
-        "AND toString(task_id) NOT IN (SELECT task_id FROM loom.task_leases) "
+        f"AND toString(task_id) NOT IN (SELECT task_id FROM loom.task_leases){left_out} "
         "ORDER BY updated_at LIMIT {limit:UInt32} "
         "SETTINGS select_sequential_consistency = 1",
-        params={"before": before, "limit": int(limit)},
+        params=params,
     )
     # A row is stray when no live task holds its id (the join's empty `found`), or its
     # task ended or is at another fence. Only the tasks the lease rows name are read.

@@ -23,6 +23,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import org_registry
+
 log = logging.getLogger(__name__)
 
 # A pass keeps this many noted failures verbatim; the count is unbounded.
@@ -104,6 +106,7 @@ def begin(worker: str, *, resume_cursor: str = "") -> PassContext:
     """Bind a fresh context for `worker`'s pass to the current task."""
     ctx = PassContext(worker=worker, resume_cursor=str(resume_cursor or "")[:MAX_CURSOR])
     _current.set(ctx)
+    org_registry.begin_pass(worker)
     return ctx
 
 
@@ -257,9 +260,11 @@ def ensure_pass(worker: str) -> Iterator[PassContext]:
         yield existing
         return
     token = _current.set(PassContext(worker=worker))
+    pass_token = org_registry.begin_pass(worker)
     try:
         ctx = current()
         assert ctx is not None
         yield ctx
     finally:
+        org_registry.end_pass(pass_token)
         _current.reset(token)

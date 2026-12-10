@@ -60,6 +60,7 @@ async def test_find_embedding_stubs_filters_and_bounds_by_attempts() -> None:
         batch_size=100,
         max_attempts=5,
         ch=ch,
+        exclude_orgs=frozenset(),
     )
     sql, params = ch.query_all_calls[0]
     assert "embedding_dim = 0" in sql
@@ -78,7 +79,7 @@ async def test_find_unentitied_memories_filters_searchable_types() -> None:
     relies on argMax to read latest-version state per memory_key."""
     ch = StubCH()
     ch.query_all_returns.append([])
-    await memory_repo.find_unentitied_memories(batch_size=25, ch=ch)
+    await memory_repo.find_unentitied_memories(batch_size=25, ch=ch, exclude_orgs=frozenset())
     sql, _ = ch.query_all_calls[0]
     # Column reference is `m.entities` under the JOIN alias; the tombstoned
     # check is a separate HAVING clause — both signals must agree on
@@ -156,7 +157,9 @@ async def test_find_embedding_stubs_is_two_phase_and_skips_final_when_empty() ->
     find an empty queue)."""
     ch = StubCH()
     ch.query_all_returns.append([])
-    rows = await memory_repo.find_embedding_stubs(batch_size=100, max_attempts=5, ch=ch)
+    rows = await memory_repo.find_embedding_stubs(
+        batch_size=100, max_attempts=5, ch=ch, exclude_orgs=frozenset()
+    )
     assert rows == []
     assert len(ch.query_all_calls) == 1
     sql, params = ch.query_all_calls[0]
@@ -184,7 +187,7 @@ async def test_find_embedding_stubs_prunes_the_final_read_to_candidate_keys() ->
     ch.query_all_returns.append([cand])  # phase 1b: confirmed on the newest version
     ch.query_all_returns.append([{**cand, "embedding_dim": 0, "version": 7}])  # phase 2
     rows = await memory_repo.find_embedding_stubs(
-        batch_size=50, max_attempts=3, ch=ch, org_filter="o"
+        batch_size=50, max_attempts=3, ch=ch, org_filter="o", exclude_orgs=frozenset()
     )
     assert len(rows) == 1 and rows[0]["version"] == 7
     assert len(ch.query_all_calls) == 3
@@ -220,7 +223,9 @@ async def test_find_embedding_stubs_stops_when_no_candidate_is_a_live_stub() -> 
     }
     ch.query_all_returns.append([cand])
     ch.query_all_returns.append([])  # newest version is not a stub
-    rows = await memory_repo.find_embedding_stubs(batch_size=50, max_attempts=3, ch=ch)
+    rows = await memory_repo.find_embedding_stubs(
+        batch_size=50, max_attempts=3, ch=ch, exclude_orgs=frozenset()
+    )
     assert rows == []
     assert len(ch.query_all_calls) == 2
 
@@ -297,7 +302,9 @@ async def test_a_large_stub_selection_binds_every_list_in_parameters_that_fit() 
         )
 
     ch = _KeyedCH([cell(i) for i in range(1600)])
-    rows = await memory_repo.find_embedding_stubs(batch_size=400, max_attempts=3, ch=ch)
+    rows = await memory_repo.find_embedding_stubs(
+        batch_size=400, max_attempts=3, ch=ch, exclude_orgs=frozenset()
+    )
     for _, params in ch.query_all_calls:
         for value in params.values():
             if isinstance(value, list):

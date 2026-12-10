@@ -246,7 +246,7 @@ async def test_a_keys_owed_revisions_are_read_through_the_index_once(
             ORG,
             owing,
         )
-        claims = await pg_memory.claim_due(10, scope=(ORG, "a"), seqs=[owing])
+        claims = await pg_memory.claim_due(10, scope=(ORG, "a"), seqs=[owing], refused=[])
     finally:
         await transaction.rollback()
     assert [(c.org, c.namespace, c.seq) for c in claims] == [(ORG, "a", owing)], claims
@@ -284,7 +284,7 @@ async def test_the_scoped_claim_reads_the_owed_deliveries_through_their_index(
             "WHERE (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq) "
             "AND NOT d.settled AND d.lease_until <> 'infinity'"
         )
-        claims = await pg_memory.claim_due(10, scope=(ORG, "a"))
+        claims = await pg_memory.claim_due(10, scope=(ORG, "a"), refused=[])
     finally:
         await transaction.rollback()
     settled, parked, owed = _DELIVERIES[ORG]["a"]

@@ -1283,3 +1283,207 @@ def test_an_agent_claim_in_a_refused_org_is_told_so_not_to_retry(
     assert r.status_code == status
     assert told in r.text and "submit again" not in r.text
     claim.assert_not_awaited()
+
+
+@pytest.fixture
+def serving(orgs: _Orgs, monkeypatch: pytest.MonkeyPatch) -> _Orgs:
+    """`orgs` whose cell row matches this process's configuration, so its gate opens once
+    a read lands."""
+    fetchrow = orgs.fetchrow
+
+    async def _fetchrow(sql: str, *args: Any) -> Any:
+        row = await fetchrow(sql, *args)
+        if sql == cell.READ:
+            row["own"] = {"current_fp": cell.as_value(cell.mine()), "next_fp": None}
+        return row
+
+    monkeypatch.setattr(orgs, "fetchrow", _fetchrow)
+    return orgs
+
+
+# The worker check: `work_refused` before a pass's pick reads, `takes_work` per item.
+
+
+@pytest.mark.asyncio
+async def test_takes_work_admits_only_an_active_row_in_a_holding_process(
+    serving: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert not org_registry.takes_work("acme", [])  # no read landed yet
+    serving.write("acme", "active")
+    serving.write("hold", "suspended")
+    serving.write("next", "deleting")  # a state this build does not know
+    assert await cell.refresh()
+    assert org_registry.takes_work("acme", [])
+    assert not org_registry.takes_work("hold", [])
+    assert not org_registry.takes_work("next", [])
+    assert org_registry.takes_work("new", [])  # no row, the registry not required yet
+    assert not org_registry.takes_work("acme", None)  # the list read with the gate shut
+    assert list(org_registry.taken(["acme"], None, str)) == []
+    assert all(org_registry.takes_work(free, ["acme"]) for free in cell.ORG_FREE)
+    serving.required = True
+    assert await cell.refresh()
+    assert not org_registry.takes_work("new", [])
+    monkeypatch.setattr(settings, "cell", "")
+    assert org_registry.takes_work("hold", ["hold"])
+
+
+@pytest.mark.asyncio
+async def test_a_suspension_applied_after_the_list_was_read_refuses_the_next_item(
+    serving: _Orgs,
+) -> None:
+    serving.write("acme", "active")
+    assert await cell.refresh()
+    refused = await org_registry.work_refused()
+    assert refused == []
+    serving.write("acme", "suspended")
+    assert await cell.refresh()  # the refresh loop's read, mid-pass
+    assert not org_registry.takes_work("acme", refused)
+
+
+@pytest.mark.asyncio
+async def test_a_view_older_than_the_stale_bound_refuses_every_org(serving: _Orgs) -> None:
+    serving.write("acme", "active")
+    assert await cell.refresh()
+    serving.clock.advance(settings.jwt_revocation_max_stale_seconds + 1)
+    assert not org_registry.takes_work("acme", [])
+    assert await org_registry.work_refused() is None
+    assert await cell.refresh()
+    assert org_registry.takes_work("acme", [])
+    assert await org_registry.work_refused() == []
+
+
+@pytest.mark.asyncio
+async def test_the_views_age_counts_from_the_reads_start(serving: _Orgs) -> None:
+    """A read that starts at t0 and lands 5 s later: at t0 + S + 1 the view is too old,
+    although its answer arrived less than S ago."""
+    serving.write("acme", "active")
+    serving.paused = asyncio.Event()
+    read = asyncio.create_task(cell.refresh())
+    for _ in range(5):
+        await asyncio.sleep(0)
+    serving.clock.advance(5)
+    serving.paused.set()
+    assert await read
+    assert org_registry.takes_work("acme", [])
+    serving.clock.advance(settings.jwt_revocation_max_stale_seconds + 1 - 5)
+    assert not org_registry.takes_work("acme", [])
+
+
+@pytest.mark.asyncio
+async def test_work_refused_lists_the_live_orgs_that_are_not_active(
+    serving: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serving.write("acme", "active")
+    serving.write("gone", "deleted")
+    assert await cell.refresh()
+    assert await org_registry.work_refused() == []
+    serving.write("zeta", "suspended")
+    serving.write("beta", "deleting")
+    assert await cell.refresh()
+    reads = serving.cell_reads
+    assert await org_registry.work_refused() == ["beta", "zeta"]
+    assert serving.cell_reads == reads  # from the map, with no read
+    serving.write("zeta", "active")
+    serving.write("beta", "deleted")
+    assert await cell.refresh()
+    assert await org_registry.work_refused() == []
+    # A deleted org is never listed; its leftover items are refused once required.
+    serving.required = True
+    assert await cell.refresh()
+    assert not org_registry.takes_work("gone", []) and not org_registry.takes_work("beta", [])
+    monkeypatch.setattr(settings, "cell", "")
+    assert await org_registry.work_refused() == []
+
+
+@pytest.mark.asyncio
+async def test_a_process_that_does_not_hold_the_map_reads_the_list_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(org_registry, "_holds", False)
+    sent: list[str] = []
+
+    async def _fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(sql)
+        return [{"org": "hold"}]
+
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    refused = await org_registry.work_refused()
+    assert refused == ["hold"] and sent == [org_registry._REFUSED]
+    assert "state <> 'deleted'" in org_registry._REFUSED
+    assert not org_registry.takes_work("hold", refused)
+    assert org_registry.takes_work("acme", refused)
+    assert len(sent) == 1  # the item checks answer from the list
+
+    async def _down(sql: str, *args: Any) -> list[dict[str, Any]]:
+        raise ConnectionError("pg down")
+
+    monkeypatch.setattr(pg, "fetch", _down)
+    with pytest.raises(BackendUnavailableError):
+        await org_registry.work_refused()
+
+
+@pytest.mark.asyncio
+async def test_an_item_of_an_org_with_no_row_is_warned_of_once_per_pass(
+    serving: _Orgs, caplog: pytest.LogCaptureFixture
+) -> None:
+    serving.required = True
+    assert await cell.refresh()
+    org_registry.begin_pass("embedding_worker")
+    with caplog.at_level("WARNING", logger=org_registry.__name__):
+        assert not org_registry.takes_work("gone", [])
+        assert not org_registry.takes_work("gone", [])
+        org_registry.begin_pass("embedding_worker")
+        assert not org_registry.takes_work("gone", [])
+    warned = [r.getMessage() for r in caplog.records if "no live registry row" in r.getMessage()]
+    assert len(warned) == 2 and warned[0].startswith("embedding_worker: refused an item of org")
+
+
+@pytest.mark.asyncio
+async def test_a_pass_run_inside_a_request_leaves_its_warnings_behind(
+    serving: _Orgs, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.workers import pass_context
+
+    serving.required = True
+    assert await cell.refresh()
+    with caplog.at_level("WARNING", logger=org_registry.__name__):
+        with pass_context.ensure_pass("code_ingest"):
+            assert not org_registry.takes_work("gone", [])
+        assert not org_registry.takes_work("gone", [])  # warned again, by no worker
+    warned = [r.getMessage() for r in caplog.records if "no live registry row" in r.getMessage()]
+    assert [w.split(":")[0] for w in warned] == ["code_ingest", "-"]
+
+
+def test_a_clickhouse_pick_binds_a_long_list_in_several_parameters() -> None:
+    from server.core import ch_params
+
+    refused = [f"org-{n:06d}" for n in range(20_000)]
+    params: dict[str, Any] = {}
+    term = org_registry.ch_refused_sql("org", refused, params, "xo")
+    assert len(params) > 1 and term.count("NOT IN") == len(params)
+    assert sorted(o for chunk in params.values() for o in chunk) == refused
+    assert all(ch_params.fits(chunk) for chunk in params.values())
+    assert org_registry.ch_refused_sql("org", [], params := {}, "xo") == "" and not params
+
+
+@pytest.mark.asyncio
+async def test_the_workers_child_judges_items_from_its_own_map(
+    serving: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server import boot
+
+    async def _no_point_read(*_: Any) -> list[Any]:
+        raise AssertionError("a process that holds the map reads no list")
+
+    serving.write("acme", "active")
+    serving.write("hold", "suspended")
+    monkeypatch.setattr(org_registry, "_holds", False)
+    monkeypatch.setattr(pg, "fetch", _no_point_read)
+    monkeypatch.setattr(cell, "_deployment_id", "dep-a")
+    monkeypatch.setattr(cell, "start_refresh_loop", lambda: None)
+    monkeypatch.setattr(boot, "_require_cell_scim_settings", lambda: None)
+    await boot.start_cell_state()
+    assert org_registry.takes_work("acme", ["acme"])  # the map, not the list it was given
+    assert not org_registry.takes_work("hold", [])
+    assert await org_registry.work_refused() == ["hold"]

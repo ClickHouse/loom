@@ -31,10 +31,12 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from server.core import org_registry
 from server.core.naming import named, names_session
 from server.llm import customer
 from server.llm.identity import reads_writer
@@ -284,7 +286,7 @@ _UNLABELLED_SQL = """
     WHERE s.tombstoned_at IS NULL
       AND s.created_at > now() - INTERVAL {days:UInt16} DAY
       AND length(s.summary_text) > 0
-      AND NOT has({off:Array(String)}, s.org)
+      /*off*/
 """
 
 # Pages run newest first; a later page starts after the last row of the one before.
@@ -320,25 +322,26 @@ def _run_identity(r: Any) -> RunIdentity:
 
 
 async def _sessions_to_judge(
-    ch: Any, cfg: DistillConfig, result: DistillResult
+    ch: Any, cfg: DistillConfig, result: DistillResult, refused: Sequence[str]
 ) -> tuple[list[Any], dict[RunIdentity, dict[str, Any]]]:
     """The newest unlabelled sessions, at most `max_judged_per_pass`, and their runs. A session
     waiting on its run takes no slot: the pass reads on, `max_pages_per_pass` pages at most."""
     from server.memory.store.summary_sources import verified_summary_batch
 
     lim = int(cfg.max_judged_per_pass)
-    params: dict[str, Any] = {
-        "days": int(cfg.lookback_days),
-        "lim": lim,
-        # an org whose model calls are switched off waits, and takes no slot
-        "off": sorted(await customer.switched_off_orgs()),
-    }
+    params: dict[str, Any] = {"days": int(cfg.lookback_days), "lim": lim}
+    # an org whose model calls are switched off, or that is not active, waits, and takes
+    # no slot
+    off = sorted(await customer.switched_off_orgs() | set(refused))
+    unlabelled = _UNLABELLED_SQL.replace(
+        "/*off*/", org_registry.ch_refused_sql("s.org", off, params, "off")
+    )
     picked: list[Any] = []
     runs: dict[RunIdentity, dict[str, Any]] = {}
     seen: set[tuple[str, str, str, str, str]] = set()
     for _ in range(int(cfg.max_pages_per_pass)):
         cursor = _AFTER_SQL if "after" in params else ""
-        page = await ch.query_all(_UNLABELLED_SQL + cursor + _PAGE_SQL, params=params)
+        page = await ch.query_all(unlabelled + cursor + _PAGE_SQL, params=params)
         fresh: list[Any] = []
         for r in await verified_summary_batch(ch, page):
             # A session holds a summary per embedding model and takes one label for all of them.
@@ -365,8 +368,12 @@ async def _sessions_to_judge(
     return picked, runs
 
 
-async def label_sessions(ch: Any, llm: Any, cfg: DistillConfig, result: DistillResult) -> None:
-    rows, runs = await _sessions_to_judge(ch, cfg, result)
+async def label_sessions(
+    ch: Any, llm: Any, cfg: DistillConfig, result: DistillResult, *, refused: Sequence[str]
+) -> None:
+    """`refused`: the orgs not active on this cell (`org_registry.work_refused`)."""
+    rows, runs = await _sessions_to_judge(ch, cfg, result, refused)
+    rows = [r for r in rows if org_registry.takes_work(str(r["org"]), refused)]
     # The judge's call is for the session's writer, else its namespace's agent.
     writers = await _writers(ch, rows)
     out_rows: list[dict[str, Any]] = []
@@ -447,7 +454,7 @@ _NEGATIVE_SQL = """
     WHERE o.outcome = 'negative' AND o.confidence >= {minc:Float32}
       AND has({seed:Array(String)}, o.source)
       AND o.judged_at > now() - INTERVAL {days:UInt16} DAY
-      AND NOT has({off:Array(String)}, o.org)
+      /*off*/
     ORDER BY o.judged_at DESC
     LIMIT {lim:UInt32}
 """
@@ -530,24 +537,33 @@ async def write_contrast_reflection(
 
 
 async def distil_contrasts(
-    ch: Any, llm: Any, cfg: DistillConfig, result: DistillResult, *, writer: Any = None
+    ch: Any,
+    llm: Any,
+    cfg: DistillConfig,
+    result: DistillResult,
+    *,
+    writer: Any = None,
+    refused: Sequence[str],
 ) -> None:
+    """`refused`: the orgs not active on this cell (`org_registry.work_refused`)."""
     writer = writer or write_contrast_reflection
+    params: dict[str, Any] = {
+        "plen": len(REFLECTION_KEY_PREFIX),
+        "prefix": REFLECTION_KEY_PREFIX,
+        "minc": float(cfg.min_confidence),
+        "seed": list(SEEDING_SOURCES),
+        "days": int(cfg.lookback_days),
+        "lim": int(cfg.max_contrasts_per_pass),
+    }
+    off = sorted(await customer.switched_off_orgs() | set(refused))
     negatives = await ch.query_all(
-        _NEGATIVE_SQL,
-        params={
-            "plen": len(REFLECTION_KEY_PREFIX),
-            "prefix": REFLECTION_KEY_PREFIX,
-            "minc": float(cfg.min_confidence),
-            "seed": list(SEEDING_SOURCES),
-            "days": int(cfg.lookback_days),
-            "lim": int(cfg.max_contrasts_per_pass),
-            "off": sorted(await customer.switched_off_orgs()),
-        },
+        _NEGATIVE_SQL.replace("/*off*/", org_registry.ch_refused_sql("o.org", off, params, "off")),
+        params=params,
     )
     from server.memory.store.summary_sources import verified_summary_batch
 
     negatives = await verified_summary_batch(ch, negatives)
+    negatives = [n for n in negatives if org_registry.takes_work(str(n["org"]), refused)]
     result.contrast_candidates = len(negatives)
     writers = await _writers(ch, negatives)
     for neg in negatives:
@@ -647,8 +663,11 @@ async def run_distillation(
         from server.llm.client import get_llm_client_for_model
 
         llm = get_llm_client_for_model(cfg.model or None)
-    await label_sessions(ch, llm, cfg, result)
-    await distil_contrasts(ch, llm, cfg, result, writer=writer)
+    refused = await org_registry.work_refused()
+    if refused is None:  # a shut cell gate: nothing may be taken
+        return result
+    await label_sessions(ch, llm, cfg, result, refused=refused)
+    await distil_contrasts(ch, llm, cfg, result, writer=writer, refused=refused)
     return result
 
 

@@ -2,17 +2,23 @@
 in memory, reads the changes in its cell-state read and acknowledges them in
 `loom.cell_readers`; a CLI reads the one row it needs. The fence argument is in
 docs/architecture/cells.md, "The org registry".
+
+A worker pass takes an org's work only while the org is active here: `work_refused` once
+before its pick reads, `takes_work` for every item (the rule is in
+server/workers/registry.py).
 """
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import logging
 import math
 import time
+from collections.abc import Callable, Collection, Iterable, Iterator
 from typing import Any
 
-from server.core import pg
+from server.core import ch_params, pg
 from server.core.errors import BackendUnavailableError, caller_text
 from server.core.provider_process import process_identity
 from server.settings import settings
@@ -54,6 +60,7 @@ _ROW = (
     "SELECT EXISTS (SELECT 1 FROM loom.org_registry_state) AS required, "
     "(SELECT state FROM loom.orgs WHERE org = $1 AND state <> 'deleted') AS state"
 )
+_REFUSED = "SELECT org FROM loom.orgs WHERE state <> 'deleted' AND state <> 'active' ORDER BY org"
 _SWEEP_READERS = (
     f"DELETE FROM loom.cell_readers WHERE read_at < now() - interval '{READER_ROW_DAYS} day'"
 )
@@ -104,6 +111,10 @@ _swept_at = -math.inf
 # starts, until that read is acknowledged.
 _acknowledged_at = -math.inf
 _now = time.monotonic  # the seam the tests replace
+# The worker of the pass this task runs, and the orgs with no live row it has warned of.
+_pass: contextvars.ContextVar[tuple[str, set[str]] | None] = contextvars.ContextVar(
+    "loom_org_registry_pass", default=None
+)
 
 
 def _reset_for_tests() -> None:
@@ -224,6 +235,109 @@ async def lookup(org: str) -> RegistryAnswer:
     if _loaded:
         return RegistryAnswer(_orgs.get(org), _required)
     return await _read_row(org)
+
+
+async def work_refused() -> list[str] | None:
+    """The sorted live orgs that are not active, which a pass's pick reads leave out; None
+    when this process may pick nothing (its cell gate is shut: no read landed, or the view
+    is older than the stale bound). [] off a cell. A deleted org is not listed: the
+    Postgres picks leave it out by `pg_refused_sql`'s lookup, so the list follows the orgs
+    suspended now, not every org the cell ever deleted. From the map in a process that
+    holds it; else one read, refused (503) when Postgres cannot answer it."""
+    from server.core import cell
+
+    if not settings.cell:
+        return []
+    if _holds:
+        if cell.gate_reason():
+            return None
+        return sorted(org for org, state in _orgs.items() if state != "active")
+    try:
+        rows = await pg.fetch(_REFUSED)
+    except Exception as e:  # re-raised as 503: an unread registry refuses, never serves
+        raise BackendUnavailableError(
+            f"this cell cannot read its org registry: {caller_text(e)}",
+            operation="org_registry",
+        ) from e
+    return [r["org"] for r in rows]
+
+
+def takes_work(org: str, refused: Collection[str] | None) -> bool:
+    """Whether a pass may act on an item of `org` now, after reading or claiming it and
+    before its first write for it; never when `refused` is None (the cell gate was shut).
+    A process that holds the map reads the live map, so a change applied since
+    `work_refused` refuses the next item; another process answers from `refused`, the
+    list its pass read."""
+    from server.core import cell
+    from server.core.cell import ORG_FREE
+
+    if refused is None:
+        return False
+    if not settings.cell or org in ORG_FREE:
+        return True
+    if not _holds:
+        return org not in refused
+    if cell.gate_reason():
+        return False
+    answer = RegistryAnswer(_orgs.get(org), _required)
+    if answer.missing:
+        _warn_missing(org)
+    return answer.admits
+
+
+def taken[T](
+    items: Iterable[T], refused: Collection[str] | None, org_of: Callable[[T], str]
+) -> Iterator[T]:
+    """Each item whose org `takes_work`, checked as the caller iterates; none when
+    `refused` is None (the cell gate is shut)."""
+    for item in items:
+        if takes_work(org_of(item), refused):
+            yield item
+
+
+def begin_pass(worker: str) -> contextvars.Token[tuple[str, set[str]] | None]:
+    """Bind `worker`'s pass to the current task, for `takes_work`'s warnings; the token
+    `end_pass` takes."""
+    return _pass.set((worker, set()))
+
+
+def end_pass(token: contextvars.Token[tuple[str, set[str]] | None]) -> None:
+    """Unbind the pass `begin_pass` bound."""
+    _pass.reset(token)
+
+
+def _warn_missing(org: str) -> None:
+    """One warning per org per pass for an item of an org with no live row: rows a deleted
+    org left, which only `loom org erase` removes."""
+    bound = _pass.get()
+    worker, warned = bound if bound is not None else ("-", set())
+    if org in warned:
+        return
+    warned.add(org)
+    log.warning("%s: refused an item of org %r, which has no live registry row", worker, org)
+
+
+def pg_refused_sql(column: str, param: int) -> str:
+    """A Postgres pick's term that leaves out the orgs `work_refused` listed (bound as
+    `$param`, a text array) and every deleted org, by a lookup on `loom.orgs`'s key."""
+    return (
+        f"{column} <> ALL(${param}::text[]) AND NOT EXISTS (SELECT 1 FROM loom.orgs o "
+        f"WHERE o.org = {column} AND o.state = 'deleted')"
+    )
+
+
+def ch_refused_sql(
+    column: str, refused: Collection[str], params: dict[str, Any], name: str = "refused"
+) -> str:
+    """A ClickHouse pick's term, ' AND ...', that leaves out the orgs in `refused`; '' when
+    it is empty. One parameter per form field's worth (`ch_params.chunks`), so the term
+    binds however many orgs are suspended."""
+    terms = []
+    for n, some in enumerate(ch_params.chunks(sorted(refused))):
+        key = f"{name}{n or ''}"
+        params[key] = some
+        terms.append(f"{column} NOT IN {{{key}:Array(String)}}")
+    return "".join(f" AND {t}" for t in terms)
 
 
 async def _read_row(org: str) -> RegistryAnswer:
