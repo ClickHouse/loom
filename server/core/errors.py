@@ -460,7 +460,7 @@ class OrgSuspendedError(LoomServerError):
     """403 — the org a call acts in is not active in this cell's org registry: suspended,
     or in a state this build does not know (docs/architecture/cells.md, "The org
     registry"). The call wrote nothing; a platform admin can make the org active again.
-    Background work already queued for the org runs, except a crawl source's sync."""
+    Worker passes leave the org's queued work in place until it is active again."""
 
     code = "ORG_SUSPENDED"
     status_code = 403
@@ -489,10 +489,11 @@ class OrgNotFoundError(LoomServerError):
 
 
 class OrgExistsError(LoomServerError):
-    """409 — `org.create` names an org the router's org directory holds from another create
-    request, an org placed before the directory registered it, or another spelling of a
-    placed org's name (docs/architecture/cells.md, "The org directory"). Nothing was
-    written; `org.get` reads the org, or create it under another name."""
+    """409 — `org.create` names an org the org directory holds from another create request,
+    an org placed before the directory registered it, or another spelling of a placed org's
+    name; with no router, a sign-up names an org already in use (docs/architecture/cells.md,
+    "The org directory"). Nothing was written; `org.get` reads the org, or create it under
+    another name."""
 
     code = "ORG_EXISTS"
     status_code = 409
@@ -511,6 +512,15 @@ class CellFullError(LoomServerError):
 
     def __init__(self, message: str, cell: str) -> None:
         super().__init__(message, cell=cell)
+
+
+class OwnerClaimSpentError(LoomServerError):
+    """409 — an org's owner claim was redeemed, expired or reissued before this redeem spent
+    it (docs/architecture/cells.md, "Owner claims"). Nothing was written; a platform admin
+    reissues the claim with `org.update`."""
+
+    code = "OWNER_CLAIM_SPENT"
+    status_code = 409
 
 
 class DirectoryReconcilingError(LoomServerError):

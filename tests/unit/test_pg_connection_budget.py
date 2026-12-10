@@ -594,7 +594,10 @@ async def test_recovery_leaves_its_sagas_for_the_next_pass_while_the_long_sessio
     from server.erasure.store import ledger
     from server.erasure.workers import recovery
 
-    rows: list[Any] = [{"id": "e1", "attempts": 2}, {"id": "e2", "attempts": 1}]
+    rows: list[Any] = [
+        {"id": "e1", "org": "o", "attempts": 2},
+        {"id": "e2", "org": "o", "attempts": 1},
+    ]
     resumed: list[Any] = []
 
     async def stuck(**_: Any) -> list[Any]:

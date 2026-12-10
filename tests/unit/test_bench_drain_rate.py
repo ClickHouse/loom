@@ -162,7 +162,7 @@ async def test_clickhouse_stopping_a_namespace_voids_the_run(
     claims = [SimpleNamespace(org="o", namespace="n", seq=1)]
 
     async def run_pass() -> DeliveryResult:
-        landed, failed = await app.publish_claims(claims)  # type: ignore[arg-type]
+        landed, failed = await app.publish_claims(claims, refused=[])  # type: ignore[arg-type]
         return DeliveryResult(claimed=1, published=landed, failed=failed)
 
     async def owed() -> int:
@@ -179,8 +179,8 @@ async def test_clickhouse_stopping_a_namespace_voids_the_run(
 
 
 async def test_the_audit_outbox_stopping_a_pass_voids_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], int, float]:
-        return [{"seq": 1}], 0, 0.0
+    async def claim_outbox(limit: int, **_: object) -> tuple[list[dict[str, Any]], int, float]:
+        return [{"org": "o", "seq": 1}], 0, 0.0
 
     async def publish_audits(rows: list[dict[str, Any]], start_by: float) -> Exception:
         return pg_publish.ClaimExpired("start_by passed")
@@ -206,7 +206,7 @@ async def test_the_time_running_out_inside_a_namespace_is_a_cut_not_a_stop(
     claims = [SimpleNamespace(org="o", namespace="n", seq=1)]
     probes = drain.Probes()
     with probes.installed():
-        await app.publish_claims(claims)  # type: ignore[arg-type]
+        await app.publish_claims(claims, refused=[])  # type: ignore[arg-type]
     assert probes.cut and probes.voided == ""
     assert app._Pass.check_time.__name__ == "check_time"  # restored
 
@@ -260,7 +260,7 @@ async def test_the_probes_count_groups_formed_and_started_and_read_the_cut(
     claims = [SimpleNamespace(org="o", namespace=f"n{i}", seq=i) for i in range(3)]
     probes = drain.Probes()
     with probes.installed():
-        landed, failed = await app.publish_claims(claims)  # type: ignore[arg-type]
+        landed, failed = await app.publish_claims(claims, refused=[])  # type: ignore[arg-type]
     assert (landed, failed) == (2, 0)
     assert (probes.formed, probes.started, probes.cut, probes.voided) == (3, 2, True, "")
     assert released == claims

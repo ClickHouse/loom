@@ -151,6 +151,7 @@ def test_embedder_is_available_before_reconciliation() -> None:
     src = (
         Path(__file__).resolve().parents[2] / "server" / "memory" / "workers" / "embedding.py"
     ).read_text()
-    assert src.index("embedder = get_embedder()") < src.index(
-        "find_memories_without_embedding_rows"
+    run_pass = src.split("async def run_pass", 1)[1]
+    assert run_pass.index("embedder = get_embedder()") < run_pass.index(
+        "await _reconcile(cfg, embedder"
     ), "the embedder must be acquired before the reconciliation block uses it"

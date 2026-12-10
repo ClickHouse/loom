@@ -8578,7 +8578,7 @@ fn org_create() {
         serde_json::from_str("{\"name\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::OrgClaimed = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\",\"owner_claim\":\"sample\",\"claim_url\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }
@@ -8588,7 +8588,7 @@ fn org_get() {
         serde_json::from_str("{\"name\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }
@@ -8605,11 +8605,10 @@ fn org_list() {
 #[test]
 fn org_update() {
     let value: clickhouse_loom::OrgUpdateInput =
-        serde_json::from_str("{\"name\":\"sample\",\"version\":1,\"display_name\":\"sample\"}")
-            .unwrap();
+        serde_json::from_str("{\"name\":\"sample\",\"version\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::OrgClaimed = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\",\"owner_claim\":\"sample\",\"claim_url\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }

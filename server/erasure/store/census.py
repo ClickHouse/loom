@@ -606,6 +606,12 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate(
         "loom.chunk_vectors", "1", UID, "chunk_vectors.drop", "chunk_vectors.drop", final=False
     ),
+    # The index table for memory search vectors: a copy of each indexed search
+    # document's vector under its identity, scope, key and version. Its step drops whole
+    # partitions, so every row of a namespace in scope leaves, and any row counts.
+    Substrate(
+        "loom.memory_vectors", "1", UID, "memory_vectors.drop", "memory_vectors.drop", final=False
+    ),
 )
 
 # Steps that mutate a table the census does not count, with the reason. The
@@ -732,6 +738,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A namespace erasure deletes its rows after the drop, a user erasure writes its
     # reset requests there; not counted. The step's census row is `loom.chunk_vectors`.
     "chunk_vectors.drop": ("loom.chunk_vector_state",),
+    # The same for the memory index (and its purge and size rows: requests and counts);
+    # its census row is `loom.memory_vectors`.
+    "memory_vectors.drop": ("loom.memory_vector_state",),
 }
 
 # Every other `loom.*` table in schemas/schema.sql, with the reason it holds
@@ -862,6 +871,16 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.machine_identities": "auth plane: registered bots and their public keys; no memory.",
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
+    "loom.org_directory": (
+        "with no router, each org's row: display name, origin, version and its owner claim's "
+        "hash and times; no memory, no subject or email."
+    ),
+    "loom.org_admins": (
+        "auth plane, with no router: the account subjects a redeemed owner claim made org "
+        "admins of an org, and when each was granted or revoked; no memory content. A revoked "
+        "row is kept, as a revoked grant is, and no erasure deletes a row: org.update "
+        "remove_org_admin revokes one."
+    ),
     "loom.retention_restamps": (
         "the retention ledger: org, namespace and table names with the times of the "
         "lowerings each table's TTL recalculation covered; no memory."

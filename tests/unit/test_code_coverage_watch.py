@@ -68,7 +68,7 @@ class Fake:
         row = self.watches.get((org, ns, sha, inbox))
         return None if row is None or row.is_deleted else row
 
-    async def pending_watches(self, *, limit=5000):
+    async def pending_watches(self, *, limit=5000, refused=()):
         rows = [r for r in self.watches.values() if not r.is_deleted]
         return [r for r in rows if r.delivered_at is None][:limit]
 

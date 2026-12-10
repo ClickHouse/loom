@@ -12017,7 +12017,7 @@ export interface OrgCreateInput {
   display_name?: string;
 }
 
-export interface Org {
+export interface OrgClaimed {
   /** The org's name. */
   name: string;
   /** `active`. A state a later build writes is refused by the org's cell like a suspended org (403 `ORG_SUSPENDED`). */
@@ -12026,9 +12026,9 @@ export interface Org {
   display_name: string;
   /** A name from before the name rule, or a reserved one: it serves, and gets no org host. */
   legacy_name: boolean;
-  /** What made the row: `admin` (org.create), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). */
+  /** What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell */
   origin: string;
-  /** The cell the org is placed on. */
+  /** The cell the org is placed on; empty with no router. */
   cell: string;
   /** The row's version, which org.update names. */
   version: number;
@@ -12036,11 +12036,48 @@ export interface Org {
   created_at: string;
   /** When the row last changed (ISO 8601). */
   updated_at: string;
+  /** How many owner claims were issued for the org; 0 for none. */
+  owner_claim_version: number;
+  /** When the unredeemed owner claim expires (ISO 8601); null when none is live. */
+  owner_claim_expires_at: string | null;
+  /** When the last owner claim was redeemed (ISO 8601); null while unclaimed. */
+  claimed_at: string | null;
+  /** The one-time owner claim its owner posts at `claim_url` to become org admin. A replayed create answers it again while unredeemed and unexpired; else empty. */
+  owner_claim: string;
+  /** Where the owner posts the claim. */
+  claim_url: string;
 }
 
 export interface OrgGetInput {
   /** The org's name. */
   name: string;
+}
+
+export interface OrgGetOutput {
+  /** The org's name. */
+  name: string;
+  /** `active`. A state a later build writes is refused by the org's cell like a suspended org (403 `ORG_SUSPENDED`). */
+  state: string;
+  /** The name shown for the org. */
+  display_name: string;
+  /** A name from before the name rule, or a reserved one: it serves, and gets no org host. */
+  legacy_name: boolean;
+  /** What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell */
+  origin: string;
+  /** The cell the org is placed on; empty with no router. */
+  cell: string;
+  /** The row's version, which org.update names. */
+  version: number;
+  /** When the row was written (ISO 8601). */
+  created_at: string;
+  /** When the row last changed (ISO 8601). */
+  updated_at: string;
+  /** How many owner claims were issued for the org; 0 for none. */
+  owner_claim_version: number;
+  /** When the unredeemed owner claim expires (ISO 8601); null when none is live. */
+  owner_claim_expires_at: string | null;
+  /** When the last owner claim was redeemed (ISO 8601); null while unclaimed. */
+  claimed_at: string | null;
 }
 
 export interface OrgListInput {
@@ -12053,12 +12090,14 @@ export interface OrgListInput {
   /** Only orgs on this cell. */
   cell?: string | null;
   /** Only orgs of this origin. */
-  origin?: "admin" | "backfill" | "config" | null;
+  origin?: "admin" | "backfill" | "config" | "self_service" | null;
+  /** Only orgs a create made whose owner claim expired unredeemed before this time (ISO 8601 with a time zone); empty filters none. */
+  unclaimed_before?: string;
 }
 
 export interface OrgListOutput {
   /** The page, in name order. */
-  orgs: Org[];
+  orgs: OrgGetOutput[];
   /** Pass as `cursor` for the next page; empty at the end. */
   next_cursor: string;
 }
@@ -12089,8 +12128,12 @@ export interface OrgUpdateInput {
   name: string;
   /** The version org.get or org.list answered: a row changed since answers 409 `PRECONDITION_FAILED`. */
   version: number;
-  /** The new display name. */
-  display_name: string;
+  /** The new display name; null leaves it. */
+  display_name?: string | null;
+  /** Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. */
+  reissue_owner_claim?: boolean;
+  /** A subject an owner claim made org admin: revoked, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writ */
+  remove_org_admin?: string;
 }
 
 export interface PolicyCheckInput {
@@ -15214,12 +15257,12 @@ export interface OpMap {
   "ops.projection_failures.list": { input: OpsProjectionFailuresListInput; output: OpsProjectionFailuresListOutput };
   "ops.projection_failures.resolve": { input: OpsProjectionFailuresResolveInput; output: OpsProjectionFailuresResolveOutput };
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
-  "org.create": { input: OrgCreateInput; output: Org };
-  "org.get": { input: OrgGetInput; output: Org };
+  "org.create": { input: OrgCreateInput; output: OrgClaimed };
+  "org.get": { input: OrgGetInput; output: OrgGetOutput };
   "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
-  "org.update": { input: OrgUpdateInput; output: Org };
+  "org.update": { input: OrgUpdateInput; output: OrgClaimed };
   "policy.check": { input: PolicyCheckInput; output: PolicyCheckOutput };
   "policy.decisions": { input: PolicyDecisionsInput; output: PolicyDecisionsOutput };
   "policy.delete": { input: PolicyDeleteInput; output: PolicyDeleteOutput };

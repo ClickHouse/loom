@@ -75,9 +75,9 @@ def test_the_signup_tally_counts_every_replica(cluster: FakeCluster) -> None:
     async def run() -> None:
         with cluster.on(a):
             for _ in range(ss.HUMAN_SIGNUPS_PER_HOUR):
-                assert await ss._human_signups.allow("10.0.0.1")
+                assert await ss.human_signups.allow("10.0.0.1")
         with cluster.on(b):
-            assert not await ss._human_signups.allow("10.0.0.1")
+            assert not await ss.human_signups.allow("10.0.0.1")
 
     asyncio.run(run())
 

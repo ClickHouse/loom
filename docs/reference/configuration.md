@@ -141,6 +141,11 @@ Authentication, tokens and identity providers.
 | `LOOM_WORKLOAD_EXCHANGES_PER_AGENT` | `int` | `300` |  | Workload-token exchanges one agent of a trust (a token with an agent claim) may make in 10 minutes, so one agent's loop cannot spend the trust's. A trust without agents has only `workload_exchanges_per_trust`. |
 | `LOOM_SELF_SIGNUP` | `'off' \| 'open'` | `'off'` |  | Browser self-signup: "off" (endpoint 404s) or "open" (/v1/auth/self-signup mints JWTs scoped to the requested namespace). A non-loopback bind refuses "open" unless identity_provider is "trust-network", allow_insecure is set, or oauth_login_provider is "oidc" (which closes sign-up). |
 | `LOOM_SELF_SIGNUP_ORG` | `str` | `'dev'` |  | Default org for self-signed tokens. |
+| `LOOM_SELF_SIGNUP_NEW_ORG` | `bool` | `False` | live | Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an email, and the verified link creates the org with an owner claim. Off: its routes answer 404 ORG_SIGNUP_DISABLED. Needs mail (LOOM_SMTP_URL), and under the Postgres authority LOOM_CELL, where it runs on the router's first cell. With no router, a sign-up can take the name of an org that exists only in minted tokens that have written nothing: register such an org with org.create before turning this on. |
+| `LOOM_SELF_SIGNUP_ORGS_PER_IDENTITY` | `int` | `5` | live | Orgs one mailbox may sign up for in 24 hours, at most 1,000; 0 = no limit. A mailbox is the address without a +tag, and without dots where its provider ignores them. |
+| `LOOM_SELF_SIGNUP_ORGS_PER_DOMAIN` | `int` | `20` | live | Orgs one mail domain may sign up for in 24 hours, at most 10,000; 0 = no limit. Not applied to LOOM_SELF_SIGNUP_SHARED_EMAIL_DOMAINS, whose mailboxes are counted apart. |
+| `LOOM_SELF_SIGNUP_SHARED_EMAIL_DOMAINS` | `str` | `'gmail.com,googlemail.com,outlook.com,hotmail.com,live.co…` | live | Comma-separated mail domains many unrelated people share, which the per-domain org sign-up limit does not count. |
+| `LOOM_ORG_OWNER_CLAIM_TTL_HOURS` | `int` | `72` | live | Hours an org's owner claim stays redeemable, from 1 to 720 (30 days); a platform admin reissues an expired one (org.update reissue_owner_claim). |
 | `LOOM_SMTP_URL` | `str` | *(unset)* |  | The mail server Loom's emails go through (invitations, notices, and join requests to a namespace's admins): `smtps://user:password@host:465`, or `smtp://` on 587 with STARTTLS. Empty: no email; the inviter passes the link on, and a join request waits in the dashboard. |
 | `LOOM_MAIL_FROM` | `str` | `''` |  | The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none. |
 | `LOOM_SMTP_TIMEOUT_SECONDS` | `float` | `10.0` |  | Seconds one email's whole send may take, from when it is queued, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on, a join request waits in the dashboard), inside the dashboard's 60 s request. |
@@ -975,6 +980,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` | `float` | `8.0` | live | Seconds a knowledge.search waits on its reranker before it keeps the fused order. |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` | `int` | `4` | live | Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the HNSW index off for the deployment: no search uses an index and the index worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a rollback to a build without the index. |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | `int` | `200000` | live | Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast. |
+| `LOOM_MEMORY_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` | `int` | `0` | live | Namespaces of one org whose memory search vectors get an HNSW index in loom.memory_vectors, the largest first. 0 turns the memory index off: no write copies a vector into it and the index worker drops every partition. Set 0 and wait for loom.memory_vectors to empty before a rollback to a build without the index. |
+| `LOOM_MEMORY_VECTOR_INDEX_MIN_ROWS` | `int` | `600000` | live | loom.memory_embeddings rows a namespace must hold before its memory vectors are indexed: past the largest read set the exact scan was measured at. An indexed namespace keeps its index until it holds fewer than half as many. |
 
 ### Knowledge gaps
 
@@ -2014,7 +2021,7 @@ Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage
 | `LOOM_RETENTION_AUDIT_LOG_DAYS` | `int` | `0` |  | Days `loom.audit_log` rows are kept; 0 = forever, independent of namespace retention. A person's Undo of a retirement holds by its record there: one aged out stops holding, and the conflict resolver may judge and retire that pair again. |
 | `LOOM_RETENTION_AGENT_EVENTS_DAYS` | `int` | `0` |  | Days `loom.agent_events` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_MEMORY_DAYS` | `int` | `0` |  | Days a memory key and its version history are kept, from the key's first write; 0 = forever. The Postgres authority refuses it. |
-| `LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS` | `int` | `0` |  | Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority refuses it. |
+| `LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS` | `int` | `0` |  | Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are kept; 0 = forever. The Postgres authority refuses it. |
 | `LOOM_RETENTION_CONVERSATIONS_DAYS` | `int` | `0` |  | Days `loom.conversations` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_CHUNKS_DAYS` | `int` | `0` |  | Days `loom.chunks` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_DOCUMENTS_DAYS` | `int` | `0` |  | Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it. |

@@ -20,8 +20,10 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, ChecksRequiredError, ValidationError
 from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.repo_base import _CHClient
+from server.core.vectors.index import state as index_state
 from server.erasure.domain.scopes import may_cover
 from server.memory.domain import refusals
+from server.memory.domain.vector_index import MEMORY_INDEX
 
 # Protocol constant: an eraser acquires every stripe of its scope (a user erasure the
 # organization's too); a publisher one stripe of each of its scopes.
@@ -1188,7 +1190,9 @@ async def _embedding_retirements(
 
 
 async def _delete_old_vector(ch: _CHClient, row: Mapping[str, Any]) -> None:
-    """Clean an orphan without introducing a row after a physical erasure."""
+    """Clean an orphan without introducing a row after a physical erasure, and ask the
+    memory vector index to drop the copies of what it deleted (`request_purge`): the
+    publication holds its locks here, so the drop is left to the index build."""
     set_query_tag("memory.retire_orphan_vector")
     await ch.execute(
         "DELETE FROM loom.memory_embeddings WHERE org={org:String} "
@@ -1211,4 +1215,7 @@ async def _delete_old_vector(ch: _CHClient, row: Mapping[str, Any]) -> None:
             )
         },
         settings={"lightweight_deletes_sync": 2},
+    )
+    await index_state.request_purge(
+        MEMORY_INDEX, str(row["org"]), str(row["namespace"]), actor="process:memory-refusals", ch=ch
     )

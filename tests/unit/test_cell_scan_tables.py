@@ -1,4 +1,4 @@
-"""`cell_scan.LOG_TABLES` against the schema: every table with an `org` column is a log
+"""`cell_ch.LOG_TABLES` against the schema: every table with an `org` column is a log
 table or one of `_DATA_TABLES` below, so a new one is judged the day it lands, and a table a
 view fills from a log table is a log table too. CH-free."""
 
@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 
-from server.cli.cell_scan import LOG_TABLES
+from server.core.cell_ch import LOG_TABLES
 from tests.log_tables import LOGGED, closure
 from tests.unit import schema_ddl
 
@@ -141,6 +141,8 @@ _DATA_TABLES = frozenset(
         "loom.memory_term_freq",
         "loom.memory_usage_events",
         "loom.memory_usage_totals",
+        "loom.memory_vector_state",
+        "loom.memory_vectors",
         "loom.memory_versions",
         "loom.memory_webhook_outbox",
         "loom.memory_webhooks",
@@ -158,6 +160,8 @@ _DATA_TABLES = frozenset(
         "loom.namespaces",
         "loom.oauth_state",
         "loom.operator_edges",
+        "loom.org_admins",
+        "loom.org_directory",
         "loom.org_model_calls",
         "loom.org_retention",
         "loom.policy_decisions",
@@ -220,8 +224,7 @@ def test_every_table_with_an_org_column_is_judged() -> None:
     assert not LOG_TABLES & _DATA_TABLES, LOG_TABLES & _DATA_TABLES
     unjudged = sorted(tables - LOG_TABLES - _DATA_TABLES)
     assert not unjudged, (
-        "tables with an org column in neither cell_scan.LOG_TABLES nor _DATA_TABLES here: "
-        f"{unjudged}"
+        f"tables with an org column in neither cell_ch.LOG_TABLES nor _DATA_TABLES here: {unjudged}"
     )
     assert not (LOG_TABLES | _DATA_TABLES) - tables, (LOG_TABLES | _DATA_TABLES) - tables
 

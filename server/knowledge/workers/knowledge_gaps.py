@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.knowledge.app import gaps as gaps_app
 from server.knowledge.domain.gaps import Group, gap_id, merge_groups, ranked
@@ -50,7 +51,7 @@ async def first_pass_due() -> bool:
     than `knowledge_gaps_interval_seconds`: a daily pass would otherwise wait out the
     boot stagger on processes that live a few hours, and a restart must not rebuild what
     a pass just wrote."""
-    if not await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 1):
+    if not await gaps_store.namespaces_to_build(gaps_store.MISS_DAYS, 1, refused=()):
         return False
     age = await gaps_store.seconds_since_last_build()
     return age is None or age >= settings.knowledge_gaps_interval_seconds
@@ -63,12 +64,18 @@ async def run_pass() -> KnowledgeGapsResult:
         pass_context.mark_idle()
         return result
     with record_pass("knowledge_gaps") as rec:
-        pairs = await gaps_store.namespaces_to_build(
-            gaps_store.MISS_DAYS, settings.knowledge_gaps_max_namespaces
-        )
+        refused = await org_registry.work_refused()
+        pairs = []
+        if refused is not None:  # None: a shut cell gate, nothing may be taken
+            pairs = await gaps_store.namespaces_to_build(
+                gaps_store.MISS_DAYS, settings.knowledge_gaps_max_namespaces, refused=refused
+            )
         for org, namespace in pairs:
             # A lost lease stops the pass: the new leader runs its own.
             pass_context.check_stop()
+            if not org_registry.takes_work(org, refused):
+                result.kept += 1  # its org is not active on this cell: it keeps its last build
+                continue
             pass_context.set_namespace(f"{org}/{namespace}")
             try:
                 built = await build_namespace(org, namespace)

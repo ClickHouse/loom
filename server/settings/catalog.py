@@ -533,6 +533,28 @@ class AuthSettings(BaseModel):
     self_signup: Literal["off", "open"] = "off"
     # Default org for self-signed tokens.
     self_signup_org: str = "dev"
+    # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
+    # email, and the verified link creates the org with an owner claim. Off: its routes
+    # answer 404 ORG_SIGNUP_DISABLED. Needs mail (LOOM_SMTP_URL), and under the Postgres
+    # authority LOOM_CELL, where it runs on the router's first cell. With no router, a
+    # sign-up can take the name of an org that exists only in minted tokens that have
+    # written nothing: register such an org with org.create before turning this on.
+    self_signup_new_org: Annotated[bool, LIVE] = False
+    # Orgs one mailbox may sign up for in 24 hours, at most 1,000; 0 = no limit. A mailbox
+    # is the address without a +tag, and without dots where its provider ignores them.
+    self_signup_orgs_per_identity: Annotated[int, LIVE] = Field(default=5, ge=0, le=1000)
+    # Orgs one mail domain may sign up for in 24 hours, at most 10,000; 0 = no limit. Not
+    # applied to LOOM_SELF_SIGNUP_SHARED_EMAIL_DOMAINS, whose mailboxes are counted apart.
+    self_signup_orgs_per_domain: Annotated[int, LIVE] = Field(default=20, ge=0, le=10000)
+    # Comma-separated mail domains many unrelated people share, which the per-domain org
+    # sign-up limit does not count.
+    self_signup_shared_email_domains: Annotated[str, LIVE] = (
+        "gmail.com,googlemail.com,outlook.com,hotmail.com,live.com,yahoo.com,icloud.com,"
+        "me.com,aol.com,proton.me,protonmail.com,gmx.com,mail.com,yandex.com,zoho.com"
+    )
+    # Hours an org's owner claim stays redeemable, from 1 to 720 (30 days); a platform
+    # admin reissues an expired one (org.update reissue_owner_claim).
+    org_owner_claim_ttl_hours: Annotated[int, LIVE] = Field(default=72, ge=1, le=720)
 
     # The mail server Loom's emails go through (invitations, notices, and join requests to a
     # namespace's admins): `smtps://user:password@host:465`, or `smtp://` on 587 with STARTTLS.
@@ -2543,6 +2565,16 @@ class KnowledgeSettings(BaseModel):
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
+    # Namespaces of one org whose memory search vectors get an HNSW index in
+    # loom.memory_vectors, the largest first. 0 turns the memory index off: no write
+    # copies a vector into it and the index worker drops every partition. Set 0 and
+    # wait for loom.memory_vectors to empty before a rollback to a build without the
+    # index.
+    memory_vector_index_max_namespaces_per_org: Annotated[int, LIVE] = Field(default=0, ge=0)
+    # loom.memory_embeddings rows a namespace must hold before its memory vectors are
+    # indexed: past the largest read set the exact scan was measured at. An indexed
+    # namespace keeps its index until it holds fewer than half as many.
+    memory_vector_index_min_rows: Annotated[int, LIVE] = Field(default=600_000, ge=0)
 
     # ---- knowledge gaps ----
     # Record searches that found nothing and group them daily into knowledge.gaps.list
@@ -6107,8 +6139,8 @@ class StorageSettings(BaseModel):
     # Days a memory key and its version history are kept, from the key's first write;
     # 0 = forever. The Postgres authority refuses it.
     retention_memory_days: int = 0
-    # Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority
-    # refuses it.
+    # Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are
+    # kept; 0 = forever. The Postgres authority refuses it.
     retention_memory_embeddings_days: int = 0
     # Days `loom.conversations` rows are kept; 0 = forever.
     retention_conversations_days: int = 0

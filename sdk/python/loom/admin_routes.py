@@ -214,7 +214,7 @@ class AdminRoutes:
         )
 
     async def revocations(self, params: dict[str, Any] | None = None) -> Any:
-        """`GET /v1/admin/revocations` (platform_admin). The unexpired revocations, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's and SCIM's, `?since=` to those written since (see `loom revoke-token --list`). `params` are its query parameters."""
+        """`GET /v1/admin/revocations` (platform_admin). The unexpired revocations, newest first, at most `limit` (1000 by default); `?subject=` narrows them to one subject's own row, an operator cutoff's, SCIM's and its org admin removals, `?since=` to those written since (see `loom revoke-token --list`). `params` are its query parameters."""
         return await self._agent.transport.request_json(
             "GET", "/v1/admin/revocations", params=params
         )

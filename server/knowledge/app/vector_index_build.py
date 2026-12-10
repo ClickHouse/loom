@@ -10,6 +10,7 @@ from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.store import vector_index as repo
+from server.memory.domain.vector_index import INDEX_SPECS
 from server.workers import pass_context
 
 WORKER = docs.DOCUMENT_INDEX.worker
@@ -36,6 +37,7 @@ DOCUMENTS = build.Plane(
     spare_keys=docs.CANDIDATE_SPARE_KEYS,
     parse_key=docs.parse_key,
     worn=docs.worn,
+    indexes=INDEX_SPECS,
 )
 
 

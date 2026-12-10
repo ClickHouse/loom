@@ -12,6 +12,7 @@ from uuid import UUID
 
 from server.core import org_registry, pg
 from server.core.cell import TENANCY_ADD
+from server.core.errors import BackendUnavailableError
 
 # What a directory row carries into loom.orgs, in the upsert's order.
 FIELDS = (
@@ -22,11 +23,17 @@ FIELDS = (
     "version",
     "created_at",
     "updated_at",
+    "owner_claim_sha256",
+    "owner_claim_expires_at",
+    "owner_claim_version",
+    "claimed_at",
 )
+_CLAIM = FIELDS[-4:]
 
 _SYNC_STATE = "SELECT generation, seq FROM loom.org_sync_state WHERE cell = $1"
 _LOCAL = (
-    "SELECT org, display_name, legacy_name, origin, version FROM loom.orgs "
+    "SELECT org, display_name, legacy_name, origin, version, owner_claim_sha256, "
+    "owner_claim_expires_at, owner_claim_version, claimed_at FROM loom.orgs "
     "WHERE org = ANY($1::text[]) AND version IS NOT NULL"
 )
 # A row lands only above the version this cell holds, and only a row written stores a new
@@ -34,7 +41,8 @@ _LOCAL = (
 # read an older version and commits late changes no row.
 _UPSERT = (
     f"INSERT INTO loom.orgs (org, {', '.join(FIELDS)}, change_seq) "
-    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, nextval('loom.orgs_change_seq')) "
+    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, "
+    "nextval('loom.orgs_change_seq')) "
     "ON CONFLICT (org) DO UPDATE SET "
     + ", ".join(f"{f} = excluded.{f}" for f in FIELDS)
     + ", change_seq = excluded.change_seq "
@@ -57,10 +65,31 @@ _BACKFILLED = "UPDATE loom.org_registry_state SET backfilled_at = now() WHERE ba
 
 
 def stored(row: dict[str, Any]) -> dict[str, Any]:
-    """A directory row from the router's JSON, its values as loom.orgs stores them."""
+    """A directory row from the router's JSON, its values as loom.orgs stores them. A row
+    with no owner claim columns is a router replica of the build before them, whose row
+    must not land at a version the claim's columns then could not: the pass fails, and
+    the next one asks again."""
+    if "owner_claim_version" not in row:
+        raise BackendUnavailableError(
+            "the router's org feed carries no owner claim columns (a router of an earlier "
+            "build): retried"
+        )
     out = {k: row[k] for k in ("org", *FIELDS)}
-    for k in ("created_at", "updated_at"):
-        out[k] = datetime.fromisoformat(row[k])
+    for k in ("created_at", "updated_at", "owner_claim_expires_at", "claimed_at"):
+        out[k] = datetime.fromisoformat(row[k]) if row[k] is not None else None
+    if out["owner_claim_sha256"] is not None:
+        out["owner_claim_sha256"] = bytes.fromhex(out["owner_claim_sha256"])
+    return out
+
+
+def _as_json(row: Any) -> dict[str, Any]:
+    """A loom.orgs row as the router's JSON carries it: hashes in hex, times in ISO 8601."""
+    out = dict(row)
+    for k in _CLAIM:
+        if isinstance(out[k], datetime):
+            out[k] = out[k].isoformat()
+        elif out[k] is not None and k == "owner_claim_sha256":
+            out[k] = bytes(out[k]).hex()
     return out
 
 
@@ -74,8 +103,8 @@ async def sync_state(cell: str) -> tuple[str | None, int]:
 
 
 async def local_rows(orgs: list[str]) -> dict[str, dict[str, Any]]:
-    """The rows this cell copied for `orgs`, by org."""
-    return {r["org"]: dict(r) for r in await pg.fetch(_LOCAL, orgs)}
+    """The rows this cell copied for `orgs`, by org, as the router's JSON carries them."""
+    return {r["org"]: _as_json(r) for r in await pg.fetch(_LOCAL, orgs)}
 
 
 async def apply(cell: str, generation: str, seq: int, rows: list[dict[str, Any]]) -> None:
