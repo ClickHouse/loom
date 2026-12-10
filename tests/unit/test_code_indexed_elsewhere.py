@@ -1030,6 +1030,74 @@ async def test_a_block_made_stale_by_a_shipment_to_another_namespace_says_stale(
     )
 
 
+async def test_the_status_s_heads_and_lag_are_of_the_call_s_own_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`code.index_status` without a commit serves a status cached for a while. For an
+    entry another Loom instance indexes, a shipment applied since moved the head, the
+    tip, the time of the last shipment and its lag: the answer takes all of them from
+    the call's own state read, which it makes anyway, beside the shipment rows of that
+    read. Nothing else is read."""
+    from datetime import datetime as _dt
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app import index_status
+
+    a0, a1, tip0, tip1 = "a" * 40, "b" * 40, "e" * 40, "f" * 40
+    t0, t1 = _dt(2026, 1, 1, 9), _dt(2026, 1, 1, 10)
+
+    def shipped_at(head: str, tip: str, ahead: int, at: Any, batch: str) -> dict[str, Any]:
+        row = {"commit": head, "remote_head": tip, "ahead": ahead, "complete": True}
+        return {
+            "git_head": {"value": head, "detail": "snapshot", "updated_at": at},
+            "clone_head": {"value": tip, "detail": "main", "updated_at": at},
+            "index_shipment": {"value": batch, "detail": json.dumps(row), "updated_at": at},
+        }
+
+    state = shipped_at(a0, tip0, 3, t0, "batch-1")
+    reads: list[str] = []
+
+    class Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            reads.append(ns)
+            return dict(state)
+
+        async def table_counts(self, org: str, ns: str, **kw: Any) -> dict[str, int]:
+            return {}
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            return set()
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    async def nothing(*args: Any, **kw: Any) -> Any:
+        return {}
+
+    async def calibrated(org: str, ns: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(index_status, "CodeRepo", Repo)
+    monkeypatch.setattr(index_status, "_worker_passes_from_ledger", nothing)
+    monkeypatch.setattr(index_status, "_calibration_warnings", calibrated)
+    asked = CodeIndexStatusInput(org=ORG, namespace=NS)
+    index_status.reset_repo_status_cache()
+    try:
+        out = await index_status.handle_code_index_status(asked)
+        assert (out.git_head, out.clone_head, out.fast_tier_lag) == (a0, tip0, 3)
+        state = shipped_at(a1, tip1, 0, t1, "batch-2")  # applied since the status was cached
+        reads.clear()
+        out = await index_status.handle_code_index_status(asked)
+        assert (out.git_head, out.clone_head, out.fast_tier_lag) == (a1, tip1, 0)
+        assert out.clone_fetched_at.startswith("2026-01-01T10:00")
+        assert out.state["index_shipment"]["value"] == "batch-2"
+        assert reads == [NS]  # the one state read the call makes anyway
+        cached = await index_status._repo_status_cached(_entry())
+        assert (cached.git_head, cached.fast_tier_lag) == (a0, 3)  # left as it was
+    finally:
+        index_status.reset_repo_status_cache()
+
+
 async def test_a_mirror_command_refuses_an_externally_indexed_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

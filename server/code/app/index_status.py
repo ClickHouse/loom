@@ -513,6 +513,24 @@ def _shown_row(key: str, row: Any) -> dict[str, str]:
     }
 
 
+def _fresh_shipped_heads(st: CodeIndexStatusOutput, state: IndexState, cfg: Any) -> None:
+    """The heads, the last shipment's time and the fast tier's lag of an entry another
+    Loom instance indexes, from this call's state read, as its shipment rows are: one
+    answer of one read, not of a status cached before the last shipment. No git is
+    asked: such an entry's lag is the one its shipments carry (`published_lags`)."""
+    from server.code.app.common import fetch_freshness
+
+    _fresh_heads(st, state)
+    st.clone_fetched_at, st.fetch_overdue = fetch_freshness(
+        (state.get("clone_head") or {}).get("updated_at"),
+        indexed_at=(state.get("git_head") or {}).get("updated_at"),
+        external=True,
+    )
+    tip = published_clone_head(state, cfg.git_branch)
+    marks = {"git_head": st.git_head}
+    _set_fast_lag(st, published_lags(state, marks, tip, shipped=True)["git_head"])
+
+
 def _fresh_shipment_keys(st: CodeIndexStatusOutput, state: IndexState) -> None:
     """The shipment rows of `st.state` from this call's state read, not the cached
     status's: an operator waits on `index_shipment_unfinished` before a rollback, and a
@@ -759,11 +777,12 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
         org, ns, published=state.get("unit_risk_summary")
     )
     unknown_lag = shipment_unfinished(state, external=external) or (external and read is None)
-    if unknown_lag:
-        # this call's read, whatever the cached status counted; unread: not known either
-        _lag_unknown(st)
     if external and read is not None:
         _fresh_shipment_keys(st, read)
+        _fresh_shipped_heads(st, read, entry)
+    if unknown_lag:
+        # this call's read, whatever the cached status counted; unread: not known either
+        _set_fast_lag(st, -1)
     st.build_commit = settings.build_commit
     cat = code_op_catalogue()
     st.ops, st.request_fields = cat.ops, cat.request_fields
@@ -805,14 +824,14 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     return st
 
 
-def _lag_unknown(st: CodeIndexStatusOutput) -> None:
-    """The fast tier's lag in `st` is unknown (-1): the headline and the row of the tier
-    that advances `git_head` alike, on copies, not on the cached status's rows."""
+def _set_fast_lag(st: CodeIndexStatusOutput, lag: int) -> None:
+    """The fast tier's lag in `st`: the headline and the row of the tier that advances
+    `git_head` alike, on copies, not on the cached status's rows."""
     from server.code.domain.index import tier_health
 
-    st.fast_tier_lag = -1
+    st.fast_tier_lag = lag
     st.tier_health = [
-        t.model_copy(update={"lag_commits": -1})
+        t.model_copy(update={"lag_commits": lag})
         if tier_health.WATERMARK_FOR_TIER.get(t.tier) == "git_head"
         else t
         for t in st.tier_health
