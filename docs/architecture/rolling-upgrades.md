@@ -3160,10 +3160,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      that runs the source sync worker ends that registration and queues its copies for
      retirement at the source's next turn. So people disconnect only once every Loom
      process runs N, and a rollback to N-1 retires every copied source whose owner
-     disconnected.
+     disconnected. N's owner deletion and namespace erasure call the revoke route before
+     they delete an account row, and a server one release behind deletes the rows
+     without asking the worker, which leaves the tokens in the worker's mount with no
+     row to name them. So the `person_authorization` key is added to the routes file
+     only once every server replica and every worker replica run a build with the revoke
+     route; before a server rollback the key is removed and the operator deletes the
+     token records under the worker's mount path, and people connect again after it. An
+     erasure ledger row an older build resumes lacks the `worker_credentials.revoke`
+     step name and runs the rest as before.
      `tests/unit/test_mcp_worker_route_config.py`,
-     `tests/integration/test_worker_authorize_routes.py` and
-     `tests/integration/test_worker_disconnect.py` check the server's half,
+     `tests/integration/test_worker_authorize_routes.py`,
+     `tests/integration/test_worker_disconnect.py` and
+     `tests/integration/test_mcp_worker_pg_erasure.py` check the server's half,
      `source_worker/tests/test_profile_authorization.py` and
      `source_worker/tests/test_authorization.py` the worker's, and the mixed-version
      gate does not check this rule.
@@ -3380,6 +3389,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      projection and the settings stay. `tests/integration/test_run_as_served.py`
      checks that a row inserted without the column reads as a current read, and the
      mixed-version gate does not check this rule.
+181. **The receipt of a document passage a packed answer shows** (rows of
+     `loom.read_receipts`, no migration, no column): N writes one receipt for each
+     document passage that a `context.pack` or a `memory.stack` prints and for each
+     passage of the block a `memory.ask` or a `memory.brief` gave the model
+     ([read receipts](read-receipts.md#documents)). N-1 writes the memory rows of those
+     four answers and no passage receipt, so a run it served lists no document from
+     them, and nothing is written for those reads later. While both serve, such a
+     passage has a receipt or none by the replica that answered, and a missing receipt
+     means "not recorded". Both builds read and erase the rows: a passage row has the
+     columns of any receipt N writes, and N-1 names none it does not know (rule 180). No
+     gate holds the rollout and a rollback has nothing to undo.
+     `tests/unit/test_read_receipts.py` and
+     `tests/integration/test_read_receipts_passages.py` check N's side, and the
+     mixed-version gate checks both (`passage_receipts_across`).
 
 182. **A SQL user whose grant names its views** (migration `183_sql_runs_view.sql`, the
      view `loom.sql_v1_runs`; the settings profile `loom_sql_surface_views`). N's
@@ -3427,6 +3450,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - `memory.amend` on this build writes a correction and the head's copy two stamps
   above it; a base build that has no such op answers 404 and serves the amended key's
   current text (rule 149);
+- a `context.pack` with documents and a `memory.ask` that this build serves under a run
+  leave a receipt for the document passage each shows, which `run.reliance` lists on
+  either build; the same reads served by a base build that writes no passage receipt
+  list the run's memory and no document (`passage_receipts_across`, rule 181);
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);

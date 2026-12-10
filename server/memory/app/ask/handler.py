@@ -348,7 +348,7 @@ async def _handle_prepared_ask(
         _schedule_deferred_consistency(input, res)
 
     _grounding = _grounding_for(res, retrieval_query, input)
-    return MemoryAskOutput(
+    out = MemoryAskOutput(
         answer=res.answer,
         source=res.source,  # type: ignore[arg-type]
         abstain=res.abstain,
@@ -406,6 +406,8 @@ async def _handle_prepared_ask(
         knowledge_hits=int(res.knowledge_hits or 0),
         count_recomputed=bool(res.count_recomputed),
     )
+    out._knowledge_passages = list(res.knowledge_passages)
+    return out
 
 
 def _grounding_for(res: MemoryAskResult, retrieval_query: str, input: MemoryAskInput) -> Any:

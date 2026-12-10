@@ -1,11 +1,13 @@
-"""Private HTTP callbacks for Loom's transient reads, connection enrollment and a
-person's own authorization."""
+"""Private HTTP callbacks for Loom's transient reads, an account's listing and search,
+connection enrollment and a person's own authorization."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import asdict
-from typing import Literal
+from typing import Any, Literal
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -63,10 +65,51 @@ def _bodyless_grant(request: Request) -> str | JSONResponse:
     return auth[0][7:]
 
 
+_Answer = AbstractAsyncContextManager[tuple[dict[str, Any], float]]
+
+
+def _read_answer(
+    service: ReadService, operation: Literal["live", "check_access"]
+) -> Callable[[str], _Answer]:
+    @asynccontextmanager
+    async def answer(token: str) -> AsyncIterator[tuple[dict[str, Any], float]]:
+        async with service.admitted_read(token, operation) as (reading, deadline):
+            body = {
+                "status": "ok",
+                "request_id": str(reading.request_id),
+                "fetched_at": reading.fetched_at,
+                "content_sha256": reading.content_sha256,
+                "document": asdict(reading.document) if reading.document else None,
+            }
+            yield body, deadline
+
+    return answer
+
+
+def _listing_answer(service: ReadService) -> Callable[[str], _Answer]:
+    @asynccontextmanager
+    async def answer(token: str) -> AsyncIterator[tuple[dict[str, Any], float]]:
+        async with service.admitted_listing(token) as (result, deadline):
+            listing = result.listing
+            # Ids and titles only: nothing else of the upstream's reply leaves the worker.
+            body = {
+                "status": "ok",
+                "request_id": str(result.request_id),
+                "items": [{"id": identity, "title": title} for identity, title in listing.items],
+                "next_cursor": listing.next_cursor,
+                "complete": listing.complete,
+            }
+            yield body, deadline
+
+    return answer
+
+
 class _ReadRoute:
-    def __init__(self, service: ReadService, operation: Literal["live", "check_access"]) -> None:
-        self.service = service
-        self.operation = operation
+    """One bodiless route that answers a grant. It holds the grant's slot until the
+    answer is delivered and cancels the upstream request when Loom disconnects."""
+
+    def __init__(self, answer: Callable[[str], _Answer]) -> None:
+        self.answer = answer
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         request = Request(scope, receive)
@@ -96,14 +139,7 @@ class _ReadRoute:
             await send(message)
 
         try:
-            async with self.service.admitted_read(token, self.operation) as (reading, deadline):
-                body = {
-                    "status": "ok",
-                    "request_id": str(reading.request_id),
-                    "fetched_at": reading.fetched_at,
-                    "content_sha256": reading.content_sha256,
-                    "document": asdict(reading.document) if reading.document else None,
-                }
+            async with self.answer(token) as (body, deadline):
                 response = JSONResponse(body, headers=_CACHE_HEADERS)
                 if asyncio.get_running_loop().time() >= deadline:
                     raise ReadFailure("timeout")
@@ -228,16 +264,19 @@ def create_app(
     enrollment: EnrollmentService | None = None,
     authorization: AuthorizationService | None = None,
 ) -> Starlette:
-    """Serve the read routes, the enrollment route only with an enrollment key, and the
-    three authorization routes only when a profile carries an authorization block."""
+    """Serve the read routes and the listing route, the enrollment route only with an
+    enrollment key, and the three authorization routes only when a profile carries an
+    authorization block."""
     routes = [
-        Route("/v1/live", _ReadRoute(service, "live"), methods=["POST"], name="live"),
+        Route("/v1/live", _ReadRoute(_read_answer(service, "live")), methods=["POST"], name="live"),
         Route(
             "/v1/check-access",
-            _ReadRoute(service, "check_access"),
+            _ReadRoute(_read_answer(service, "check_access")),
             methods=["POST"],
             name="check_access",
         ),
+        # One route serves a listing and a search: the grant names which.
+        Route("/v1/list", _ReadRoute(_listing_answer(service)), methods=["POST"], name="list"),
     ]
     if enrollment is not None:
         routes.append(

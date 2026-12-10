@@ -211,6 +211,7 @@ def test_a_missing_key_file_refuses_the_profile_at_start_up(
     assert routes == {
         "/v1/live",
         "/v1/check-access",
+        "/v1/list",
         "/v1/enroll",
         "/v1/authorize/start",
         "/v1/authorize/finish",

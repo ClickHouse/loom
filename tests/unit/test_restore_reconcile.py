@@ -107,6 +107,15 @@ def test_a_postgres_restore_runs_only_the_postgres_steps(scope_type: str, steps:
     assert "memory.refusals.delivered" not in ran
 
 
+@pytest.mark.parametrize("restored", ["clickhouse", "postgres"])
+def test_a_replay_never_asks_a_worker(restored: Any) -> None:
+    # A worker's secret mount is not a restored store, and the account rows Postgres
+    # holds now may name tokens stored after the erasure.
+    assert "worker_credentials.revoke" in _names(NAMESPACE_STEPS)
+    assert "worker_credentials.revoke" not in _names(replay._replayed("namespace", restored))
+    assert "worker_credentials.revoke" not in PG_ONLY_STEPS
+
+
 def _row(**kw: Any) -> dict[str, Any]:
     return {"memory_type": "semantic", "sensitivity": "", **kw}
 

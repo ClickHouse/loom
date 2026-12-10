@@ -931,13 +931,6 @@ async def drain_writes() -> None:
 
 # --- readiness, drain and the workers process ---------------------------------
 
-# The lifespan's shutdown drains (supervisor, write drains, judge, scores,
-# emitter, HTTP pool) together get at most this; participant retirement and
-# the client close run after it whatever happened. With the ready delay and
-# uvicorn's graceful timeout it sizes `stop_grace_period` (docs/operations/deployment.md).
-SHUTDOWN_DRAIN_BUDGET_S = 40.0
-
-
 # Of the final cleanup's budget, what retirement leaves for the withdrawal and the
 # client close.
 _CLOSE_S = 2.0

@@ -209,7 +209,7 @@ class _NoRoom(QuotaExceededError):
 
 async def _replay(row: dict[str, Any]) -> int:
     try:
-        org_quota.check(str(row.get("org") or ""), org_quota.MEMORIES, 1)
+        await org_quota.refuse(str(row.get("org") or ""), org_quota.MEMORIES, 1)
     except QuotaExceededError as e:
         raise _NoRoom(**e.extra) from e
     return await q.replay_row(row)

@@ -55,6 +55,8 @@ _paid_errors: Any = None
 _meter_lost: Any = None
 _meter_unattributed: Any = None
 _meter_unmetered: Any = None
+_org_usage_drift: Any = None
+_org_usage_timeouts: Any = None
 _process_refusals: Any = None
 _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
@@ -131,6 +133,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
         _init_usage_meter_instruments(meter)
+        _init_org_usage_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -1124,6 +1127,31 @@ def _init_usage_meter_instruments(meter: Any) -> None:
         _meter_unattributed.add(0, attributes={"reason": reason})
     for reason in usage_meter.UNMETERED_REASONS:
         _meter_unmetered.add(0, attributes={"reason": reason})
+
+
+# The org_usage_recount worker's findings under the Postgres authority, by unit.
+def _init_org_usage_instruments(meter: Any) -> None:
+    global _org_usage_drift, _org_usage_timeouts
+    _org_usage_drift = meter.create_counter(
+        name="loom.org_usage.recount_drift",
+        description="Heads an org's usage counters were off by at a recount, by unit",
+        unit="1",
+    )
+    _org_usage_timeouts = meter.create_counter(
+        name="loom.org_usage.recount_timeouts",
+        description="Org recounts stopped at org_usage_recount_timeout_s, by unit",
+        unit="1",
+    )
+
+
+def record_org_usage_recount_drift(unit: str, heads: int) -> None:
+    if _org_usage_drift is not None:
+        _org_usage_drift.add(int(heads), attributes={"unit": unit})
+
+
+def record_org_usage_recount_timeout(unit: str) -> None:
+    if _org_usage_timeouts is not None:
+        _org_usage_timeouts.add(1, attributes={"unit": unit})
 
 
 def record_meter_lost(reason: str, increments: int) -> None:

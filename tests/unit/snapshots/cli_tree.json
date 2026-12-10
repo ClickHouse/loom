@@ -16366,6 +16366,137 @@
       }
      ]
     },
+    "org-usage": {
+     "prog": "loom org-usage",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "org_usage_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "org_usage_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "recount": {
+         "prog": "loom org-usage recount",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.org_usage:_cmd_recount"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "org"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "recount": "loom org-usage recount"
+       },
+       "choices_help": [
+        {
+         "dest": "recount",
+         "help": "Count one org's live memories and sources with no time bound and correct its usage counters; the org's limit is checked from then on.",
+         "metavar": "recount"
+        }
+       ]
+      }
+     ]
+    },
     "router": {
      "prog": "loom router",
      "usage": null,
@@ -22290,6 +22421,7 @@
     "erasure-re-verify": "loom erasure-re-verify",
     "reconcile": "loom reconcile",
     "authority": "loom authority",
+    "org-usage": "loom org-usage",
     "router": "loom router",
     "cell": "loom cell",
     "tracker-probe": "loom tracker-probe",
@@ -22562,6 +22694,11 @@
      "dest": "authority",
      "help": "The deployment's memory authority.",
      "metavar": "authority"
+    },
+    {
+     "dest": "org-usage",
+     "help": "Each org's usage counters under Postgres.",
+     "metavar": "org-usage"
     },
     {
      "dest": "router",
