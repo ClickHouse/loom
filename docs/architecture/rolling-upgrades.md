@@ -3293,23 +3293,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 178. **Under the Postgres memory authority, TTLs read the retention stamps** (migration
      176: the restamp columns of `loom.retention_restamps`, `retention_lengthened_at` on
      `loom.namespaces` and `loom.org_retention`, `loom.retention_backfills` and
-     `loom.retention_tables`): a ClickHouse-only deployment is unchanged, its TTLs still
-     name each namespace and its new workers do nothing. Under the Postgres authority
-     N's `retention_backfill` and `retention_restamp` workers, N's switch of a table to
-     the clause that reads the stamps and N's `org.set_retention` all wait until no live
-     process runs a schema below migration 176 (`instances.read_below`). So nothing that
-     reads a stamp runs beside N-1: an N-1 writer stamps without the send deadline the
-     restamp's delay counts on, N-1's `namespace.register` writes no
-     `retention_lengthened_at`, and an N-1 lease holder would put a clause that names
-     each namespace back and ignores an org default. The backfill trusts no stamp N-1
-     wrote: it sets every row's stamps to its namespace's and org's current values. N-1
-     serving beside an N process that already waits writes the directory rows N's
-     reads expect, since each new column defaults to 0. A rollback after a table
-     switched puts the clause that names each namespace back at N-1's next reconcile
-     pass, with each namespace's current value, so a held lengthening still holds; an
-     org default stops applying, and its namespaces' rows follow the table default
-     again. Before a rollback, set `retention_days` on those namespaces where the table
-     default is shorter than the org's. `tests/unit/test_retention_fixed_clause.py`,
+     `loom.retention_tables`): a ClickHouse-only deployment keeps TTLs that name each
+     namespace, and its new workers do nothing. Under the Postgres authority N's
+     `retention_backfill` and `retention_restamp` workers and N's `org.set_retention` wait
+     until no live process runs a schema below migration 176 (`instances.read_below`),
+     and while one does, N reads no backfill marker (`retention_state.backfilled`): an
+     N-1 process that joins after a table switched (a rollback, a pod restarted on the
+     old image) sends every table back to the clause that names each namespace at N's
+     next reconcile pass, as N-1's lease holder would, and the backfill walks every
+     stamp again once it is gone. So nothing reads a stamp beside N-1: an N-1 writer
+     stamps without the send deadline the restamp's delay counts on, and N-1's
+     `namespace.register` writes no `retention_lengthened_at` and resets the change
+     times. The backfill trusts no stamp N-1 wrote: it sets every row's stamps to its
+     namespace's and org's current values. N-1 serving beside an N process that already
+     waits writes the directory rows N's reads expect, since each new column defaults
+     to 0. On the clause that names each namespace, a held lengthening applies at once
+     with each namespace's current value; an org default stops applying, and its
+     namespaces' rows follow the table default again. Before a rollback, set
+     `retention_days` on those namespaces where the table default is shorter than the
+     org's. `tests/unit/test_retention_fixed_clause.py`,
      `tests/unit/test_retention_restamp.py` and
      `tests/integration/test_retention_restamp.py` check N's side, and the mixed-version
      gate does not check this rule.

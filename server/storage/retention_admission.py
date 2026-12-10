@@ -1,12 +1,19 @@
-"""Whether a retention lengthening fits the hold lists, and when a change reaches the rows
-written before it.
+"""Whether a retention change fits the table TTLs, and when it reaches the rows written
+before it.
 
-A lengthening on a table whose TTL reads the stamps takes an entry in that table's hold
-list until its restamp: at most `HOLD_PAIRS_CAP` namespace entries, of them at most
-`retention_hold_pairs_per_org` of one org, and at most `HOLD_ORGS_CAP` org entries, so the
-clause stays under the statement bound whatever the names. A lengthening that finds a
+Under the Postgres authority, a lengthening on a backfilled table takes an entry in that
+table's hold list until its restamp: at most `HOLD_PAIRS_CAP` namespace entries, of them at
+most `retention_hold_pairs_per_org` of one org, and at most `HOLD_ORGS_CAP` org entries, so
+the clause stays under the statement bound whatever the names. A lengthening that finds a
 list full answers 503 with a Retry-After of the time to that table's next hold restamp.
 An org that lengthens more namespaces at once sets its org default instead.
+
+On a ClickHouse-only deployment each namespace with its own value is a branch of every
+table's TTL, so a value that would render one past the server's `max_query_size` is
+refused (409): that ALTER would fail, and the table would keep its last TTL for every
+namespace.
+
+Both checks run under `grant_claims.retention_clauses_change` with the write they admit.
 """
 
 from __future__ import annotations
@@ -16,18 +23,16 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core.datetimes import naive_utc_now
-from server.core.errors import OverloadedError
+from server.core.errors import OverloadedError, PreconditionFailedError
 from server.settings import settings
 from server.storage import retention_overrides, retention_state
 from server.storage.retention_state import HOLD_ORGS_CAP, HOLD_PAIRS_CAP, RETENTION
 
-# The earliest a hold run starts after the last one when the hold list fills.
-_EARLY_HOLD_S = 3_600  # not a setting: the floor of retention_hold_restamp_interval_s
-
 
 async def held_tables(ch: Any) -> list[str]:
-    """The tables whose TTL reads the retention stamps, and so holds lengthenings."""
-    stamped = await retention_overrides.reading_stamps(settings, ch, fresh=True)
+    """The backfilled tables under namespace retention: their clause holds lengthenings,
+    or will once their hold list fits it."""
+    stamped = await retention_overrides.backfilled_stamps(settings, ch, fresh=True)
     return sorted(t for t, stamps in stamped.items() if RETENTION in stamps)
 
 
@@ -74,11 +79,48 @@ async def _next_hold_restamps(ch: Any, tables: list[str]) -> dict[str, int]:
         if retention_state.rewrite_path(table, lightweight):
             due = state.daily_at + timedelta(seconds=settings.retention_restamp_rewrite_interval_s)
         else:
-            due = state.hold_at + timedelta(seconds=_EARLY_HOLD_S)
+            due = state.hold_at + timedelta(seconds=retention_state.EARLY_HOLD_S)
         # The run starts at the first pass at or after `due`; a past one, at the next.
         wait = max(0.0, (due - now).total_seconds()) + settings.retention_reconcile_interval_seconds
         out[table] = math.ceil(wait)
     return out
+
+
+async def admit_named(
+    ch: Any, org: str, namespace: str, retention_days: int, warm_days: int
+) -> None:
+    """Refuse a namespace's own values when the TTL that names each namespace would
+    then render past the server's `max_query_size` on some table: the ALTER would fail,
+    and that table's retention would stop following any change."""
+    overrides = [
+        o
+        for o in await retention_overrides.fetch_namespace_overrides(ch)
+        if (o["org"], o["namespace"]) != (org, namespace)
+    ]
+    overrides.append(
+        {
+            "org": org,
+            "namespace": namespace,
+            "retention_days": retention_days,
+            "warm_days": warm_days,
+        }
+    )
+    limit = await _max_query_size(ch)
+    for target, sql, _ in retention_overrides.compute_alters(
+        settings, namespace_overrides=overrides
+    ):
+        if len(retention_overrides.alter_statement(sql).encode()) > limit:
+            raise PreconditionFailedError(
+                f"{len(overrides)} namespaces with their own retention_days or warm_days "
+                f"would render the TTL of {target.table} past the server's max_query_size "
+                f"({limit} bytes) on this ClickHouse-only deployment; clear the value of a "
+                "namespace that no longer needs one, or raise max_query_size"
+            )
+
+
+async def _max_query_size(ch: Any) -> int:
+    row = await ch.query_one("SELECT value FROM system.settings WHERE name = 'max_query_size'")
+    return int((row or {}).get("value") or 262_144)  # ClickHouse's default
 
 
 async def applies_by(ch: Any, org: str, *, lowers: bool, lengthens: bool) -> datetime | None:

@@ -40,11 +40,11 @@ from typing import Any
 from server.core.ch_errors import error_code
 from server.core.ch_names import split_table
 from server.core.ch_params import FIELD_BYTES
-from server.core.retention_stamps import FOREVER_DAYS, STATEMENT_BYTES
+from server.core.retention_stamps import FOREVER_DAYS
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 from server.storage import retention_state
-from server.storage.retention_state import HOLD_ORGS_CAP, HOLD_PAIRS_CAP, RETENTION, WARM, Hold
+from server.storage.retention_state import RETENTION, WARM, Hold
 
 log = logging.getLogger(__name__)
 
@@ -137,6 +137,10 @@ TARGETS: tuple[RetentionTarget, ...] = (
     ),
 )
 
+
+# Tables a namespace's warm_days never moves: no history and no index graph (their
+# `warm_days` setting is 0). The ALTER would fail where the warm volume is absent.
+_NO_WARM_TIER = ("loom.memory_versions", "loom.memory_vectors")
 
 # Tables a retention TTL must not touch under the Postgres authority: it would delete
 # ClickHouse's copy of rows Postgres still serves, or the vectors of live memories.
@@ -250,12 +254,9 @@ def _fixed_retention(target: RetentionTarget, global_days: int, hold: Hold) -> s
     if held:
         days = f"greatest({days}, {held})"
     d = _DAYS_PARAM
-    if target.table == "loom.memory":
-        # A caller's expires_at wins where some retention applies; with none, the row
-        # is the expiry sweep's (its on_expire post-action).
-        expiry = f"coalesce(expires_at, toDateTime64(created_at, 3) + toIntervalDay({d}))"
-    else:
-        expiry = f"toDateTime64({target.ttl_column_expr}, 3) + toIntervalDay({d})"
+    # Under the Postgres authority no memory table reads a retention stamp
+    # (`namespace_retention_applies`), so the key is a plain column.
+    expiry = f"toDateTime64({target.ttl_column_expr}, 3) + toIntervalDay({d})"
     # The days are read twice, and a TTL takes no alias: a one-element arrayMap binds
     # them once, so the hold list renders once in the clause.
     return (
@@ -275,13 +276,13 @@ def _held(hold: Hold, fallback: int) -> str:
     parts = []
     if hold.pairs:
         by_hash: dict[int, int] = {}
-        for p in hold.pairs[:HOLD_PAIRS_CAP]:
+        for p in hold.pairs:
             days = p.own_days or p.org_days or fallback
             by_hash[p.hash] = max(days, by_hash.get(p.hash, 0))
         parts.append(f"transform(cityHash64(org, namespace), {_lists(by_hash)}, 0)")
     if hold.orgs:
         by_org: dict[int, int] = {}
-        for o in hold.orgs[:HOLD_ORGS_CAP]:
+        for o in hold.orgs:
             by_org[o.hash] = max(o.org_days or fallback, by_org.get(o.hash, 0))
         parts.append(f"if(retention_days = 0, transform(cityHash64(org), {_lists(by_org)}, 0), 0)")
     if len(parts) == 2:
@@ -360,7 +361,7 @@ def _compose_ttl(
     return "TTL " + ", ".join(parts)
 
 
-async def _fetch_namespace_overrides(ch: Any) -> list[dict[str, Any]]:
+async def fetch_namespace_overrides(ch: Any) -> list[dict[str, Any]]:
     """One dict per (org, namespace) with a non-zero retention/warm. Read with sequential
     consistency, as the recalculation worker reads the lowerings, so a clause planned
     after that read holds each of them."""
@@ -399,9 +400,7 @@ def compute_alters(
         if target.table == "loom.audit_log":
             # Memory retention must not erase the evidence of its own deletion.
             overrides = [{**o, "retention_days": 0} for o in ovr_all]
-        if target.table in ("loom.memory_versions", "loom.memory_vectors"):
-            # A namespace's warm_days moves no history and no index graph: the ALTER
-            # would fail where the warm volume is absent.
+        if target.table in _NO_WARM_TIER:
             overrides = [{**o, "warm_days": 0} for o in ovr_all]
         if target.table in (*_PG_HELD, "loom.chunks") and pg.enabled():
             # Postgres holds memory and document heads: a TTL here would delete only
@@ -504,11 +503,11 @@ def org_lengthens_retention(settings_obj: Any, old_days: int, new_days: int) -> 
 def stamp_targets(table: str, warm_tables: frozenset[str]) -> frozenset[str]:
     """The stamps `table`'s fixed clause reads: `retention` where a namespace's retention
     applies (`namespace_retention_applies`), `warm` where the table's storage policy has
-    the warm volume, never on the history."""
+    the warm volume and a namespace's warm_days moves its rows (`_NO_WARM_TIER`)."""
     out = set()
     if namespace_retention_applies(table):
         out.add(RETENTION)
-    if table in warm_tables and table != "loom.memory_versions":
+    if table in warm_tables and table not in _NO_WARM_TIER:
         out.add(WARM)
     return frozenset(out)
 
@@ -545,13 +544,13 @@ async def warm_volume_tables(ch: Any, settings_obj: Any) -> frozenset[str]:
     return found
 
 
-async def reading_stamps(
+async def backfilled_stamps(
     settings_obj: Any, ch: Any, *, fresh: bool = False
 ) -> dict[str, frozenset[str]]:
-    """The tables whose clause reads their stamps, with the stamps it reads: every
-    stamp of the table is backfilled (`retention_state.reads_stamps`). None on a
-    ClickHouse-only deployment (`retention_state.stamped_clauses`), which reads nothing
-    here. Raises when the warm volume or the backfill markers cannot be read."""
+    """The tables whose every stamp is backfilled (`retention_state.reads_stamps`), with
+    those stamps: the restamps keep them current. None on a ClickHouse-only deployment
+    (`retention_state.stamped_clauses`), which reads nothing here. Raises when the warm
+    volume or the backfill markers cannot be read."""
     if not retention_state.stamped_clauses():
         return {}
     warm = await warm_volume_tables(ch, settings_obj)
@@ -564,10 +563,30 @@ async def reading_stamps(
     return out
 
 
+async def _stamped(
+    settings_obj: Any, ch: Any, *, fresh: bool
+) -> tuple[dict[str, frozenset[str]], dict[str, Hold]]:
+    """The tables whose clause reads their stamps, and the hold list of every
+    backfilled table. A table whose list is past a cap keeps the clause that names each
+    namespace, which applies a lengthening at once, until its restamps empty the list:
+    a clause that left entries out would delete their rows by the shorter stamp."""
+    backfilled = await backfilled_stamps(settings_obj, ch, fresh=fresh)
+    holds = await retention_state.holds(ch, [t for t, s in backfilled.items() if RETENTION in s])
+    stamps = {t: s for t, s in backfilled.items() if holds.get(t, Hold()).fits()}
+    return stamps, holds
+
+
+async def reading_stamps(
+    settings_obj: Any, ch: Any, *, fresh: bool = False
+) -> dict[str, frozenset[str]]:
+    """The tables whose clause reads their stamps, with the stamps it reads."""
+    return (await _stamped(settings_obj, ch, fresh=fresh))[0]
+
+
 @dataclass(frozen=True)
 class Plan:
     """The MODIFY TTL each managed table should carry now and its debug params, the
-    stamps each fixed clause reads, and what each one holds."""
+    stamps each fixed clause reads, and each backfilled table's hold list."""
 
     alters: dict[str, tuple[str, dict[str, Any]]]
     stamps: dict[str, frozenset[str]]
@@ -579,9 +598,8 @@ async def _plan(
 ) -> Plan:
     """The reconcile pass and the recalculation worker both plan here."""
     if namespace_overrides is None:
-        namespace_overrides = await _fetch_namespace_overrides(ch)
-    stamps = await reading_stamps(settings_obj, ch, fresh=True)
-    holds = await retention_state.holds(ch, [t for t, s in stamps.items() if RETENTION in s])
+        namespace_overrides = await fetch_namespace_overrides(ch)
+    stamps, holds = await _stamped(settings_obj, ch, fresh=True)
     alters = {
         target.table: (sql, params)
         for target, sql, params in compute_alters(
@@ -717,25 +735,19 @@ async def apply(
                 for t in TARGETS
             },
         )
-    except Exception:
+    except Exception:  # a failed record must not stop the TTL ALTERs
         log.exception("retention/tiering: the table defaults could not be recorded")
 
     issued = 0
+    unsent: dict[tuple[tuple[str, str], ...], float] = {}
     for target in TARGETS:
+        unsent[(("table", target.table),)] = 0.0
         if target.table in planned:
             alter_sql, params = planned[target.table]
             if await current_ttl_matches(ch, target.table, alter_sql):
                 log.info("retention/tiering: %s TTL unchanged; no ALTER", target.table)
                 continue
             statement = alter_statement(alter_sql)
-            if len(statement.encode()) > STATEMENT_BYTES:
-                # Admission keeps the hold lists below this; the installed clause stays.
-                log.error(
-                    "retention/tiering: %s TTL renders past %d bytes; not sent",
-                    target.table,
-                    STATEMENT_BYTES,
-                )
-                continue
             change = (
                 f"global_retention={params['retention_global']}, "
                 f"global_warm={params['tiering_global']}, "
@@ -768,6 +780,7 @@ async def apply(
                 # an overlapping pass removed it first
                 log.info("retention/tiering: %s TTL already removed", target.table)
                 continue
+            unsent[(("table", target.table),)] = 1.0
             if error_code(e) == _CANNOT_ASSIGN_ALTER:
                 log.info("retention/tiering: %s ALTER not assigned yet; next pass", target.table)
                 continue
@@ -775,26 +788,34 @@ async def apply(
                 "retention/tiering: ALTER failed for %s; continuing",
                 target.table,
             )
-    await _publish_holds(ch, plan.holds)
+    retention_state.publish("retention_reconcile", "ttl_unapplied", unsent)
+    await _publish_holds(ch, plan)
     return issued
 
 
-async def _publish_holds(ch: Any, holds: dict[str, Hold]) -> None:
-    """The hold gauges: entries per table and kind, and how many of them the table's
-    installed clause lacks (an ALTER refused, failed or not assigned yet)."""
+async def _publish_holds(ch: Any, plan: Plan) -> None:
+    """The hold gauges: entries per backfilled table and kind, and how many of them the
+    installed clause of a table that reads its stamps lacks (an ALTER refused, failed or
+    not assigned yet)."""
     entries: dict[tuple[tuple[str, str], ...], float] = {}
     unapplied: dict[tuple[tuple[str, str], ...], float] = {}
-    for table, hold in holds.items():
+    last = retention_state.readings("hold_unapplied_namespaces")
+    for table, hold in plan.holds.items():
         entries[(("table", table), ("kind", "pair"))] = len(hold.pairs)
         entries[(("table", table), ("kind", "org"))] = len(hold.orgs)
+        if table not in plan.stamps:
+            continue  # its clause names each namespace: a lengthening applies at once
+        key = (("table", table),)
         try:
             installed = await current_ttl(ch, table)
         except Exception:  # noqa: BLE001 — the gauge keeps its last reading
             log.warning("retention/tiering: TTL lookup failed for %s", table)
+            if key in last:
+                unapplied[key] = last[key]
             continue
         numbers = set(re.findall(r"\d+", installed))
         hashes = [p.hash for p in hold.pairs] + [o.hash for o in hold.orgs]
-        unapplied[(("table", table),)] = sum(str(h) not in numbers for h in hashes)
+        unapplied[key] = sum(str(h) not in numbers for h in hashes)
     retention_state.publish("retention_reconcile", "hold_entries", entries)
     retention_state.publish("retention_reconcile", "hold_unapplied_namespaces", unapplied)
 
@@ -808,11 +829,13 @@ __all__ = [
     "compute_alters",
     "current_ttl",
     "current_ttl_matches",
+    "fetch_namespace_overrides",
     "lengthens_retention",
     "lowers_retention",
     "namespace_retention_applies",
     "org_lengthens_retention",
     "org_lowers_retention",
+    "backfilled_stamps",
     "planned_alters",
     "reading_stamps",
     "stamp_targets",

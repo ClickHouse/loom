@@ -1,5 +1,5 @@
-"""Statements of the retention restamp worker: the changes pending on a table, its
-ledger rows, the restamp statements and the patch parts they leave.
+"""Statements of the retention restamp worker: the changes pending on a table, the
+restamp statements and the patch parts they leave.
 
 A restamp writes a namespace's own retention (or an org's default) onto the rows written
 before the change. On a table whose TTL reads the stamps it is a lightweight UPDATE,
@@ -11,26 +11,13 @@ for by its tag at the next pass. Only the supervisor-lease holder writes the led
 from __future__ import annotations
 
 import re
-from datetime import datetime
 from typing import Any
 
 from server.core.ch_names import split_table
 from server.core.ch_params import chunks_multi, rendered_width
-from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
-from server.core.retention_stamps import EPOCH
+from server.core.retention_stamps import read_time
 from server.erasure.domain.retention_restamp import Entry, Statement, key
-from server.erasure.store.retention_recalc import LEDGER
-
-_ENTRY_COLUMNS = (
-    "done_changed_at",
-    "issued_changed_at",
-    "issued_tag",
-    "issued_at",
-    "recalc_lowered_at",
-    "recalc_issued_lowered_at",
-    "recalc_issued_at",
-)
 
 
 async def pending(table: str, *, ch: _CHClient | None = None) -> list[Entry]:
@@ -80,50 +67,21 @@ async def pending(table: str, *, ch: _CHClient | None = None) -> list[Entry]:
         Entry(
             org=str(r["org"]),
             namespace=str(r["namespace"]),
-            changed_at=_naive(r["changed_at"]),
+            changed_at=read_time(r["changed_at"]),
             days=int(r["days"] or 0),
             warm=int(r["warm"] or 0),
-            lowered_at=_naive(r["lowered_at"]),
-            lengthened_at=_naive(r["lengthened_at"]),
-            done_changed_at=_naive(r["done_changed_at"]),
-            issued_changed_at=_naive(r["issued_changed_at"]),
+            lowered_at=read_time(r["lowered_at"]),
+            lengthened_at=read_time(r["lengthened_at"]),
+            done_changed_at=read_time(r["done_changed_at"]),
+            issued_changed_at=read_time(r["issued_changed_at"]),
             issued_tag=str(r["issued_tag"] or ""),
-            issued_at=_naive(r["issued_at"]),
-            recalc_lowered_at=_naive(r["recalc_lowered_at"]),
-            recalc_issued_lowered_at=_naive(r["recalc_issued_lowered_at"]),
-            recalc_issued_at=_naive(r["recalc_issued_at"]),
+            issued_at=read_time(r["issued_at"]),
+            recalc_lowered_at=read_time(r["recalc_lowered_at"]),
+            recalc_issued_lowered_at=read_time(r["recalc_issued_lowered_at"]),
+            recalc_issued_at=read_time(r["recalc_issued_at"]),
         )
         for r in rows
     ]
-
-
-def _naive(value: Any) -> datetime:
-    if not isinstance(value, datetime):
-        return EPOCH
-    return value.replace(tzinfo=None)
-
-
-async def record(table: str, entries: list[Entry], *, ch: _CHClient | None = None) -> None:
-    """Write the ledger rows of `entries` for `table` as they now stand, every column
-    of the row: the ledger is a ReplacingMergeTree, so a column left out reads 0."""
-    if not entries:
-        return
-    ch = ch or _default_client()
-    now = naive_utc_now()
-    await ch.insert(
-        LEDGER,
-        [
-            {
-                "org": e.org,
-                "namespace": e.namespace,
-                "table_name": table,
-                **{c: getattr(e, c) for c in _ENTRY_COLUMNS},
-                "updated_at": now,
-            }
-            for e in entries
-        ],
-        settings={"async_insert": 0},
-    )
 
 
 async def recalc_in_flight(table: str, *, ch: _CHClient | None = None) -> bool:
@@ -167,38 +125,42 @@ def restamp_sql(
 ) -> tuple[str, str, dict[str, Any]]:
     """The SET and WHERE of a restamp and their values; ('', '', {}) when the statement
     has no stamp of the table to write. Only the stamps the table's clause reads are
-    set, and a row keeps its value when its key is not listed."""
+    set, and only rows whose stamp differs from the new value match, as in the backfill:
+    a part with no wrong stamp is not touched, and the patch guard counts real changes."""
     entries = statement.entries
     if statement.orgs:
         if not retention:
             return "", "", {}
+        new = "transform(org, {orgs:Array(String)}, {days:Array(UInt16)}, org_retention_days)"
         return (
-            "org_retention_days = transform(org, {orgs:Array(String)},"
-            " {days:Array(UInt16)}, org_retention_days)",
-            "org IN {orgs:Array(String)}",
+            f"org_retention_days = {new}",
+            f"org IN {{orgs:Array(String)}} AND org_retention_days != {new}",
             {"orgs": [e.org for e in entries], "days": [e.days for e in entries]},
         )
-    sets = []
     params: dict[str, Any] = {
         "keys": [key(e.org, e.namespace) for e in entries],
         "pairs": [(e.org, e.namespace) for e in entries],
     }
     row_key = "concat(org, '\\0', namespace)"
+    columns = []
     if retention:
-        sets.append(
-            f"retention_days = transform({row_key}, {{keys:Array(String)}},"
-            " {days:Array(UInt16)}, retention_days)"
-        )
+        columns.append(("retention_days", "days"))
         params["days"] = [e.days for e in entries]
     if warm:
-        sets.append(
-            f"warm_days = transform({row_key}, {{keys:Array(String)}},"
-            " {warm:Array(UInt16)}, warm_days)"
-        )
+        columns.append(("warm_days", "warm"))
         params["warm"] = [e.warm for e in entries]
-    if not sets:
+    if not columns:
         return "", "", {}
-    return ", ".join(sets), "(org, namespace) IN {pairs:Array(Tuple(String, String))}", params
+    values = {
+        column: f"transform({row_key}, {{keys:Array(String)}}, {{{name}:Array(UInt16)}}, {column})"
+        for column, name in columns
+    }
+    differs = " OR ".join(f"{column} != {value}" for column, value in values.items())
+    return (
+        ", ".join(f"{column} = {value}" for column, value in values.items()),
+        f"(org, namespace) IN {{pairs:Array(Tuple(String, String))}} AND ({differs})",
+        params,
+    )
 
 
 async def lightweight_update(

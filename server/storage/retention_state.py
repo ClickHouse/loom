@@ -17,7 +17,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from server.core.retention_stamps import EPOCH, FOREVER_DAYS
+from server.core.retention_stamps import EPOCH, FOREVER_DAYS, read_time
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -30,9 +30,13 @@ RESTAMP_MIGRATION = 176
 RETENTION = "retention"  # retention_days with org_retention_days
 WARM = "warm"  # warm_days
 
-# Entries one clause holds at most: the clause then renders at about 113 KB.
+# Entries one clause holds at most, which keeps its ALTER under STATEMENT_BYTES whatever
+# the names. A table whose list is longer keeps the clause that names each namespace.
 HOLD_PAIRS_CAP = 2000  # not a setting: the clause size measured on ClickHouse
 HOLD_ORGS_CAP = 2000  # not a setting: the clause size measured on ClickHouse
+
+# The earliest a hold run starts after the last one when the hold list fills.
+EARLY_HOLD_S = 3_600  # not a setting: the floor of retention_hold_restamp_interval_s
 
 # Tables a restamp rewrites (an ALTER UPDATE) even with lightweight updates on: a patch
 # part there turns off the codes-first vector read.
@@ -41,6 +45,9 @@ REWRITE_TABLES = frozenset({"loom.memory_embeddings", "loom.chunks"})
 # Two replicas' clocks can differ by this much: it widens the eligibility delay and the
 # bounds a worker matches a mutation's create_time against.
 CLOCK_MARGIN_S = 5  # not a setting: a bound on clock skew between replicas, not a policy
+
+# A submitted mutation can take this long to show in system.mutations.
+FIRST_SEEN_S = 15  # not a setting: how late ClickHouse lists a new mutation
 
 
 def stamped_clauses() -> bool:
@@ -69,15 +76,21 @@ _BACKFILLED: TtlCache[str, frozenset[tuple[str, str]]] = TtlCache(
 
 async def backfilled(ch: Any, *, fresh: bool = False) -> frozenset[tuple[str, str]]:
     """The (table, stamp) pairs whose backfill finished, read at most once per
-    `retention_reconcile_interval_seconds` in this process unless `fresh`."""
+    `retention_reconcile_interval_seconds` in this process unless `fresh`. None while a
+    process of an older build is live: every table keeps the clause that names each
+    namespace, as that build's lease holder would install, and the backfill walks again
+    once it is gone (`retention_backfill`)."""
     found = None if fresh else _BACKFILLED.get("all")
     if found is not None:
         return found
-    rows = await ch.query_all(
-        "SELECT table_name, stamp FROM loom.retention_backfills FINAL"
-        " WHERE finished_at > 0 SETTINGS select_sequential_consistency = 1"
-    )
-    found = frozenset((str(r["table_name"]), str(r["stamp"])) for r in rows)
+    if await older_build_live(ch):
+        found = frozenset()
+    else:
+        rows = await ch.query_all(
+            "SELECT table_name, stamp FROM loom.retention_backfills FINAL"
+            " WHERE finished_at > 0 SETTINGS select_sequential_consistency = 1"
+        )
+        found = frozenset((str(r["table_name"]), str(r["stamp"])) for r in rows)
     _BACKFILLED.put("all", found)
     return found
 
@@ -120,6 +133,12 @@ class Hold:
 
     pairs: tuple[HoldPair, ...] = ()
     orgs: tuple[HoldOrg, ...] = ()
+
+    def fits(self) -> bool:
+        """Whether the clause can hold every entry. Admission keeps a list that the
+        clause reads under its caps; one that grew past them while the table kept the
+        clause naming each namespace (its backfill running) is emptied by its restamp."""
+        return len(self.pairs) <= HOLD_PAIRS_CAP and len(self.orgs) <= HOLD_ORGS_CAP
 
 
 async def holds(ch: Any, tables: list[str]) -> dict[str, Hold]:
@@ -226,12 +245,6 @@ _STATE_COLUMNS = (
 )
 
 
-def _naive(value: Any) -> datetime:
-    if not isinstance(value, datetime):
-        return EPOCH
-    return value.replace(tzinfo=None)
-
-
 async def table_states(ch: Any) -> dict[str, TableState]:
     rows = await ch.query_all(
         f"SELECT table_name, {', '.join(_STATE_COLUMNS)} FROM loom.retention_tables FINAL"
@@ -243,7 +256,7 @@ async def table_states(ch: Any) -> dict[str, TableState]:
         out[table] = TableState(
             table,
             int(r["default_days"] or 0),
-            *(_naive(r[c]) for c in _STATE_COLUMNS[1:]),
+            *(read_time(r[c]) for c in _STATE_COLUMNS[1:]),
         )
     return out
 
@@ -321,6 +334,8 @@ def readings(name: str) -> dict[tuple[tuple[str, str], ...], float]:
 
 __all__ = [
     "CLOCK_MARGIN_S",
+    "EARLY_HOLD_S",
+    "FIRST_SEEN_S",
     "HOLD_ORGS_CAP",
     "HOLD_PAIRS_CAP",
     "RESTAMP_MIGRATION",

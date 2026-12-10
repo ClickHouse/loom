@@ -17,6 +17,7 @@ from datetime import timedelta
 from typing import Any
 
 from server.core.ch import get_client
+from server.erasure.domain.retention_restamp import Entry
 from server.erasure.store import retention_recalc as store
 from server.settings import settings
 from server.storage import retention_overrides, retention_state
@@ -24,12 +25,9 @@ from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
 
-# A round's start and a mutation's create_time can come from two replicas' clocks.
-_CLOCK_MARGIN_S = 5  # not a setting: a bound on clock skew between replicas, not a policy
-
 
 async def recalculate_table(
-    ch: Any, table: str, rows: list[store.Entry], *, reads_stamps: bool = False
+    ch: Any, table: str, rows: list[Entry], *, reads_stamps: bool = False
 ) -> dict[str, int]:
     """One table's step over its due `rows`: start a recalculation of the lowerings its
     TTL now carries, or check the one in flight. Its counts for the pass outcome. On a
@@ -62,7 +60,9 @@ async def recalculate_table(
         # The TTL was removed since the round started: a recalculation would fail.
         return await _covered(ch, table, started)
     # Only a recalculation created after the lowering was on the table covers it.
-    since = min(e.recalc_issued_at for e in started) - timedelta(seconds=_CLOCK_MARGIN_S)
+    # A round's start and a mutation's create_time can come from two replicas' clocks.
+    margin = timedelta(seconds=retention_state.CLOCK_MARGIN_S)
+    since = min(e.recalc_issued_at for e in started) - margin
     running = 0
     for partition in await store.partitions(table, started, ch=ch):
         if not await store.check_or_submit_recalculation(table, partition, since=since, ch=ch):
@@ -72,7 +72,7 @@ async def recalculate_table(
     return await _covered(ch, table, started)
 
 
-async def _covered(ch: Any, table: str, rows: list[store.Entry]) -> dict[str, int]:
+async def _covered(ch: Any, table: str, rows: list[Entry]) -> dict[str, int]:
     """Record the lowerings of `rows` as recalculated on `table`. A namespace lowered
     again since its round started stays due for the next round."""
     done = [
@@ -103,7 +103,7 @@ async def recalculate_default(ch: Any, state: retention_state.TableState) -> dic
             return await _default_covered(ch, state)
     elif not await retention_overrides.current_ttl(ch, table):
         return await _default_covered(ch, state)
-    since = state.recalc_issued_at - timedelta(seconds=_CLOCK_MARGIN_S)
+    since = state.recalc_issued_at - timedelta(seconds=retention_state.CLOCK_MARGIN_S)
     running = 0
     for partition in await store.all_partitions(table, ch=ch):
         if not await store.check_or_submit_recalculation(table, partition, since=since, ch=ch):

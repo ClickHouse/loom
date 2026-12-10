@@ -5,6 +5,7 @@ source failing among others."""
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any
@@ -580,7 +581,7 @@ def real_copy(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[st
         return ["m"]
 
     async def stamps(keys: set[tuple[str, str]], *, ch: Any = None) -> dict[Any, Any]:
-        return {key: retention_stamp.Stamp() for key in keys}
+        return {key: retention_stamp.Stamp(0, 0, 0, time.monotonic()) for key in keys}
 
     monkeypatch.setattr(move, "_copy", _REAL_COPY)
     monkeypatch.setattr(retention_stamp, "stamps", stamps)

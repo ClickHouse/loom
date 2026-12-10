@@ -29,12 +29,12 @@ Key = tuple[str, str]
 
 @dataclass(frozen=True)
 class Stamp:
-    retention_days: int = 0
-    org_retention_days: int = 0
-    warm_days: int = 0
+    retention_days: int
+    org_retention_days: int
+    warm_days: int
     # When the read that filled it started (monotonic): `ch.insert` sends no attempt
     # later than this plus the catalog's cap on the cache TTL.
-    read_at: float = 0.0
+    read_at: float
 
 
 _CACHE: TtlCache[Key, Stamp] = TtlCache(

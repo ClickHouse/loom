@@ -735,8 +735,9 @@ grades `error`. Their thresholds are the `LOOM_CODE_TIER_FAILING_*` settings
 ([audit verifier behind](./monitoring.md#audit-verifier-behind)).
 Under the Postgres memory authority, `LoomRetentionRestampBehind` fires when a
 retention change is not on a table's existing rows after two days, and
-`LoomRetentionHoldUnapplied` when a lengthened retention is missing from a table's TTL
-([retention restamp behind](./monitoring.md#retention-restamp-behind)).
+`LoomRetentionHoldUnapplied` when a lengthened retention is missing from a table's TTL.
+In both modes `LoomRetentionTtlUnapplied` fires when a table's planned retention TTL
+cannot be installed ([retention restamp behind](./monitoring.md#retention-restamp-behind)).
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 
 ## Checks

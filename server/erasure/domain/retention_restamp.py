@@ -20,13 +20,16 @@ from server.core.retention_stamps import EPOCH
 @dataclass(frozen=True)
 class Entry:
     """A namespace's own retention, or an org's default (`namespace` ''), and where one
-    table stands on it: the change the last finished restamp applied (`done_changed_at`)
-    and the one in flight (`issued_*`)."""
+    table stands on it: a row of the ledger `loom.retention_restamps`
+    (`server/erasure/store/retention_recalc.py`) with the directory values it follows.
+    The change the last finished restamp applied (`done_changed_at`) and the one in
+    flight (`issued_*`); the lowering the last finished recalculation covered
+    (`recalc_lowered_at`) and the one in flight (`recalc_issued_*`)."""
 
     org: str
     namespace: str
-    changed_at: datetime
-    days: int
+    changed_at: datetime = EPOCH
+    days: int = 0
     warm: int = 0
     lowered_at: datetime = EPOCH
     lengthened_at: datetime = EPOCH
@@ -51,6 +54,11 @@ class Entry:
     def issued(self) -> bool:
         """Sent and not known to be finished."""
         return self.issued_changed_at > self.done_changed_at or bool(self.issued_tag)
+
+    @property
+    def in_flight(self) -> bool:
+        """A recalculation of its lowering has started and not finished."""
+        return self.recalc_issued_lowered_at > self.recalc_lowered_at
 
 
 def eligible(entries: list[Entry], now: datetime, delay_s: int) -> list[Entry]:

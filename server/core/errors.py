@@ -251,7 +251,10 @@ class PreconditionFailedError(LoomServerError):
     answers it, with no hash, on a ClickHouse-only deployment (set each namespace's
     `retention_days`), and until every table under namespace retention reads its
     retention stamps and every live process runs the release that added it: retry once
-    the backfill and the rollout are done.
+    the backfill and the rollout are done. On a ClickHouse-only deployment
+    `namespace.register` answers it, with no hash, for a `retention_days` or `warm_days`
+    that would render a table's TTL past the server's `max_query_size`: clear another
+    namespace's value, or have the operator raise the limit.
     `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with

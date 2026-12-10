@@ -222,10 +222,16 @@ stamps could not be read. A copy into another namespace, `knowledge.move` includ
 its target's.
 
 On a ClickHouse-only deployment, the default, the TTLs keep naming each namespace, so a
-change reaches existing rows at the next pass. Under the Postgres memory authority, the
-mode for many tenants, a table's TTL reads the stamps instead, once the
-`retention_backfill` worker has set every row's stamps from the directory; the clause
-then has the same size for any number of namespaces. There:
+change reaches existing rows at the next pass. Each namespace with its own
+`retention_days` or `warm_days` adds a branch to every table's TTL, so their number is
+bounded by the server's `max_query_size` (256 KiB by default: a few thousand namespaces,
+fewer with long names or tiering). `namespace.register` answers 409 for a value that would
+render a table's TTL past it, and a TTL the server refuses shows on
+`loom.retention.ttl_unapplied`
+([monitoring](../../operations/monitoring.md#retention-restamp-behind)). Under the
+Postgres memory authority, the mode for many tenants, a table's TTL reads the stamps
+instead, once the `retention_backfill` worker has set every row's stamps from the
+directory; the clause then has the same size for any number of namespaces. There:
 
 - **An org default.** `org.set_retention` (an org admin) sets the retention of every
   namespace of the org without its own `retention_days`; `org.retention` reads it. It
@@ -236,7 +242,9 @@ then has the same size for any number of namespaces. There:
   restamp. The hold list is bounded: past `LOOM_RETENTION_HOLD_PAIRS_PER_ORG` namespaces
   of one org, or past 2,000 namespaces or 2,000 org defaults on a table, a lengthening
   answers 503 with a Retry-After until the next hold restamp. An org that lengthens many
-  namespaces at once sets its default instead.
+  namespaces at once sets its default instead. Lengthenings made while a table's backfill
+  runs are not bounded; if they pass a cap, the table keeps the TTL that names each
+  namespace until its restamps empty the list.
 - **A lowering reaches existing rows within about a day.** The `retention_restamp` worker
   writes a change onto the rows written before it: a lightweight `UPDATE` at most once
   per `LOOM_RETENTION_RESTAMP_INTERVAL_S` per table, taking at most

@@ -1,49 +1,27 @@
 """Statements of the retention recalculation worker: the ledger, the namespaces whose
 lowering a table has not recalculated, and the TTL recalculation of a partition.
 
-`loom.retention_restamps` holds one row per (org, namespace, table): the lowering the
-table's last finished recalculation covered (`recalc_lowered_at`), and the one in flight
-(`recalc_issued_lowered_at`, started at `recalc_issued_at`). Only the supervisor-lease
-holder writes it. The table is named for the restamp the next release adds to it.
+`loom.retention_restamps` holds one row per (org, namespace, table), `namespace` '' for an
+org default: the lowering the table's last finished recalculation covered
+(`recalc_lowered_at`), and the one in flight (`recalc_issued_lowered_at`, started at
+`recalc_issued_at`); the change its last finished restamp applied (`done_changed_at`), and
+the one in flight (`issued_*`). Each row is an `Entry`, written whole by `record`. Only the
+supervisor-lease holder writes it.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
 
 from server.core.ch_names import split_table
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
-from server.core.retention_stamps import EPOCH
+from server.core.retention_stamps import read_time
+from server.erasure.domain.retention_restamp import Entry
 from server.erasure.store.mutations import MutationFailed, kill_mutation, latest_mutation
 
 LEDGER = "loom.retention_restamps"
-
-
-@dataclass(frozen=True)
-class Entry:
-    """A namespace whose retention was lowered, and where `table` stands on it."""
-
-    org: str
-    namespace: str  # '' for an org default
-    lowered_at: datetime
-    recalc_lowered_at: datetime = EPOCH
-    recalc_issued_lowered_at: datetime = EPOCH
-    recalc_issued_at: datetime = EPOCH
-    # The change the table's last finished restamp applied: on a table whose TTL reads
-    # the stamps, a lowering is on the rows only once it is restamped. With the restamp
-    # in flight, kept so a write of the row carries them.
-    done_changed_at: datetime = EPOCH
-    issued_changed_at: datetime = EPOCH
-    issued_tag: str = ""
-    issued_at: datetime = EPOCH
-
-    @property
-    def in_flight(self) -> bool:
-        return self.recalc_issued_lowered_at > self.recalc_lowered_at
 
 
 async def due(tables: list[str], *, ch: _CHClient | None = None) -> dict[str, list[Entry]]:
@@ -92,23 +70,29 @@ async def due(tables: list[str], *, ch: _CHClient | None = None) -> dict[str, li
             Entry(
                 org=str(r["org"]),
                 namespace=str(r["namespace"]),
-                lowered_at=_naive(r["lowered_at"]),
-                recalc_lowered_at=_naive(r["recalc_lowered_at"]),
-                recalc_issued_lowered_at=_naive(r["recalc_issued_lowered_at"]),
-                recalc_issued_at=_naive(r["recalc_issued_at"]),
-                done_changed_at=_naive(r["done_changed_at"]),
-                issued_changed_at=_naive(r["issued_changed_at"]),
+                lowered_at=read_time(r["lowered_at"]),
+                recalc_lowered_at=read_time(r["recalc_lowered_at"]),
+                recalc_issued_lowered_at=read_time(r["recalc_issued_lowered_at"]),
+                recalc_issued_at=read_time(r["recalc_issued_at"]),
+                done_changed_at=read_time(r["done_changed_at"]),
+                issued_changed_at=read_time(r["issued_changed_at"]),
                 issued_tag=str(r["issued_tag"] or ""),
-                issued_at=_naive(r["issued_at"]),
+                issued_at=read_time(r["issued_at"]),
             )
         )
     return out
 
 
-def _naive(value: Any) -> datetime:
-    if not isinstance(value, datetime):
-        return EPOCH
-    return value.replace(tzinfo=None)
+# The ledger columns an Entry carries, beside its key.
+_LEDGER_COLUMNS = (
+    "done_changed_at",
+    "issued_changed_at",
+    "issued_tag",
+    "issued_at",
+    "recalc_lowered_at",
+    "recalc_issued_lowered_at",
+    "recalc_issued_at",
+)
 
 
 async def record(table: str, rows: list[Entry], *, ch: _CHClient | None = None) -> None:
@@ -127,13 +111,7 @@ async def record(table: str, rows: list[Entry], *, ch: _CHClient | None = None) 
                 "org": e.org,
                 "namespace": e.namespace,
                 "table_name": table,
-                "recalc_lowered_at": e.recalc_lowered_at,
-                "recalc_issued_lowered_at": e.recalc_issued_lowered_at,
-                "recalc_issued_at": e.recalc_issued_at,
-                "done_changed_at": e.done_changed_at,
-                "issued_changed_at": e.issued_changed_at,
-                "issued_tag": e.issued_tag,
-                "issued_at": e.issued_at,
+                **{c: getattr(e, c) for c in _LEDGER_COLUMNS},
                 "updated_at": now,
             }
             for e in rows
@@ -178,7 +156,7 @@ async def all_partitions(table: str, *, ch: _CHClient | None = None) -> list[str
 async def server_now(*, ch: _CHClient | None = None) -> datetime:
     ch = ch or _default_client()
     row = await ch.query_one("SELECT now() AS now")
-    return _naive((row or {}).get("now"))
+    return read_time((row or {}).get("now"))
 
 
 def _materialize_tag(partition: str) -> str:

@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 225 tables + 5 views + 21 materialized views.
+-- Counts: 227 tables + 5 views + 21 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (225)
+-- Tables (227)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -4509,6 +4509,10 @@ CREATE TABLE IF NOT EXISTS loom.retention_backfills
     `finished_at` DateTime64(3),
     `next_org` String,
     `next_namespace` String,
+    `issued_tag` String,
+    `issued_at` DateTime64(3),
+    `issued_hi_org` String,
+    `issued_hi_namespace` String,
     `updated_at` DateTime64(3)
 )
 ENGINE = ReplacingMergeTree(updated_at)

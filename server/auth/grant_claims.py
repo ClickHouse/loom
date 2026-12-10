@@ -18,6 +18,8 @@ then the names of the tokens its former holder made (parent before child,
 then an org's collection tree or a SCIM group; then a subject's repository claim
 (`maintainers.repo_change`), the repository's admins and the namespaces'
 admins, or the trusts; then a bot; then a grant (several sorted by namespace).
+The retention clauses' claim (`retention_clauses_change`) comes after an account claim
+or an org's default retention claim, and nothing is claimed inside it.
 Taken the other way round, two changes wait each other out and both answer
 503. An invitation's claim (`invite_change`) is held alone: accepting spends the
 link under it and grants after leaving it.
@@ -167,6 +169,13 @@ def org_retention_change(org: str) -> AbstractAsyncContextManager[None]:
     """Hold the org's default retention from its read to its write: the change times a
     write records follow the value it replaces."""
     return _claimed("org_retention:" + json.dumps(org), f"the default retention of {org}")
+
+
+def retention_clauses_change() -> AbstractAsyncContextManager[None]:
+    """Hold the table TTLs' retention admission from its check to the write it admits,
+    deployment-wide: two changes checked apart could each fit a hold list or a clause
+    that both together overfill."""
+    return _claimed("retention_clauses", "the retention TTL clauses")
 
 
 def trusts_change() -> AbstractAsyncContextManager[None]:

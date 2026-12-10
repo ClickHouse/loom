@@ -16,7 +16,9 @@ ALTER TABLE loom.org_retention
     ADD COLUMN IF NOT EXISTS retention_lengthened_at DateTime64(3) DEFAULT 0;
 
 -- Per (table, stamp): the backfill that sets every row's stamp from the directory before
--- the table's TTL reads it. `next_org` and `next_namespace` are where it resumes.
+-- the table's TTL reads it. `next_org` and `next_namespace` are where it resumes; the
+-- range statement in flight carries `issued_tag` and ends at `issued_hi_org`,
+-- `issued_hi_namespace` (an empty org: the end of the key space).
 CREATE TABLE IF NOT EXISTS loom.retention_backfills
 (
     table_name String,
@@ -25,6 +27,10 @@ CREATE TABLE IF NOT EXISTS loom.retention_backfills
     finished_at DateTime64(3),
     next_org String,
     next_namespace String,
+    issued_tag String,
+    issued_at DateTime64(3),
+    issued_hi_org String,
+    issued_hi_namespace String,
     updated_at DateTime64(3)
 )
 ENGINE = ReplacingMergeTree(updated_at)

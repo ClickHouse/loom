@@ -191,11 +191,11 @@ def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterat
     async def _unrecorded(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    before = retention_overrides.reading_stamps, retention_state.note_defaults
-    retention_overrides.reading_stamps = _none  # type: ignore[assignment]
+    before = retention_overrides.backfilled_stamps, retention_state.note_defaults
+    retention_overrides.backfilled_stamps = _none  # type: ignore[assignment]
     retention_state.note_defaults = _unrecorded  # type: ignore[assignment]
     yield
-    retention_overrides.reading_stamps, retention_state.note_defaults = before
+    retention_overrides.backfilled_stamps, retention_state.note_defaults = before
 
 
 @pytest.fixture(autouse=True)

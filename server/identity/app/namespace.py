@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -19,7 +21,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
-from server.auth.grant_claims import account_change
+from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
 from server.core import grant_cache
 from server.core.ch import CHClient, get_client
@@ -494,24 +496,52 @@ async def _judge_retention(
     input: NamespaceRegisterInput, existing: dict[str, Any] | None, ch: Any
 ) -> tuple[bool, bool]:
     """Whether the call's `retention_days` shortens, and whether it lengthens, what the
-    namespace's rows keep on some table, which depends on its org's default. A
-    lengthening a full hold list cannot take is refused here, before the write."""
+    namespace's rows keep on some table, which depends on its org's default."""
     old_days = int((existing or {}).get("retention_days") or 0)
     if input.retention_days in (None, old_days):
         return False, False
     from server.settings import settings
-    from server.storage import retention_admission
     from server.storage.retention_overrides import lengthens_retention, lowers_retention
 
     new_days = int(input.retention_days)
     try:
         org_days = (await retention_repo.org_days([input.org], ch=ch)).get(input.org, 0)
-        lengthens = lengthens_retention(settings, old_days, new_days, org_days)
-        if lengthens:
-            await retention_admission.admit(ch, input.org, input.namespace)
     except (ClickHouseError, OSError) as e:
         raise BackendUnavailableError("the retention state could not be read") from e
-    return lowers_retention(settings, old_days, new_days, org_days), lengthens
+    return (
+        lowers_retention(settings, old_days, new_days, org_days),
+        lengthens_retention(settings, old_days, new_days, org_days),
+    )
+
+
+@asynccontextmanager
+async def _retention_admitted(
+    row: dict[str, Any], existing: dict[str, Any] | None, lengthens: bool, ch: Any
+) -> AsyncIterator[None]:
+    """Hold the write of `row` under the retention admission its change needs. Under the
+    Postgres authority a lengthening must fit the hold lists; on a ClickHouse-only
+    deployment a new or changed value of the namespace's own must keep every TTL under
+    `max_query_size`. Neither checks a change that only shrinks the clauses."""
+    from server.storage import retention_admission, retention_state
+
+    stamped = retention_state.stamped_clauses()
+    old = existing or {}
+    grows = any(row[c] and row[c] != int(old.get(c) or 0) for c in ("retention_days", "warm_days"))
+    if not (lengthens if stamped else grows):
+        yield
+        return
+    org, namespace = row["org"], row["namespace"]
+    async with retention_clauses_change():
+        try:
+            if stamped:
+                await retention_admission.admit(ch, org, namespace)
+            else:
+                await retention_admission.admit_named(
+                    ch, org, namespace, int(row["retention_days"]), int(row["warm_days"])
+                )
+        except (ClickHouseError, OSError) as e:
+            raise BackendUnavailableError("the retention state could not be read") from e
+        yield
 
 
 async def _applies_by(ch: Any, org: str, lowers: bool, lengthens: bool) -> datetime | None:
@@ -569,8 +599,9 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
-        with identity_write(input.org):
-            await ch.insert("loom.namespaces", [row])
+        async with _retention_admitted(row, existing, lengthens, ch):
+            with identity_write(input.org):
+                await ch.insert("loom.namespaces", [row])
     retention_stamp.forget(input.org, input.namespace)
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(input.org)

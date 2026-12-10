@@ -53,21 +53,21 @@ def test_the_clause_that_reads_stamps_is_one_size_for_any_number_of_namespaces()
     assert "multiIf" not in large and "org-1" not in large
 
 
-def test_a_full_hold_list_renders_under_the_statement_bound() -> None:
+def test_a_full_hold_list_renders_whole_under_the_statement_bound() -> None:
     top = 2**64 - 1
     pairs = tuple(
-        HoldPair("o" * 2048, f"n{i}", top - i, 36_500, 36_500) for i in range(HOLD_PAIRS_CAP + 5)
+        HoldPair("o" * 2048, f"n{i}", top - i, 36_500, 36_500) for i in range(HOLD_PAIRS_CAP)
     )
-    orgs = tuple(HoldOrg(f"org{i}", top - i, 36_500) for i in range(HOLD_ORGS_CAP + 5))
-    sql = _alter(
-        "loom.conversations",
-        stamps=READS,
-        holds={"loom.conversations": Hold(pairs, orgs)},
-    )
+    orgs = tuple(HoldOrg(f"org{i}", top - 10_000 - i, 36_500) for i in range(HOLD_ORGS_CAP))
+    full = Hold(pairs, orgs)
+    assert full.fits()
+    sql = _alter("loom.conversations", stamps=READS, holds={"loom.conversations": full})
     assert len(retention_overrides.alter_statement(sql).encode()) < STATEMENT_BYTES
-    # Admission keeps the lists at their caps; the clause never renders past them.
-    assert str(top - HOLD_PAIRS_CAP) not in sql
-    assert str(top - HOLD_PAIRS_CAP + 1) in sql
+    # No entry is left out, the last pair and the last org included.
+    assert str(top - HOLD_PAIRS_CAP + 1) in sql and str(top - 10_000 - HOLD_ORGS_CAP + 1) in sql
+    one_more = HoldPair("o", "x", 1, 30, 0)
+    assert not Hold((*pairs, one_more), orgs).fits()
+    assert not Hold(pairs, (*orgs, HoldOrg("x", 1, 30))).fits()
 
 
 def test_a_held_entry_carries_its_new_days_and_forever_renders_never() -> None:
@@ -85,15 +85,6 @@ def test_a_held_entry_carries_its_new_days_and_forever_renders_never() -> None:
     # The hold list renders once, under the name the expiry reads.
     assert sql.count("cityHash64(org, namespace)") == 1
     assert "ts, 3) + toIntervalDay(retention_ttl_days)" in sql
-
-
-def test_the_memory_clause_keeps_a_callers_expiry_inside_the_retained_branch() -> None:
-    sql = _alter("loom.memory", stamps={"loom.memory": frozenset({RETENTION})})
-    never, _, retained = sql.partition("toDateTime('2099-12-31 23:59:59'), ")
-    assert "coalesce(expires_at" not in never
-    assert retained.startswith(
-        "coalesce(expires_at, toDateTime64(created_at, 3) + toIntervalDay(retention_ttl_days))"
-    )
 
 
 def test_tiering_without_a_table_default_leaves_a_row_without_its_own_days_in_place() -> None:
@@ -114,13 +105,16 @@ def test_stamp_targets_follow_the_authority_and_the_warm_volume(
 ) -> None:
     from server.core import pg
 
-    warm = frozenset({"loom.conversations", "loom.memory_versions"})
+    warm = frozenset({"loom.conversations", "loom.memory_versions", "loom.memory_vectors"})
     assert retention_overrides.stamp_targets("loom.audit_log", warm) == frozenset()
     assert retention_overrides.stamp_targets("loom.memory", warm) == {RETENTION}
     assert retention_overrides.stamp_targets("loom.conversations", warm) == {RETENTION, WARM}
+    # A namespace's warm_days moves no history and no index graph.
     assert retention_overrides.stamp_targets("loom.memory_versions", warm) == {RETENTION}
+    assert retention_overrides.stamp_targets("loom.memory_vectors", warm) == {RETENTION}
     monkeypatch.setattr(pg, "enabled", lambda: True)
     assert retention_overrides.stamp_targets("loom.memory", warm) == frozenset()
+    assert retention_overrides.stamp_targets("loom.memory_vectors", warm) == frozenset()
     assert retention_overrides.stamp_targets("loom.chunks", warm) == frozenset()
     assert retention_overrides.stamp_targets("loom.agent_events", frozenset()) == {RETENTION}
 
@@ -154,12 +148,63 @@ async def test_the_postgres_mode_reads_the_clauses_the_backfill_finished(
     async def done(ch: Any, *, fresh: bool = False) -> frozenset[tuple[str, str]]:
         return frozenset({("loom.conversations", RETENTION), ("loom.memory", RETENTION)})
 
+    async def no_holds(ch: Any, tables: list[str]) -> dict[str, Hold]:
+        return {t: Hold() for t in tables}
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(retention_overrides, "warm_volume_tables", warm)
     monkeypatch.setattr(retention_state, "backfilled", done)
+    monkeypatch.setattr(retention_state, "holds", no_holds)
     got = await retention_overrides.reading_stamps(_FakeSettings(), _NoReads())
     # memory has no stamp to read under the Postgres authority; agent_events waits.
     assert got == {"loom.conversations": frozenset({RETENTION})}
+
+
+@pytest.mark.stamp_clauses
+@pytest.mark.asyncio
+async def test_a_hold_list_past_a_cap_keeps_the_clause_that_names_each_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+
+    async def warm(ch: Any, settings_obj: Any) -> frozenset[str]:
+        return frozenset()
+
+    async def done(ch: Any, *, fresh: bool = False) -> frozenset[tuple[str, str]]:
+        return frozenset({("loom.conversations", RETENTION)})
+
+    over = Hold(pairs=tuple(HoldPair("o", f"n{i}", i, 30, 0) for i in range(HOLD_PAIRS_CAP + 1)))
+
+    async def holds(ch: Any, tables: list[str]) -> dict[str, Hold]:
+        return {t: over for t in tables}
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(retention_overrides, "warm_volume_tables", warm)
+    monkeypatch.setattr(retention_state, "backfilled", done)
+    monkeypatch.setattr(retention_state, "holds", holds)
+    settings_obj = _FakeSettings()
+    backfilled = await retention_overrides.backfilled_stamps(settings_obj, _NoReads())
+    assert backfilled == {"loom.conversations": frozenset({RETENTION})}  # its restamps run
+    assert await retention_overrides.reading_stamps(settings_obj, _NoReads()) == {}
+    overrides = [{"org": "o", "namespace": "n1", "retention_days": 30, "warm_days": 0}]
+    plan = await retention_overrides._plan(settings_obj, _NoReads(), overrides)
+    # No entry is dropped: the clause names the namespace, which applies its value at once.
+    assert plan.stamps == {} and plan.holds["loom.conversations"] is over
+    sql = plan.alters["loom.conversations"][0]
+    assert "multiIf(org = 'o' AND namespace = 'n1'" in sql and "cityHash64" not in sql
+
+
+@pytest.mark.stamp_clauses
+@pytest.mark.asyncio
+async def test_no_table_reads_its_stamps_while_an_older_build_is_live(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def live(ch: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(retention_state, "older_build_live", live)
+    # The markers are not read: that build's lease holder would install the named clause.
+    assert await retention_state.backfilled(_NoReads(), fresh=True) == frozenset()
 
 
 @pytest.mark.asyncio
@@ -260,27 +305,6 @@ async def test_on_a_real_table_the_stamps_and_the_hold_decide_what_goes(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_the_expiry_sweep_leaves_to_the_ttl_only_what_the_installed_clause_deletes(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.core import pg
-    from server.memory.store import sweeps
-
-    async def stamped(settings_obj: Any, ch: Any, **_: Any) -> dict[str, frozenset[str]]:
-        return {"loom.memory": frozenset({RETENTION})}
-
-    # The clause that names each namespace deletes their own retention only.
-    named = await sweeps._not_ttl_managed(_NoReads())
-    assert "loom.namespaces" in named and "loom.org_retention" not in named
-    # The clause that reads the stamps also deletes an org default's rows.
-    monkeypatch.setattr(retention_overrides, "reading_stamps", stamped)
-    assert "loom.org_retention" in await sweeps._not_ttl_managed(_NoReads())
-    # Under the Postgres authority loom.memory has no retention TTL.
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    assert await sweeps._not_ttl_managed(_NoReads()) == ""
-
-
-@pytest.mark.asyncio
 async def test_a_lengthening_a_full_hold_list_cannot_take_answers_retry_after(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -319,3 +343,142 @@ async def test_a_lengthening_a_full_hold_list_cannot_take_answers_retry_after(
         await retention_admission.admit(None, "big", "n-new")  # past the org's share
     await retention_admission.admit(None, "big", "n1")
     await retention_admission.admit(None, "small", "n")
+
+
+@pytest.mark.asyncio
+async def test_a_named_clause_past_the_statement_bound_is_still_sent() -> None:
+    """The bound is for the clause that reads the stamps; a clause that names each
+    namespace goes out as before, and the server's max_query_size decides."""
+    from tests.unit.test_retention_overrides import _DiffCH
+
+    ch = _DiffCH({})
+    await retention_overrides.apply(
+        _FakeSettings(), ch=ch, namespace_overrides=_overrides(3_100), leader=True
+    )
+    (sent,) = [c for c in ch.execute_calls if "loom.conversations" in c]
+    assert len(sent.encode()) > STATEMENT_BYTES
+    unapplied = retention_state.readings("ttl_unapplied")
+    assert unapplied[(("table", "loom.conversations"),)] == 0
+
+
+@pytest.mark.asyncio
+async def test_an_alter_the_server_refuses_is_reported_per_table() -> None:
+    from tests.unit.test_retention_overrides import _DiffCH
+
+    class Refusing(_DiffCH):
+        async def execute(self, sql: str, params: Any = None) -> None:
+            if "loom.conversations" in sql:
+                raise RuntimeError("Code: 62. DB::Exception: Max query size exceeded")
+            await super().execute(sql, params)
+
+    await retention_overrides.apply(
+        _FakeSettings(), ch=Refusing({}), namespace_overrides=_overrides(1), leader=True
+    )
+    unapplied = retention_state.readings("ttl_unapplied")
+    assert unapplied[(("table", "loom.conversations"),)] == 1
+    assert unapplied[(("table", "loom.agent_events"),)] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ttl_lookup_keeps_the_last_hold_reading() -> None:
+    from tests.unit.test_retention_overrides import _DiffCH
+
+    table = "loom.conversations"
+    hold = Hold(pairs=(HoldPair("o", "a", 11, 30, 0),))
+    plan = retention_overrides.Plan({}, {table: frozenset({RETENTION})}, {table: hold})
+    await retention_overrides._publish_holds(_DiffCH({"conversations": "ts DELETE"}), plan)
+    key = (("table", table),)
+    assert retention_state.readings("hold_unapplied_namespaces") == {key: 1}
+    await retention_overrides._publish_holds(_DiffCH({}, fail_lookup=True), plan)
+    assert retention_state.readings("hold_unapplied_namespaces") == {key: 1}
+    # A table that names each namespace applies a lengthening at once: nothing unapplied.
+    named = retention_overrides.Plan({}, {}, {table: hold})
+    await retention_overrides._publish_holds(_DiffCH({}, fail_lookup=True), named)
+    assert retention_state.readings("hold_unapplied_namespaces") == {}
+
+
+class _Directory:
+    """The overrides a ClickHouse-only deployment holds, and its max_query_size."""
+
+    def __init__(self, overrides: list[dict[str, Any]], max_query_size: int) -> None:
+        self.overrides = overrides
+        self.max_query_size = max_query_size
+
+    async def query_all(self, sql: str, *_: Any, **__: Any) -> list[dict[str, Any]]:
+        assert "FROM loom.namespaces FINAL" in sql
+        return self.overrides
+
+    async def query_one(self, sql: str, *_: Any, **__: Any) -> dict[str, Any]:
+        assert "max_query_size" in sql
+        return {"value": str(self.max_query_size)}
+
+
+@pytest.mark.asyncio
+async def test_a_clickhouse_only_override_that_would_pass_max_query_size_is_refused() -> None:
+    from server.core.errors import PreconditionFailedError
+    from server.storage import retention_admission
+
+    many = _overrides(2_000)
+    sizes = [
+        len(retention_overrides.alter_statement(sql).encode())
+        for _, sql, _ in retention_overrides.compute_alters(
+            retention_admission.settings,
+            namespace_overrides=[*many, {**many[0], "org": "new", "namespace": "ns"}],
+        )
+    ]
+    limit = max(sizes) - 1
+    with pytest.raises(PreconditionFailedError, match="max_query_size"):
+        await retention_admission.admit_named(_Directory(many, limit), "new", "ns", 30, 0)
+    # A namespace already in the clause is counted once, at its new value.
+    await retention_admission.admit_named(_Directory(many, limit), "org-0", "ns-0", 31, 0)
+    await retention_admission.admit_named(_Directory(many, limit + 1), "new", "ns", 30, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_a_retention_write_is_admitted_under_the_clauses_claim(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    from contextlib import asynccontextmanager
+
+    from server.core import pg
+    from server.identity.app import namespace
+    from server.storage import retention_admission
+
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def claim() -> Any:
+        events.append("claimed")
+        yield
+        events.append("released")
+
+    async def admit(ch: Any, org: str, ns: str | None) -> None:
+        events.append(f"holds {org}/{ns}")
+
+    async def admit_named(ch: Any, org: str, ns: str, days: int, warm: int) -> None:
+        events.append(f"named {org}/{ns} {days} {warm}")
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(namespace, "retention_clauses_change", claim)
+    monkeypatch.setattr(retention_admission, "admit", admit)
+    monkeypatch.setattr(retention_admission, "admit_named", admit_named)
+
+    async def write(row: dict[str, Any], existing: Any, lengthens: bool) -> list[str]:
+        events.clear()
+        async with namespace._retention_admitted(row, existing, lengthens, None):
+            events.append("written")
+        return list(events)
+
+    longer = {"org": "o", "namespace": "n", "retention_days": 90, "warm_days": 0}
+    stored = {"retention_days": 30, "warm_days": 0}
+    if postgres:
+        expected = ["claimed", "holds o/n", "written", "released"]
+        assert await write(longer, stored, True) == expected
+        assert await write(longer, stored, False) == ["written"]  # a lowering holds nothing
+    else:
+        expected = ["claimed", "named o/n 90 0", "written", "released"]
+        assert await write(longer, stored, False) == expected
+        cleared = {**longer, "retention_days": 0}
+        assert await write(cleared, stored, False) == ["written"]  # the clause only shrinks
+        assert await write(longer, {"retention_days": 90}, False) == ["written"]  # unchanged

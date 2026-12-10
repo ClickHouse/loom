@@ -51,7 +51,8 @@ spec:
             description: {{ "The audit verifier has not verified the audit windows of the last {{ $value | humanizeDuration }}. The runbook is in docs/operations/monitoring.md (Audit verifier behind)." | quote }}
     # The lease holder's retention workers report these per table. A restamp writes a
     # retention change onto the rows written before it, once a day by default; a hold
-    # keeps a lengthened namespace's rows until then.
+    # keeps a lengthened namespace's rows until then. A TTL the reconcile pass cannot
+    # install is reported in both modes.
     - name: loom-retention
       rules:
         - alert: LoomRetentionRestampBehind
@@ -70,6 +71,14 @@ spec:
           annotations:
             summary: {{ "{{ $labels.table }}: a lengthened retention is not in the table's TTL" | quote }}
             description: {{ "{{ $value }} lengthened namespaces or org defaults are missing from the installed TTL of {{ $labels.table }}, so their rows can expire by the shorter value they carry. The runbook is in docs/operations/monitoring.md (Retention restamp behind)." | quote }}
+        - alert: LoomRetentionTtlUnapplied
+          expr: max by (table) (loom_retention_ttl_unapplied) > 0
+          for: 30m
+          labels:
+            severity: critical
+          annotations:
+            summary: {{ "{{ $labels.table }}: the table's retention TTL cannot be installed" | quote }}
+            description: {{ "The reconcile pass has not installed the planned TTL of {{ $labels.table }} for 30 minutes, so no retention change reaches that table. The runbook is in docs/operations/monitoring.md (Retention restamp behind)." | quote }}
 ---
 # The usage meter's alerts (docs/operations/billing.md): totals a process could not land,
 # increments lost, model spend made for no org, and requests answered with no admission.

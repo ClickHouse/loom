@@ -39,6 +39,12 @@ STAMP_COLUMNS: tuple[str, ...] = ("retention_days", "org_retention_days", "warm_
 # What a retention change time (`loom.namespaces.retention_changed_at`) reads before any.
 EPOCH = datetime(1970, 1, 1)
 
+
+def read_time(value: Any) -> datetime:
+    """A time column of the retention tables as read: naive UTC, EPOCH for none."""
+    return value.replace(tzinfo=None) if isinstance(value, datetime) else EPOCH
+
+
 # A stamp no namespace.register value reaches (it caps retention_days at 36,500): forever.
 FOREVER_DAYS = 65535  # not a setting: the largest UInt16, read as forever by every clause
 
@@ -120,6 +126,7 @@ __all__ = [
     "STAMP_COLUMNS",
     "STATEMENT_BYTES",
     "cache_cap_s",
+    "read_time",
     "refuse_late_send",
     "reset_send_by",
     "send_by",

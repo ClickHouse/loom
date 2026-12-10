@@ -1,5 +1,8 @@
 """Retention restamp worker: writes each namespace's (and org default's) retention change
-onto the rows written before it, on every table whose TTL reads the stamps.
+onto the rows written before it, on every backfilled table.
+
+A backfilled table's TTL reads the stamps, or keeps the clause naming each namespace
+until its hold list fits.
 
 Per table, a daily run starts at most once per `retention_restamp_interval_s` and takes
 every change past the eligibility delay, at most `retention_restamp_pairs_per_org` of one
@@ -40,6 +43,7 @@ from server.erasure.workers.retention_recalc import ledger_turn
 from server.settings import settings
 from server.storage import retention_overrides, retention_state
 from server.storage.retention_state import (
+    EARLY_HOLD_S,
     HOLD_ORGS_CAP,
     HOLD_PAIRS_CAP,
     RETENTION,
@@ -59,10 +63,6 @@ _TIMEOUT_EXCEEDED = 159  # not a setting: a ClickHouse error code
 _SPLIT_ROWS = 50_000_000  # not a setting: about 1.6 GB of patch at 32 bytes a row
 # Patch bytes per row before the table has a patch part to measure.
 _BYTES_PER_ROW = 32  # not a setting: measured on ClickHouse for the three stamp columns
-# The earliest a hold run starts after the last one when the hold list fills.
-_EARLY_HOLD_S = 3_600  # not a setting: the floor of retention_hold_restamp_interval_s
-# A submitted mutation can take this long to show in system.mutations.
-_FIRST_SEEN_S = 15  # not a setting: how late ClickHouse lists a new mutation
 # Seconds a pass spends sending lightweight UPDATEs; the rest go on at the next pass.
 _SEND_BUDGET_S = 300  # not a setting: a third of the supervisor's pass deadline cap
 
@@ -83,7 +83,7 @@ class _Patches:
 
 
 async def run_pass() -> dict[str, Any]:
-    """One pass over every table whose TTL reads its stamps. The supervisor runs it
+    """One pass over every backfilled table. The supervisor runs it
     only in the lease holder, and on a ClickHouse-only deployment it does nothing
     (`retention_state.stamped_clauses`). Nothing starts while a process of an older
     build is live: its writers stamp without the send deadline the eligibility delay
@@ -101,7 +101,7 @@ async def _run_pass() -> dict[str, Any]:
         if await retention_state.older_build_live(ch):
             rec.outcome = {"waiting": "a live process runs an older build"}
             return rec.outcome
-        stamps = await retention_overrides.reading_stamps(settings, ch, fresh=True)
+        stamps = await retention_overrides.backfilled_stamps(settings, ch, fresh=True)
         lightweight = await retention_state.lightweight_updates(ch)
         states = await retention_state.table_states(ch)
         outcome: dict[str, Any] = {}
@@ -170,7 +170,9 @@ async def restamp_table(
     statements = statements[: settings.retention_restamp_statements_per_run]
     # The run's entries are issued before any is sent, so one the pass does not reach
     # goes on at the next pass instead of waiting for the next run.
-    await store.record(table, [e for st in statements for e in _issued(st.entries, now)], ch=ch)
+    await recalc_store.record(
+        table, [e for st in statements for e in _issued(st.entries, now)], ch=ch
+    )
     if rewrite:
         for statement in statements:
             await _submit(ch, table, statement, columns, now)
@@ -239,7 +241,7 @@ def _hold_due(entries: list[Entry], state: TableState, now: datetime) -> bool:
         or sum(e.is_org for e in held) >= HOLD_ORGS_CAP // 2
         or max(per_org.values(), default=0) >= settings.retention_hold_pairs_per_org
     )
-    return filling and since >= _EARLY_HOLD_S
+    return filling and since >= EARLY_HOLD_S
 
 
 def _issued(entries: tuple[Entry, ...], now: datetime, tag: str = "") -> list[Entry]:
@@ -269,10 +271,10 @@ async def _submit(
         statement, retention=RETENTION in columns, warm=WARM in columns
     )
     if not set_clause:
-        await store.record(table, _done(_issued(statement.entries, now)), ch=ch)
+        await recalc_store.record(table, _done(_issued(statement.entries, now)), ch=ch)
         return
     tag = f"retention-restamp:{uuid.uuid4().hex}"
-    await store.record(table, _issued(statement.entries, now, tag), ch=ch)
+    await recalc_store.record(table, _issued(statement.entries, now, tag), ch=ch)
     with statement_timeout(settings.ch_timeout_ddl_s):
         await submit_mutation(
             table, mutation=f"UPDATE {set_clause}", where=where, params=params, tag=tag, ch=ch
@@ -292,18 +294,18 @@ async def _check_mutations(ch: Any, table: str, entries: list[Entry], now: datet
         since = issued_at - timedelta(seconds=retention_state.CLOCK_MARGIN_S)
         row = await latest_mutation(table, tag, since=since, ch=ch)
         if row is None:
-            if (now - issued_at).total_seconds() < _FIRST_SEEN_S:
+            if (now - issued_at).total_seconds() < retention_state.FIRST_SEEN_S:
                 running = True
                 continue
             # Never seen, or evicted before a pass saw it: send it again, which writes
             # the current values.
-            await store.record(table, [replace(e, issued_tag="") for e in group], ch=ch)
+            await recalc_store.record(table, [replace(e, issued_tag="") for e in group], ch=ch)
         elif int(row.get("is_done") or 0):
-            await store.record(table, _done(group, rewrote=True), ch=ch)
+            await recalc_store.record(table, _done(group, rewrote=True), ch=ch)
         elif row.get("latest_fail_reason"):
             await kill_mutation(table, str(row.get("mutation_id") or ""), ch=ch)
             log.warning("retention_restamp: %s on %s failed; sent again", tag, table)
-            await store.record(table, [replace(e, issued_tag="") for e in group], ch=ch)
+            await recalc_store.record(table, [replace(e, issued_tag="") for e in group], ch=ch)
         else:
             running = True
     return running
@@ -360,7 +362,7 @@ async def _send(
         statement, retention=RETENTION in columns, warm=WARM in columns
     )
     if not set_clause:
-        await store.record(table, _done(_issued(statement.entries, now)), ch=ch)
+        await recalc_store.record(table, _done(_issued(statement.entries, now)), ch=ch)
         return "sent"
     try:
         with statement_timeout(settings.ch_timeout_ddl_s):
@@ -384,7 +386,7 @@ async def _send(
         await _submit(ch, table, statement, columns, now)
         return "submitted"
     if outcome == "sent":
-        await store.record(table, _done(_issued(statement.entries, now)), ch=ch)
+        await recalc_store.record(table, _done(_issued(statement.entries, now)), ch=ch)
     return outcome
 
 

@@ -1138,6 +1138,11 @@ def _register_health_gauges(meter: Any) -> None:
             "1",
         ),
         ("backfill_pending_tables", "Retention stamps whose backfill has not finished", "1"),
+        (
+            "ttl_unapplied",
+            "1 when the last reconcile pass could not install a table's planned TTL, else 0",
+            "1",
+        ),
     ):
         meter.create_observable_gauge(
             name=f"loom.retention.{name}",

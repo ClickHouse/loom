@@ -9,7 +9,8 @@ lengthens, held in each table's clause as one org entry until then.
 from __future__ import annotations
 
 import time
-from datetime import UTC, datetime
+from contextlib import AbstractAsyncContextManager, nullcontext
+from datetime import UTC
 from typing import Any
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
@@ -17,7 +18,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, PreconditionFailedError
-from server.core.retention_stamps import EPOCH
+from server.core.retention_stamps import EPOCH, read_time
 from server.identity.api.models_org_retention import (
     OrgRetentionInput,
     OrgRetentionOutput,
@@ -34,7 +35,7 @@ async def handle_org_set_retention(input: OrgSetRetentionInput) -> OrgRetentionO
     and until every table under namespace retention reads its stamps and every live
     process runs this release: a TTL that names each namespace ignores an org default.
     A lengthening a full hold list cannot take answers 503 with a Retry-After."""
-    from server.auth.grant_claims import org_retention_change
+    from server.auth.grant_claims import org_retention_change, retention_clauses_change
     from server.storage import retention_admission
     from server.storage.retention_overrides import org_lengthens_retention, org_lowers_retention
 
@@ -51,22 +52,29 @@ async def handle_org_set_retention(input: OrgSetRetentionInput) -> OrgRetentionO
                 return _output(input.org, current)
             lowers = org_lowers_retention(settings, old, new)
             lengthens = org_lengthens_retention(settings, old, new)
-            if lengthens:
-                await retention_admission.admit(ch, input.org, None)
-            now = naive_utc_now()
-            row: dict[str, Any] = {
-                "org": input.org,
-                "retention_days": new,
-                "retention_changed_at": now,
-                "retention_lowered_at": now if lowers else _at(current, "retention_lowered_at"),
-                "retention_lengthened_at": (
-                    now if lengthens else _at(current, "retention_lengthened_at")
-                ),
-                "updated_by": by,
-                "updated_at": now,
-                "version": time.time_ns(),
-            }
-            await repo.insert_org_row(row, ch=ch)
+            # A lengthening is checked against the hold lists and written in one claim.
+            admitted: AbstractAsyncContextManager[None] = (
+                retention_clauses_change() if lengthens else nullcontext()
+            )
+            async with admitted:
+                if lengthens:
+                    await retention_admission.admit(ch, input.org, None)
+                now = naive_utc_now()
+                row: dict[str, Any] = {
+                    "org": input.org,
+                    "retention_days": new,
+                    "retention_changed_at": now,
+                    "retention_lowered_at": (
+                        now if lowers else read_time(current.get("retention_lowered_at"))
+                    ),
+                    "retention_lengthened_at": (
+                        now if lengthens else read_time(current.get("retention_lengthened_at"))
+                    ),
+                    "updated_by": by,
+                    "updated_at": now,
+                    "version": time.time_ns(),
+                }
+                await repo.insert_org_row(row, ch=ch)
     except (ClickHouseError, OSError) as e:
         raise BackendUnavailableError("the org's retention could not be read or written") from e
     retention_stamp.forget_org(input.org)
@@ -99,18 +107,14 @@ async def _refuse_before_switch(ch: Any) -> None:
     if waiting:
         raise PreconditionFailedError(
             "an org default needs every table under namespace retention to read its "
-            f"retention stamps; still backfilling: {', '.join(waiting)}"
+            "retention stamps; still backfilling, or holding more lengthenings than the "
+            f"clause takes: {', '.join(waiting)}"
         )
     if await retention_state.older_build_live(ch):
         raise PreconditionFailedError(
             "an org default needs every live process at this release; a process of an "
             "older build is live"
         )
-
-
-def _at(row: dict[str, Any], column: str) -> datetime:
-    value = row.get(column)
-    return value.replace(tzinfo=None) if isinstance(value, datetime) else EPOCH
 
 
 async def handle_org_retention(input: OrgRetentionInput) -> OrgRetentionOutput:
@@ -127,7 +131,7 @@ async def handle_org_retention(input: OrgRetentionInput) -> OrgRetentionOutput:
 
 
 def _output(org: str, row: dict[str, Any]) -> OrgRetentionOutput:
-    changed = _at(row, "retention_changed_at")
+    changed = read_time(row.get("retention_changed_at"))
     return OrgRetentionOutput(
         org=org,
         retention_days=int(row.get("retention_days") or 0),
