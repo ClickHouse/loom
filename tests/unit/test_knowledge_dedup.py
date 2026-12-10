@@ -49,7 +49,7 @@ def stub_writes(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     from server.knowledge.store import documents as documents_repo
 
     async def fake_doc_insert(
-        row, *, over=0, retire_older=False, built_from="", chunked=False, ch=None
+        row, *, over=0, sources_added=0, retire_older=False, built_from="", chunked=False, ch=None
     ):
         captured["doc"], captured["chunked"] = row, chunked
 
@@ -1066,7 +1066,7 @@ async def test_an_upsert_retires_older_chunks_even_when_its_count_saw_none(
 
     seen: dict[str, Any] = {}
 
-    async def insert_one(row, *, over=0, retire_older=False, built_from="", chunked=False, ch=None):
+    async def insert_one(row, *, over=0, retire_older=False, chunked=False, **_kw):
         seen["retire_older"], seen["chunked"] = retire_older, chunked
 
     monkeypatch.setattr(knowledge_repo, "find_doc_by_content_sha256", none)

@@ -28,7 +28,7 @@ from bench.design_rationale.llm import (
 )
 from bench.design_rationale.loom import EXTRACT_TIMEOUT_S, PRE_EDIT_BUDGET, Loom
 from bench.design_rationale.taskset import Document, TaskSetError, load, parse_key, parse_sample
-from server.knowledge.app.writes import _chunk_text
+from server.knowledge.app.writes import chunk_text
 from server.memory.app.decision_extract import _windows
 from server.memory.app.for_file import render_block
 from server.memory.domain import decision_extract as dx
@@ -497,7 +497,7 @@ def test_the_extraction_estimate_covers_every_window_the_extractor_reads():
     body = "\n\n".join(f"Paragraph {i} " + "word " * 60 for i in range(80))
     doc = Document("long", "u", "Long", f"# Title\n\n{body}\n\n## Tail\n\n" + "end " * 300)
     for window_chars in (500, 1000, 2900, 6000):
-        chunks = [CorpusChunk("u", c.idx, c.text, c.section_path) for c in _chunk_text(doc.content)]
+        chunks = [CorpusChunk("u", c.idx, c.text, c.section_path) for c in chunk_text(doc.content)]
         read = len(_windows(chunks, set(), window_chars))
         calls, tin, tout = run.extraction_estimate(doc, window_chars)
         # Per window: two reads (a window read again) and one support check.

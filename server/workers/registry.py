@@ -378,6 +378,13 @@ _WORKERS: tuple[_Worker, ...] = (
     # nothing.
     _Worker("org_directory_sync", "server.identity.workers.org_directory_sync", None, 2),
     _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60),
+    # Always on: with a Postgres authority, or no org limit set, a pass runs no statement.
+    _Worker(
+        "org_usage_measure",
+        "server.identity.workers.org_usage_measure",
+        None,
+        "org_usage_measure_interval_s",
+    ),
     # Always on: the exports and imports a platform admin queued over the API, one a pass.
     _Worker(
         "instance_transfers",
@@ -859,6 +866,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
+    "org_usage_measure": "counts every org's live rows into its own table; writes no org's rows",
 }
 
 _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")

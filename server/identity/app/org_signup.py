@@ -84,13 +84,24 @@ def _refused(status: int, *, code: str, message: str) -> HTTPException:
 
 
 def _gate() -> None:
-    """The routes' one gate: on, on the first cell or with no router, with mail."""
+    """The routes' one gate: on, on the first cell or with no router, with mail; with no
+    router, with the default org limits set."""
     here = org_admins.local() or (bool(settings.cell) and cell.is_first() is not False)
     if not settings.self_signup_new_org or not here:
         raise _refused(
             404,
             code="ORG_SIGNUP_DISABLED",
             message="org sign-up is off; ask a platform admin for an org",
+        )
+    if org_admins.local() and not (
+        settings.org_default_max_memories and settings.org_default_max_documents
+    ):
+        # Every signed-up org is held to the default limits: with no router both are set.
+        raise _refused(
+            503,
+            code="ORG_SIGNUP_NEEDS_QUOTA",
+            message="org sign-up needs LOOM_ORG_DEFAULT_MAX_MEMORIES and "
+            "LOOM_ORG_DEFAULT_MAX_DOCUMENTS set; ask the operator",
         )
     if settings.cell and cell.is_first() is None:
         raise _refused(503, code="BACKEND_UNAVAILABLE", message="this cell is starting; retry")

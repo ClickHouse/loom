@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from server.auth.grant_claims import account_change
-from server.core import grant_cache
+from server.core import grant_cache, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
@@ -181,6 +181,15 @@ async def _restore_payload(
         )
     )
     await blacklist_guard.enforce_rows(rows)
+    # Its batches commit one by one: a restore past the org's memories limit is refused
+    # whole here, counting each key whose last restored row is live as a new head.
+    last: dict[tuple[str, ...], dict[str, Any]] = {}
+    for r in rows:
+        key = tuple(str(r[c]) for c in ("agent", "user_id", "session_id", "memory_key"))
+        if key not in last or int(r["version"]) > int(last[key]["version"]):
+            last[key] = r
+    live = sum(1 for r in last.values() if r.get("tombstoned_at") is None)
+    org_quota.check(input.org, org_quota.MEMORIES, live)
     # Last: a refused restore leaves the target's namespace row, its grants and its
     # memory as they were, and writes no audit row, so the same snapshot restores later.
     await memory_snapshot.refuse_held(rows, ch=get_client())

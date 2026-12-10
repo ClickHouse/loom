@@ -835,6 +835,10 @@ HTTP 503, raised as `server.core.errors.OrgRegistryUnavailableError`. 503 — th
 
 Raised in `server/identity/app/org_signup.py`.
 
+#### `ORG_SIGNUP_NEEDS_QUOTA`
+
+Raised in `server/identity/app/org_signup.py`.
+
 #### `ORG_SUSPENDED`
 
 HTTP 403, raised as `server.core.errors.OrgSuspendedError`. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry"). Category `auth`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
@@ -911,6 +915,10 @@ HTTP 503, raised as `server.memory.app.pg_admission.ProjectionBehindError`. 503 
 
 HTTP 503, raised as `server.core.pg_lease.PublicationPending`. 503: the write is committed and the delivery worker publishes its rows; it is not to be made again. Category `dependency`, retryable: no.
 
+#### `QUOTA_EXCEEDED`
+
+HTTP 409, raised as `server.core.errors.QuotaExceededError`. 409 — the write would take its org past its limit on what it holds: `unit` (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the count taken at `measured_at` (UTC; null… Category `capacity`, retryable: no.
+
 #### `RATE_LIMITED`
 
 HTTP 429, raised as `server.core.errors.RateLimitedError`. 429 — the caller is over one of its admission limits (for example the org's in-flight requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's retry layer honours. Category `capacity`, retryable: yes. What to do: [common errors](#common-errors-and-what-to-do).
@@ -941,7 +949,7 @@ Raised in `server/code/app/repo_admin.py`.
 
 #### `REPO_QUOTA`
 
-Raised in `server/code/app/repo_admin.py`.
+HTTP 409, raised as `server.core.errors.RepoQuotaError`. 409 — the org holds as many repository indexes as its limit (`limit`): an org's own limit set through `/v1/admin/tenant_quota.set`, else `code_self_service_max_repos`. Category `capacity`, retryable: no.
 
 #### `REQUEST_INTERRUPTED`
 

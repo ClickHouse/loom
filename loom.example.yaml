@@ -967,6 +967,24 @@ settings:
   # admin reissues an expired one (org.update reissue_owner_claim). [live]
   # org_owner_claim_ttl_hours: 72
 
+  # Live memories one org may hold; 0 = no limit. A per-org limit set through
+  # /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set.
+  # [live]
+  # org_default_max_memories: 0
+
+  # Live knowledge sources one org may hold, each at most knowledge_ingest_max_chunks
+  # chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set
+  # replaces it. [live]
+  # org_default_max_documents: 0
+
+  # Seconds between counts of every org's live memories and sources, with no router
+  # under the ClickHouse authority; counted only while a limit is set. At least 60.
+  # [restart]
+  # org_usage_measure_interval_s: 300
+
+  # Seconds between each process's reads of those counts, at least 5. [restart]
+  # org_usage_refresh_s: 30
+
   # The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address
   # (quote a display name with `,` or `;`), else refused at load. Empty sends none.
   # [restart]

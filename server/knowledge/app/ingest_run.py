@@ -50,13 +50,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.core import pg
+from server.core import org_quota, pg
 from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BACKEND_NOT_NOW,
     BackendUnavailableError,
     EmbedTimeoutError,
+    QuotaExceededError,
     ValidationError,
 )
 from server.core.leases import LeaseLost
@@ -595,15 +596,36 @@ def _may_have_landed(e: Exception) -> bool:
 async def _insert_document(row: DocumentInsertRow, prior: DocumentRow | None) -> None:
     """The document row, then the older versions' chunks retired (`retire_older`).
     OlderNotRetired when only the retirement failed, the row in; JobFailed when a write
-    of the source committed since `prior` was read."""
+    of the source committed since `prior` was read, or the source is new and its org at
+    its documents limit."""
     try:
         await documents_repo.insert_one(
-            row, over=documents_repo.version_of(prior), retire_older=True, chunked=True
+            row,
+            over=documents_repo.version_of(prior),
+            sources_added=documents_repo.new_source(prior),
+            retire_older=True,
+            chunked=True,
         )
     except HeadMoved as e:
         raise JobFailed("revision_conflict", "another write of the source committed first") from e
+    except QuotaExceededError as e:  # not transient: no retry embeds it again
+        raise JobFailed("quota_exceeded", e.message) from e
     except PublicationPending:
         pass  # committed: the delivery worker publishes the row and the retirement
+
+
+async def _refuse_past_quota(job: dict[str, Any]) -> None:
+    """A new source of an org at its documents limit ends the job before anything is
+    extracted or embedded; the source's row is read only for an org with no room."""
+    org, ns, uri = job["org"], job["namespace"], job["source_uri"]
+    room = org_quota.headroom(org, org_quota.DOCUMENTS)
+    if room is None or room > 0:
+        return
+    prior = await documents_repo.get_one(org, ns, uri, include_superseded=True)
+    try:
+        org_quota.check(org, org_quota.DOCUMENTS, documents_repo.new_source(prior))
+    except QuotaExceededError as e:
+        raise JobFailed("quota_exceeded", e.message) from e
 
 
 async def _retry_or_fail(job: dict[str, Any], e: Exception) -> str:
@@ -652,6 +674,7 @@ async def run(job: dict[str, Any], lease: Any) -> str:
         job, state="processing", stage=ingestions.PARSE, attempts=int(job["attempts"]) + 1
     )
     try:
+        await _refuse_past_quota(job)
         parsed = await _parse(job)
         job = await _save(
             job,
