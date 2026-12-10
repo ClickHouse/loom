@@ -4394,7 +4394,7 @@ settings:
   # = cosine only. [live]
   # memory_ask_recency_weight: 0.2
 
-  # Fraction of the namespace's 24 h cost cap at which the cascade routes every ask
+  # Fraction of the namespace's daily cost cap at which the cascade routes every ask
   # cheap, with no escalation. 0 = off. [live]
   # memory_ask_synth_budget_cheap_ratio: 0.7
 
@@ -5610,13 +5610,14 @@ settings:
   # traffic_class_registry_ttl_seconds: 300
 
   # Daily LLM spend cap per namespace, USD: the workers and request steps that check it
-  # skip or refuse their model work once the rolling 24 h cost reaches it. Overridden
-  # per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
-  # [restart]
+  # skip or refuse their model work once the cost of the current hour and the 24 before
+  # it reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0
+  # disables on both tiers. [restart]
   # default_daily_cost_cap_usd: 1.0
 
-  # Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it. A
-  # namespace's daily_user_cost_cap_usd overrides this default when positive. [live]
+  # Separate daily cap per named user_id within a namespace, over the same hours, USD; 0
+  # disables it. A namespace's daily_user_cost_cap_usd overrides this default when
+  # positive. [live]
   # default_daily_user_cost_cap_usd: 0.0
 
   # Fraction of a cap that warns its namespace's configured inbox on the next check.

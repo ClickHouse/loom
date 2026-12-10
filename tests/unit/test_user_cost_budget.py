@@ -36,7 +36,6 @@ class BudgetCH:
             "spent": 10.0,
             "own": 0.0,
             "user_spent": self.spent + self.marked_spent if params.get("uid") == "alice" else 0.0,
-            "user_own": 0.0,
         }
 
 

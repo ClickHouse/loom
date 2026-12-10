@@ -18,6 +18,7 @@ from typing import Any
 from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
 from server.core.usage_counters import LAST_RECALLED_AT, RECALL_COUNT, usage_join
+from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
 from server.observability.state_inputs import state_inputs
 from server.settings import settings
@@ -704,6 +705,28 @@ _COST_MISSED_SQL = f"""
 """
 
 
+# Paid ledger spend (USD) of the three hours before the spend rollup's mark that
+# neither the rollup nor the cap reads' tail counts (docs/architecture/cost-budgets.md).
+_SPEND_MISSED_SQL = f"""
+        WITH ({SPEND_MARK_SQL}) AS mark,
+             toStartOfHour(mark - toIntervalHour(3)) AS since
+        SELECT sum(greatest(ledger.usd - rolled.usd, 0))
+        FROM (
+            SELECT toStartOfHour(ts) AS hour, sum(upstream_cost_usd) AS usd
+            FROM {ALL_EVENTS}
+            WHERE upstream_cost_usd > 0 AND ts >= since
+              AND ingested_at > mark - toIntervalHour(3) AND ingested_at <= mark
+            GROUP BY hour
+        ) AS ledger
+        LEFT JOIN (
+            SELECT hour, sum(cost_usd) AS usd
+            FROM loom.agent_spend_hourly
+            WHERE scope = 'n' AND hour >= since
+            GROUP BY hour
+        ) AS rolled USING (hour)
+"""
+
+
 def _storage_series_from_rows(
     parts_rows: list[Any], refresh_rows: list[Any], *, now: Any
 ) -> dict[str, list[tuple[float, dict[str, str]]]]:
@@ -767,6 +790,12 @@ def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
         log.debug("cost rollup missed-rows probe failed: %s", e)
     else:
         series["cost_rollup_missed_rows"] = [(float(cost_missed[0][0] or 0), {})]
+    try:
+        spend_missed = client.query(_SPEND_MISSED_SQL).result_rows
+    except Exception as e:  # noqa: BLE001 — a login without SELECT on the ledger
+        log.debug("spend rollup missed-usd probe failed: %s", e)
+    else:
+        series["budget_rollup_missed_usd"] = [(float(spend_missed[0][0] or 0), {})]
     return series
 
 
