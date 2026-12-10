@@ -450,6 +450,15 @@ root's, so a child minted after the cutoff from an older token dies with it; a d
 token without aligned `parent_iats` is refused. `loom mint-token` signs with the key and is
 not a delegation.
 
+A delegated token is admitted by the person's grant, so that is the grant that matters:
+
+- A namespace the token creates (`code.repo.add`, `tracker.source.add`, `namespace.register`,
+  a new collection, a snapshot restored to a new name) gets its first admin grant for the
+  person, granted by the token's subject.
+- The token's own grant counts only on a restricted namespace, as one factor beside the
+  person's. Elsewhere a join or request of its own admits nothing, so the dashboard offers
+  the token none and says the account that created it joins.
+
 ### Personal-agent reader identity
 
 `POST /v1/me/personal_tokens.create` accepts the same token options as

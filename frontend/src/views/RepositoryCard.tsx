@@ -65,6 +65,7 @@ import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/canCall";
 import { hasAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
+import { joinsThroughCreator } from "../lib/joinActions";
 
 // Loaded with an opened card: the Library loads it too, so it is a chunk of its own.
 const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m.SourcesList })));
@@ -278,6 +279,13 @@ function StandingChip({
 }
 
 const TOKEN_SCOPE_HINT = "Restricted, and this token does not name it";
+const CREATOR_HINT = "Not joinable with this token — the account that created it joins";
+
+/** Why a closed branch takes no join, where its row says more than its rule. */
+function closedHint(b: CodeRepoSummary, delegated: boolean): string | undefined {
+  if (b.unreadable_reason === "token_scope") return TOKEN_SCOPE_HINT;
+  return joinsThroughCreator(delegated, b.classification) ? CREATOR_HINT : undefined;
+}
 
 /** A branch chip (the repository detail's branch switcher): member → Open, open/approval
  *  → the request dialog, pending → withdraw. A chip never joins directly. */
@@ -294,7 +302,8 @@ export function BranchChip({
   onRequest: () => void;
   onCancel: () => void;
 }) {
-  const st = branchState(b);
+  const delegated = useStore((s) => !!s.whoami?.delegated);
+  const st = branchState(b, delegated);
   const onClick =
     st === "member" ? onOpen : st === "open" || st === "approval" ? onRequest : st === "pending" ? onCancel : undefined;
   return (
@@ -305,7 +314,7 @@ export function BranchChip({
       disabled={busy}
       onClick={onClick}
       extraTip={`${b.repo} @ ${b.branch}`}
-      hint={b.unreadable_reason === "token_scope" && st === "closed" ? TOKEN_SCOPE_HINT : undefined}
+      hint={st === "closed" ? closedHint(b, delegated) : undefined}
     />
   );
 }
@@ -326,11 +335,22 @@ function RecordChip({
   onRequest: () => void;
   onCancel: () => void;
 }) {
+  const delegated = useStore((s) => !!s.whoami?.delegated);
   const st = r.state;
   const onClick =
     st === "member" ? onOpen : st === "open" || st === "approval" ? onRequest : st === "pending" ? onCancel : undefined;
   const name = r.scope === "private" ? `${r.label} (restricted)` : r.label;
-  return <StandingChip name={name} state={st} disabled={busy} onClick={onClick} extraTip={r.ns.repos.join(", ")} />;
+  const creator = st === "closed" && joinsThroughCreator(delegated, r.ns.classification);
+  return (
+    <StandingChip
+      name={name}
+      state={st}
+      disabled={busy}
+      onClick={onClick}
+      extraTip={r.ns.repos.join(", ")}
+      hint={creator ? CREATOR_HINT : undefined}
+    />
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -421,8 +441,8 @@ const ACCESS_WORD: Partial<Record<TrackerNamespaceState, string>> = {
 };
 
 // While a write is out, a second one waits for it: every item is disabled.
-function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean): RowMenuItem[] {
-  const st = branchState(b);
+function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean, delegated: boolean): RowMenuItem[] {
+  const st = branchState(b, delegated);
   const items: RowMenuItem[] = [];
   if (st === "member") {
     items.push({ label: "Open", icon: "arrow-right", onSelect: () => actions.onOpen(b) });
@@ -446,12 +466,12 @@ function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean): Ro
   return items.map((item) => ({ ...item, disabled: busy }));
 }
 
-function branchRow(b: CodeRepoSummary, actions: CodeActions, busy: boolean): TableRowType {
+function branchRow(b: CodeRepoSummary, actions: CodeActions, busy: boolean, delegated: boolean): TableRowType {
   // The column counts search's lag only; a calls-only lag is the badge's "Calls catching up",
   // and a lag the server can't tell (-1) shows no count.
   const behind = Math.max(0, b.fast_tier_lag);
   const counts = b.counts?.code_files ? b.counts : null;
-  const items = branchMenu(b, actions, busy);
+  const items = branchMenu(b, actions, busy, delegated);
   return {
     id: b.namespace,
     items: [
@@ -461,7 +481,7 @@ function branchRow(b: CodeRepoSummary, actions: CodeActions, busy: boolean): Tab
       { label: b.indexed_at ? <ListTime time={b.indexed_at} quiet /> : "—" },
       { label: <span className="tabular">{counts ? fmtInt(counts.code_files) : "—"}</span>, className: WIDE_ONLY },
       { label: <span className="tabular">{counts ? fmtInt(counts.code_symbols) : "—"}</span>, className: WIDE_ONLY },
-      { label: ACCESS_WORD[branchState(b)] ?? "—", className: WIDE_ONLY },
+      { label: ACCESS_WORD[branchState(b, delegated)] ?? "—", className: WIDE_ONLY },
       {
         label: items.length > 0 ? <RowMenu name={`${b.repo} @ ${b.branch}`} items={items} /> : null,
         className: "[@media(max-width:768px)]:ml-auto",
@@ -507,7 +527,7 @@ function BranchTable({ facet, busy, actions }: { facet: CodeFacet; busy: boolean
         aria-label={`${facet.repo} branches`}
         size="sm"
         headers={BRANCH_HEADERS}
-        rows={facet.branches.map((b) => branchRow(b, actions, busy))}
+        rows={facet.branches.map((b) => branchRow(b, actions, busy, facet.delegated))}
       />
       {add && (
         <Button
@@ -762,7 +782,7 @@ function actionMenu(
   const c = card.code;
   if (c) {
     for (const b of c.branches) {
-      const st = branchState(b);
+      const st = branchState(b, c.delegated);
       if (st === "member") each.push({ label: `Open ${b.branch}`, onSelect: () => code.onOpen(b) });
       else if (st === "open") each.push({ label: `Join ${b.branch}`, onSelect: () => code.onJoin(b) });
       else if (st === "approval")
@@ -772,7 +792,7 @@ function actionMenu(
     if (c.joinable.length > 1)
       all.push({
         label: `${openable === 0 ? "Request access to" : "Join"} all ${c.joinable.length} branches`,
-        onSelect: () => code.onJoinAll(c.branches),
+        onSelect: () => code.onJoinAll(c.joinable),
       });
     const leaving = c.branches.filter(leavable);
     if (leaving.length > 1)

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "../test/rtl";
+import { act, cleanup, render, screen, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { isAuthDisabled, storedToken, type CodeRepoSummary, type WhoAmI } from "../api";
@@ -153,10 +153,10 @@ function mount(
   repos: CodeRepoSummary[],
   sources: TrackerSource[],
   busy: string | null = null,
-  { open = true, trackerNote }: { open?: boolean; trackerNote?: string } = {},
+  { open = true, trackerNote, delegated = false }: { open?: boolean; trackerNote?: string; delegated?: boolean } = {},
 ) {
   const a = actions();
-  const [card] = buildCards(repos, sources);
+  const [card] = buildCards(repos, sources, delegated);
   const utils = render(
     <RepositoryCard
       card={card}
@@ -654,6 +654,28 @@ describe("RepositoryCard: the branch table", () => {
     expect(code.onCancel).toHaveBeenCalledWith(master);
     const all = await openActionMenu(user);
     expect(within(all).queryByRole("menuitem", { name: "Request maintainer access" })).toBeNull();
+  });
+
+  it("a delegated token is offered no Join or Request off a restricted namespace, and told who joins", async () => {
+    const user = userEvent.setup();
+    onTestFinished(() => useStore.setState({ whoami: null }));
+    useStore.setState({ whoami: { authenticated: true, subject: "sa:t", org: "dev", delegated: true } });
+    const standard = { readable: false, classification: "standard" as const };
+    mount(
+      [branch(standard), branch({ ...standard, namespace: "b", branch: "25.8", join_policy: "approval" })],
+      [source({ namespaces: [ns({ repos: ["ClickHouse/ClickHouse"] })] })],
+      null,
+      { delegated: true },
+    );
+    expect(screen.queryByRole("button", { name: /^Join|^Request/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /^Join|^Request/ })).toBeNull();
+    await user.hover(screen.getByText("Public: closed"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 400));
+    });
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Not joinable with this token — the account that created it joins",
+    );
   });
 
   it("a restricted branch a delegated token does not name offers no request to its maintainers", () => {

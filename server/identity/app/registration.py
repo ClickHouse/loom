@@ -94,15 +94,25 @@ async def namespace_claimable(org: str, namespace: str) -> bool:
     return role is not None and role.value >= Role.ADMIN.value
 
 
+def admin_grantee(subject: str) -> str:
+    """Who the first admin grant of a namespace `subject` creates goes to: `subject`, or for
+    a delegated token the account that created it, whose grant is the one that token's gate
+    reads everywhere but a restricted namespace (`authz._check_delegated`)."""
+    from server.auth.context import current_auth
+
+    auth = current_auth()
+    return (auth.creator if auth is not None else "") or subject
+
+
 async def grant_self_admin(org: str, namespace: str, subject: str) -> None:
-    """An active admin grant for `subject` on (org, namespace), granted by the subject:
-    the creator of a namespace administers it."""
+    """An active admin grant on (org, namespace) for its creator (`admin_grantee`), granted
+    by `subject`, the caller that created it: the creator of a namespace administers it."""
     now = datetime.now(UTC).replace(tzinfo=None)
     await grants_repo.insert_row(
         {
             "org": org,
             "namespace": namespace,
-            "subject": subject,
+            "subject": admin_grantee(subject),
             "role": "admin",
             "status": "active",
             "pending_role": None,
@@ -116,6 +126,7 @@ async def grant_self_admin(org: str, namespace: str, subject: str) -> None:
 
 
 __all__ = [
+    "admin_grantee",
     "classifications",
     "grant_self_admin",
     "namespace_claimable",

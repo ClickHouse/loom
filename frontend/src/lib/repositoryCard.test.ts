@@ -240,6 +240,34 @@ describe("a delegated token's own grant its gate ignores", () => {
   });
 });
 
+describe("a delegated token where neither it nor its creator reads", () => {
+  // Off a restricted namespace its gate reads only its creator's grant: a join of its own
+  // admits nothing there, and the account that created it joins.
+  const open = branch({ join_policy: "open", classification: "standard", readable: false });
+  const asked = branch({ namespace: "code-ch-1", branch: "25.1", join_policy: "approval", readable: false });
+  const restricted = branch({ namespace: "code-ch-r", join_policy: "approval", classification: "restricted" });
+  it("offers no join or request off a restricted namespace", () => {
+    expect([branchState(open, true), branchState(asked, true)]).toEqual(["closed", "closed"]);
+    const c = must(buildCards([open, asked], [source({ namespaces: [ns()] })], true)[0], "card");
+    expect(c.code).toMatchObject({ joinable: [], delegated: true });
+    expect(c.record?.namespaces.map((n) => n.state)).toEqual(["closed"]);
+    expect(primaryAction(c)).toBeNull();
+  });
+  it("keeps Join and Request on a restricted one, where its own grant is one factor of its gate", () => {
+    expect(branchState(restricted, true)).toBe("approval");
+    const record = ns({ classification: "restricted", join_policy: "approval" });
+    expect(buildRecordFacet([{ ns: record, source: source() }], true).namespaces[0].state).toBe("approval");
+  });
+  it("keeps what it holds: a role, a request, its own grant", () => {
+    expect(branchState({ ...open, my_role: "viewer" }, true)).toBe("member");
+    expect(branchState({ ...open, my_status: "pending" }, true)).toBe("pending");
+    expect(branchState({ ...open, my_status: "member" }, true)).toBe("held");
+  });
+  it("is the rule as before for any other caller", () => {
+    expect([branchState(open), branchState(asked)]).toEqual(["open", "approval"]);
+  });
+});
+
 describe("a branch read with no role (an org-readable repository)", () => {
   it("is read, and a grant of the caller's own there is still one to leave", () => {
     const own = branch({ my_status: "member", my_role: "", join_policy: "open", readable: true });
