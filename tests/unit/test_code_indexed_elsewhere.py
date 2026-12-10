@@ -1258,15 +1258,22 @@ async def test_the_status_of_a_first_shipment_half_applied_counts_no_table(
 async def test_an_entry_is_not_searchable_while_its_first_shipment_is_half_applied(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """While an entry's first shipment is half applied its counts are not known and
-    left empty, and the coverage derived from them defaults to full. `code.repos` does
-    not call such an entry searchable; after the shipment's end the counts decide, as
-    before."""
+    """While an entry's first shipment is half applied it has no published head, and
+    its counts are either not known (left empty) or all zero, from a status read before
+    the first upload: either way the coverage derived from them is full. `code.repos`
+    does not call an entry another Loom instance indexes searchable before it has a
+    head; after the shipment's end the counts decide, as before."""
     from server.code.api.models_repos import CodeReposInput
     from server.code.app import index_status
     from server.code.app import repos as listing
 
-    state: dict[str, Any] = {"index_shipment_unfinished": {"value": "batch-1"}}
+    # a status read before the first upload published all-zero counts, with the
+    # embedding columns: zero embeddable chunks read as full coverage
+    zero = {"code_chunks": 0, "code_chunks_embedded": 0, "code_chunks_embeddable": 0}
+    state: dict[str, Any] = {
+        "index_shipment_unfinished": {"value": "batch-1"},
+        "table_counts": {"value": json.dumps(zero)},
+    }
 
     class Repo:
         async def all_state(self, org: str, ns: str) -> dict[str, Any]:
@@ -1307,6 +1314,11 @@ async def test_an_entry_is_not_searchable_while_its_first_shipment_is_half_appli
     monkeypatch.setattr(listing, "_bound_trackers", nothing)
     index_status.reset_repo_status_cache()
     try:
+        [row] = (await listing.handle_code_repos(CodeReposInput(org=ORG))).repos
+        assert (row.git_head, row.counts, row.searchable) == ("", zero, False)
+        assert row.embedding_coverage == 1.0  # the coverage alone would say searchable
+        state.pop("table_counts")  # and with no counts row at all
+        index_status.reset_repo_status_cache()
         [row] = (await listing.handle_code_repos(CodeReposInput(org=ORG))).repos
         assert (row.git_head, row.counts, row.searchable) == ("", {}, False)
 
