@@ -558,6 +558,10 @@ reads `knowledge.suites.get`, `knowledge.suites.list` and
   calling agent's own namespace, or for a subject that is no agent's on a slot of its
   own per subject, and its 429 carries `Retry-After` and `detail.retry_after_s` without
   the `X-RateLimit-*` headers.
+- A `code.*` call refused for naming no namespace draws no bucket for itself. Reading
+  the code namespaces its refusal names draws the `code` class's buckets on a slot of
+  its own per token subject, and the org's. With one of them empty the call is still
+  answered its refusal, without the names.
 
 Rate-limit tuning for a deployment is in
 [Performance tuning](../guides/performance-tuning.md).
