@@ -581,7 +581,7 @@ Any other removal is classified by the same test: a tombstone that stamps `updat
 
 What the figure says and leaves out:
 
-- `removed_copies / (live_copies + removed_copies)` is the share of copies a person removed. `removed_rule_copies` is the number of removed copies that a rule's run proposed and that still held the run's text. A run refuses each with `removed` while its rule selects the unchanged source. A run refuses every deleted copy of a source the same way, one made with `memory.copy_to` or removed by a sweep, a merge or `memory.clear` included, so the column is not the number of `removed` refusals.
+- `removed_copies / (live_copies + removed_copies)` is the share of copies a person removed. `removed_rule_copies` is the number of removed copies that a rule's run proposed and that still held the run's text. A run refuses each with `removed` while its rule selects the unchanged source. A run refuses the same way every deleted copy of a source at the namespace's own row, one made with `memory.copy_to` or removed by a sweep or a merge included, so the column is not the number of `removed` refusals.
 - It counts keys, not deletes: a copy deleted, proposed again and deleted again counts once.
 - A `memory.clear` is a person's act and is not counted: its tombstone carries `updated_at`.
 - A copy deleted within the second of its last write is not counted: `updated_at` holds whole seconds.
