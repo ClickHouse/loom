@@ -194,7 +194,9 @@ says what taking a namespace up is).
   [codes-first read](../../architecture/clickhouse.md#vector-storage) rescores its
   candidates on their full vectors. Its cost therefore grows with the namespace's rows
   and with the embedding dimension, and a namespace that does not answer in time on
-  the deployment's ClickHouse is left out as above.
+  the deployment's ClickHouse is left out as above. The scope ceiling
+  (`LOOM_SEARCH_SCOPE_CEILING_ROWS`) judges the addressed namespace alone: a taken-up
+  namespace past it is still read, and is left out when it does not answer in time.
 - **Who gets none.** A token bounded to one user or session, a request whose
   `read_scope` is below `namespace`, a request whose `scope` is `shared`, and a request
   for a parked `page`. A request that sends a time field with the value is refused with

@@ -433,6 +433,22 @@ async def test_search_items_and_search_keys_include_the_taken_up_hits(world: _Wo
 # --- round trips: what one namespace's read sends, and in which order ---------------
 
 
+def _dense_row(ns: str, key: str) -> dict[str, Any]:
+    """The row the dense read of `ns` answers for `key`, the current row of that key."""
+    return {
+        "memory_key": key,
+        "memory_type": "semantic",
+        "content_excerpt": f"fact about {key}",
+        "distance": 0.1,
+        "rank_score": 0.9,
+        "version": 1,
+        "content_sha256": _sha(f"{ns}/{key}"),
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+    }
+
+
 class _Statements:
     """A ClickHouse client that answers the dense read with `rows` and keeps every
     statement it was sent."""
@@ -459,19 +475,7 @@ async def test_a_taken_up_namespace_is_read_in_one_statement(
     # the probe of the namespace's key reuse is cached, and is not this read's statement
     monkeypatch.setattr(settings, "memory_search_key_axis", "off")
     world.namespace("t1", ("a", 0.9))
-    row = {
-        "memory_key": "a",
-        "memory_type": "semantic",
-        "content_excerpt": "fact about a",
-        "distance": 0.1,
-        "rank_score": 0.9,
-        "version": 1,
-        "content_sha256": _sha("t1/a"),
-        "agent": "a",
-        "user_id": "-",
-        "session_id": "-",
-    }
-    ch = _Statements([row])
+    ch = _Statements([_dense_row("t1", "a")])
     faked = retrieval.vector_search
 
     async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
@@ -513,6 +517,43 @@ async def test_the_calibration_of_a_taken_up_namespace_is_read_beside_its_dense_
     assert out.namespaces_searched == [HOME, "t1"]
 
 
+async def test_a_failed_dense_read_cancels_the_calibration_read_of_its_namespace(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the calibration read of a taken-up namespace outlives the failure of
+    that namespace's dense read."""
+    import server.memory.app.embedder_calibration as ec
+    import server.memory.app.retrieval as retrieval
+
+    world.namespace("t1", ("a", 0.9))
+    faked = retrieval.vector_search
+    calibration_asked = asyncio.Event()
+    cancelled: list[str] = []
+
+    async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
+        if q.namespace == "t1":  # fails once the calibration read was sent
+            await calibration_asked.wait()
+            raise RuntimeError("the dense read failed")
+        return await faked(q)
+
+    async def _calibration(org: str, ns: str) -> None:
+        if ns != "t1":
+            return
+        calibration_asked.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(ns)
+            raise
+
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    monkeypatch.setattr(ec, "resolve_calibration", _calibration)
+    out = await _search()
+    assert cancelled == ["t1"]
+    assert out.taken_up_results == []
+    assert "memory.search: taken_up_namespace_dropped (t1)" in degradations.current()
+
+
 async def test_a_recency_weight_and_a_hard_tag_add_no_statement_to_a_taken_up_read(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -525,19 +566,7 @@ async def test_a_recency_weight_and_a_hard_tag_add_no_statement_to_a_taken_up_re
 
     monkeypatch.setattr(settings, "memory_search_key_axis", "off")
     world.namespace("t1", ("a", 0.9))
-    row = {
-        "memory_key": "a",
-        "memory_type": "semantic",
-        "content_excerpt": "fact about a",
-        "distance": 0.1,
-        "rank_score": 0.9,
-        "version": 1,
-        "content_sha256": _sha("t1/a"),
-        "agent": "a",
-        "user_id": "-",
-        "session_id": "-",
-    }
-    ch = _Statements([row])
+    ch = _Statements([_dense_row("t1", "a")])
     faked = retrieval.vector_search
     asked: list[Any] = []
 
@@ -558,6 +587,24 @@ async def test_a_recency_weight_and_a_hard_tag_add_no_statement_to_a_taken_up_re
     assert _keys(out) == [("t1", "a")]
 
 
+class _StuckProbe:
+    """A ClickHouse client whose key-reuse probe of `stuck` never answers. Every other
+    probe answers no reuse, and a dense read answers one row of its namespace."""
+
+    def __init__(self, stuck: str) -> None:
+        self.stuck = stuck
+        self.probed: list[str] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
+        ns = (params or {})["ns"]
+        if "AS reused_share" in sql:
+            self.probed.append(ns)
+            if ns == self.stuck:
+                await asyncio.Event().wait()
+            return [{"reused_share": 0.0}]
+        return [_dense_row(ns, f"{ns}-key")] if "FROM loom.memory_embeddings AS e" in sql else []
+
+
 async def test_a_namespace_whose_key_axis_probe_never_answers_is_dropped_alone(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -566,28 +613,24 @@ async def test_a_namespace_whose_key_axis_probe_never_answers_is_dropped_alone(
     other two answer."""
     import server.memory.app.retrieval as retrieval
     from server.memory.app.retrieval import key_axis
+    from server.memory.app.retrieval.search import vector_search
+    from server.settings import settings
 
+    monkeypatch.setattr(settings, "memory_search_key_axis", "auto")
+    key_axis._KEY_AXIS_AUTO.clear()
     for ns in ("t1", "t2", "t3"):
         world.namespace(ns, (f"{ns}-key", 0.9))
+    ch = _StuckProbe("t2")
     faked = retrieval.vector_search
-    probed: list[str] = []
-
-    async def _probe(org: str, namespace: str, **kw: Any) -> bool:
-        probed.append(namespace)
-        if namespace == "t2":
-            await asyncio.Event().wait()
-        return False
 
     async def _leg(q: Any, **kw: Any) -> list[SearchHit]:
-        if q.namespace != HOME:  # the leg decides its key axis before its statement
-            await key_axis.resolve_key_axis(q, ch=None)
-        return await faked(q)
+        # the real leg, which probes its namespace, for the taken-up namespaces
+        return await faked(q) if q.namespace == HOME else await vector_search(q, ch=ch)
 
-    monkeypatch.setattr(key_axis, "key_axis_auto", _probe)
     monkeypatch.setattr(retrieval, "vector_search", _leg)
     _short_budget(monkeypatch)
     out = await _search()
-    assert sorted(probed) == ["t1", "t2", "t3"]
+    assert sorted(ch.probed) == ["t1", "t2", "t3"]
     assert _keys(out) == [("t1", "t1-key"), ("t3", "t3-key")]
     assert out.namespaces_searched == [HOME, "t1", "t3"]
     assert "memory.search: taken_up_namespace_dropped (t2)" in degradations.current()
