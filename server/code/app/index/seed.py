@@ -51,6 +51,7 @@ import time
 from typing import Any
 
 from server.code.app.index import id_seed
+from server.code.app.index.seed_access import access_refusal
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.seed")
@@ -160,7 +161,7 @@ async def base_refusal(repo: Any, base: Any, cfg: Any) -> str:
         return MID_COMMIT
     if _value(state, SLICE_KEY) or _value(state, STAGE_KEY) in ("queued", "cloning", "indexing"):
         return "its first index is not finished"
-    return ""
+    return await access_refusal(base, cfg)
 
 
 async def offer(repo: Any, org: str, ns: str, candidates: list[str]) -> None:
@@ -209,6 +210,11 @@ async def build_step(
         await _give_up(repo, cfg, "a full build is under way")
         return None
     detail = _detail(state, CURSOR_KEY)
+    if phase not in (CHOOSE, FINISH):
+        # The readers of either namespace may have changed since the copy was taken.
+        if why := await _access_refusal(cfg, str(detail.get("base") or _value(state, FROM_KEY))):
+            await _give_up(repo, cfg, why)
+            return None
     if phase == CHOOSE:
         base = await _choose(repo, cfg, head, detail)
         if base is None:
@@ -238,6 +244,16 @@ async def build_step(
         if queued:
             return await _progress(repo, cfg, DEPENDENTS, base_ns, partial=True, owed=queued)
     return await _finish(repo, cfg, head, base_ns)
+
+
+async def _access_refusal(cfg: Any, base_ns: str) -> str:
+    """Why the base named in the cursor no longer may seed the branch; '' when it may."""
+    from server.code.domain.index.repos import repo_for_namespace
+
+    base = repo_for_namespace(cfg.org, base_ns)
+    if base is None:
+        return f"{base_ns} is no longer an index here"
+    return await access_refusal(base, cfg)
 
 
 async def _give_up(repo: Any, cfg: Any, why: str) -> None:

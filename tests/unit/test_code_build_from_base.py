@@ -15,10 +15,21 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import seed
+from server.code.app.index import seed, seed_access
 from tests.unit.code_fixtures import repo_config
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def _same_readers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The readers of the two namespaces are compared in the tests that say so."""
+
+    async def same(base: Any, cfg: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(seed, "access_refusal", same)
+
 
 _ORG = "o"
 
@@ -831,3 +842,71 @@ async def test_a_seed_finish_keeps_its_own_bookkeeping() -> None:
     assert await repo.get_state(_ORG, target.namespace, "chunk_id_seed") == "code-main"
     assert id_seed.seed_for(_ORG, target.namespace) == "code-main"
     id_seed.reset()
+
+
+def _reach(**kw: Any) -> seed_access.Reach:
+    fields: dict[str, Any] = {
+        "restricted": False,
+        "org_readable": False,
+        "join": 1,
+        "grantees": frozenset({"ann"}),
+    }
+    fields.update(kw)
+    return seed_access.Reach(**fields)
+
+
+@pytest.mark.parametrize(
+    ("branch", "named"),
+    [
+        ({"org_readable": True}, "readable by its org"),
+        ({"join": 2}, "more open"),
+        ({"grantees": frozenset({"ann", "bob"})}, "readers it has not"),
+    ],
+)
+async def test_a_branch_with_a_reader_the_base_has_not_is_refused(
+    monkeypatch: pytest.MonkeyPatch, branch: dict[str, Any], named: str
+) -> None:
+    async def reach(cfg: Any) -> seed_access.Reach:
+        return _reach(**(branch if cfg.namespace == "code-feat" else {}))
+
+    monkeypatch.setattr(seed_access, "reach", reach)
+    monkeypatch.setattr(seed, "access_refusal", seed_access.access_refusal)
+    base, target = _cfg("code-main"), _cfg()
+    repo = _Repo({"code-main": {"git_head": {"value": "a" * 40}}})
+    assert named in await seed.base_refusal(repo, base, target)
+
+
+async def test_a_branch_no_wider_than_its_base_is_seeded(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def reach(cfg: Any) -> seed_access.Reach:
+        return _reach(join=2) if cfg.namespace == "code-main" else _reach(join=0)
+
+    monkeypatch.setattr(seed_access, "reach", reach)
+    monkeypatch.setattr(seed, "access_refusal", seed_access.access_refusal)
+    base, target = _cfg("code-main"), _cfg()
+    repo = _Repo({"code-main": {"git_head": {"value": "a" * 40}}})
+    assert await seed.base_refusal(repo, base, target) == ""
+
+
+async def test_a_policy_change_between_two_calls_gives_the_build_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The copy was allowed when it was taken; the branch is opened to its org before
+    the heal's next call, so what was copied is discarded and the full build takes over."""
+    repos = importlib.import_module("server.code.domain.index.repos")
+
+    async def wider(base: Any, cfg: Any) -> str:
+        return "the branch is readable by its org and it is not"
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    monkeypatch.setattr(seed, "access_refusal", wider)
+    repo = _Repo(
+        {
+            "code-feat": {
+                "seed_cursor": {"value": "heal", "detail": json.dumps({"base": "code-main"})},
+            }
+        }
+    )
+    out = await seed.build_step(_cfg(), repo, "b" * 40, result=None)
+    assert out is None
+    assert repo.discarded == ["code-feat"]
+    assert ("code-feat", "seed_cursor", "") == repo.written[-1][:3]

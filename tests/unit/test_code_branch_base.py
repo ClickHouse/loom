@@ -143,7 +143,9 @@ async def test_a_base_with_other_exclusion_rules_cannot_seed_the_branch() -> Non
     )
 
 
-async def test_a_base_that_is_behind_is_a_base_and_one_that_is_not_built_is_not() -> None:
+async def test_a_base_that_is_behind_is_a_base_and_one_that_is_not_built_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """A live repository is always owed something: dependents queued or owed, a second
     edge pass, files to heal, an extractor migration in progress. The copy carries those
     (`seed.carries`); only a base with no index, or one still being first built, is
@@ -153,6 +155,10 @@ async def test_a_base_that_is_behind_is_a_base_and_one_that_is_not_built_is_not(
     from server.code.app.index import seed
     from server.code.app.index.dependents import OWED_KEY, PENDING_KEY
 
+    async def same_readers(base: Any, cfg: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(seed, "access_refusal", same_readers)
     base = _entry("code-app")
     target = dataclasses.replace(base, namespace="code-app-feat", git_branch="feat")
     state: dict[str, Any] = {}
