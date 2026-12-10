@@ -4084,6 +4084,7 @@
         "revision_runs": [
           "key",
           "kind",
+          "report_id",
           "since",
           "until",
           "limit",

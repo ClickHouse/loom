@@ -12938,11 +12938,19 @@ export interface RunRevisionRunsInput {
   org: string;
   namespace: string;
   kind?: "memory" | "document" | "skill";
-  key: string;
+  key?: string;
+  report_id?: string;
   since?: string | null;
   until?: string | null;
   limit?: number;
   run_namespaces?: string[];
+}
+
+export interface RunRevisionRunsReport {
+  report_id: string;
+  state: string;
+  target_version?: string;
+  resolution_revision?: string;
 }
 
 export interface RunRevisionRunsRevision {
@@ -12962,11 +12970,19 @@ export interface RunRevisionRunsRevision {
   reliance_unknown?: number | null;
   runs_elsewhere?: number;
   runs_ambiguous?: number;
+  reports?: RunRevisionRunsReports | null;
+  resolved_reports?: string[] | null;
   flags?: RunRevisionRunsFlag[];
   runs_listed?: RunRevisionRunsListedRun[];
   session_runs: number;
   readers: number;
   statement: string;
+}
+
+export interface RunRevisionRunsReports {
+  open: number;
+  closed: number;
+  ids?: string[];
 }
 
 export interface RunRevisionRunsFlag {
@@ -12989,11 +13005,15 @@ export interface RunRevisionRunsOutput {
   found: boolean;
   kind: string;
   key: string;
+  report?: RunRevisionRunsReport | null;
+  reason?: string;
   since: string;
   until: string;
   revisions?: RunRevisionRunsRevision[];
   revisions_total?: number | null;
   truncated?: boolean;
+  reports_on_other_revisions?: number | null;
+  reports_truncated?: boolean;
   statement: string;
 }
 

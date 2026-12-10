@@ -453,6 +453,7 @@ loom call run.revision_runs kind=document key=<source uri> since=<ISO time> limi
   --namespace <namespace>
 loom call run.revision_runs namespace=team-metrics key=metric/active-users \
   run_namespaces:='["alice-home"]'
+loom call run.revision_runs namespace=team-kb report_id=<report id>
 ```
 
 ```python
@@ -469,6 +470,7 @@ The input:
 | `namespace`      | The namespace that holds the item.                                                                                                                                                                     |
 | `kind`           | `memory` (the default), `document` or `skill`.                                                                                                                                                         |
 | `key`            | The memory key, the document's source URI or the skill's name: 1 to 4,096 characters.                                                                                                                  |
+| `report_id`      | The id of a problem report, sent instead of `kind` and `key` ([problem reports on a revision](#problem-reports-on-a-revision)).                                                                        |
 | `since`          | The start of the window, at its whole second. Unset: 30 days before `until`.                                                                                                                           |
 | `until`          | The end of the window. Unset, or later than now: now. An `until` inside a second ends after that second.                                                                                               |
 | `limit`          | The revisions listed, 1 to 50, 10 by default.                                                                                                                                                          |
@@ -500,7 +502,8 @@ by content. Each element of `revisions` carries:
 | `reliance_unknown`                  | For a memory, the readable runs stored in another namespace: a report names keys of its run's own namespace, so such a run cannot report the item. Null for a document and a skill.  |
 | `runs_elsewhere`                    | The runs with no row in the namespaces read: stored in a namespace the call did not name, erased, or never opened. The answer holds this count of them and nothing else.             |
 | `runs_ambiguous`                    | The run labels that rows of two or more of the namespaces read hold. Such a label takes no grade and is not listed.                                                                  |
-| `flags`                             | A list of `{code, title}`. `repeated_failures`: two or more readable runs of the revision were graded `fail`.                                                                        |
+| `flags`                             | A list of `{code, title}`. `repeated_failures`: two or more readable runs of the revision were graded `fail`. `problem_reported`: a problem report names it (admins only).           |
+| `reports`, `resolved_reports`       | For a namespace admin, the reports that name the revision and those it resolved ([problem reports](#problem-reports-on-a-revision)); else null.                                      |
 | `runs_listed`                       | The 50 readable runs served the revision most recently, newest first, each with `namespace`, `run_id`, `status`, `grade`, `grade_source`, `graded_at`, `duration_ms` and `reported`. |
 | `session_runs`                      | The distinct MCP sessions that read the revision under the session's own run ([MCP sessions](#mcp-sessions)). Such a run holds no grade.                                             |
 | `readers`                           | How many readers the reads ran as. A reader is the user a read ran as, else the token's subject, in lower case. Reads that ran as no user under one token are one reader.            |
@@ -572,6 +575,68 @@ caller-shaped caps, as `run.reliance` does: an item read too often for one call 
 422 and says to send a shorter window, and run rows past a cap answer 422 and say to name
 fewer run namespaces or send a shorter window. A failed read fails the call; no answer
 carries a zero for a count that was not read.
+
+### Problem reports on a revision
+
+A [problem report](../architecture/knowledge-reports.md) stores the version and the
+content hash its reporter read, so it names one revision of a memory key or of the
+namespace's own document. For a namespace admin, the role that reads the reports queue,
+the answer counts the reports on the item under the revision each one names:
+
+| Field                        | Meaning                                                                                                                                                         |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reports` on a revision      | `open` (reports in state `open`, `taken` or `needs_evidence`), `closed` (`resolved` or `dismissed`) and `ids`, the ids of up to 20 of them, newest filed first. |
+| `resolved_reports`           | The ids of up to 20 reports this revision resolved, newest filed first: the revision is the one listed revision that holds the report's `resolution_revision`.  |
+| `reports_on_other_revisions` | The reports on the item that name no listed revision.                                                                                                           |
+| `reports_truncated`          | True when the item has more than 500 reports: the counts cover the 500 filed most recently.                                                                     |
+
+A report is tied to a revision by what it states, against the revisions the answer
+lists:
+
+1. the report's content hash equals a listed revision's: that revision;
+2. else exactly one listed revision holds the report's version: that revision;
+3. else the report counts under `reports_on_other_revisions`.
+
+A report counts apart when it names a revision outside the window or past `limit`, a
+version two listed revisions hold, or no version at all. A report's hash is the hash of
+the value its reporter was served, which for some values (an object with a null member,
+an empty nested object, a float with no fraction) differs from the stored hash the read
+record holds; such a report is tied by its version or counts apart. A report is never
+tied through the run it cites: that run may have read other items. A report on a
+mirrored copy of a document at the same address is in no count, since a mirrored copy
+has no read record in the namespace. `open` plus `closed` over the listed revisions,
+plus `reports_on_other_revisions`, equals the reports read. A revision that a report in
+any state names carries the flag `problem_reported`, and the statements say the counts.
+A revision's statement counts every report it resolved among the reports read;
+`resolved_reports` lists the newest 20 of them, and no field carries that count.
+
+For a caller who is not an admin of the namespace `reports` and `resolved_reports` are
+null on every revision, `reports_on_other_revisions` is null, `reports_truncated` is
+false and no flag or sentence mentions a report, so the answer does not say whether a
+report exists. The fields are null for every caller on a skill, which no report names,
+and on the entry whose revision was not recorded. The answer holds a report's id, state
+and version numbers, never its words. A harm label (`memory.outcome`) is counted
+against a memory key with no version: it is in none of these counts and sets no flag.
+
+A call can name a report in place of the item: send `report_id` with no `key` and no
+`kind` (both together are refused with 422). The report is read under the rule of
+`knowledge.reports.get`, so its reporter and the namespace's admins open it. The answer
+is the one for the memory key or document the report is about, with `report`: its
+`report_id`, its `state`, `target_version` (the version it named, empty when it named
+none) and `resolution_revision` (the version that resolved it, empty while unresolved).
+A reporter who is not an admin reads `report` and the revisions, with null report
+counts. `found` is false when the record holds no read of the item in the window. A
+report that opens no item answers `found: false` with no revision, empty `kind` and
+`key`, and a `reason`:
+
+| `reason`                       | Meaning                                                                                                                                                                                          |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `report_not_found`             | No report with this id is in the namespace, or the caller may not read it or the address of what it is about. `report` is null, and the answer is the same in each case.                         |
+| `report_names_no_item`         | The report says knowledge is missing and names no item. `report` holds its id and state.                                                                                                         |
+| `report_names_a_mirrored_copy` | The report is about a mirrored copy of a document, which has no read record in the namespace. The namespace's own document at the same address never stands in. `report` holds its id and state. |
+
+The named run namespaces are checked before the report is read, so a refusal does not
+depend on the report.
 
 ## What each client records
 

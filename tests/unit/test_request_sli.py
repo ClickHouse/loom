@@ -493,13 +493,10 @@ def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypat
         http._validate_payload(op, "r", {"org": "acme", "namespace": "n"}, eve)
     assert (bodies[-1]["org"], bodies[-1]["namespace"]) == ("eve-org", "-")
 
-    # A misspelled write argument, refused while the body is read.
-    class _Request:
-        async def body(self) -> bytes:
-            return b'{"org": "acme", "namespace": "n", "memory_key": "k", "valu": "v"}'
-
+    # A misspelled write argument, refused while the body is checked.
+    misspelled = {"org": "acme", "namespace": "n", "memory_key": "k", "valu": "v"}
     with pytest.raises(HTTPException):
-        asyncio.run(http._read_body(OPERATIONS_BY_NAME["memory.set"], _Request(), "r", eve))
+        http._checked_body(OPERATIONS_BY_NAME["memory.set"], "r", misspelled, eve)
     assert (bodies[-1]["org"], bodies[-1]["namespace"]) == ("eve-org", "-")
     # A code.* 422 also leaves a code-trace row, recorded the same way.
     traced: list[dict] = []
@@ -1039,7 +1036,7 @@ def test_inside_a_batch_a_call_s_refusal_is_ledgered_once_but_each_handler_failu
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_test_batch_rows", op)
     monkeypatch.setattr(mcp_call, "_caller_defaults", _noop)
     monkeypatch.setattr(member_writes, "authorize_op", _noop)
-    monkeypatch.setattr("server.transport.gates._admitted", _noop)
+    monkeypatch.setattr("server.transport.gates.admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
     monkeypatch.setattr(mcp_call, "_emit_mcp_event", record)
     monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", record)
@@ -1121,7 +1118,7 @@ def test_an_mcp_call_that_hid_a_row_unverified_is_the_server_s_and_the_next_star
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_test_hidden_lookup", op)
     monkeypatch.setattr(mcp_call, "_caller_defaults", _noop)
     monkeypatch.setattr(member_writes, "authorize_op", _noop)
-    monkeypatch.setattr("server.transport.gates._admitted", _noop)
+    monkeypatch.setattr("server.transport.gates.admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
     monkeypatch.setattr(authz, "check_authorized", _unverified)
     eve = AuthInfo(
@@ -1792,7 +1789,7 @@ def test_a_call_served_on_its_default_namespace_counts_in_that_tenant(monkeypatc
     monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_code_repos", op)
     monkeypatch.setattr(mcp_call, "_caller_defaults", _noop)
     monkeypatch.setattr(member_writes, "authorize_op", _noop)
-    monkeypatch.setattr("server.transport.gates._admitted", _noop)
+    monkeypatch.setattr("server.transport.gates.admitted", _noop)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _noop)
     eve = AuthInfo(
         subject="eve",
