@@ -217,8 +217,9 @@ def test_the_journal_files() -> None:
         "168_cost_rollup_ingested_at.sql",
         "169_blob_upload_location.sql",
         "170_agent_spend_hourly.sql",
-        "171_read_receipts_as_of.sql",
-        "172_memory_versions_by_key.sql",
+        "171_retention_stamps.sql",
+        "172_read_receipts_as_of.sql",
+        "173_memory_versions_by_key.sql",
     ]
 
 

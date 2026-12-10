@@ -3366,6 +3366,7 @@ type ContextPackInput struct {
 	TopK                 *int64            `json:"top_k,omitempty"`
 	ExcludeKeys          *[]string         `json:"exclude_keys,omitempty"`
 	ReadScope            *string           `json:"read_scope,omitempty"`
+	NamespaceScope       Optional[string]  `json:"namespace_scope,omitempty"`
 	Mode                 *string           `json:"mode,omitempty"`
 	IncludeKnowledge     *bool             `json:"include_knowledge,omitempty"`
 	IncludeConversations *bool             `json:"include_conversations,omitempty"`
@@ -4322,14 +4323,17 @@ type CuratorFinding struct {
 	Code      string              `json:"code"`
 	Title     string              `json:"title"`
 	Count     *int64              `json:"count,omitempty"`
+	Readers   Optional[int64]     `json:"readers,omitempty"`
+	Sessions  Optional[int64]     `json:"sessions,omitempty"`
 	Ref       *string             `json:"ref,omitempty"`
 	Apply     Optional[TuneApply] `json:"apply,omitempty"`
 }
 
 // CuratorFindings is a model used by Loom operations.
 type CuratorFindings struct {
-	Items       *[]CuratorFinding `json:"items,omitempty"`
-	Unavailable *string           `json:"unavailable,omitempty"`
+	Items       *[]CuratorFinding     `json:"items,omitempty"`
+	Unavailable *string               `json:"unavailable,omitempty"`
+	Partial     Optional[CuratorCode] `json:"partial,omitempty"`
 }
 
 // CuratorLastPass is a model used by Loom operations.
@@ -12272,6 +12276,30 @@ type NamespaceTopEntity struct {
 	Degree int64  `json:"degree"`
 }
 
+// NamespaceTuneApplyInput is the request to namespace.tune_apply.
+type NamespaceTuneApplyInput struct {
+	Org                  string              `json:"org"`
+	Namespace            string              `json:"namespace"`
+	Proposals            []TuneApplyProposal `json:"proposals"`
+	MinRows              *int64              `json:"min_rows,omitempty"`
+	MaxCategoryProposals *int64              `json:"max_category_proposals,omitempty"`
+}
+
+// NamespaceTuneApplyOutput is the response from namespace.tune_apply.
+type NamespaceTuneApplyOutput struct {
+	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored      *bool              `json:"mirrored,omitempty"`
+	Degraded      *[]string          `json:"degraded,omitempty"`
+	Results       []TuneApplyResult  `json:"results"`
+	Applied       *int64             `json:"applied,omitempty"`
+	Noop          *int64             `json:"noop,omitempty"`
+	Refused       *int64             `json:"refused,omitempty"`
+	NotProposed   *int64             `json:"not_proposed,omitempty"`
+	NotApplicable *int64             `json:"not_applicable,omitempty"`
+	Failed        *int64             `json:"failed,omitempty"`
+}
+
 // NamespaceTuneInput is the request to namespace.tune.
 type NamespaceTuneInput struct {
 	Org                  string `json:"org"`
@@ -16427,6 +16455,24 @@ type TuneApply struct {
 	Guard        string                     `json:"guard"`
 }
 
+// TuneApplyProposal is a model used by Loom operations.
+type TuneApplyProposal struct {
+	Target          string          `json:"target"`
+	ID              string          `json:"id"`
+	CurrentRevision Optional[int64] `json:"current_revision,omitempty"`
+}
+
+// TuneApplyResult is a model used by Loom operations.
+type TuneApplyResult struct {
+	ID       string             `json:"id"`
+	Target   string             `json:"target"`
+	Status   string             `json:"status"`
+	Code     *string            `json:"code,omitempty"`
+	Detail   *string            `json:"detail,omitempty"`
+	Revision Optional[int64]    `json:"revision,omitempty"`
+	Undo     Optional[TuneUndo] `json:"undo,omitempty"`
+}
+
 // TuneEvidence is a model used by Loom operations.
 type TuneEvidence struct {
 	FindingCodes    *[]string          `json:"finding_codes,omitempty"`
@@ -16456,6 +16502,13 @@ type TuneProposal struct {
 	Preview             Optional[ChunkingPreview] `json:"preview,omitempty"`
 	Limits              *string                   `json:"limits,omitempty"`
 	Refs                *[]string                 `json:"refs,omitempty"`
+}
+
+// TuneUndo is a model used by Loom operations.
+type TuneUndo struct {
+	Op               string `json:"op"`
+	RestoreRevision  int64  `json:"restore_revision"`
+	ExpectedRevision int64  `json:"expected_revision"`
 }
 
 // TurnUsage is a model used by Loom operations.

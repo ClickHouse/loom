@@ -2996,6 +2996,12 @@ type NamespaceTaxonomyOutput = wire.NamespaceTaxonomyOutput
 // NamespaceTopEntity is a model used by Loom operations.
 type NamespaceTopEntity = wire.NamespaceTopEntity
 
+// NamespaceTuneApplyInput is the request to namespace.tune_apply.
+type NamespaceTuneApplyInput = wire.NamespaceTuneApplyInput
+
+// NamespaceTuneApplyOutput is the response from namespace.tune_apply.
+type NamespaceTuneApplyOutput = wire.NamespaceTuneApplyOutput
+
 // NamespaceTuneInput is the request to namespace.tune.
 type NamespaceTuneInput = wire.NamespaceTuneInput
 
@@ -4130,11 +4136,20 @@ type TraversalNode = wire.TraversalNode
 // TuneApply is a model used by Loom operations.
 type TuneApply = wire.TuneApply
 
+// TuneApplyProposal is a model used by Loom operations.
+type TuneApplyProposal = wire.TuneApplyProposal
+
+// TuneApplyResult is a model used by Loom operations.
+type TuneApplyResult = wire.TuneApplyResult
+
 // TuneEvidence is a model used by Loom operations.
 type TuneEvidence = wire.TuneEvidence
 
 // TuneProposal is a model used by Loom operations.
 type TuneProposal = wire.TuneProposal
+
+// TuneUndo is a model used by Loom operations.
+type TuneUndo = wire.TuneUndo
 
 // TurnUsage is a model used by Loom operations.
 type TurnUsage = wire.TurnUsage
@@ -9335,6 +9350,17 @@ func (s NamespaceService) Tune(ctx context.Context, opts ...Option[NamespaceTune
 	return callOperation[NamespaceTuneOutput](s.client, ctx, "namespace.tune", in)
 }
 
+// TuneApply calls namespace.tune_apply.
+func (s NamespaceService) TuneApply(ctx context.Context, in NamespaceTuneApplyInput) (*NamespaceTuneApplyOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[NamespaceTuneApplyOutput](s.client, ctx, "namespace.tune_apply", in)
+}
+
 // Validate calls namespace.validate.
 // Use WithInput to supply additional request fields.
 func (s NamespaceService) Validate(ctx context.Context, opts ...Option[NamespaceValidateInput]) (*NamespaceValidateOutput, error) {
@@ -11258,6 +11284,7 @@ var operationPolicies = map[string]operationPolicy{
 	"namespace.summary":                  {idempotent: true, readOnly: true},
 	"namespace.taxonomy":                 {idempotent: true, readOnly: true},
 	"namespace.tune":                     {idempotent: true, readOnly: true},
+	"namespace.tune_apply":               {idempotent: true, readOnly: false},
 	"namespace.validate":                 {idempotent: true, readOnly: true},
 	"namespace.worklist":                 {idempotent: true, readOnly: true},
 	"observe.crystallize":                {idempotent: true, readOnly: false},

@@ -245,6 +245,12 @@ _WORKERS: tuple[_Worker, ...] = (
         "retention_reconcile_interval_seconds",
     ),
     _Worker(
+        "retention_recalc",
+        "server.erasure.workers.retention_recalc",
+        "retention_reconcile_enabled",
+        "retention_reconcile_interval_seconds",
+    ),
+    _Worker(
         "document_blob_gc",
         "server.knowledge.workers.blob_gc",
         "document_blob_gc_enabled",

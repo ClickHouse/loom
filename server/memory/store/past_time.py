@@ -152,11 +152,14 @@ _HEADS_LEG_SQL = """
         """
 
 # The namespace's directory row, which sets the retention window, in the columns of the
-# bounds leg: `newest` is its `retention_days` and `first_write` its `created_at`. The
-# row is read by its whole sort key. The LIMIT is this leg's alone.
+# bounds leg: `newest` is its `retention_days`, else its org's default, and `first_write`
+# its `created_at`. The row is read by its whole sort key. The LIMIT is this leg's alone.
 _DIRECTORY_LEG_SQL = """
         SELECT 2 AS head, '' AS agent, '' AS user_id, '' AS session_id, '' AS memory_key,
-               retention_days AS newest, 0 AS last_delete, 0 AS next_above, 0 AS high,
+               if(retention_days > 0, retention_days,
+                  (SELECT any(retention_days) FROM loom.org_retention FINAL
+                   WHERE org = {org:String})) AS newest,
+               0 AS last_delete, 0 AS next_above, 0 AS high,
                0 AS anonymized_through, NULL AS anonymized_at, created_at AS first_write,
                ('', '') AS newest_state, NULL AS head_tombstoned_at, NULL AS head_expires_at
         FROM loom.namespaces FINAL

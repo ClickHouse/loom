@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.memory import store as mr
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,11 +89,11 @@ def _schema_columns(table: str) -> list[str]:
     assert m, table
     # A MATERIALIZED column is the table's own (`value_preview`,
     # `value_len`) — no writer carries it, so it is not a
-    # persisted column here.
+    # persisted column here; nor are the retention stamps, which ch.insert sets.
     return [
         name
         for name, rest in re.findall(r"(?m)^\s{4}`(\w+)`(.*)$", m.group(1))
-        if " MATERIALIZED " not in rest
+        if " MATERIALIZED " not in rest and name not in STAMP_COLUMNS
     ]
 
 

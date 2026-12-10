@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.core.retention_stamps import STAMP_COLUMNS
 from server.knowledge.app import ingest_run
 from server.knowledge.app import writes as kh
 from server.knowledge.app.writes import _content_sha256
@@ -57,8 +58,10 @@ def test_builder_keys_are_the_schema_columns_a_writer_carries() -> None:
     row = documents_repo.build_document_row(
         org="o", namespace="n", source_uri="u", content="c", version=1
     )
-    assert list(row) == column_names("documents", materialized=False)
-    assert list(documents_repo.DOCUMENT_COLUMNS) == column_names("documents", materialized=False)
+    # `ch.insert` sets the retention stamps on every row (`server/core/retention_stamps.py`).
+    carried = [c for c in column_names("documents", materialized=False) if c not in STAMP_COLUMNS]
+    assert list(row) == carried
+    assert list(documents_repo.DOCUMENT_COLUMNS) == carried
 
 
 def test_document_row_reads_every_carried_column() -> None:
