@@ -471,6 +471,37 @@ async def test_a_shipment_that_begins_during_discovery_discards_the_candidates(m
     assert out.note == "code index changed during discovery"
 
 
+@pytest.mark.asyncio
+async def test_a_whole_shipment_inside_a_discovery_discards_the_candidates(monkeypatch, index):
+    """A complete snapshot of the head's own commit begins and ends while the candidates
+    are grounded. The state names no shipment before the reads nor after them, and the
+    head and the published tip are where they were: only the shipment last applied
+    differs. The candidates were read from both sides of that snapshot. With no
+    shipment in between they are returned."""
+    from server.code.app.prose_candidates import discover_candidates
+
+    entry = {"org": "o", "namespace": "ns", "repo": "example/deliveries", "git_branch": "main"}
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([{**entry, "indexer": "external"}]))
+    published, grounded, applied = CodeRepo.all_state, CodeRepo.chunks_by_keys, {"value": "batch-1"}
+    ends = ["batch-2"]
+
+    async def named(self, org, ns):
+        return {**await published(self, org, ns), "index_shipment": dict(applied)}
+
+    async def applied_meanwhile(self, org, namespace, model, keys):
+        if ends:
+            applied["value"] = ends.pop()
+        return await grounded(self, org, namespace, model, keys)
+
+    monkeypatch.setattr(CodeRepo, "all_state", named)
+    monkeypatch.setattr(CodeRepo, "chunks_by_keys", applied_meanwhile)
+    out = await discover_candidates("o", "ns", PROSE)
+    assert (out.status, out.candidates, out.as_of) == ("deferred", [], {})
+    assert out.note == "code index changed during discovery"
+    out = await discover_candidates("o", "ns", PROSE)  # nothing is applied across this one
+    assert (out.status, out.as_of["commit"]) == ("candidates", COMMIT)
+
+
 @pytest.mark.parametrize("incomplete", ["unpublished_tip", "slice", "bootstrap", "wrong_branch"])
 @pytest.mark.asyncio
 async def test_uncached_publication_must_be_complete(monkeypatch, index, incomplete):

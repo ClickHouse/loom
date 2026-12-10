@@ -275,17 +275,19 @@ def test_continuous_index_advances_fail_without_caching_an_unstable_map(
 
 
 class _ShippedRepo(_Repo):
-    """The store of an entry another Loom instance indexes: the head and the row that
-    names an unfinished shipment come from one read."""
+    """The store of an entry another Loom instance indexes: the head, the row that names
+    an unfinished shipment and the shipment last applied come from one read."""
 
     unfinished = ""
+    applied = "batch-1"
 
     async def state_rows(self, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
-        assert keys == ["git_head", "index_shipment_unfinished"]
+        assert sorted(keys) == ["git_head", "index_shipment", "index_shipment_unfinished"]
         self.head_reads += 1
         return {
             "git_head": {"value": self.head},
             "index_shipment_unfinished": {"value": self.unfinished},
+            "index_shipment": {"value": self.applied},
         }
 
 
@@ -366,6 +368,44 @@ def test_a_shipment_that_begins_while_the_map_is_rendered_is_not_kept(
 
     monkeypatch.setattr(repo, "top_summaries", begins)
     assert "src/half" in _render(repo, prefix="src/") and len(hc._MAP_CACHE) == 0
+
+
+def test_a_map_rendered_across_a_whole_shipment_is_rendered_again(
+    shipped: _ShippedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A complete snapshot of the head's own commit begins and ends while the map is
+    rendered. The state names no shipment before the render nor after it, and the head
+    is where it was: only the shipment last applied differs. The map read rows from
+    before that snapshot, so it is neither served nor kept: the index advanced, and the
+    map is rendered again from the rows the snapshot left."""
+    repo = shipped
+    top_summaries, ends = repo.top_summaries, ["batch-2"]
+
+    async def applied_meanwhile(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = await top_summaries(*args, **kwargs)  # read before the snapshot's rows
+        if ends:
+            repo.applied, repo.summaries = ends.pop(), [_summary("src/whole")]
+        return rows
+
+    monkeypatch.setattr(repo, "top_summaries", applied_meanwhile)
+    whole = _render(repo)
+    assert "src/whole" in whole and "src/half" not in whole and len(repo.summary_reads) == 2
+    assert len(hc._MAP_CACHE) == 1 and _render(repo) == whole and len(repo.summary_reads) == 2
+
+
+def test_a_map_kept_before_a_snapshot_no_render_saw_is_not_served_after_it(
+    shipped: _ShippedRepo,
+) -> None:
+    """A map is kept, and a complete snapshot of the same commit is applied to its end
+    with no render in between to find it unfinished and drop the map. A kept map names
+    the shipment it was rendered under, so the first render after the snapshot reads the
+    rows it left and takes the kept map's place."""
+    repo = shipped
+    assert "src/half" in _render(repo) and len(hc._MAP_CACHE) == 1
+    repo.applied, repo.summaries = "batch-2", [_summary("src/whole")]
+    whole = _render(repo)
+    assert "src/whole" in whole and "src/half" not in whole and len(repo.summary_reads) == 2
+    assert _render(repo) == whole and len(repo.summary_reads) == 2 and len(hc._MAP_CACHE) == 1
 
 
 def test_map_render_attempts_defaults_to_three() -> None:

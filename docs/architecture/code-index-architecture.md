@@ -777,8 +777,13 @@ the row too (`shipment_unfinished` in `server/code/domain/index/state.py`): disc
 code for a document's prose is deferred, and the entry's head is not caught up for
 memory guidance. The repository map, which is cached by the head, is rendered on every
 call and not kept. A read at the indexed head (`at_commit`) is not served from the
-index: it is refused as a read at any other commit of such an entry is. The row is read
-only for an entry another Loom instance indexes.
+index: it is refused as a read at any other commit of such an entry is. The readers
+that read index rows ask before their reads and again after them, with the marks an
+answer takes. A kept map names the `index_shipment` it was rendered under and is served
+only while that is the last one, and a map rendered while a shipment reached its end is
+rendered again. Discovery is deferred. An answer at the indexed head is refused once
+its rows are read (`confirm` in `server/code/app/at_commit.py`). The row is read only
+for an entry another Loom instance indexes.
 
 A batch fails, with the reason on its row and the `ingest` tier failing with kind
 `shipment`, when a line is no record, a path is outside the entry's scope, a part is

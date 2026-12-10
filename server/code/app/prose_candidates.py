@@ -17,7 +17,12 @@ from server.code.app.common import (
 from server.code.app.index.pass_stream import SLICE_KEY
 from server.code.app.index_status import published_clone_head
 from server.code.domain.index.repos import RepoConfig, externally_indexed, repo_for_namespace
-from server.code.domain.index.state import STAGE_KEY, IndexState, shipment_unfinished
+from server.code.domain.index.state import (
+    SHIPMENT_KEY,
+    STAGE_KEY,
+    IndexState,
+    shipment_unfinished,
+)
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
 from server.core.ch import sequential_reads
@@ -80,7 +85,8 @@ async def _discover(org: str, result: CodeDiscovery) -> None:
     if not head:
         result.note = "code index has no published commit"
         return
-    if _settled_head(state, cfg) != head:
+    settled = _settled(state, cfg)
+    if settled[0] != head:
         result.status, result.note = "deferred", "code index publication is incomplete"
         return
     embedder = get_embedder()
@@ -122,7 +128,7 @@ async def _discover(org: str, result: CodeDiscovery) -> None:
     for unit in units:
         if candidate := _ground(unit, current.get((unit.path, unit.unit_id))):
             result.candidates.append(candidate)
-    if _settled_head(await _publication(repo, org, ns, cfg), cfg) != head:
+    if _settled(await _publication(repo, org, ns, cfg), cfg) != settled:
         result.candidates.clear()
         result.status, result.note = "deferred", "code index changed during discovery"
         return
@@ -170,6 +176,14 @@ def _settled_head(state: IndexState, cfg: RepoConfig) -> str:
     ):
         return ""
     return head
+
+
+def _settled(state: IndexState, cfg: RepoConfig) -> tuple[str, str]:
+    """(`_settled_head`, the shipment the entry applied last), which a discovery compares
+    before its reads and after them. A shipment that begins and ends in between is not
+    unfinished at either read. It names itself as the last one applied, and a complete
+    snapshot of the head's own commit leaves the head where it was."""
+    return _settled_head(state, cfg), str((state.get(SHIPMENT_KEY) or {}).get("value") or "")
 
 
 def _ground(unit: CodeUnit, row: dict[str, Any] | None) -> CodeCandidate | None:
