@@ -466,6 +466,19 @@ async def _account_exists(org: str, namespace: str) -> bool:
         return row is not None or await directory().in_use(org, namespace, ch=ch)
 
 
+async def _name_refused(org: str, namespace: str) -> bool:
+    """Whether an IdP redeem refuses `namespace` for a new account: a name that
+    `refuse_empowered` refuses or that holds data."""
+    from server.auth.self_signup import refuse_empowered
+    from server.core.ch import get_client
+
+    try:
+        await refuse_empowered(get_client(), org, namespace)
+    except HTTPException:
+        return True
+    return await _account_exists(org, namespace)
+
+
 def _no_free_name() -> Response:
     """An IdP redeem's refusal when the names JIT would give the email are in use."""
     return _page(
@@ -500,20 +513,20 @@ async def _redeem_new_account(
     org = found.org
     try:
         async with signup_claims(org, namespace, contact_email):
-            ch = get_client()
-            await refuse_empowered(ch, org, namespace)
-            # JIT writes under the email's claim, so an account of the email it wrote since
-            # `finish_oidc` read shows here, and the retry binds it.
-            if not password_hash and any(
-                a["active"] for a in await accounts_naming(org, contact_email)
-            ):
-                return _try_again(nothing_spent=True)
-            if await _account_exists(org, namespace):
-                if not password_hash:
+            if not password_hash:
+                # JIT writes under the email's claim, so an account of the email it wrote
+                # since `finish_oidc` read shows here, and the retry binds it.
+                if any(a["active"] for a in await accounts_naming(org, contact_email)):
+                    return _try_again(nothing_spent=True)
+                if await _name_refused(org, namespace):
                     # Taken since the walk, which passes it on the retry.
                     return _try_again(nothing_spent=True)
+                return await _redeem(found, claim, email, namespace, contact_email, "")
+            ch = get_client()
+            await refuse_empowered(ch, org, namespace)
+            if await _account_exists(org, namespace):
                 return _page('<p class="error">That name is taken.</p>', 409)
-            if password_hash and await email_in_use(ch, org, contact_email):
+            if await email_in_use(ch, org, contact_email):
                 return _page('<p class="error">That email already has an account here.</p>', 409)
             return await _redeem(found, claim, email, namespace, contact_email, password_hash)
     except HTTPException as e:
@@ -639,9 +652,9 @@ async def _ungrant(org: str, subject: str) -> None:
 async def finish_oidc(pending: dict[str, Any], email: str, upstream: str) -> Response:
     """The IdP vouched for `email` in a redeem the claim landing started. The email's one SSO
     account in the claim's org becomes an org admin; an email with no account in the org
-    gets a new SSO account there, named as JIT names one; an email that reaches anything
-    else is refused (one email signs in to one account). The IdP's refresh token is not
-    kept."""
+    gets a new SSO account there, named as JIT names one but past any name a sign-up would
+    refuse; an email that reaches anything else is refused (one email signs in to one
+    account). The IdP's refresh token is not kept."""
     from server.auth import oidc
     from server.auth.login import SignInUnavailable
 
@@ -714,8 +727,8 @@ async def _redeem_for_email(
             "another email. Nothing was spent: the claim still works.</p>",
             409,
         )
-    # `_redeem_new_account` refuses a name holding data with no registry row too.
-    held = functools.partial(_account_exists, org)
+    # The walk passes every name `_redeem_new_account` would refuse.
+    held = functools.partial(_name_refused, org)
     walked, name = await jit.free_name(org, ident, jit.account_name(ident), held=held)
     if walked is jit.Name.THEIRS:
         return _try_again(nothing_spent=True)  # as above, written since the accounts read

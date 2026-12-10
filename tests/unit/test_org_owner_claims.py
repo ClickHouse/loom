@@ -436,6 +436,7 @@ class _Names:
 
     def __init__(self) -> None:
         self.taken: set[tuple[str, str]] = set()
+        self.empowered: set[tuple[str, str]] = set()
         self.emails: set[tuple[str, str]] = set()
         self.held: list[tuple[str, str, str]] = []
         self.checked_under: list[list[tuple[str, str, str]]] = []
@@ -452,6 +453,12 @@ class _Names:
         self.checked_under.append(list(self.held))
         return (org, namespace) in self.taken
 
+    async def refuse_empowered(self, ch: Any, org: str, namespace: str) -> None:
+        from server.auth.self_signup import _name_claimed
+
+        if (org, namespace) in self.empowered:
+            raise _name_claimed(namespace)
+
     async def email_in_use(self, ch: Any, org: str, email: str) -> bool:
         return (org, email) in self.emails
 
@@ -461,11 +468,7 @@ def names(monkeypatch: pytest.MonkeyPatch) -> _Names:
     from server.auth import self_signup
 
     fake = _Names()
-
-    async def _free(*_a: Any, **_k: Any) -> Any:
-        return None
-
-    monkeypatch.setattr(self_signup, "refuse_empowered", _free)
+    monkeypatch.setattr(self_signup, "refuse_empowered", fake.refuse_empowered)
     monkeypatch.setattr(self_signup, "signup_claims", fake.claims)
     monkeypatch.setattr(self_signup, "email_in_use", fake.email_in_use)
     monkeypatch.setattr(org_claims, "_account_exists", fake.exists)
@@ -916,6 +919,18 @@ async def test_an_idp_redeem_walks_past_a_name_holding_data_with_no_account(
     directory: _Directory, cell_writes: _Cell, identities: _Accounts, names: _Names
 ) -> None:
     names.taken.add(("acme", _base()))
+    page = await _idp_redeem(directory)
+    assert page.status_code == 200, page.body
+    [account] = cell_writes.accounts
+    assert account["subject"] == f"{_base()}-2"
+    assert cell_writes.admins == {("acme", f"{_base()}-2"): True}
+
+
+async def test_an_idp_redeem_walks_past_a_name_a_sign_up_refuses(
+    directory: _Directory, cell_writes: _Cell, identities: _Accounts, names: _Names
+) -> None:
+    # A grant to the email's future SSO subject, made before it ever signed in.
+    names.empowered.add(("acme", _base()))
     page = await _idp_redeem(directory)
     assert page.status_code == 200, page.body
     [account] = cell_writes.accounts

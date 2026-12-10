@@ -242,8 +242,8 @@ async def free_name(
     random suffixes, so taking every predictable name cannot lock the person
     out. A taken name is never rebuilt: that would hand back its data and an
     admin grant. Nor is a name holding a live org admin row taken: its account
-    would sign in as that org's admin, nor one with no registry row that
-    `held` answers True for."""
+    would sign in as that org's admin. With `held`, a name with no registry row
+    that `held` answers True for is passed too."""
     predictable = [base, *(f"{base}-{n}" for n in range(2, _JIT_SUFFIX_TRIES + 2))]
     random_names = (f"{base}-{secrets.token_hex(4)}" for _ in range(_JIT_RANDOM_TRIES))
     for ns in itertools.chain(predictable, random_names):
