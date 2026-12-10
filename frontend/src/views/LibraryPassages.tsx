@@ -2,7 +2,9 @@
  * Finding a passage inside the Library's documents (`knowledge.search`), each hit cited
  * as an agent would cite it: its document, the revision it was read from and where it
  * sits (lines, a key, pages or slides, a sheet's rows). A hit opens its document, and
- * one whose document names a link at its source has that link beside it.
+ * one whose document names a link at its source has that link beside it. Each hit offers
+ * "Report a problem…", which files a report of the revision cited in the place that holds
+ * the document.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -21,6 +23,7 @@ import { BusyButton } from "../components/ui/BusyButton";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ListRow } from "../components/ui/ListRow";
 import { ListTime } from "../components/ui/ListTime";
+import { ReportProblemButton } from "../flows/ReportProblemButton";
 import { displayLink } from "../lib/displayLink";
 import { andList, parseChTime, relativeTime, truncate } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
@@ -167,6 +170,7 @@ export function LibraryPassages({
   /** Open the document a hit is from, in the place it is in. */
   onOpen: (sourceUri: string, namespace?: string) => void;
 }) {
+  const { org, namespace: home } = identity;
   const [query, setQuery] = useState("");
   // The answer on screen: its hits, and how their vector leg was ranked.
   const [answer, setAnswer] = useState<KnowledgeSearchResult | null>(null);
@@ -363,27 +367,35 @@ export function LibraryPassages({
                   </button>
                   {/* Beside the open button, never inside it: the row opens the document in
                       Loom, the link opens it at its source. */}
-                  {(link || dated) && (
-                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
-                      {dated && (
-                        <span>
-                          Source date <ListTime time={dated} quiet />
-                        </span>
-                      )}
-                      {link && (
-                        <ExternalLink href={link} size="sm" className="list-row-control">
-                          Source link<span className="sr-only">{`: ${name}`}</span>
-                        </ExternalLink>
-                      )}
-                    </div>
-                  )}
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
+                    {dated && (
+                      <span>
+                        Source date <ListTime time={dated} quiet />
+                      </span>
+                    )}
+                    {link && (
+                      <ExternalLink href={link} size="sm" className="list-row-control">
+                        Source link<span className="sr-only">{`: ${name}`}</span>
+                      </ExternalLink>
+                    )}
+                    {/* A hit carries the revision it was read from and no `doc_id`: the
+                        dialog reads that from the document, in the place the hit is in. */}
+                    <span className="list-row-control">
+                      <ReportProblemButton
+                        place={{ org, namespace: h.namespace || home }}
+                        target={{ kind: "document", uri: h.source_uri }}
+                        name={name}
+                        read={{ write: { kind: "document", docId: "", revision: h.revision ?? 0 } }}
+                      />
+                    </span>
+                  </div>
                 </ListRow>
               </li>
             );
           })}
         </ol>
       ),
-    [hits, busy, nav, onOpen, placeLabel],
+    [hits, busy, nav, onOpen, placeLabel, org, home],
   );
 
   return (
