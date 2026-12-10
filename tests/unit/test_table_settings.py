@@ -64,8 +64,8 @@ def test_the_ledgers_take_at_most_one_ttl_merge_a_day() -> None:
     # a month of expiring rows takes about 180 of them.
     for name in ("agent_events", "agent_events_private", "memory_usage_events"):
         assert "merge_with_ttl_timeout = 86400" in _settings(name), name
-    # The usage ledger's one global clause drops whole parts; the event ledgers' clause
-    # names namespaces, so their parts mix rows that expire apart.
+    # The usage ledger drops only whole expired parts once it has a TTL; the event
+    # ledgers' clause names namespaces, so their parts mix rows that expire apart.
     usage = _settings("memory_usage_events")
     assert "ttl_only_drop_parts = 1" in usage
     assert "materialize_ttl_recalculate_only = 1" in usage

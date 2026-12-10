@@ -246,7 +246,7 @@ directory; the clause then has the same size for any number of namespaces. There
   namespaces at once sets its default instead. Lengthenings made while a table's backfill
   runs are not bounded; if they pass a cap, the table keeps the TTL that names each
   namespace until its restamps empty the list.
-- **A lowering reaches existing rows within about a day.** The `retention_restamp` worker
+- **A lowering reaches existing rows within about two days.** The `retention_restamp` worker
   writes a change onto the rows written before it: a lightweight `UPDATE` at most once
   per `LOOM_RETENTION_RESTAMP_INTERVAL_S` per table, taking at most
   `LOOM_RETENTION_RESTAMP_PAIRS_PER_ORG` namespaces of one org per run, after a delay

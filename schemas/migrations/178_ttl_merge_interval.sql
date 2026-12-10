@@ -7,9 +7,9 @@
 ALTER TABLE loom.agent_events MODIFY SETTING merge_with_ttl_timeout = 86400;
 ALTER TABLE loom.agent_events_private MODIFY SETTING merge_with_ttl_timeout = 86400;
 
--- The usage ledger has no TTL yet. Its retention will be one clause for every namespace,
--- keyed on `ts`, the partition key, so an expired part can be dropped whole rather than
--- rewritten, and a MATERIALIZE TTL need only record each part's expiry.
+-- The usage ledger has no TTL, so these change nothing on it until one is set. With one,
+-- a TTL merge drops a part whole once all its rows have expired and rewrites none, and a
+-- MATERIALIZE TTL only records each part's expiry.
 ALTER TABLE loom.memory_usage_events MODIFY SETTING
     merge_with_ttl_timeout = 86400,
     ttl_only_drop_parts = 1,

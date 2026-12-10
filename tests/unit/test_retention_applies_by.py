@@ -21,8 +21,10 @@ pytestmark = [
 ]
 
 NOW = datetime(2026, 3, 1, 12, 0)
+# The event ledgers' merge_with_ttl_timeout (177_ttl_merge_interval.sql).
 DAY = timedelta(days=1)
 PASS = timedelta(seconds=settings.retention_reconcile_interval_seconds)
+RESTAMP = timedelta(seconds=settings.retention_restamp_interval_s)
 LEDGERS = ("agent_events", "agent_events_private", "memory_usage_events")
 
 
@@ -36,7 +38,7 @@ def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
 
 def _held(monkeypatch: pytest.MonkeyPatch, table: str) -> None:
     """Under the Postgres authority, `table` reads its stamps; its last daily restamp ran
-    now, so the next is a day away, and the org has nothing else waiting."""
+    now, so the next is a restamp interval away, and the org has nothing else waiting."""
 
     async def held_tables(ch: Any) -> list[str]:
         return [table]
@@ -73,7 +75,7 @@ async def test_a_lowering_restamped_on_agent_events_waits_a_day_for_its_merge(
 ) -> None:
     _held(monkeypatch, "loom.agent_events")
     # About 49 h: the daily restamp, a pass, then the ledger's day.
-    assert await _lowering(ch) == (NOW + DAY + PASS + DAY).replace(tzinfo=UTC)
+    assert await _lowering(ch) == (NOW + RESTAMP + PASS + DAY).replace(tzinfo=UTC)
 
 
 async def test_a_lowering_restamped_on_conversations_waits_four_hours_for_its_merge(
@@ -83,7 +85,7 @@ async def test_a_lowering_restamped_on_conversations_waits_four_hours_for_its_me
     # About 29 h: conversations keeps the server's 4 h, which outlasts agent_events, whose
     # clause takes the change at the next pass and merges within a day.
     four_hours = timedelta(seconds=14_400)
-    assert await _lowering(ch) == (NOW + DAY + PASS + four_hours).replace(tzinfo=UTC)
+    assert await _lowering(ch) == (NOW + RESTAMP + PASS + four_hours).replace(tzinfo=UTC)
 
 
 async def test_a_lengthening_holds_at_the_next_pass(ch: KeptCH) -> None:

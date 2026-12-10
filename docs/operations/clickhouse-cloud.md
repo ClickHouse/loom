@@ -161,16 +161,22 @@ of the web pods loses no clone
 ([cache and git mirrors](kubernetes.md#cache-and-git-mirrors)).
 
 The overlay keeps `agent_events` and `agent_events_private`, one row per op, for 90 days
-(`retention_agent_events_days`), in both modes. No op reads the ledger further back:
-`namespace.audit`, `namespace.tune`, the mentor and `memory.inspect` take at most 90
-days, the cost roll-up refolds two months, and cost history stays in
-`agent_cost_rollup_daily`, which no retention reaches. At 50 million ops a day a cell
-keeps about 4.5 billion rows rather than growing by 1.5 billion a month. Rows expire in
-TTL merges, each of which rewrites the parts of a month's partition that it selects, and
-both tables allow a partition one a day (`merge_with_ttl_timeout`, 4 hours by default). A
-month whose rows expire over 30 days takes about 30 such merges, each rewriting what the
-partition still holds: about 15 row writes per expired row, or 750 million rows a day at
-that rate, against about 90 per row at the default.
+(`retention_agent_events_days`), in both modes. The 90 days are the tables' default, not
+a cap: a namespace's own `retention_days`, or under the Postgres memory authority its
+org's default from `org.set_retention`, replaces them on both ledgers, so an org that
+keeps memories 365 days keeps its op rows 365 days too. `namespace.audit`,
+`namespace.tune`, the mentor and `memory.inspect` read at most 90 days back, and the cost
+roll-up refolds two months. The [SQL surface](../reference/sql-surface.md),
+`pg_clickhouse` and `erasure.export` read the ledgers with no time bound, so on a cell
+they see 90 days, or a tenant's own window. Cost history stays in
+`agent_cost_rollup_daily`, which no retention reaches. At 50 million ops a day, and with
+no tenant above 90 days, a cell keeps about 4.5 billion rows rather than growing by 1.5
+billion a month. Rows expire in TTL merges, each of which rewrites the parts of a month's
+partition that it selects, and both tables allow a partition one a day
+(`merge_with_ttl_timeout`, 4 hours by default). A month whose rows expire over 30 days
+takes about 30 such merges, each rewriting what the partition still holds: about 15 row
+writes per expired row, or 750 million rows a day at that rate, against about 90 per row
+at the default.
 
 Measured on ClickHouse 26.9 with 10 million rows of the ledger's definition in one
 partition, merged into one part, expiring over 600 s: with the timeout at 60 s the

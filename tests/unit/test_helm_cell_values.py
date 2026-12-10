@@ -100,4 +100,4 @@ def test_without_the_cell_overlay_the_event_ledgers_are_kept_forever(
     overlays: tuple[str, ...],
 ) -> None:
     rendered = helm_cell_values.cell_settings_file(overlays, bucket="")
-    assert "retention_" not in rendered
+    assert "retention_agent_events_days" not in rendered

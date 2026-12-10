@@ -22,9 +22,9 @@ import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.core.ch_names import split_table
 from server.core.datetimes import naive_utc_now
 from server.core.errors import OverloadedError, PreconditionFailedError
+from server.core.table_settings import table_setting
 from server.settings import settings
 from server.storage import retention_overrides, retention_state
 from server.storage.retention_state import HOLD_ORGS_CAP, HOLD_PAIRS_CAP, RETENTION
@@ -166,10 +166,6 @@ async def applies_by(ch: Any, org: str, *, lowers: bool, lengthens: bool) -> dat
     return latest.replace(tzinfo=UTC)
 
 
-# ClickHouse's default, when the server's own cannot be read.
-_MERGE_WITH_TTL_TIMEOUT_S = 14_400
-
-
 async def _merge_with_ttl_timeouts(ch: Any) -> dict[str, timedelta]:
     """Per table a namespace's retention reaches, the least time between two of its
     TTL merges: its own `merge_with_ttl_timeout` (a day on the event ledgers), else the
@@ -179,16 +175,9 @@ async def _merge_with_ttl_timeouts(ch: Any) -> dict[str, timedelta]:
         for t in retention_overrides.TARGETS
         if retention_overrides.namespace_retention_applies(t.table)
     ]
-    rows = await ch.query_all(
-        "SELECT name, extract(engine_full, 'merge_with_ttl_timeout = ([0-9]+)') AS own,"
-        " (SELECT value FROM system.merge_tree_settings"
-        " WHERE name = 'merge_with_ttl_timeout') AS server"
-        " FROM system.tables WHERE database = {db:String} AND name IN {names:Array(String)}",
-        {"db": split_table(tables[0])[0], "names": [split_table(t)[1] for t in tables]},
-    )
-    own = {f"loom.{r['name']}": int(r["own"]) for r in rows if r["own"]}
-    server = next((int(r["server"]) for r in rows if r["server"]), _MERGE_WITH_TTL_TIMEOUT_S)
-    return {t: timedelta(seconds=own.get(t, server)) for t in tables}
+    return {
+        t: timedelta(seconds=await table_setting(ch, t, "merge_with_ttl_timeout")) for t in tables
+    }
 
 
 async def _org_backlog(ch: Any, org: str, tables: list[str]) -> dict[str, int]:
