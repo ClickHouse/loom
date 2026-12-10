@@ -963,12 +963,27 @@ front of a server that does not serve the operation yet the card says that the w
 not available on this deployment, with no **Read again**; a **Read again** that held the
 focus when that answer came hands it to the card's heading.
 
-**A draft's action is the person's own click** on the existing write, under their role: a
-category draft is registered behind a confirmation that shows the current and proposed
-description; a guide draft opens in the guide editor on top of the guide read now, on its
-conflict view when the guide changed since the draft was read; any other draft is copied,
-its "How to apply" saying who applies it and where. A card restored from History shows "Read
-<time>", and applies nothing until it is read again. The assistant itself writes nothing.
+**A draft's action is the person's own click**, under their role. A guide or category draft
+has a tick box, and **Apply selected** opens a dialog that shows each ticked draft once: its
+target, its title, the guide as a diff of its current and proposed text or the category's
+name and description, and under it "Undo: available" for a guide draft or "No undo:
+corrected by registering it again" for a category. **Apply** sends the ticked drafts in one
+`namespace.tune_apply`, by id and never by value, so what is written is what the server
+would itself propose now; a call that fails keeps the dialog open with the reason, and
+**Apply** again is the same request, which writes nothing twice. Each draft then shows its
+outcome in place of its tick box, with the answer's detail: **Applied**, **Already in
+place**, **Refused: it changed since the drafts were read**, **No longer proposed**, or
+**Failed**, which keeps its tick box so it can be sent again. A refused or no longer
+proposed draft offers **Refresh drafts**, which reads the card again. An applied guide draft
+offers **Undo**: after a confirmation it saves the guide's previous text on top of the
+revision the draft wrote and keeps the guide's summary; when the guide changed since, it
+restores nothing and says to open the guide to merge. A guide draft also opens in the guide
+editor on top of the guide read now, on its conflict view when the guide changed since the
+draft was read, for a person who wants to change it before saving; any other draft is
+copied, its "How to apply" saying who applies it and where. The tick boxes and **Apply
+selected** are unavailable, with the reason, to a role below writer on the namespace the
+drafts were read in. A card restored from History shows "Read <time>", keeps no outcome, and
+applies nothing until it is read again. The assistant itself writes nothing.
 
 The Memories page's **Insights** button opens the panel on the starters, with nothing asked
 (also where the chat is not set up: the starters read Loom without it): over a finished

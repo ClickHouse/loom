@@ -60,6 +60,8 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.inspect": "viewer",
   "namespace.tune": "viewer",
   "namespace.worklist": "viewer",
+  // The tune card's tick boxes and "Apply selected".
+  "namespace.tune_apply": "writer",
   // The Assistant page's chat: its route admits whom `assistant.ask` admits.
   "assistant.ask": "viewer",
   // The inspector's Rename and Pin; its and the Memories list's Restore, and the Review

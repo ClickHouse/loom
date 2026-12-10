@@ -165,10 +165,13 @@ function Body({
   card,
   gate,
   head,
+  onReadAgain,
 }: {
   turn: Turn;
   card: TurnCard;
   gate: (op: CardOp) => string | null;
+  /** The card's own "Read again", which the tune card's "Refresh drafts" runs. */
+  onReadAgain: () => void;
   /** The card heading's id, which its sections' ids start with. */
   head: string;
 }) {
@@ -235,7 +238,14 @@ function Body({
     case "knowledge.inspect":
       return <DocumentInspection result={card.data as KnowledgeInspection} />;
     case "namespace.tune":
-      return <TuneBody tune={card.data as NamespaceTune} fresh={isFresh(turn.id)} readAt={card.readAt} />;
+      return (
+        <TuneBody
+          tune={card.data as NamespaceTune}
+          fresh={isFresh(turn.id)}
+          readAt={card.readAt}
+          onReadAgain={onReadAgain}
+        />
+      );
     case "namespace.worklist":
       return <WorklistBody result={card.data as NamespaceWorklist} namespace={namespace} />;
     case "graph":
@@ -312,7 +322,7 @@ export function Card({ turn }: { turn: Turn }) {
         <CardBoundary key={card.readAt}>
           <CardLinked.Provider value={linked}>
             <CardSection.Provider value={{ prefix: head, level: SECTION_LEVEL }}>
-              <Body turn={turn} card={card} gate={gate} head={head} />
+              <Body turn={turn} card={card} gate={gate} head={head} onReadAgain={() => reread()} />
             </CardSection.Provider>
           </CardLinked.Provider>
         </CardBoundary>
