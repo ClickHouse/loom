@@ -53,13 +53,11 @@ async def _toast_pass(admin: Any, pid: int, table: str) -> None:
 
 
 async def _running(
-    admin: Any, dsn: str, sql: str, statement: str, holder: str, *, toast: bool = False
+    admin: Any, dsn: str, sql: str, statement: str, table: str, holder: str, *, toast: bool = False
 ) -> Any:
-    """The check's row for `statement` on loom.it_vacuum_check while it runs; with
-    `toast`, for a VACUUM of loom.it_vacuum_toast once it reaches its TOAST relation."""
+    """The check's row for `statement` on `table` while it runs, once in its TOAST pass if `toast`."""
     import asyncpg
 
-    table = "loom.it_vacuum_toast" if toast else "loom.it_vacuum_check"
     conn = await asyncpg.connect(dsn)
     try:
         # A VACUUM and an ANALYZE sleep 100 ms on about every page: tens of seconds.
@@ -101,9 +99,10 @@ async def test_the_check_lists_a_running_vacuum_analyze_and_pg_dump_session() ->
                 "INSERT INTO loom.it_vacuum_check"
                 " SELECT g, repeat('x', 500) FROM generate_series(1, 5000) AS g"
             )
+            table = "loom.it_vacuum_check"
             for statement, holder in (("VACUUM", "manual vacuum"), ("ANALYZE", "manual analyze")):
-                found = await _running(admin, dsn, sql, statement, holder)
-                assert found["relname"] == "it_vacuum_check"
+                found = await _running(admin, dsn, sql, statement, table, holder)
+                assert f"loom.{found['relname']}" == table
                 assert found["phase"]
 
             # A small heap whose values sit uncompressed in the TOAST relation, so the
@@ -119,8 +118,9 @@ async def test_the_check_lists_a_running_vacuum_analyze_and_pg_dump_session() ->
                 "INSERT INTO loom.it_vacuum_toast"
                 " SELECT g, repeat('x', 4000) FROM generate_series(1, 1000) AS g"
             )
-            found = await _running(admin, dsn, sql, "VACUUM", "manual vacuum", toast=True)
-            assert found["relname"] == "it_vacuum_toast"
+            table = "loom.it_vacuum_toast"
+            found = await _running(admin, dsn, sql, "VACUUM", table, "manual vacuum", toast=True)
+            assert f"loom.{found['relname']}" == table
 
             dump = await asyncpg.connect(dsn, server_settings={"application_name": "pg_dump"})
             tx = dump.transaction()
