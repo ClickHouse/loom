@@ -833,23 +833,24 @@ so no run dated before the erasure comes back.
 
 ## Ids the server reserves
 
-Two shapes of `run_id` are the server's, and `run.begin` hands out neither:
+Three shapes of `run_id` are the server's, and `run.begin` hands out none of them:
 
-| Shape                        | The row under it                                                                                |
-| ---------------------------- | ----------------------------------------------------------------------------------------------- |
-| `mcp-` and 40 hex digits     | An MCP session's run, which the transport opens and closes ([MCP sessions](#mcp-sessions)).     |
-| `cur-` and 10 decimal digits | A curator pass, which only the server writes. The digits are the pass's start in epoch seconds. |
+| Shape                         | The row under it                                                                                                              |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `mcp-` and 40 hex digits      | An MCP session's run, which the transport opens and closes ([MCP sessions](#mcp-sessions)).                                   |
+| `cur-` and 10 decimal digits  | A curator pass, which only the server writes. The digits are the pass's start in epoch seconds.                               |
+| `curq-` and 10 decimal digits | A request for the curator's opinions, which only the server writes. The digits are the second it was filed, in epoch seconds. |
 
-A `run.begin` that supplies an id of either shape opens a run under an id the server
-makes for that caller, as it does for an id another user holds. The answer carries the
-id to use, and the same begin sent again lands on the same run.
+A `run.begin` that supplies an id of one of these shapes opens a run under an id the
+server makes for that caller, as it does for an id another user holds. The answer carries
+the id to use, and the same begin sent again lands on the same run.
 
-A curator pass's id is refused whether or not a row holds it. `run.complete` and
-`run.grade` on one answer as for a run that does not exist, and a grade addressed by
-`session_id` leaves a pass's row out. `run.get` and `run.list` serve the row to whoever
-may read the namespace's runs. The row is no agent's work, so three reads leave it out:
-`run.list(grade="ungraded")`, the run count of `namespace.inventory`, and the runs
-manifest of a context pack.
+The id of a curator pass or of a request is refused whether or not a row holds it.
+`run.complete` and `run.grade` on one answer as for a run that does not exist, and a
+grade addressed by `session_id` leaves such a row out. `run.get` and `run.list` serve a
+pass's row to whoever may read the namespace's runs. Neither row is an agent's work, so
+three reads leave both out: `run.list(grade="ungraded")`, the run count of
+`namespace.inventory`, and the runs manifest of a context pack.
 
 ### Curator passes
 
@@ -874,6 +875,16 @@ passes: the Runs page starts its agent filter from `agent`, and then shows runs 
 memory activity as well, since a pass has none. The page's default list hides such runs,
 so it leaves passes out. A pass is drawn with its run id where another run with no memory
 activity says so, and its replay has no note about memory activity and no grade.
+
+The worker also writes one row for each
+[request for opinions](../architecture/curator.md#a-request-for-opinions) on chosen
+proposals, under a `curq-` id. That row is the worker's own record of the request and no
+run a caller reads: `run.list` leaves it out of every page and count, and `run.get` and
+`run.reliance` answer `found: false` for its id. `run.retract_credit` reads the id as
+one with no row, and a reference to a run under it, in a report, a suite's origin or a
+skill's evidence, reads as a reference to no run. The request's state is the `request`
+field of the `opinions` section of `curator.status`, which a namespace's administrators
+read.
 
 ## A link to a run
 
