@@ -3088,17 +3088,29 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `171_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
      applies a batch. Its ingest pass and tier workers treat an entry another Loom
-     instance indexes as their own (rule 152) and write the state the apply writes. So
-     while any live replica's schema version is below 171, or no heartbeat has been
-     read, N refuses `code.paths_ingest` with a 503 and a 30-second retry: no batch
-     exists before the fleet is on N. N-1's erasure purges both tables, which it finds
-     in the live schema. After a rollback pending batches are not applied and expire;
-     the index stays at the last applied shipment, and N-1's workers take the entry
-     over as rule 152 says
+     instance indexes as their own (rule 152) and write the state the apply writes, and
+     its answers do not say that a shipment is half applied. So while any live replica's
+     schema version is below 171, or no heartbeat has been read, N refuses
+     `code.paths_ingest` with a 503 and a 30-second retry: no batch exists before the
+     fleet is on N. The apply worker asks the same check before it takes a batch,
+     because a replica of N-1 can join after a batch was staged, as in a rollback: a
+     ready batch then stays ready, and none is failed. A batch whose apply has begun is
+     carried to its end all the same: held at its cursor it would leave rows of two
+     commits under the replica that cannot say so. Before a rollback, set
+     `LOOM_CODE_PATHS_APPLY_ENABLED=false` on every process, which stops the worker and
+     refuses uploads, and roll back once no shipment is unfinished: the state key
+     `index_shipment_unfinished` is empty for every such entry (`code.index_status`
+     shows it). While it names a batch, turn the setting on again until
+     `code.paths_status` says `applied` for that batch, after a complete snapshot when
+     it says `failed`. N-1's erasure purges both tables, which it finds in the live
+     schema. After a rollback pending batches are not applied and expire; the index
+     stays at the last applied shipment, and N-1's workers take the entry over as rule
+     152 says
      ([a shipped index](code-index-architecture.md#an-index-shipped-by-another-instance),
      the [rollback note](../operations/upgrades.md#rollback)).
      `tests/unit/test_code_paths_ingest.py` and the mixed-version gate check the refusal
-     while N-1 lacks the migration.
+     while N-1 lacks the migration, and `tests/unit/test_code_paths_apply.py` checks
+     that the worker takes no batch then and finishes one it has begun.
 
 ## What checks them
 

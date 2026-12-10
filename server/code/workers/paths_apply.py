@@ -47,6 +47,7 @@ from server.auth.context import current_caller
 from server.code.app.index import erasing, history_bound, repo_registry
 from server.code.app.index.paths_apply import apply_batch
 from server.code.app.index.registry import ensure_registered
+from server.code.app.paths_ingest import fleet_takes_shipments
 from server.code.domain.index.repos import (
     RepoConfig,
     configured_repos,
@@ -96,6 +97,8 @@ class CodePathsApplyResult:
     embed_stubs: int = 0
     partial: bool = False
     errors: list[str] = field(default_factory=list)
+    # whether the fleet lets this pass take a batch (`_fleet_takes`); None until asked
+    fleet_takes: bool | None = None
 
 
 def apply_lease_name(org: str, ns: str) -> str:
@@ -198,6 +201,24 @@ async def _next_ready(repo: CodeRepo, org: str, ns: str) -> PathsBatch | None:
     return ready[0] if ready else None
 
 
+async def _fleet_takes(result: CodePathsApplyResult) -> bool:
+    """Whether the pass may take a batch: every live replica runs a build that knows a
+    shipped index (`fleet_takes_shipments`, which also refuses an upload), asked once a
+    pass. A replica of an earlier build cannot say that a shipment is half applied, so
+    while one is live, or the fleet cannot be read, a batch that is not taken stays as
+    its upload left it: ready, neither taken nor failed. A batch whose row has a cursor
+    is not asked about: its apply has begun, and held there it would leave rows of two
+    commits under that replica. It is carried to its end."""
+    if result.fleet_takes is None:
+        result.fleet_takes = await fleet_takes_shipments()
+        if not result.fleet_takes:
+            logger.warning(
+                "code_paths_apply: a live replica runs a build without the shipped index, "
+                "or the fleet could not be read: ready batches wait, a begun one goes on"
+            )
+    return result.fleet_takes
+
+
 async def _overtaken(repo: CodeRepo, batch: PathsBatch) -> bool:
     """Whether the apply of a batch that `batch`'s namespace created after it has begun.
     A batch that lacks a part is passed over, so one created earlier can become complete
@@ -242,7 +263,8 @@ async def _apply_owned(
     row could not be settled, and the next pass takes it again. Once the pass's budget
     is spent no further batch is read. One that a later batch has overtaken is failed,
     on its row alone, since the index is at the later shipment and nothing is wrong
-    with it."""
+    with it. A batch that is not taken yet waits, and ends the namespace for this pass,
+    while the fleet does not take shipments (`_fleet_takes`)."""
     org, ns = cfg.org, cfg.namespace
     counters: dict[str, int] = {}
     await ensure_registered(cfg)
@@ -254,6 +276,8 @@ async def _apply_owned(
         batch = await _next_ready(repo, org, ns)
         if batch is None or str(batch["batch_id"]) in taken:
             break
+        if not batch["cursor"] and not await _fleet_takes(result):
+            break  # the batches after it follow it
         taken.add(str(batch["batch_id"]))
         if await _overtaken(repo, batch):
             await repo.write_paths_batch(batch, status="failed", error=_OVERTAKEN)
@@ -292,7 +316,8 @@ async def _apply_namespace(
 ) -> None:
     """One namespace's ready batches, under its lease: applied for an entry another
     Loom instance indexes, failed for a namespace that has no such entry any more
-    (`_entry_now`). The entry and the batches are read under the lease."""
+    (`_entry_now`), and left as they are while the fleet does not take shipments
+    (`_fleet_takes`). The entry and the batches are read under the lease."""
     if await erasing.being_erased(org, ns):
         return  # nothing is written: the purge deletes its batches
     lease = await _take_lease(org, ns)
@@ -301,7 +326,7 @@ async def _apply_namespace(
     async with lease.renewed():
         cfg, known = await _entry_now(org, ns)
         if cfg is None:
-            if known:
+            if known and await _fleet_takes(result):
                 await _fail_unowned(repo, org, ns, result)
         elif not await customer.switched_off(org):
             # new chunks are embedded: the batches wait while its model calls are off

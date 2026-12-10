@@ -646,6 +646,11 @@ batches, its oldest first. A pending batch is ready once every part of it has ar
 and one whose apply has begun stays ready whatever parts are stored: if its parts have
 expired, it is taken, fails in the apply and is settled. A delta applies only while the
 entry's `git_head` is the commit it follows; a complete snapshot applies at any head.
+The worker asks what an upload asks before it takes a batch: while a live replica runs
+a build without the staging tables, or the fleet cannot be read, a ready batch stays
+ready and none is failed. A batch whose apply has begun is carried to its end, since
+held at its cursor it would leave rows of two commits under a replica that cannot say
+so ([rolling upgrades](rolling-upgrades.md), rule 168).
 
 A namespace's batches apply in the order they were created. A batch that still lacks a
 part is passed over, so one created before another can become complete after it. Once

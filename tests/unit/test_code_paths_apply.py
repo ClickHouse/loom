@@ -15,6 +15,7 @@ import dataclasses
 import gzip
 import inspect
 import json
+import logging
 import time
 import uuid
 from collections.abc import Iterator
@@ -23,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from server.code.app import paths_ingest
 from server.code.app.index import bootstrap, erasing, repo_registry
 from server.code.app.index import paths_apply as apply
 from server.code.domain.extract.extractor_stamp import (
@@ -40,6 +42,7 @@ from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index import repos, tier_health
 from server.code.domain.index import state as index_state
 from server.code.workers import paths_apply as worker
+from server.core import instances
 from server.core.ch import sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, ValidationError
@@ -113,7 +116,9 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     """One externally indexed entry, acme/code-x, over an in-memory repository: no
     namespace is being erased, no org is switched off, the lease table is free, the
     registry is not read (`read_registry` is the function that reads it), and the apply
-    embeds with `embedder` (none: stubs)."""
+    embeds with `embedder` (none: stubs). Every live replica runs a build that knows a
+    shipped index: `fleet` is the schema version of each, or an exception first for a
+    fleet that cannot be read, and `fleet_reads` counts the reads of it."""
     entries = [
         {"org": ORG, "namespace": NS, "repo": "acme/x", "indexer": "external"},
         {"org": ORG, "namespace": "code-here", "repo": "acme/here"},
@@ -135,7 +140,15 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
         clock=_Clock(),
         locks=FakeLockTable(),
         read_registry=repo_registry.refresh_db_repos,
+        fleet=[paths_ingest.PATHS_MIGRATION],
+        fleet_reads=0,
     )
+
+    async def read_live(ch: Any, **kw: Any) -> list[dict[str, Any]]:
+        env.fleet_reads += 1
+        if env.fleet and isinstance(env.fleet[0], Exception):
+            raise env.fleet[0]
+        return [{"schema_version": version} for version in env.fleet]
 
     async def being_erased(org: str, ns: str, since: int | None = None) -> bool:
         return (org, ns) in env.erased
@@ -150,6 +163,8 @@ def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     async def refresh_db_repos() -> None:
         return None
 
+    monkeypatch.setattr(instances, "read_live", read_live)
+    monkeypatch.setattr(paths_ingest, "get_client", lambda: object())
     monkeypatch.setattr(erasing, "being_erased", being_erased)
     monkeypatch.setattr(customer, "switched_off", switched_off)
     monkeypatch.setattr(worker, "ensure_registered", ensure_registered)
@@ -2532,6 +2547,85 @@ async def test_a_batch_waits_while_its_org_has_model_calls_switched_off(env: Any
     assert env.store.written() == [] and env.store.state == {}
     env.switched_off.clear()
     assert (await worker.run_pass()).batches_applied == 1
+
+
+_BEHIND = paths_ingest.PATHS_MIGRATION - 1  # a replica of a build without the shipped index
+
+
+@pytest.mark.parametrize(
+    "fleet",
+    [[paths_ingest.PATHS_MIGRATION, _BEHIND], [], [RuntimeError("no heartbeat")]],
+    ids=["a replica of an earlier build", "no live replica", "a fleet that cannot be read"],
+)
+async def test_a_ready_batch_waits_while_a_replica_cannot_serve_a_shipped_index(
+    env: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fleet: list[Any]
+) -> None:
+    """An upload is refused while a live replica runs a build without the shipped index.
+    A batch staged before that replica joined, as one does in a rollback, is ready all
+    the same. The worker asks what an upload asks before it takes a batch: with such a
+    replica live, with none, or with a fleet it cannot read, the batch is neither taken
+    nor failed and nothing is written. Nor is a batch failed that nothing applies. The
+    pass reads the fleet once and says once why its batches wait, whatever number of
+    namespaces holds one. Once every replica takes shipments the next pass goes on."""
+    entries = json.loads(settings.code_repos_json)
+    entries.append({"org": ORG, "namespace": "code-y", "repo": "acme/y", "indexer": "external"})
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    first = _ship(env, 1, [_file("src/a.py", "f")])
+    with repos.derived_once():
+        head, payloads = kit.parts([_file("src/a.py", "f")], cfg=_cfg("code-y"))
+    env.store.stage(_id(2), head, payloads, ns="code-y", at=2)
+    env.store.stage(_id(3), head, payloads, ns="code-here", at=3)  # an entry indexed here
+
+    env.fleet[:] = fleet
+    with caplog.at_level(logging.WARNING, logger="loom.workers.code_paths_apply"):
+        result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.errors) == (0, 0, [])
+    rows = [env.store.batch(first)]
+    rows += [env.store.batch(_id(n), ns=ns) for n, ns in ((2, "code-y"), (3, "code-here"))]
+    assert {(row["status"], row["cursor"], row["error"]) for row in rows} == {("pending", "", "")}
+    assert env.store.written() == [] and env.store.state == {}
+    [ready] = await env.store.pending_paths_batches(ORG, NS)  # as its upload left it
+    assert str(ready["batch_id"]) == first
+    said = [r.getMessage() for r in caplog.records if "ready batches wait" in r.getMessage()]
+    assert len(said) == 1 and env.fleet_reads == 1
+
+    env.fleet[:] = [paths_ingest.PATHS_MIGRATION]
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed) == (2, 1)
+    assert env.store.batch(first)["status"] == "applied"
+    assert env.store.batch(_id(3), ns="code-here")["status"] == "failed"
+    assert env.fleet_reads == 2  # once a pass, not once a namespace
+
+
+async def test_a_batch_whose_apply_has_begun_is_carried_to_its_end_whatever_the_fleet(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delta's first round is applied, and then a replica of an earlier build joins.
+    Rows of the delta's commit are live under the head before it, and that replica
+    cannot say so. Held at its cursor the delta would leave them there for as long as
+    the fleet stays mixed, so the worker finishes it: the head moves and the state names
+    no shipment. The batch after it has not begun, and waits."""
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    assert await _apply(env, _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A))
+    files = [_file(f"src/g{i}.py", f"g{i}", commit=B) for i in range(2)]
+    begun = _ship(env, 2, files, commit_sha=B, base_sha=A)
+    after = _ship(env, 3, [_file("src/h.py", "h", commit=C)], commit_sha=C, base_sha=B)
+    env.clock.allow(1)
+    assert await _apply(env, begun) == "partial"
+    assert _mark(env) == (begun, B) and env.store.batch(begun)["paths_applied"] == 1
+
+    env.clock.allow(float("inf"))
+    env.fleet[:] = [paths_ingest.PATHS_MIGRATION, _BEHIND]
+    result = await worker.run_pass()
+    assert (result.batches_applied, result.batches_failed, result.errors) == (1, 0, [])
+    assert env.store.batch(begun)["status"] == "applied" and _mark(env) == ("", "")
+    assert env.store.state_of(ORG, NS)["git_head"][0] == B
+    waiting = env.store.batch(after)
+    assert (waiting["status"], waiting["cursor"]) == ("pending", "")
+
+    env.fleet[:] = [paths_ingest.PATHS_MIGRATION]
+    assert (await worker.run_pass()).batches_applied == 1
+    assert env.store.state_of(ORG, NS)["git_head"][0] == C
 
 
 async def test_a_batch_cut_by_the_pass_ends_its_namespace_for_the_pass(

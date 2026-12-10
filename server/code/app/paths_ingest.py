@@ -120,18 +120,25 @@ def _entry(org: str, ns: str) -> RepoConfig:
     return cfg
 
 
+async def fleet_takes_shipments() -> bool:
+    """Whether every live replica runs a build that knows a shipped index: its staging
+    tables, and the row that says a shipment is half applied. A fleet that cannot be
+    read, or shows no live replica, does not. It gates an upload and the apply's take."""
+    from server.auth.machines import fleet_at
+
+    return await fleet_at(get_client(), PATHS_MIGRATION)
+
+
 async def _require_taking_shipments(org: str, ns: str) -> None:
     """The deployment applies shipments, every live replica knows the staging tables, and
     the namespace is not being erased. An unread fleet or erasure ledger refuses."""
-    from server.auth.machines import fleet_at
-
     if not settings.code_paths_apply_enabled:
         raise ValidationError(
             "this deployment applies no shipped index (LOOM_CODE_PATHS_APPLY_ENABLED); "
             "ask the operator",
             code="SHIPMENTS_OFF",
         )
-    if not await fleet_at(get_client(), PATHS_MIGRATION):
+    if not await fleet_takes_shipments():
         raise OverloadedError(
             "not every replica can take a shipped index yet; retry after the rollout",
             retry_after_s=30,

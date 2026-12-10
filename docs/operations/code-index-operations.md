@@ -1653,6 +1653,10 @@ has a gold question set; it is never run in CI, whose embedder is fake
   at the last applied shipment. During this deployment's own rollout `code.paths_ingest`
   answers 503 with a 30-second retry until every replica runs a build that has the
   staging tables ([rolling upgrades](../architecture/rolling-upgrades.md), rule 168).
+  While a replica of an earlier build is live, `code_paths_apply` takes no batch either:
+  a ready batch waits (`pending` in `code.paths_status`; the worker's log says why), and
+  one whose apply has begun runs to its end. Before a rollback to such a build, stop the
+  apply and let the shipment under way end ([rollback](upgrades.md#rollback)).
 - **Writes during an erasure.** While an erasure that may reach a code namespace is
   unfinished, the ingest pass, the compiler tiers, the summary, embed recovery, coverage
   import, graph stats and shipped-index apply workers skip it, and `code.refresh` and
