@@ -501,6 +501,37 @@ def _register_process_gauges(meter: Any) -> None:
             unit="1",
         )
 
+    # The process admission pools (server/core/admission.py): what each holds, and the
+    # requests each refused (cumulative, by reason; too_large is a 413).
+    def _admission_cb(key: str, label: str) -> Callable[[Any], Any]:
+        def _cb(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.core.admission import reading
+
+            pid = str(os.getpid())
+            return [
+                Observation(n, attributes={label: name, "loom.pid": pid})
+                for name, n in reading()[key].items()
+            ]
+
+        return _cb
+
+    meter.create_observable_gauge(
+        name="loom.admission.in_use",
+        callbacks=[_admission_cb("in_use", "pool")],
+        description="What this process's admission pools hold, by pool: requests, held "
+        "calls and uploads in flight, body and upload bytes reserved",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.admission.refused_total",
+        callbacks=[_admission_cb("refused_total", "reason")],
+        description="Requests this process refused with 429 SERVER_BUSY, by the pool that "
+        "was full, or with 413 for a body larger than its pool (too_large); cumulative",
+        unit="1",
+    )
+
     def _unlanded_cb(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
