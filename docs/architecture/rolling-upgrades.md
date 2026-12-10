@@ -3290,7 +3290,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      [rollback](../operations/upgrades.md#rollback) resets the model settings to the
      environment first. `tests/unit/test_provider_activation.py` checks N's save, and
      the mixed-version gate does not check this rule.
-178. **Under the Postgres memory authority, TTLs read the retention stamps** (migration
+
+178. **A delegated token's first admin grant and join offer** (no migration): a namespace
+     a delegated token creates (`code.repo.add`, `code.repo.add_branch`,
+     `tracker.source.add`, `namespace.register`, a snapshot restore) gets its first admin
+     grant for the token's creator on N and for the token's own subject on N-1; a
+     collection's stays the token's on both. Both are ordinary grant rows that either build
+     reads; the one N-1 writes admits the token nowhere but a restricted namespace, as
+     before, and the creator joins or an admin grants them. Taking back a soft-deleted
+     name follows the grant: N-1 accepts the token's own admin grant and N the gate's
+     ADMIN check, which reads its creator's, so until the rollout ends one replica can
+     register the name again where the other refuses it as taken. N's Repositories page
+     offers a delegated token no join or request off a restricted namespace where it
+     cannot read, reading `delegated` from whoami, which both builds answer. Nothing runs
+     after the rollout and a rollback needs no step. `tests/unit/test_admin_grantee.py`,
+     `tests/unit/test_namespace_claimable.py` and the dashboard's `repositoryCard`,
+     `trackerSources` and `RepositoryCard` tests check N's side, and the mixed-version
+     gate does not check this rule.
+
+179. **Under the Postgres memory authority, TTLs read the retention stamps** (migration
      176: the restamp columns of `loom.retention_restamps`, `retention_lengthened_at` on
      `loom.namespaces` and `loom.org_retention`, `loom.retention_backfills` and
      `loom.retention_tables`): a ClickHouse-only deployment keeps TTLs that name each
@@ -3318,23 +3336,6 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_retention_fixed_clause.py`, `tests/unit/test_retention_restamp.py`,
      `tests/integration/test_retention_restamp.py` and `tests/integration/test_instances.py`
      check N's side, and the mixed-version gate does not check this rule.
-
-178. **A delegated token's first admin grant and join offer** (no migration): a namespace
-     a delegated token creates (`code.repo.add`, `code.repo.add_branch`,
-     `tracker.source.add`, `namespace.register`, a snapshot restore) gets its first admin
-     grant for the token's creator on N and for the token's own subject on N-1; a
-     collection's stays the token's on both. Both are ordinary grant rows that either build
-     reads; the one N-1 writes admits the token nowhere but a restricted namespace, as
-     before, and the creator joins or an admin grants them. Taking back a soft-deleted
-     name follows the grant: N-1 accepts the token's own admin grant and N the gate's
-     ADMIN check, which reads its creator's, so until the rollout ends one replica can
-     register the name again where the other refuses it as taken. N's Repositories page
-     offers a delegated token no join or request off a restricted namespace where it
-     cannot read, reading `delegated` from whoami, which both builds answer. Nothing runs
-     after the rollout and a rollback needs no step. `tests/unit/test_admin_grantee.py`,
-     `tests/unit/test_namespace_claimable.py` and the dashboard's `repositoryCard`,
-     `trackerSources` and `RepositoryCard` tests check N's side, and the mixed-version
-     gate does not check this rule.
 
 ## What checks them
 
