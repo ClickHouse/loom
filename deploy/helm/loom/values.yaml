@@ -321,7 +321,9 @@ mustMatchChange:
   publish: ""
 
 # Separate background-workers Deployment (LOOM_SERVES_TRAFFIC=false). Off: the
-# web pods elect one leader that runs the workers in a child process.
+# web pods elect one leader that runs the workers in a child process. Workers pods
+# are the only ones that run the compiler tiers: the chart switches them off on the
+# web pods (docs/operations/kubernetes.md#compiler-tiers).
 workers:
   enabled: false
   # One leader runs the workers; a second pod is a warm standby that takes the
@@ -337,8 +339,8 @@ workers:
     limits:
       cpu: "8"
       memory: 32Gi
-  # LOOM_CODE_SCIP_CLANG_JOBS on the workers pods (a web pod that leads the
-  # workers runs 1); 0 = half the node's CPUs, which the memory limit rarely covers.
+  # LOOM_CODE_SCIP_CLANG_JOBS on the workers pods; 0 = half the node's CPUs, which
+  # the memory limit rarely covers.
   scipClangJobs: 4
   # Merged over `cache` for the workers pods: mirrors plus a checkout (and its
   # build tree) per compiler tier, the Go module cache.

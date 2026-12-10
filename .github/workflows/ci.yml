@@ -629,6 +629,9 @@ jobs:
         run: python3 -m scripts.gates.helm_tls
       - name: private cell probe
         run: python3 -m scripts.gates.helm_cell_probe
+      # No compiler tier on a web pod, the list the chart keeps against the server's.
+      - name: compiler tiers off the web pods
+        run: python3 -m scripts.gates.helm_compiler_tiers
       - name: install promtool v3.5.0
         run: |
           curl -sSfL -o /tmp/prometheus.tgz https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz
