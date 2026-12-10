@@ -27,12 +27,12 @@ import logging
 import time
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core import ch_params
 from server.core.ch import set_query_tag
-from server.core.datetimes import utc_now
+from server.core.datetimes import as_aware_utc, utc_now
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.naming import is_reserved_name
@@ -62,7 +62,8 @@ class SourceStamp(NamedTuple):
 
 
 class StampsUnread(RuntimeError):
-    """One read found more assigned sources than it may return."""
+    """A namespace's stamps were not read: one read found more assigned sources than
+    it may return, or a reader that cannot answer without them found them unread."""
 
 
 def bound_seconds() -> int:
@@ -71,6 +72,32 @@ def bound_seconds() -> int:
     return min(
         int(settings.knowledge_source_worker_copy_withhold_seconds),
         int(settings.knowledge_source_worker_copy_max_age_seconds),
+    )
+
+
+@dataclass(frozen=True)
+class CopyTimes:
+    """When a source's copies stop being served and when they are deleted, each unless
+    its worker verifies the connection first."""
+
+    withheld_at: datetime
+    delete_at: datetime
+
+    def withheld(self, now: datetime) -> bool:
+        """Whether the copies are withheld at `now` with their deletion still ahead:
+        past `withheld_at`, as a read leaves them out, and at most at `delete_at`."""
+        return self.withheld_at < now <= self.delete_at
+
+
+def times(stamp: datetime) -> CopyTimes:
+    """The two times of a source whose connection was last verified at `stamp`
+    (`schedule.verified_stamp`): the stamp plus `bound_seconds()`, and the stamp plus
+    the copy age bound. Both settings are read on every call. A withhold bound at or
+    above the copy age bound gives two equal times, which no moment lies between."""
+    return CopyTimes(
+        withheld_at=stamp + timedelta(seconds=bound_seconds()),
+        delete_at=stamp
+        + timedelta(seconds=int(settings.knowledge_source_worker_copy_max_age_seconds)),
     )
 
 
@@ -226,6 +253,26 @@ async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Wi
             if (now - source.stamp).total_seconds() > bound
         )
     )
+
+
+async def waiting_counts(
+    org: str, namespace: str, now: datetime, *, ch: Any = None
+) -> dict[str, int]:
+    """What the namespace's weekly reminder counts of its assigned sources:
+    `sources_withheld`, how many have their copies withheld at `now` with the deletion
+    still ahead (`CopyTimes.withheld`, the source list's count), and `sources_delete_at`,
+    the earliest of their deletion times in whole epoch seconds. `{}` when none is
+    withheld. A naive `now` is read as UTC. The stamps are those `stamps` answers, and
+    what it raises is raised: stamps that cannot be read are no zero. It takes no
+    principal: its caller is the reminder pass, past that pass's gates."""
+    sources = (await stamps(org, [namespace], ch=ch))[namespace]
+    at = as_aware_utc(now)
+    due = [
+        when.delete_at for when in (times(source.stamp) for source in sources) if when.withheld(at)
+    ]
+    if not due:
+        return {}
+    return {"sources_withheld": len(due), "sources_delete_at": int(min(due).timestamp())}
 
 
 async def hidden(org: str, namespace: str, source_uri: str, *, ch: Any = None) -> bool:

@@ -192,9 +192,25 @@ def _seen(
 
 
 _PUBLIC = KnowledgeSourceWorker(mode="selected_refresh", interval_seconds=900, resource_count=2)
-_OPERATOR = _PUBLIC.model_copy(update={"worker_id": WORKER_ID, "profile_digest": DIGEST})
+# An operator also reads the turn's state; no turn has run, so each field is empty.
+_OPERATOR = _PUBLIC.model_copy(
+    update={
+        "worker_id": WORKER_ID,
+        "profile_digest": DIGEST,
+        "status": "",
+        "last_synced_at": "",
+        "requested_at": "",
+    }
+)
+# The owner alone reads the account and what a replacement of the selection sends: the
+# registration's id and its team access.
 _OWNER = _OPERATOR.model_copy(
-    update={"connection_id": CONNECTION, "connection_generation": str(GENERATION)}
+    update={
+        "connection_id": CONNECTION,
+        "connection_generation": str(GENERATION),
+        "source_id": UUID(int=1),
+        "team_access": False,
+    }
 )
 _OUTAGE = BackendUnavailableError("grant store unavailable", operation="grants")
 
@@ -234,8 +250,12 @@ def test_a_registration_shows_its_binding_to_its_operators_and_its_account_to_it
 ) -> None:
     caller = dataclasses.replace(caller, grants=[], own=AsyncMock())
     [seen] = _seen(monkeypatch, [_registration()], caller)
+    assert seen.listed.worker == expected
+    # Inspect answers the selected resource ids to the owner alone; the list never does.
+    selected = {"resources": ["urn:page:1", "urn:page:2"]} if expected == _OWNER else {}
+    assert seen.inspected.worker == expected.model_copy(update=selected)
     for shown in (seen.listed, seen.inspected):
-        assert shown.worker == expected
+        assert shown.owned_by_caller is (expected == _OWNER) and shown.paused is False
         # The registration still shows no upstream identifier, credential or owner.
         assert shown.items == [] and shown.config == {} and shown.owner_subject == ""
     # Only an answer that carries the binding serves private detail.

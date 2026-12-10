@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -79,12 +80,35 @@ def _has_tool_result(content: Any) -> bool:
     )
 
 
+def _try_parse_iso_ts(raw: str) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        dt = dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _ts_cmp(candidate: str, current: str, *, pick_later: bool) -> bool:
+    cand_dt = _try_parse_iso_ts(candidate)
+    curr_dt = _try_parse_iso_ts(current)
+    if cand_dt is not None and curr_dt is not None:
+        return cand_dt > curr_dt if pick_later else cand_dt < curr_dt
+    if cand_dt is not None:
+        return True
+    if curr_dt is not None:
+        return False
+    return candidate > current if pick_later else candidate < current
+
+
 def _update_ts_bounds(first_ts: str, last_ts: str, ts: str) -> tuple[str, str]:
     if not ts:
         return first_ts, last_ts
-    if not first_ts or ts < first_ts:
+    if not first_ts or _ts_cmp(ts, first_ts, pick_later=False):
         first_ts = ts
-    if not last_ts or ts > last_ts:
+    if not last_ts or _ts_cmp(ts, last_ts, pick_later=True):
         last_ts = ts
     return first_ts, last_ts
 

@@ -2,11 +2,19 @@
 // waits, or the one reason neither is offered. The server decides who may publish. The
 // reasons here only spare a call it would refuse, and its refusal is shown when the two
 // disagree.
-import { useState } from "react";
+import { Fragment, lazy, Suspense, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
-import { ApiError, decideSkill, getSkill, heldRevisions, type SkillDetail, type WhoAmI } from "../../api";
+import {
+  ApiError,
+  decideSkill,
+  getSkill,
+  heldRevisions,
+  type SkillDetail,
+  type SkillOperation,
+  type WhoAmI,
+} from "../../api";
 import { toast } from "../../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
@@ -18,7 +26,10 @@ import { useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { inline } from "../assistant/AnswerText";
 import { ReachPanel } from "./ReachPanel";
-import { signInOff, sourceLine, STAYS_DRAFT } from "./revision";
+import { lineageLine, noPublisherLine, signInOff, singleUser, sourceLine, STAYS_DRAFT } from "./revision";
+
+// The members dialog pulls in the grants forms; its chunk loads on the first open.
+const MembersDialog = lazy(() => import("../../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
 
 /** The longest note the server takes with a decision. */
 const NOTE_CHARS_MAX = 500;
@@ -35,10 +46,13 @@ export const hasDecision = (detail: SkillDetail) => detail.revision_state === "d
 const ABOUT_THE_SKILL = new Set(["PRECONDITION_FAILED", "RESOURCE_NOT_FOUND", "AUTH_INSUFFICIENT"]);
 
 /** Why the caller is no person who can publish, or null: a publish is recorded under a
- *  signed-in person's own name. */
-function personReason(whoami: WhoAmI | null): string | null {
+ *  signed-in person's own name, or as the single user of a server only this machine
+ *  reaches, whose whoami carries no subject. */
+function personReason(whoami: WhoAmI | null, signInOffLine: string): string | null {
   if (!whoami) return ACCESS_LOADING;
-  if (signInOff(whoami)) return STAYS_DRAFT;
+  if (singleUser(whoami)) return null;
+  // The server's sentence for this draft when it answered one, so the page says it once.
+  if (signInOff(whoami)) return signInOffLine || STAYS_DRAFT;
   if (!whoami.subject) return "Publishing needs an administrator signed in as a person.";
   if (whoami.is_service_account !== false)
     return "This token is a service account's. Publishing needs an administrator signed in as a person.";
@@ -46,8 +60,10 @@ function personReason(whoami: WhoAmI | null): string | null {
 }
 
 /** Why the caller's own part in the revision keeps them from publishing it, or null. The
- *  server also compares the caller's other names in the org's directory. */
+ *  server also compares the caller's other names in the org's directory. The single user
+ *  has no other administrator, so their part keeps them from nothing. */
 function contributorReason(whoami: WhoAmI | null, detail: SkillDetail): string | null {
+  if (singleUser(whoami)) return null;
   const me = whoami?.subject?.toLowerCase();
   if (!me) return null;
   const author = (detail.author ?? "").replace(/^(human|process):/, "").toLowerCase();
@@ -56,6 +72,12 @@ function contributorReason(whoami: WhoAmI | null, detail: SkillDetail): string |
     return "Written by a token you created, or on top of a draft you saved. Another administrator publishes it.";
   return null;
 }
+
+/** The operations and tools of a report that the server does not serve, in the order answered. */
+const unserved = (operations: SkillOperation[] | undefined) => (operations ?? []).filter((o) => !o.known);
+
+/** "1 operation" or "N operations": how many names the server does not serve. */
+const counted = (n: number) => `${n} ${n === 1 ? "operation" : "operations"}`;
 
 /** The published revision's declared source, read for the notice: its line ("" for none),
  *  or that it could not be read. */
@@ -67,6 +89,8 @@ type Served = { key: string } & ({ source: string } | { error: unknown });
  * skill's latest revision; `onReview` asks for it. `onDecided` and `onRefused` make the
  * page read again, the second with the server's refusal. The page hands that refusal back
  * as `refused`, shown under the heading: the focus goes there, and the page scrolls with it.
+ * `onMembersClosed` makes the page read again once the members dialog closes: a grant made
+ * there may give the draft someone to publish it.
  */
 export function ReviewBar({
   namespace,
@@ -76,6 +100,7 @@ export function ReviewBar({
   onReview,
   onDecided,
   onRefused,
+  onMembersClosed,
 }: {
   namespace: string;
   detail: SkillDetail;
@@ -84,6 +109,7 @@ export function ReviewBar({
   onReview: (revision: number) => void;
   onDecided: () => void;
   onRefused: (error: unknown) => void;
+  onMembersClosed: () => void;
 }) {
   const { org } = useIdentity();
   const whoami = useStore((s) => s.whoami);
@@ -94,6 +120,7 @@ export function ReviewBar({
   // Why the last send back did not land while the skill stayed as drawn: shown in the dialog.
   const [notSent, setNotSent] = useState<unknown>(null);
   const [served, setServed] = useState<Served | null>(null);
+  const [membersOpen, setMembersOpen] = useState(false);
   const mounted = useMounted();
 
   const name = detail.name;
@@ -127,8 +154,12 @@ export function ReviewBar({
     draft && !waiting ? `Revision ${latest} was saved after this one, so this draft no longer waits for review.` : null;
   const contributed = contributorReason(whoami, detail);
   const servedNow = served?.key === servedKey ? served : null;
+  // Why the draft may have nobody to publish it, as the server read it from the grants. It
+  // is a hint: Publish and Send back are offered as without it.
+  const noPublisher = noPublisherLine(detail.no_publisher, namespace);
+  const noOtherAdmin = detail.no_publisher === "no_other_admin" ? noPublisher : "";
   const publishReason =
-    personReason(whoami) ??
+    personReason(whoami, detail.no_publisher === "sign_in_off" ? noPublisher : "") ??
     contributed ??
     roleReason ??
     stale ??
@@ -141,12 +172,15 @@ export function ReviewBar({
     setBusy(true);
     try {
       // The hash of the answer drawn: never one read at the press, or taken from a refusal.
-      await decideSkill({ org, namespace }, name, {
+      const answer = await decideSkill({ org, namespace }, name, {
         decision: "publish",
         revision,
         approvedSha256: detail.content_sha256 ?? "",
       });
-      toast(`Published revision ${revision} of ${name}`, "ok");
+      // The publish answer's own report: the build that published judged the names.
+      const missing = unserved(answer.operations).length;
+      const names = missing ? `. It names ${counted(missing)} this server does not serve.` : "";
+      toast(`Published revision ${revision} of ${name}${names}`, "ok");
       onDecided();
     } catch (e) {
       onRefused(e);
@@ -178,10 +212,25 @@ export function ReviewBar({
   const neverPublished = !(detail.history ?? []).some((h) => h.act === "publish" && h.revision === latest);
   const published = servedNow && "source" in servedNow ? servedNow.source : "";
   const drafted = sourceLine(detail.origin?.source);
+  // Of the revision drawn: the report the page read with it.
+  const unknown = unserved(detail.operations);
+  // A draft forked from another namespace's skill and edited since is no longer that text.
+  const lineage = draft ? lineageLine(detail) : null;
+  const edited = lineage?.changed ? lineage.original : null;
   return (
     <section aria-labelledby={DECISION_HEADING_ID} className="space-y-3 rounded border border-border p-3">
       <SectionHeading id={DECISION_HEADING_ID} level={2} label="Decision" focusable />
       {refused !== null && <Alert role="alert" state="danger" text={<span>{inline(humanizeError(refused))}</span>} />}
+      {noOtherAdmin && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <p className="m-0 text-sm text-text-muted">{noOtherAdmin}</p>
+          <Unavailable reason={roleReason ? `Only an administrator of ${namespace} grants roles.` : null}>
+            <Button type="secondary" htmlType="button" onClick={() => setMembersOpen(true)}>
+              Members…
+            </Button>
+          </Unavailable>
+        </div>
+      )}
       {archived && (
         <p className="m-0 text-sm">
           This skill is archived: no revision of it is served.
@@ -228,6 +277,32 @@ export function ReviewBar({
               }
             />
           )}
+          {edited && (
+            <Alert
+              state="warning"
+              text={`Changed since it was forked from ${edited.namespace}/${edited.name}, revision ${edited.revision}. Review it as this namespace's own text.`}
+            />
+          )}
+          {unknown.length > 0 && (
+            // Information, and Publish stays live: a skill may name an operation of another
+            // server version, or a tool of its host.
+            <Alert
+              state="info"
+              text={
+                <span>
+                  {`Names ${counted(unknown.length)} this server does not serve: `}
+                  {unknown.map((o, i) => (
+                    <Fragment key={`${o.kind}:${o.name}`}>
+                      {i > 0 && ", "}
+                      <code className="code-inline break-all">{o.name}</code>
+                    </Fragment>
+                  ))}
+                  {`. A session that follows this skill is told to call ${unknown.length === 1 ? "it" : "them"}. `}
+                  The Checks tab lists every operation it names.
+                </span>
+              }
+            />
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <Unavailable reason={publishReason}>
               <BusyButton type="primary" htmlType="button" busy={busy && !sendingBack} onClick={() => void publish()}>
@@ -251,6 +326,20 @@ export function ReviewBar({
             )}
           </div>
         </>
+      )}
+      {membersOpen && (
+        <Suspense fallback={null}>
+          <MembersDialog
+            open
+            onOpenChange={(open) => {
+              setMembersOpen(open);
+              // A grant made there may give the draft someone to publish it.
+              if (!open) onMembersClosed();
+            }}
+            org={org}
+            namespace={namespace}
+          />
+        </Suspense>
       )}
       {sendingBack && (
         <Modal

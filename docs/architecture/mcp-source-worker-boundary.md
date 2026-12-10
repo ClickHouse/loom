@@ -73,7 +73,12 @@ authentication (`LOOM_AUTH_REQUIRED`) and mirrored sources
 answers `denied`. Version 1 of the JSON file contains a `workers` list. Each entry names
 a `worker_id`, HTTPS `origin`, grant `issuer`, and a `profiles` map from exact
 organization names to lists of profile entries. Each entry lists a `digest`, approved
-`modes` (any of `live`, `snapshot` and `selected_refresh`), and optional `team_access`.
+`modes` (any of `live`, `snapshot` and `selected_refresh`), and optional `team_access`
+and `person_authorization`. `person_authorization` is the operator's statement that the
+worker's profile carries an authorization block, so a person connects their own account
+on it from a browser ([a person's own authorization](#a-persons-own-authorization)); the
+file is refused when a worker entry holds such a profile and no
+`enrollment_verifier_file`, since the account is linked through an enrollment.
 A collection approval cannot add an organization, profile, mode or team permission that
 the operator did not allow, and team access needs a profile with `team_access`. Only an
 administrator of the collection, in a protected session under their own sign-in, can
@@ -427,7 +432,11 @@ reads in proportion to the collection's approvals, not to the size of the provis
 Each entry gives the approved modes and team access within that provision, whether the
 worker has an enrollment key, and the caller's own account on the profile: whether it is
 linked, its connection ID and its generation as exact decimal text, `0` when the caller
-has none. When the caller holds several accounts on one profile, the entry shows the
+has none. `authorization` says who creates an account on the profile: `person`, by
+connecting it in a browser, for a profile the routes file marks `person_authorization`,
+with `connect_url`, the collection's Library on the deployment's public address (a
+relative address when none is set); `operator` otherwise, by provisioning a connection
+to enroll. When the caller holds several accounts on one profile, the entry shows the
 linked account written last, else the account written last. A member never sees a
 profile the collection does not approve, an approval generation, or another subject's
 account. The caller check is the one `knowledge.source.worker_enroll` runs, and it runs
@@ -466,7 +475,80 @@ credential on the worker's side of the boundary:
 A connection the worker wrote is linked to a Loom account by an
 [enrollment](#account-enrollment), like one an operator provisioned, and a read of it
 needs a grant like any other. The worker serves the two routes only to a holder of the
-issuer's grant key; no Loom operation calls them.
+issuer's grant key. Loom calls them from two HTTP routes of its own, which bind the
+consent to the signed-in person who started it. They are not registry operations: a
+browser flow with a cookie has no place in the operation transport, and an agent cannot
+consent for a person.
+
+`POST /v1/worker-connect/start` takes the caller's bearer token and
+`{org, namespace, worker_id, profile_digest}`. The caller is checked as an enrollment
+checks them, the collection must approve the profile, and the routes file must mark it
+`person_authorization`. Loom mints the connection ID, a nonce, a state and a cookie
+value, asks the worker for the address with a start grant, checks that the answer is an
+`https` address carrying that state, checks the caller and the approval again, and
+answers `{"status": "ok", "authorization_url": ...}` with the cookie. Every refusal, of
+the caller, the approval, the profile, the worker or the store, answers
+`{"status": "unavailable"}` and stores nothing, so a caller outside the collection and a
+profile that is not provisioned read alike.
+
+- **The pending entry.** One Keeper claim for each start, on the store the native
+  connected-account flow uses, keyed by the SHA-256 of the state and alive 600 seconds.
+  It holds the organization, the subject, the collection, the worker, profile and
+  connection IDs, the nonce, the worker's key id, the approval's generation and the
+  SHA-256 of the cookie value. It holds no state, cookie value, code, verifier or
+  credential, and nothing is kept in process memory, so a start on one replica finishes
+  on another.
+- **The cookie.** `loom_worker_connection_` and the first 16 hexadecimal characters of
+  the state's SHA-256; `HttpOnly`, `SameSite=Lax`, `Max-Age` 600, path
+  `/v1/worker-connect/finish`, and `Secure` when the deployment's public address is
+  `https`.
+- **The redirect address.** The operator sets the profile's reviewed redirect address
+  to `<the deployment's public address>/worker-connect/callback`, a dashboard address.
+  The page there posts what the authorization server returned to the finish route with
+  the person's token. Neither route nor that address opens a trace span.
+
+`POST /v1/worker-connect/finish` takes the caller's bearer token, the cookie and
+`{state, code}`, or `{state, error}` for a declined consent. Any other body answers 400
+`{"status": "invalid"}` without echoing it. The request is private work, as the native
+callback is, so the code reaches no event row, log line or span. A finish answers 200
+with one of four words, and deletes the cookie when it spent the entry:
+
+| `status`      | Meaning                                                                                                                                                                                                                            |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connected`   | The worker redeemed the code and stored the token, and the account is linked at generation 1 for the caller. One `worker_account.connected` audit row names the worker, profile and connection IDs.                                |
+| `declined`    | The body carried `error`. The entry is spent and nothing is sent to the worker.                                                                                                                                                    |
+| `expired`     | No live entry is the caller's: none for the state, one of another subject or organization, a missing or different cookie, or a state another request spent first. The entry is left for its owner, and no `namespace` is answered. |
+| `unavailable` | The entry is spent and no account is linked: the caller's standing or the approval changed since the start, the routes file no longer marks the profile, the worker refused or failed, or the link failed.                         |
+
+`connected`, `declined` and `unavailable` carry `namespace`, answered only to the
+subject who started the flow in it. The entry is read, checked and only then spent, so a
+request without the cookie cannot spend another person's attempt, and it is spent before
+the worker is asked. Standing is read from the finish's own token, never from the
+cookie: the caller and the approval are checked as in the start, the approval's
+generation must be the entry's, and one transaction of the account store reads the
+erasure ledger and locks the approval row, all before the worker is called. The account
+is then linked through the same enrollment `knowledge.source.worker_enroll` runs, with
+the caller's agent, session, actor and source class.
+
+A worker call or a link that answers `overloaded` is made again with a fresh grant after
+a random wait of 100 to 300 ms, until 10 seconds after a start arrived and 30 seconds
+after a finish arrived; past that the answer is `unavailable`. The repeat is safe: the
+worker refuses `overloaded` before it writes, and its finish answers `ok` for a binding
+whose token it already stored. A finish reads the caller, the approval and the erasure
+ledger again before each grant that carries the code, so a role removed during a wait,
+or an erasure that may reach the collection started during it, hands over no code. An
+erasure of the collection that starts while the worker's call is in flight is not seen:
+the worker stores the token, and the link refuses the account.
+A deployment with no routes file, without the Postgres knowledge authority, with
+authentication off or with mirrored sources off answers `unavailable` to a start and has
+no entry for a finish to find.
+
+The worker refreshes a token that is about to expire at the profile's reviewed token
+endpoint when a read loads it. A refresh rewrites the token record alone: the binding
+record is not written, so the connection's generation, the Loom account and its sources
+with their stored copies stay as they are, and Loom takes no part in it. A refresh the
+authorization server refuses ends the token: the account reads `reconnect` until the
+person authorizes again.
 
 ## Source registration
 
@@ -559,6 +641,91 @@ row. A worker source counts with connected sources, as a source on a person's ow
 toward the namespace's and the person's quotas. Both refuse tokens restricted to one user or
 session.
 
+### Replacing a selection
+
+The owner of a registration changes which resources it holds with the same two operations
+and one more field, `replaces`: the ID of the source, which `knowledge.source.list` and
+`knowledge.source.inspect` answer as `worker.source_id` to the owner alone, with
+`worker.team_access`. The source keeps its ID, its owner and its creation time, so an owner
+erasure whose cutoff covered the registration still covers it, and the copies of the
+resources that stay are not read again. Only the selection changes: the worker, the profile,
+the account, the mode, the interval and team access must be the source's own, and a change
+of any of them is a removal and a new registration.
+
+With `replaces`, the preview mints no source ID and checks neither the free name nor a
+source quota, since the name is held and no source is added. It checks the collection and
+the erasure ledger as a registration does and reads the active source of that name. The row
+must decode as a source worker's registration, its ID must equal `replaces`, its owner must
+be the caller's verified subject, and its worker, profile digest, connection ID, mode,
+`interval_seconds` and team access must equal the request's. Anything else answers `denied`,
+the word a name that holds no source gets, so a caller who does not own the source, an
+administrator included, learns nothing about it. The proof then runs for the held source ID
+at the selection generation after the held one, and each of its authority checks reads the
+registration again: one written since answers `denied`. The plan must equal the held
+registration in every field but the selection generation, so an approval or an account
+whose generation moved since the registration is not taken up by an edit; that too is
+`denied`. A paused source's plan is paused. The answer adds `adds`, `removes` and `keeps`
+(how many resource ids the new selection adds to, takes from and shares with the held one),
+`team_links_end` (true for a team source: a member's link is bound to the selection
+generation, so each member links again with `knowledge.source.worker_link`) and `retiring`
+(how many stored copies the new selection does not hold; 0 for a `live` source and for a
+collection without a mirror).
+
+The registration takes the same `replaces`, fingerprint and evidence. Under the source
+lease it answers `stale` when the evidence is for another source ID than `replaces`, and
+`denied` when the held source fails the preview's checks. Evidence for the held generation
+whose selection is the held one is the same registration sent again: it answers `ok` as the
+first time and writes nothing. Evidence for any generation but the one after the held one
+is `stale`: another replacement landed. Inside the authority transaction the plan is
+confirmed against the held source's ID, the next generation and its pause flag, so a source
+paused, resumed or otherwise written since the preview fails the fingerprint and answers
+`stale`. The write is one new version of the row through the one writer of an active worker
+row, with the plan's registration and selection and the held ID, creation time and creator.
+The answer carries the held `source_id` and `name`, `retiring` and `copies`: `retiring` when
+stored copies fall outside the new selection, `kept` when none does and at least one is
+stored, `none` when nothing is stored. Nothing is queued: the source's next turn retires
+those copies ([Stored copies and refresh](#stored-copies-and-refresh)). A stored copy's read
+grant of the generation before the change is refused by the binding check of its
+confirmation, and a member's link of that generation by the team read's own check.
+
+### The registration's access rule
+
+`knowledge.source.list` and `knowledge.source.inspect` state who reads a registration in
+`access_rule` ([who reads a source's copies](../features/knowledge.md#who-reads-a-sources-copies)),
+to every reader of the namespace. One function computes it from the stored registration
+and four switches (`worker_access_rule` in `server/knowledge/domain/mcp_worker_source.py`,
+which `access_rule` calls for a row that decodes); it reads no other row. The first line
+that matches gives the rule:
+
+| Registration                                   | Deployment           | `reader_policy`       | `reason`               | `stores_copy` |
+| ---------------------------------------------- | -------------------- | --------------------- | ---------------------- | ------------- |
+| any                                            | sign-in off          | `unavailable`         | `auth_off`             | `null`        |
+| paused, `live`                                 |                      | `unavailable`         | `worker_paused`        | `false`       |
+| paused, `snapshot` or `selected_refresh`       |                      | `unavailable`         | `worker_paused`        | `null`        |
+| `live`                                         | mirrored sources off | `unavailable`         | `mirrored_sources_off` | `false`       |
+| `owner_only`, `live`                           |                      | `owner_only`          |                        | `false`       |
+| `owner_only`, `snapshot` or `selected_refresh` | copies on            | `owner_only`          |                        | `true`        |
+| `owner_only`, `snapshot` or `selected_refresh` | copies off           | `unavailable`         | `worker_copies_off`    | `null`        |
+| `current_team_access`, `live`                  | team reads on        | `current_team_access` |                        | `false`       |
+| `current_team_access`, `live`                  | team reads off       | `owner_only`          |                        | `false`       |
+| `current_team_access`, `snapshot` or a refresh |                      | `not_stated`          |                        | `null`        |
+
+Mirrored sources, copies and team reads are `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`,
+`LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` and
+`LOOM_KNOWLEDGE_SOURCE_WORKER_TEAM_READS_ENABLED`. `limits` is empty on every line, and
+`later_matches` is `false` beside every stated policy: a registration names exact
+resources and no mode adds one. The rule names a reader only where a read of theirs is
+served: every live read needs mirrored sources, and with team reads off a team source
+is its owner's alone, since the owner's own live read does not depend on that switch.
+A row that does not decode as a registration (no worker registered it, its payload is
+malformed or oversized, or its mode is one this build does not know) answers
+`not_stated` whatever the switches. The rule and the sync ask one predicate,
+`copy_kept`, whether a copy is kept, so `stores_copy` is `true` exactly where the sync
+writes one ([stored copies and refresh](#stored-copies-and-refresh)). A `snapshot` or
+`selected_refresh` registration that is paused, or whose copies are off, answers
+`null`: the sync refreshes no copy of it, and one written earlier stays in the mirror,
+unserved.
+
 ## Team sources
 
 A writer shares a `live` source with the collection by registering it with `team_access`.
@@ -641,14 +808,61 @@ their accounts and links in every namespace, and one of the owner removes the re
 ## Command line
 
 `loom knowledge source worker-profiles`, `worker-approve`, `worker-accounts`,
-`worker-enroll`, `worker-link`, `worker-unlink`, `worker-preview` and `worker-register`
-call these eight operations on a running server with the CLI's token, as an SDK caller does
-([CLI reference](../reference/cli.md)). Each prints the answer as JSON and exits 1 when
-its `status` is not `ok`. The preview and the registration read the selection from a
-JSON file (`--selection-file`), and the registration reads the fingerprint and evidence
-from the preview's saved answer (`--preview-file`). The CLI sends no session protection
-declaration, so the server answers these commands `denied`, as it answers any caller
-that does not declare one.
+`worker-enroll`, `worker-link`, `worker-unlink`, `worker-disconnect`, `worker-preview`
+and `worker-register` call these nine operations on a running server with the CLI's
+token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each prints the
+answer as JSON and exits 1 when its `status` is not `ok`. `worker-disconnect --namespace
+<ns> --worker-id <id> --profile-digest <digest>` prints one sentence for its `credential`
+word instead, one more when sources that read through the account keep stored copies,
+and also exits 1 for `pending`, so a script runs it again. `loom knowledge source live
+--name <source> --resource <id>` calls `knowledge.source.live` and prints the document in
+words: its status, title and link, an empty line and the text; `--json` prints the
+answer. It writes nothing to disk.
+
+The server answers these operations only to a call that declares session protection. A
+command declares when its standard output is a terminal and it does not run as a workload
+agent (`LOOM_CLIENT_ID` with a workload token): a person reads the output and the process
+ends with nothing left to send. A host that sets `LOOM_SESSION_PROTECTION` decides
+instead: `v1` declares, whatever the output is, and any other non-empty value does not.
+Piped or redirected output does not declare, whatever standard error and standard input
+are. A call that did not declare and is answered `denied` or `unavailable` says so on
+stderr after its status line: "This call declared no session protection (its output is
+not a terminal, it runs as a workload agent, or LOOM_SESSION_PROTECTION holds another
+value). A host that enforces session protection sets LOOM_SESSION_PROTECTION=v1." An
+answer printed in words that carries the server's `mirrored: true` is followed on stderr by
+"This answer holds text from a private source."; JSON output carries the field.
+
+The preview and the registration take the selection as repeated `--resource <id>` flags,
+in the order given, or as a JSON file (`--selection-file`), one of the two. Preview and
+registration are two commands with no redirect between them, since redirected output does
+not declare:
+
+```bash
+loom knowledge source worker-preview --namespace docs --name handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode live --resource <id> --save preview.json
+loom knowledge source worker-register --namespace docs --name handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode live --resource <id> --preview-file preview.json
+```
+
+`--save <file>` writes an `ok` preview's answer to a new file with mode 0600 and prints a
+summary: `status`, `selected`, `reader_policy`, `stores_copy`, `disclosure`, `expires_at`
+as a time and `saved`. The fingerprint and the evidence stay in the file, which holds no
+source text. A path that exists, `-` or a directory that does not exist is refused before
+any request (exit 2), and a file that appeared meanwhile is kept (exit 1): a saved preview
+is never replaced, because its evidence expires and a newer file under the same name would
+hide which preview a registration used. Any other status writes nothing, and a write that
+fails leaves no file (exit 1), so the same path can be given again. The registration reads
+the fingerprint and evidence from that file (`--preview-file`).
+
+Both take `--replaces <source id>` to replace the selection of the caller's own source;
+the answer is printed or saved as without it, and stderr adds the preview's counts
+("Adds 2, removes 1, keeps 3; 1 stored copies will be
+removed.", and for a team source "Members who linked this source must link it again."), the
+registration's sentence for its `copies` word, and for a refusal why: `denied` says that
+only the selection changes, and `name_taken` that the server that answered does not replace
+selections.
 
 ## Worker account stores
 
@@ -657,6 +871,45 @@ challenges and team reader links. Each row holds scoped identity, provenance, op
 bindings, generations and, for a challenge, its expiry; none holds a credential or an
 upstream endpoint. Issuing a challenge removes its connection's consumed and expired
 ones. Account revocation keeps its generation fence until erasure.
+
+A member ends their own accounts on one profile of a collection with
+`knowledge.source.worker_disconnect`, which names the worker and the profile digest and
+no connection or person: the accounts are read by the caller's own verified subject, so
+an earlier connection of the same person is reached too. The disconnect has two halves
+that fail apart, and Loom's comes first:
+
+- **What Loom writes.** In one authority transaction that holds the namespace's document
+  lock shared, each active account is locked, read again and revoked at the generation
+  that read found, with the caller's agent, session, actor and source class. From that
+  commit no live read, frame delivery or link check uses the account, whatever the
+  worker does. One call takes 32 accounts, active ones first. A collection an unfinished
+  erasure may reach answers `denied`: the erasure removes the accounts itself.
+- **What the worker deletes.** After the commit, and on no Postgres connection, Loom
+  sends the worker one `authorize_revoke` grant for each account found, active or
+  already revoked, all within 10 seconds. For a connection the person authorized, the
+  worker marks its binding record revoked and then deletes every version of its token
+  record ([credentials](mcp-source-worker.md#credentials)).
+- **What is kept.** A record an operator wrote is not deleted. No stored copy is deleted
+  and no source is retired. A live source that read through the account refuses its next
+  read. A source that keeps copies stops serving them at once, since the mirror read
+  gate needs the owner's account current, and its sync turns read and confirm nothing
+  ([stored copies and refresh](#stored-copies-and-refresh)); the registration and the
+  copies stay until the source is retired or its registration ends. A person who
+  connects again gets a new connection.
+
+The answer's `credential` is one word for every account found: `deleted` when the worker
+confirmed each deletion; `kept` when a credential is an operator's record, the profile
+takes no person's authorization, or the routes file no longer names the worker or the
+profile (logged as `worker_credential_unreached` with the worker's id), so the operator
+removes it; `pending` when the worker did not confirm every account in time or an active
+account is left past the call's 32, so the caller calls again; `none` when the caller has
+no account there, which changes nothing. `copies` is `kept` when an active source of the
+collection reads through one of the accounts. A worker answer that is not exactly
+`{"status": "ok", "credential": "deleted" | "kept"}`, a refusal or a transport failure is
+`pending`, never `deleted`; `overloaded` is asked again with a fresh grant after a random
+wait of 100 to 300 ms until the 10 seconds end. A row lock another writer holds answers
+`overloaded`, and a caller who is no longer a member `denied`: an administrator's removal
+of a member does not delete that member's token, which the owner's deletion does.
 
 An account, its challenges and a reader link belong to an authenticated person, like a
 connected account: their `subject` column holds the canonical sign-in subject, which
@@ -742,8 +995,30 @@ count against the pass's mirror document bound, each taking its place before it 
 giving it back when no document arrives, so the copies in flight never spend more than the
 bound has left; checks count against its time alone, so a worker source's turn still starts
 once other mirrored sources have used up the bound, and only its due copies wait for a pass
-with room. A copy's address is fixed by its source ID and its resource, and a registration's
-selection never changes, so every stored copy belongs to a selected resource.
+with room. A copy's address is fixed by its source ID and its resource.
+
+A selection changes only through a new verified preview, by its owner, and the source keeps
+its ID ([Replacing a selection](#replacing-a-selection)). Two things follow from a selection
+that is fixed between replacements: every stored copy belongs to a selected resource, and a
+copy's address is stable. Both still hold. The address is the source ID's and the
+resource's, and a replacement keeps the ID. Every stored copy is a selected one again once
+the turn that follows a replacement has swept: before anything else, and without the worker
+or the directory, that turn lists every live copy the sync wrote under the source's tag and
+retires each one whose address is not a selected resource's, reading the registration again
+before each retirement. The sweep runs when the registration's selection generation is above
+one and the mirror sync state's `worker_selection_swept` is not that generation, so a source
+whose selection was never replaced pays no read for it and a replaced one lists its copies
+once. It spends no place in the document bound; out of the pass's time it marks `pass bound
+reached` and records nothing, so the next turn lists the copies still stored, and only a
+sweep that reached the end records the generation. A resource both selections hold keeps its
+copy, its address and its entry in the state (`copied_at`, `verified_at`), so no read is made
+for it. An added resource has no copy and no wait, so the same turn reads it. A removed
+resource's entry is dropped, since the state keeps selected resources only. A paused source
+takes no turn: its removed copies are retired by the first turn after it is resumed, and
+none of its copies is served meanwhile. Until the sweep, a removed resource's copy is still
+stored and served to its owner. A turn that read the registration before a replacement
+writes nothing after it: each write, each retirement and the turn's state are refused once
+the registration is read again and differs.
 
 Capacity: within the mirrored phase of each `knowledge_source_sync` pass, which native
 mirrored sources share, a process runs up to `knowledge_source_worker_turn_concurrency`
@@ -815,14 +1090,23 @@ Nothing confirms a copy while the owner's standing, the approval or the worker a
 fails, so they fail closed together.
 
 An approval or worker account read that no longer matches the registration (the
-collection's approval at another generation or gone, the owner's worker account
-inactive or at another generation) ends the registration, since nothing restores that
+collection's approval at another generation or gone, the owner's worker account missing
+or at another generation) ends the registration, since nothing restores that
 generation: under the namespace's source lease, once a read there confirms it, the row
 goes inactive, its copies are queued for retirement and its sync state reads
 `owner_inactive`, as for a connected source whose owner left
-(`source_sync_connected.ensure_current`). A read that fails, a routes file that does not
-provision the profile in that process, and a lost writer grant or directory standing
-keep the registration and every copy, unserved once the stale window passes.
+(`source_sync_connected.ensure_current`). A worker account its owner disconnected, still
+at the registered generation, ends nothing: the owner asked for the token's deletion and
+for no copy's, so the turn fails `owner_unavailable` before any read, and the
+registration and every copy stay, unserved from the disconnect on, until the source is
+retired (its removal, its namespace's retirement, its owner's erasure) or the approval
+or the account moves to another generation, which ends the registration as above. That
+turn fails in the source's own sync state on every pass and is left out of the pass's
+failure count, as a namespace source's refused credential is
+([source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)).
+A read that fails, a routes file that does not provision the profile in that
+process, and a lost writer grant or directory standing keep the registration and every
+copy, unserved once the stale window passes.
 
 The mirror read gate admits a worker source's copies to its owner alone: the latest row
 of the name must be the same registration the request first read, still copied, the
@@ -837,3 +1121,76 @@ copies for the `knowledge_source_retire` worker before its row goes inactive or 
 deleted; that worker deletes them as it deletes a mirrored folder source's copies, and
 an active row of the same source ID stops it. A namespace erasure purges the mirror with
 every copy in it.
+
+### Pause, resume and refresh on request
+
+`knowledge.source.update` with `paused` alone pauses or resumes a registration, for its
+owner with the writer role or a namespace administrator, in a request that declares
+session protection: the rule its removal has. A person who is neither is answered
+`CONNECTION_UNAVAILABLE`, a caller with no personal sign-in (a service account)
+`AUTH_INSUFFICIENT` (403), and `paused` beside any other change answers
+`SOURCE_WORKER_OWNED`. Under the namespace's source lease the handler reads the
+registration again and writes one new version of its row with the flag changed and its
+id, owner, selection and creation kept (`sources.insert_worker_registration`); a value
+the registration already holds writes nothing. The write takes no account fence: it
+changes no authority, generation or selection.
+
+A paused registration takes no turn and no access check and sends the worker no
+request; a live read of it answers `denied`, and a team source's link is denied. Its
+stored copies stay stored and are not served. A pause is honoured from the row version
+that holds it: a turn in flight reads the registration before each request and each
+write (`require_current`, `CurrentRead`), so the requests already sent finish, no other
+starts, and nothing is written or retired after it. After a resume the copies are
+served once access is confirmed inside `knowledge_source_acl_stale_seconds`: at once
+when the last confirmation is still inside that window, otherwise after the first turn
+that follows.
+
+`knowledge.source.sync_now` on a registration that keeps copies records a refresh
+request in the source's sync state, under the same caller rule, one request waiting at a
+time; `full` is ignored, since a registration has no listing. A `live` registration
+answers `BAD_CONFIG` (it stores nothing to refresh) and a paused one `SOURCE_PAUSED`
+(409), whose message names the resume. The request waits for the source's turn in the
+pass and does not move it ahead of the others, so `starts_after` is empty; `enabled` is
+true while both `knowledge_source_sync_enabled` and
+`LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` are on. While the request waits, every
+selected resource is due for one read of its text: a `snapshot` copy, which no interval
+refreshes, and a resource that waits to be tried again included. The turn records the
+request's stamp on each resource it asked for text (`refreshed_for` on the resource's
+entry), whatever the resource's answer, so a turn the pass bound cuts keeps the request
+and the next turn reads only the resources not yet stamped. A refusal that ends the turn
+(no worker connected, authority that changed), or one answered after another request
+ended it, stamps nothing: the request still owes that resource its read. The first
+complete turn clears the request. The reads spend the pass's document bound and time
+bound as scheduled reads do.
+
+Each answer that changes a worker source says what the call does to the stored copies,
+in `copies`:
+
+| Action                                               | `copies`   | The stored copies                                                        |
+| ---------------------------------------------------- | ---------- | ------------------------------------------------------------------------ |
+| Pause or resume of a registration                    | `kept`     | Stay stored; not served while it is paused                               |
+| Pause or resume of a `live` registration             | `none`     | It stores none                                                           |
+| Refresh (`sync_now`) of either kind                  | `kept`     | Stay stored; each is written again only when its text changed            |
+| Pause of an assigned source that holds a copy        | `expiring` | Withheld after `copies_withheld_at` and deleted after `copies_delete_at` |
+| Pause of an assigned source that holds none          | `none`     | It holds none                                                            |
+| Resume of an assigned source                         | `kept`     | Stay stored                                                              |
+| Removal of a source that holds a copy                | `retiring` | Queued for retirement                                                    |
+| Removal of a `live` registration or one with no copy | `none`     | It holds none                                                            |
+
+`knowledge.source.list` and `inspect` answer `paused` to every reader of the namespace.
+To the registration's owner and a namespace administrator, in a request that declares
+session protection, the `worker` block also answers the source's `status`,
+`last_synced_at` and `requested_at` (`null` to anyone else, `""` when nothing is
+recorded yet), and `inspect` answers the selected resource ids (`worker.resources`) to
+the owner alone. The state is the registration's own: registering resets the sync state
+row of its name before the row goes active, so nothing a removed source of that name
+recorded is answered for it.
+
+During a rolling upgrade a replica one release behind honours a stored pause on every
+read path. Asked to pause or resume a worker source of either kind, or to refresh a
+registration, it writes nothing and answers `SOURCE_WORKER_OWNED`, which the command
+line words as not changed; asked to refresh a paused assigned source it answers
+`SOURCE_NOT_FOUND`. Its turn clears a waiting refresh request at its first complete turn
+without the extra reads, so the request is asked again; it drops `refreshed_for` for a
+resource without a copy and keeps it otherwise, which costs at most one more read of
+that resource.

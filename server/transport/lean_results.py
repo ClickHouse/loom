@@ -229,6 +229,8 @@ _MEMBERSHIP_DEFAULTS: dict[str, Any] = {
     "status": "active",
     "inherited": False,
     "is_new": False,
+    # Not judged. A missing `in_sessions` is never read as taken up.
+    "in_sessions": None,
     "visibility": "private",
     "kind": "memory",
     "pending_role": None,

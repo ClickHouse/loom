@@ -5,7 +5,8 @@ from __future__ import annotations
 import importlib.util
 from dataclasses import dataclass
 
-from server.assistant.domain.instructions import INSTRUCTIONS
+from server.assistant.domain.instructions import INSTRUCTIONS, INSTRUCTIONS_WITHOUT_SQL
+from server.auth import keyring, revocation
 from server.core import readiness
 from server.core.provider_keys import provider_key
 from server.llm import gateway
@@ -39,7 +40,9 @@ class Definition:
 def current_definition() -> Definition:
     provider = settings.assistant_provider
     default_model = "fake-echo-1" if provider == "fake" else ""
-    return Definition(provider, settings.assistant_model or default_model)
+    # Without a ClickHouse user per statement the model has no SQL tool (`Tools`).
+    instructions = INSTRUCTIONS if settings.ch_users_per_statement() else INSTRUCTIONS_WITHOUT_SQL
+    return Definition(provider, settings.assistant_model or default_model, instructions)
 
 
 def configuration_error() -> str:
@@ -52,6 +55,10 @@ def configuration_error() -> str:
         return "model_required"
     if settings.assistant_answer_ceiling_usd <= 0:
         return "budget_required"
+    if definition.provider == "local" and settings.off_gateway(settings.local_llm_base_url):
+        # The send refuses a host the required gateway does not list (refuse_off_gateway),
+        # and no price would change that, so this reason comes first.
+        return "local_requires_gateway_host"
     if not cost_accumulator.is_priced_for(definition.price_model, embedding=False):
         return "model_price_unknown"
     # Exempt: the fake route, and the `local` entry itself on a free local server; a zero
@@ -71,6 +78,24 @@ def configuration_error() -> str:
             return "bedrock_requires_direct_route"
     if definition.provider == "vertex" and (settings.gateway_required() or gateway.keyless()):
         return "vertex_requires_direct_route"
+    return _answer_token_error()
+
+
+# The reasons `_answer_token_error` gives: the first clears once this process next reads
+# loom.revoked_tokens from ClickHouse, the second once it reads loom.signing_keys.
+TOKEN_STATE_REASONS = frozenset({"revocation_list_unready", "signing_keyring_unready"})
+
+
+def _answer_token_error() -> str:
+    """With auth off, why the revocation list or keyring an answer token is checked
+    against would refuse it, so the answer is refused before the model is paid; '' with
+    auth on, where the required readiness checks report that state."""
+    if settings.auth_actually_required():
+        return ""
+    if not revocation.token_state_fresh(revocation.loaded(), revocation.snapshot_age_seconds()):
+        return "revocation_list_unready"
+    if not revocation.token_state_fresh(keyring.loaded(), keyring.snapshot_age_seconds()):
+        return "signing_keyring_unready"
     return ""
 
 

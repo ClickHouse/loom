@@ -98,10 +98,6 @@ def cache_hints(ttl_ms: int, scope: str) -> dict[str, Any]:
 
 _DEFAULT_MCP_AGENT = "claude-desktop"
 
-# Bounded session→agent cache (sessions are short-lived; cap so a churning
-# long-running process can't grow it unbounded).
-_MCP_SESSION_AGENT_CAP = 4096
-
 
 # ============================================================
 # JSON-RPC envelope helpers
@@ -125,6 +121,7 @@ INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 TOOL_EXEC_FAILED = -32000  # implementation-defined
+SERVER_ERROR = -32000  # the same server-error code, for a method that runs no tool
 # MCP-reserved (2026-07-28 error-code allocation): the version the client
 # asked for is not one this transport serves.
 UNSUPPORTED_PROTOCOL_VERSION = -32022

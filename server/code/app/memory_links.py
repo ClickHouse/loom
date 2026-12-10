@@ -34,6 +34,7 @@ from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import (
     RepoConfig,
     configured_repos,
+    externally_indexed,
     repo_for_namespace,
     repo_members,
 )
@@ -505,7 +506,9 @@ async def set_checked_head(org: str, namespace: str, head: str) -> None:
 async def unchecked_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
     """(org, trunk namespace) -> the head its memory links were last checked at ('' =
     never) for each configured repository whose indexed head is another commit, in one
-    read. Links live in a repository's trunk namespace, so no other is listed."""
+    read. Links live in a repository's trunk namespace, so no other is listed. A trunk
+    another Loom instance indexes is left out: no pass here can follow its links, since
+    this deployment keeps no mirror of it."""
     marks = await CodeRepo(ch).state_values_for_keys(["git_head", _MARK])
     checked = marks[_MARK]
     # One snapshot of the entries for the pass: deriving them costs a parse and a stat
@@ -514,7 +517,9 @@ async def unchecked_heads(ch: Any | None = None) -> dict[tuple[str, str], str]:
     for cfg in configured_repos():
         members.setdefault((cfg.org, cfg.repo), []).append(cfg)
     trunks = {
-        (org, repo_members(org, repo, group)[0].namespace) for (org, repo), group in members.items()
+        (org, trunk.namespace)
+        for (org, repo), group in members.items()
+        if not externally_indexed(trunk := repo_members(org, repo, group)[0])
     }
     return {
         entry: checked.get(entry, "")

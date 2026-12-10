@@ -1,0 +1,877 @@
+"""A person connects their own account on a worker profile through the two browser routes.
+
+The routes run in this process against real Postgres (approvals, accounts, challenges,
+the erasure ledger) and real ClickHouse (the pending entry, the audit log, token
+verification). The worker is scripted at the channel's transport: it verifies each grant
+with the grant key's public half and signs the enrollment statement with its own key.
+The sign-in directory (session protection, role grants, provisioning) is the test's own
+`members` set, so a role is removed by removing a member.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import ssl
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
+from http.cookies import SimpleCookie
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, urlencode, urlsplit
+from uuid import UUID, uuid4
+
+import httpx
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from fastapi import HTTPException
+from starlette.requests import Request
+
+from tests.integration._eventually import eventually
+from tests.integration._resources import unique_org
+from tests.integration.test_pg_authority import pg_authority as pg_authority
+from tests.integration.test_pg_authority import pg_conn as pg_conn
+from tests.integration.test_pg_authority import process_ch as process_ch
+
+if TYPE_CHECKING:
+    from asyncpg import Connection
+
+_KEY_ID = "0123456789abcdef"
+_FAMILY = {"iss", "aud", "iat", "exp", "operation", "binding"}
+_START, _FINISH, _ENROLL = "/v1/authorize/start", "/v1/authorize/finish", "/v1/enroll"
+_UNAVAILABLE = (200, {"status": "unavailable"})
+
+
+def _deletes(header: str, cookie: str) -> bool:
+    """Whether a finish's `Set-Cookie` header deletes the cookie (`name=value`) a start set."""
+    morsels = list(SimpleCookie(header).values())
+    return [(m.key, m["max-age"], m["path"]) for m in morsels] == [
+        (cookie.partition("=")[0], "0", "/v1/worker-connect/finish")
+    ]
+
+
+def _json(body: dict[str, Any], status: int = 200) -> httpx.Response:
+    # A stream, as a worker's answer arrives: the channel reads it in bounded chunks.
+    stream = httpx.ByteStream(json.dumps(body).encode())
+    return httpx.Response(status, headers={"Content-Type": "application/json"}, stream=stream)
+
+
+class _Worker:
+    """The source worker: it answers the address, stores a token for a redeemed code, and
+    attests only a connection it stored."""
+
+    def __init__(self, worker_id: UUID, grant_key: Ed25519PrivateKey) -> None:
+        self.worker_id = worker_id
+        self.grant_verifier = grant_key.public_key()
+        self.key = Ed25519PrivateKey.generate()
+        self.stored: dict[str, dict[str, Any]] = {}
+        self.calls: list[str] = []
+        self.redeemed: list[str] = []
+        self.codes: list[str] = []
+        # How many more calls of a path answer 429.
+        self.overloaded: dict[str, int] = {}
+        # Awaited when a call is answered 429, before the caller can ask again.
+        self.when_overloaded: Callable[[], Awaitable[None]] | None = None
+        self.drops_after_redeeming = False
+        # How long a request is in service, so that requests made at once overlap.
+        self.service_seconds = 0.0
+        self.inflight = self.peak = 0
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.inflight += 1
+        self.peak = max(self.peak, self.inflight)
+        try:
+            await asyncio.sleep(self.service_seconds)
+            answer = self._answer(request)
+            if answer.status_code == 429 and self.when_overloaded:
+                await self.when_overloaded()
+            return answer
+        finally:
+            self.inflight -= 1
+
+    def _answer(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        self.calls.append(path)
+        if self.overloaded.get(path):
+            self.overloaded[path] -= 1
+            return _json({"status": "overloaded"}, 429)
+        claims = jwt.decode(
+            request.headers["authorization"].removeprefix("Bearer "),
+            self.grant_verifier,
+            algorithms=["EdDSA"],
+            issuer="loom",
+            audience=f"urn:loom:source-worker:{self.worker_id}:enrollment",
+        )
+        binding = claims["binding"]
+        connection = binding["connection_id"]
+        if path == _ENROLL:
+            assert request.content == b"{}" and claims["operation"] == "enroll"
+            stored = self.stored.get(connection)
+            if stored is None or any(
+                stored[name] != binding[name]
+                for name in ("org", "requester", "worker_id", "profile_digest")
+            ):
+                return _json({"status": "denied"}, 403)
+            statement = {name: claims[name] for name in ("aud", "iat", "exp", "binding")}
+            statement["iss"] = f"urn:loom:source-worker:{self.worker_id}"
+            return _json({"statement": jwt.encode(statement, self.key, algorithm="EdDSA")})
+        assert request.content == b"" and binding["generation"] == 1
+        if path == _START:
+            assert set(claims) == _FAMILY | {"state"}
+            assert claims["operation"] == "authorize_start"
+            query = urlencode({"client_id": "reviewed", "state": claims["state"]})
+            return _json(
+                {"authorization_url": f"https://login.example/authorize?{query}", "key_id": _KEY_ID}
+            )
+        assert path == _FINISH and set(claims) == _FAMILY | {"code", "key_id"}
+        assert claims["operation"] == "authorize_finish" and claims["key_id"] == _KEY_ID
+        self.codes.append(claims["code"])
+        if connection not in self.stored:
+            self.stored[connection] = binding
+            self.redeemed.append(connection)
+        if self.drops_after_redeeming:
+            raise httpx.ReadError("the worker dropped the connection")
+        return _json({"status": "ok", "generation": 1})
+
+    def count(self, path: str) -> int:
+        return self.calls.count(path)
+
+
+class _World:
+    """One organization's collection, its worker route and its members."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from server.knowledge.app import connected_accounts, mcp_worker_authorize
+        from server.knowledge.app import mcp_worker_setup_accounts as setup_accounts
+        from server.knowledge.app import mcp_worker_setup_enroll as setup_enroll
+        from server.knowledge.app.mcp_worker_approval import WorkerSetupRefused
+        from server.settings import settings
+
+        self.org = unique_org("worker-authorize")
+        self.namespace = "team"
+        self.worker_id = uuid4()
+        self.digest = "a" * 64
+        self.grant_key = Ed25519PrivateKey.generate()
+        self.worker = _Worker(self.worker_id, self.grant_key)
+        self.members: set[str] = set()
+        self.channels: list[Any] = []
+        self.generation = 0  # of the collection's approval of the profile
+        self.monkeypatch = monkeypatch
+        self.refused = WorkerSetupRefused
+        self.provision(person_authorization=True)
+        for module in (mcp_worker_authorize, setup_enroll, setup_accounts):
+            monkeypatch.setattr(module, "require_worker_member", self._member)
+        monkeypatch.setattr(connected_accounts, "own_subject", self._own_subject)
+        monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
+
+    async def _member(self, auth: Any, org: str, namespace: str) -> str:
+        if auth.org != org or namespace != self.namespace or auth.subject not in self.members:
+            raise self.refused()
+        return str(auth.subject)
+
+    async def _own_subject(self, auth: Any) -> tuple[str, str]:
+        from server.core.errors import AuthInsufficientError
+
+        if auth is None or auth.is_service_account:
+            raise AuthInsufficientError("a personal signed-in identity is required")
+        return auth.org, auth.subject
+
+    def provision(self, *, person_authorization: bool, copies: bool = False) -> None:
+        """Load a routes file, as a replica does at boot: its own channel to the worker.
+        `copies` provisions the snapshot mode beside the live one."""
+        from server.knowledge.app import mcp_worker_runtime as runtime
+        from server.knowledge.app.mcp_worker_read import WorkerReadChannel
+        from server.knowledge.app.mcp_worker_routes import (
+            WorkerProfile,
+            WorkerRoutes,
+            _EnrollmentIdentity,
+        )
+
+        channel = WorkerReadChannel(
+            worker_id=self.worker_id,
+            origin="https://source-worker.example.test",
+            issuer="loom",
+            signing_key=self.grant_key,
+            grant_seconds=5,
+            max_response_bytes=8192,
+            tls=ssl.create_default_context(),
+            _transport=httpx.MockTransport(self.worker),
+        )
+        self.channels.append(channel)
+        profiles = {
+            (self.worker_id, self.org, self.digest): WorkerProfile(
+                self.org,
+                self.digest,
+                frozenset({"live", "snapshot"} if copies else {"live"}),
+                False,
+                person_authorization,
+            ),
+            # Provisioned and approved, with accounts an operator provisions.
+            (self.worker_id, self.org, "c" * 64): WorkerProfile(
+                self.org, "c" * 64, frozenset({"live"})
+            ),
+        }
+        identity = _EnrollmentIdentity("loom", self.grant_key, self.worker.key.public_key())
+        routes = WorkerRoutes(
+            MappingProxyType({self.worker_id: channel}),
+            MappingProxyType(profiles),
+            MappingProxyType({self.worker_id: identity}),
+        )
+        self.monkeypatch.setattr(runtime, "_routes", routes)
+
+    def person(self, name: str, *, member: bool = True, jti: str | None = None) -> str:
+        """A signed-in person's token; a member of the collection unless told otherwise."""
+        from server.auth.jwt import mint_token
+
+        if member:
+            self.members.add(name)
+        return mint_token(
+            subject=name,
+            org=self.org,
+            namespaces=[self.namespace],
+            roles=["viewer"],
+            is_service_account=False,
+            session_id=f"session-{name}",
+            first_party=True,
+            ttl_seconds=600,
+            jti=jti or uuid4().hex,
+        )
+
+    async def approve(self, digest: str | None = None, *, expected: int = 0, modes: int = 0) -> int:
+        from server.knowledge.store import pg_mcp_worker_approvals as approvals
+        from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+        key = approvals.ApprovalKey(self.org, self.namespace, self.worker_id, digest or self.digest)
+        origin = accounts.WriteOrigin("worker-authorize", "-", "worker-authorize", "asserted")
+        async with approvals.scope_transaction(key) as conn:
+            saved = await approvals.replace_on(
+                conn,
+                key,
+                expected_generation=expected,
+                modes=modes or approvals.LIVE,
+                team_access=False,
+                origin=origin,
+            )
+        assert saved is not None and saved.active
+        return int(saved.generation)
+
+    def _request(
+        self, path: str, token: str | None, body: bytes, *, cookie: str = "", on_behalf: bool
+    ) -> Request:
+        headers = [(b"host", b"untrusted.example"), (b"content-type", b"application/json")]
+        if token is not None:
+            headers.append((b"authorization", f"Bearer {token}".encode()))
+        if cookie:
+            headers.append((b"cookie", cookie.encode()))
+        if on_behalf:
+            headers.append((b"x-loom-on-behalf-of", b"another-person"))
+
+        async def receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "scheme": "http",
+            "server": ("untrusted.example", 80),
+            "path": path,
+            "query_string": b"",
+            "headers": headers,
+        }
+        return Request(scope, receive)
+
+    async def start(
+        self, token: str | None, *, on_behalf: bool = False, **changes: Any
+    ) -> tuple[int, dict[str, Any], str]:
+        """A start's status, body and `Set-Cookie` header. Each call is a task, as each
+        request is, so the caller it binds stays its own."""
+        from server.knowledge.app import connection_routes as routes
+
+        fields = {
+            "org": self.org,
+            "namespace": self.namespace,
+            "worker_id": str(self.worker_id),
+            "profile_digest": self.digest,
+        } | changes
+        request = self._request(
+            "/v1/worker-connect/start", token, json.dumps(fields).encode(), on_behalf=on_behalf
+        )
+        response = await asyncio.create_task(routes.worker_start(request))
+        return (
+            response.status_code,
+            json.loads(response.body),
+            response.headers.get("set-cookie", ""),
+        )
+
+    async def started(self, token: str) -> tuple[str, str]:
+        """The state and the cookie (`name=value`) of a start that answered `ok`."""
+        status, body, header = await self.start(token)
+        assert (status, body["status"]) == (200, "ok"), body
+        state = parse_qs(urlsplit(body["authorization_url"]).query)["state"][0]
+        (morsel,) = SimpleCookie(header).values()
+        return state, f"{morsel.key}={morsel.value}"
+
+    async def finish(
+        self,
+        token: str | None,
+        state: str,
+        cookie: str,
+        *,
+        code: str | None = "the-code",
+        raw: bytes | None = None,
+        on_behalf: bool = False,
+    ) -> tuple[int, dict[str, Any], str]:
+        from server.core import request_work
+        from server.knowledge.app import connection_routes as routes
+
+        fields = {"state": state} | ({"code": code} if code else {"error": "access_denied"})
+        body = raw if raw is not None else json.dumps(fields).encode()
+        request = self._request(
+            "/v1/worker-connect/finish", token, body, cookie=cookie, on_behalf=on_behalf
+        )
+        # Under the HTTP owner the application sets, which the task shares: the route
+        # marks the whole request private.
+        with request_work.http_owner(request.scope):
+            response = await asyncio.create_task(routes.worker_finish(request))
+        assert request_work.http_mirror_marked(request.scope)
+        return (
+            response.status_code,
+            json.loads(response.body),
+            response.headers.get("set-cookie", ""),
+        )
+
+    async def erasure_starts(self, conn: Connection) -> None:
+        """An unfinished erasure of the collection, as the ledger records one."""
+        await conn.execute(
+            "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
+            "VALUES ($1, $2, 'namespace', $3, now())",
+            self.org,
+            uuid4(),
+            self.namespace,
+        )
+
+    async def entry(self, state: str) -> dict[str, Any] | None:
+        """The live pending entry of `state`, read by a store object of its own."""
+        from server.auth.oauth_store import ClickHouseStore, token_id
+
+        return await ClickHouseStore().pending("connect-worker:" + token_id(state))
+
+    async def accounts(self, conn: Connection) -> dict[str, tuple[str, int, bool]]:
+        """Every account of the organization: its owner, generation and whether linked."""
+        rows = await conn.fetch(
+            "SELECT connection_id, subject, generation, active FROM loom.mcp_worker_accounts "
+            "WHERE org = $1 AND namespace = $2 AND worker_id = $3 AND profile_digest = $4",
+            self.org,
+            self.namespace,
+            self.worker_id,
+            self.digest,
+        )
+        return {
+            str(row["connection_id"]): (row["subject"], row["generation"], row["active"])
+            for row in rows
+        }
+
+    @property
+    def connected(self) -> tuple[int, dict[str, Any]]:
+        return 200, {"status": "connected", "namespace": self.namespace}
+
+    @property
+    def unavailable(self) -> tuple[int, dict[str, Any]]:
+        return 200, {"status": "unavailable", "namespace": self.namespace}
+
+
+@pytest.fixture
+async def world(
+    pg_conn: Connection, process_ch: None, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[_World]:
+    from server.auth import revocation
+    from server.core import pg
+
+    await revocation.load_at_boot()  # a token is refused until the list has loaded
+    created = _World(monkeypatch)
+    try:
+        created.generation = await created.approve()
+        yield created
+    finally:
+        for channel in created.channels:
+            await channel.close()
+        try:
+            async with asyncio.timeout(10), pg_conn.transaction():
+                for table in (
+                    "mcp_worker_enrollment_challenges",
+                    "mcp_worker_accounts",
+                    "mcp_worker_approvals",
+                    "erasure_ledger",
+                ):
+                    await pg_conn.execute(f"DELETE FROM loom.{table} WHERE org = $1", created.org)
+        finally:
+            async with asyncio.timeout(10):
+                await pg.close_pool()
+
+
+@pytest.mark.asyncio
+async def test_start_sets_the_cookie_and_stores_no_secret(world: _World) -> None:
+    from server.auth.oauth_store import token_id
+
+    status, body, header = await world.start(world.person("alice"))
+    assert status == 200 and set(body) == {"status", "authorization_url"}, body
+    address = urlsplit(body["authorization_url"])
+    state = parse_qs(address.query)["state"][0]
+    assert (address.scheme, address.netloc) == ("https", "login.example")
+    (morsel,) = SimpleCookie(header).values()
+    assert morsel.key == "loom_worker_connection_" + token_id(state)[:16]
+    assert morsel["httponly"] and morsel["samesite"] == "lax" and morsel["max-age"] == "600"
+    # `Secure` follows the deployment's public address, not the request's scheme.
+    assert morsel["path"] == "/v1/worker-connect/finish" and morsel["secure"]
+    entry = await world.entry(state)
+    assert entry is not None
+    (connection,) = {entry.pop("connection_id")}
+    assert UUID(connection).int and UUID(entry.pop("nonce")).int
+    assert entry == {
+        "kind": "worker_account",
+        "org": world.org,
+        "subject": "alice",
+        "namespace": world.namespace,
+        "worker_id": str(world.worker_id),
+        "profile_digest": world.digest,
+        "key_id": _KEY_ID,
+        "approval_generation": world.generation,
+        "binding": token_id(morsel.value),
+    }
+    # Ids, a key id, a generation and a digest: never the cookie's value or the state.
+    stored = json.dumps(entry)
+    assert morsel.value not in stored and state not in stored
+    assert world.worker.calls == [_START]
+
+
+@pytest.mark.asyncio
+async def test_finish_links_the_account_at_generation_one(
+    world: _World, pg_conn: Connection
+) -> None:
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    entry = await world.entry(state)
+    assert entry is not None
+    status, body, header = await world.finish(alice, state, cookie)
+    assert (status, body) == world.connected
+    assert await world.accounts(pg_conn) == {entry["connection_id"]: ("alice", 1, True)}
+    # Written with the caller's agent, session, actor and source class, as an enrollment.
+    origin = await pg_conn.fetchrow(
+        "SELECT agent, user_id, session_id, actor, source_class FROM loom.mcp_worker_accounts "
+        "WHERE org = $1",
+        world.org,
+    )
+    assert tuple(origin) == ("-", "-", "session-alice", "human:alice", "asserted")
+    assert world.worker.codes == ["the-code"]
+    assert world.worker.calls == [_START, _FINISH, _ENROLL]
+    assert _deletes(header, cookie)  # the attempt ended
+
+
+@pytest.mark.asyncio
+async def test_a_finish_without_the_cookie_or_by_another_person_links_nothing(
+    world: _World, pg_conn: Connection
+) -> None:
+    alice, bob = world.person("alice"), world.person("bob")
+    state, cookie = await world.started(alice)
+    # A refused finish answers no `Set-Cookie`: the browser keeps the owner's cookie.
+    expired = (200, {"status": "expired"}, "")
+    assert await world.finish(alice, state, "") == expired
+    name = cookie.partition("=")[0]
+    assert await world.finish(alice, state, f"{name}=another-value") == expired
+    # Another member with the owner's cookie learns nothing, not even the namespace.
+    assert await world.finish(bob, state, cookie) == expired
+    assert world.worker.calls == [_START] and await world.accounts(pg_conn) == {}
+    # No refused request spent the entry: the owner's own finish connects.
+    assert (await world.finish(alice, state, cookie))[:2] == world.connected
+
+
+@pytest.mark.asyncio
+async def test_a_state_is_spent_once(world: _World, pg_conn: Connection) -> None:
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    assert (await world.finish(alice, state, cookie))[:2] == world.connected
+    assert await world.finish(alice, state, cookie) == (200, {"status": "expired"}, "")
+    assert world.worker.count(_FINISH) == 1 and len(await world.accounts(pg_conn)) == 1
+
+
+@pytest.mark.asyncio
+async def test_one_state_delivered_twice_at_once_links_once(
+    world: _World, pg_conn: Connection
+) -> None:
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    answers = await asyncio.gather(
+        world.finish(alice, state, cookie), world.finish(alice, state, cookie)
+    )
+    # Only the request that spent the entry deletes the cookie.
+    assert sorted(
+        (body["status"], _deletes(header, cookie)) for _status, body, header in answers
+    ) == [("connected", True), ("expired", False)]
+    assert world.worker.count(_FINISH) == 1 and world.worker.count(_ENROLL) == 1
+    assert len(await world.accounts(pg_conn)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_declined_consent_links_nothing_and_calls_no_worker(
+    world: _World, pg_conn: Connection
+) -> None:
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    status, body, header = await world.finish(alice, state, cookie, code=None)
+    assert (status, body) == (200, {"status": "declined", "namespace": world.namespace})
+    assert world.worker.calls == [_START] and await world.accounts(pg_conn) == {}
+    assert await world.entry(state) is None  # spent
+    assert _deletes(header, cookie)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["role", "erasure", "generation", "provision"])
+async def test_standing_lost_between_start_and_finish_links_nothing_and_calls_no_worker(
+    world: _World, pg_conn: Connection, lost: str
+) -> None:
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    entry = await world.entry(state)
+    assert entry is not None
+    if lost == "role":
+        world.members.discard("alice")
+    elif lost == "erasure":
+        await world.erasure_starts(pg_conn)
+    elif lost == "generation":
+        # Still approved for a live read, under a later generation than the entry's.
+        changed = await world.approve(
+            expected=entry["approval_generation"], modes=approvals.LIVE | approvals.SNAPSHOT
+        )
+        assert changed > entry["approval_generation"]
+    else:
+        world.provision(person_authorization=False)
+    status, body, header = await world.finish(alice, state, cookie)
+    assert (status, body) == world.unavailable
+    assert world.worker.calls == [_START] and await world.accounts(pg_conn) == {}
+    assert await world.entry(state) is None  # spent before the standing was read
+    assert _deletes(header, cookie)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", ["role", "erasure", "store"])
+async def test_standing_lost_while_an_overloaded_worker_is_asked_again_hands_over_no_code(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, lost: str
+) -> None:
+    from server.core.pg import PgPoolBusyError
+    from server.knowledge.store import pg_mcp_worker_enrollment as accounts
+
+    def busy(_account: object) -> None:
+        raise PgPoolBusyError("no pooled connection")
+
+    async def loses_standing() -> None:
+        if lost == "role":
+            world.members.discard("alice")
+        elif lost == "erasure":
+            await world.erasure_starts(pg_conn)
+        else:  # the ledger cannot be read, which refuses as an erasure does
+            monkeypatch.setattr(accounts, "owner_transaction", busy)
+
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    world.worker.overloaded = {_FINISH: 1}
+    # Standing is lost while the finish waits to ask the worker again.
+    world.worker.when_overloaded = loses_standing
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert world.worker.calls == [_START, _FINISH]
+    assert world.worker.codes == [] and await world.accounts(pg_conn) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_store_failure_in_a_start_answers_unavailable_and_leaves_a_line(
+    world: _World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.knowledge.app import connected_accounts, mcp_worker_authorize
+
+    async def fails(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("store-failure-text")
+
+    monkeypatch.setattr(connected_accounts.pending_store, "save_pending", fails)
+    with caplog.at_level(logging.WARNING):
+        assert await world.start(world.person("alice")) == (*_UNAVAILABLE, "")
+    lines = [r.getMessage() for r in caplog.records if r.name == mcp_worker_authorize.__name__]
+    # The line names the failure's type and none of its text.
+    assert lines == ["source worker authorization not started: RuntimeError"]
+    assert "store-failure-text" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_token_cannot_finish(world: _World, pg_conn: Connection) -> None:
+    from server.auth import revocation
+
+    jti = uuid4().hex
+    alice = world.person("alice", jti=jti)
+    state, cookie = await world.started(alice)
+    await revocation.revoke(jti, reason="worker authorize test")
+    with pytest.raises(HTTPException) as refused:
+        await world.finish(alice, state, cookie)
+    assert refused.value.status_code == 401
+    assert world.worker.calls == [_START] and await world.accounts(pg_conn) == {}
+    assert await world.entry(state) is not None
+
+
+@pytest.mark.asyncio
+async def test_an_outside_caller_and_an_unprovisioned_profile_answer_alike(world: _World) -> None:
+    outsider = await world.start(world.person("mallory", member=False))
+    member = world.person("alice")
+    unprovisioned = await world.start(member, profile_digest="b" * 64)
+    # Provisioned and approved, but the operator did not allow a person's authorization.
+    await world.approve("c" * 64)
+    operator_only = await world.start(member, profile_digest="c" * 64)
+    assert outsider == unprovisioned == operator_only == (*_UNAVAILABLE, "")
+    assert world.worker.calls == []
+    with pytest.raises(HTTPException) as refused:
+        await world.start(None)
+    assert refused.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_the_code_is_in_no_event_row_and_no_log_line(
+    world: _World, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.core.ch import get_client
+
+    marker = f"planted-{uuid4().hex}"
+    alice = world.person("alice")
+    with caplog.at_level(logging.DEBUG):
+        state, cookie = await world.started(alice)
+        assert (await world.finish(alice, state, cookie, code=marker))[:2] == world.connected
+        # A finish the worker fails leaves no line either.
+        again, again_cookie = await world.started(alice)
+        world.worker.drops_after_redeeming = True
+        refused = await world.finish(alice, again, again_cookie, code=marker)
+        assert refused[:2] == world.unavailable
+    assert world.worker.codes == [marker, marker]
+    assert marker not in caplog.text and state not in caplog.text
+
+    async def audited() -> bool:
+        rows = await get_client().query_all(
+            "SELECT count() AS n FROM loom.audit_log WHERE org = {org:String}", {"org": world.org}
+        )
+        return bool(rows[0]["n"])
+
+    await eventually(audited, description="the connected audit row")
+    for table in ("loom.agent_events", "loom.audit_log"):
+        rows = await get_client().query_all(
+            f"SELECT count() AS n FROM {table} "
+            "WHERE org = {org:String} AND position(toJSONString(tuple(*)), {marker:String}) > 0",
+            {"org": world.org, "marker": marker},
+        )
+        assert rows[0]["n"] == 0, table
+
+
+@pytest.mark.asyncio
+async def test_a_malformed_finish_body_is_refused_without_echo(
+    world: _World, pg_conn: Connection
+) -> None:
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    marker = "echo-marker"
+    bodies: list[dict[str, Any] | bytes] = [
+        b"not json " + marker.encode(),
+        {"state": state},
+        {"state": state, "code": marker, "error": marker},
+        {"state": state, "code": marker, "extra": marker},
+        {"state": state, "code": marker + "\n"},
+        {"state": state, "code": marker + "é"},
+        {"state": state, "code": marker * 200},
+        {"state": state + marker * 30, "code": marker},
+        {"state": "", "code": marker},
+        {"state": state, "error": marker * 30},
+        {"state": state, "code": marker, "padding": "x" * 5000},
+    ]
+    for body in bodies:
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        status, answer, header = await world.finish(alice, state, cookie, raw=raw)
+        assert (status, answer, header) == (400, {"status": "invalid"}, ""), body
+    assert world.worker.calls == [_START] and await world.entry(state) is not None
+    assert (await world.finish(alice, state, cookie))[:2] == world.connected
+
+
+@pytest.mark.asyncio
+async def test_an_on_behalf_header_is_refused(world: _World, pg_conn: Connection) -> None:
+    alice = world.person("alice")
+    assert await world.start(alice, on_behalf=True) == (*_UNAVAILABLE, "")
+    assert world.worker.calls == []
+    state, cookie = await world.started(alice)
+    refused = await world.finish(alice, state, cookie, on_behalf=True)
+    assert refused == (200, {"status": "expired"}, "")  # and the cookie is not deleted
+    assert world.worker.calls == [_START] and await world.accounts(pg_conn) == {}
+    # The entry is left for the owner's own request.
+    assert (await world.finish(alice, state, cookie))[:2] == world.connected
+
+
+@pytest.mark.asyncio
+async def test_accounts_say_which_profiles_a_person_authorizes_and_where(world: _World) -> None:
+    from server.auth.bearer import verify_bearer_header
+    from server.auth.context import set_current_auth
+    from server.knowledge.api.models_worker_setup import WorkerAccountsInput
+    from server.knowledge.app.mcp_worker_setup_accounts import handle_worker_accounts
+
+    await world.approve("c" * 64)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    assert (await world.finish(alice, state, cookie))[:2] == world.connected
+
+    async def listed() -> Any:
+        set_current_auth(await verify_bearer_header(f"Bearer {alice}"))
+        return await handle_worker_accounts(
+            WorkerAccountsInput(org=world.org, namespace=world.namespace)
+        )
+
+    answer = await asyncio.create_task(listed())
+    assert answer.status == "ok"
+    person, operator = answer.profiles
+    assert (person.profile_digest, person.authorization) == (world.digest, "person")
+    assert person.connect_url == "https://loom.example/library?namespace=team&sources=open"
+    assert person.account_linked and person.connection_generation == "1"
+    assert (operator.profile_digest, operator.authorization) == ("c" * 64, "operator")
+    assert operator.connect_url is None and not operator.account_linked
+
+
+@pytest.mark.asyncio
+async def test_a_start_on_one_replica_finishes_on_another(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth.oauth_store import ClickHouseStore
+    from server.knowledge.app import connected_accounts, mcp_worker_authorize
+
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    # The other replica: its own store object and its own routes and channel.
+    monkeypatch.setattr(connected_accounts, "pending_store", ClickHouseStore())
+    world.provision(person_authorization=True)
+    # The module keeps nothing between the two requests.
+    kept = [
+        name
+        for name, value in vars(mcp_worker_authorize).items()
+        if isinstance(value, (dict, list, set)) and not name.startswith("__")
+    ]
+    assert kept == []
+    assert (await world.finish(alice, state, cookie))[:2] == world.connected
+    assert len(await world.accounts(pg_conn)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_overloaded_worker_is_asked_again_until_it_answers(
+    world: _World, pg_conn: Connection
+) -> None:
+    alice = world.person("alice")
+    world.worker.overloaded = {_START: 2}
+    state, cookie = await world.started(alice)
+    assert world.worker.calls == [_START] * 3
+    # Twice on the finish, then once on the enrollment that links the account.
+    world.worker.overloaded = {_FINISH: 2, _ENROLL: 1}
+    assert (await world.finish(alice, state, cookie))[:2] == world.connected
+    assert world.worker.calls[3:] == [_FINISH] * 3 + [_ENROLL] * 2
+    assert len(await world.accounts(pg_conn)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_stays_overloaded_answers_unavailable_at_the_deadline(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import mcp_worker_authorize
+
+    monkeypatch.setattr(mcp_worker_authorize, "_START_SECONDS", 2.0)
+    monkeypatch.setattr(mcp_worker_authorize, "_FINISH_SECONDS", 2.0)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    world.worker.overloaded = dict.fromkeys((_START, _FINISH, _ENROLL), 10**6)
+    began = time.monotonic()
+    assert await world.start(alice) == (*_UNAVAILABLE, "")
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    # Each was asked again, and neither past its bound: a wait is at most 0.3 s.
+    assert world.worker.count(_START) > 2 and world.worker.count(_FINISH) > 1
+    assert time.monotonic() - began < 15
+    assert await world.accounts(pg_conn) == {} and await world.entry(state) is None
+
+
+@pytest.mark.asyncio
+async def test_a_connected_account_writes_one_audit_row_with_ids_only(
+    world: _World, pg_conn: Connection
+) -> None:
+    from server.core.ch import get_client
+
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    # A declined consent and a refused finish write none.
+    assert (await world.finish(alice, state, cookie, code=None))[1]["status"] == "declined"
+    state, cookie = await world.started(alice)
+    assert (await world.finish(alice, state, cookie))[:2] == world.connected
+    (connection,) = await world.accounts(pg_conn)
+
+    async def rows() -> list[dict[str, Any]]:
+        return await get_client().query_all(
+            "SELECT event_type, namespace, actor, subject FROM loom.audit_log "
+            "WHERE org = {org:String}",
+            {"org": world.org},
+        )
+
+    (row,) = await eventually(rows, description="the connected audit row")
+    assert (row["event_type"], row["namespace"]) == ("worker_account.connected", world.namespace)
+    assert row["actor"] == "human:alice"
+    assert json.loads(row["subject"]) == {
+        "worker_id": str(world.worker_id),
+        "profile_digest": world.digest,
+        "connection_id": connection,
+    }
+
+
+@pytest.mark.asyncio
+async def test_thirty_people_authorize_at_once(world: _World, pg_conn: Connection) -> None:
+    """Thirty starts, then thirty finishes, against the channel's two enrollment slots:
+    a refused slot is asked for again, so every person ends connected to their own
+    connection, and no entry is taken twice."""
+    people = {f"person-{n}": world.person(f"person-{n}") for n in range(30)}
+    world.worker.service_seconds = 0.01
+    async with asyncio.timeout(120):
+        starts = await asyncio.gather(*(world.started(token) for token in people.values()))
+        entries = [await world.entry(state) for state, _cookie in starts]
+        finishes = await asyncio.gather(
+            *(
+                world.finish(token, state, cookie, code=f"code-of-{name}")
+                for (name, token), (state, cookie) in zip(people.items(), starts, strict=True)
+            )
+        )
+    assert [answer[:2] for answer in finishes] == [world.connected] * 30
+    # Both slots were in use at once, and never a third request.
+    assert world.worker.peak == 2
+    expected = {
+        entry["connection_id"]: (name, 1, True)
+        for name, entry in zip(people, entries, strict=True)
+        if entry is not None
+    }
+    assert len(expected) == 30 and await world.accounts(pg_conn) == expected
+    # Each code reached the worker for its own person's connection, once.
+    assert sorted(world.worker.redeemed) == sorted(expected)
+    assert sorted(world.worker.codes) == sorted(f"code-of-{name}" for name in people)
+    assert {world.worker.stored[c]["requester"]: c for c in expected} == {
+        name: connection for connection, (name, _g, _a) in expected.items()
+    }
+    assert [await world.entry(state) for state, _cookie in starts] == [None] * 30
+
+
+@pytest.mark.asyncio
+async def test_the_worker_stops_answering_after_it_redeemed_the_code(
+    world: _World, pg_conn: Connection
+) -> None:
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    world.worker.drops_after_redeeming = True
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    # The worker stored a token; Loom linked nothing and spent the entry.
+    assert len(world.worker.redeemed) == 1 and await world.accounts(pg_conn) == {}
+    assert await world.entry(state) is None
+    world.worker.drops_after_redeeming = False
+    state, cookie = await world.started(alice)
+    assert (await world.finish(alice, state, cookie))[:2] == world.connected
+    assert len(await world.accounts(pg_conn)) == 1

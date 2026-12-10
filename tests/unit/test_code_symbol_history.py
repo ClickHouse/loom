@@ -355,22 +355,34 @@ def test_without_tracker_rows_stay_file_level_and_the_note_says_so() -> None:
 
 
 class _Repo:
-    async def pr_history_for(self, org, ns, *, paths=None, symbol_names=None, limit=5):
+    """The ledger reads, `before` applied as the store's SQL applies it."""
+
+    async def pr_history_for(self, org, ns, *, paths=None, symbol_names=None, limit=5, before=None):
         assert paths == [PATH]
-        return list(PRS)
+        return [p for p in PRS if before is None or p["merged_at"] < before]
 
     async def review_comments_for(
-        self, org, ns, paths, *, exclude_pr=0, limit=30, humans_only=True
+        self, org, ns, paths, *, exclude_pr=0, limit=30, humans_only=True, before=None
     ):
-        return list(COMMENTS)
+        if before is None:
+            return COMMENTS
+        merged = {p["pr_number"] for p in PRS if p["merged_at"] < before}
+        return [
+            c for c in COMMENTS if c["comment_created_at"] < before and c["pr_number"] in merged
+        ]
 
-    async def items_by_number(self, org, ns, numbers):
+    opened: dict[int, datetime] = {}  # issue -> opened_at, for the `before` reads
+
+    async def items_by_number(self, org, ns, numbers, *, within_head=True):
+        if not within_head:
+            return {n: {"opened_at": self.opened[n]} for n in numbers if n in self.opened}
         return {100: {"title": "Crash on restart", "state": "closed", "is_pr": 0}}
 
 
 class _Source:
-    def __init__(self, *, down=False) -> None:
+    def __init__(self, *, down=False, edges=()) -> None:
         self.down = down
+        self.edges = list(edges)
 
     async def prs_facts(self, org, ns, numbers, *, names=None):
         if self.down:
@@ -396,7 +408,7 @@ class _Source:
         ]
 
     async def edges_from(self, org, ns, refs, rels=None):
-        return []
+        return list(self.edges)
 
 
 @pytest.fixture
@@ -490,6 +502,118 @@ async def test_handler_assembles_loom_and_tracker(wired) -> None:
         )
     )
     assert len(one.prs) == 1 and one.regression_prs == out.regression_prs
+
+
+@pytest.mark.asyncio
+async def test_before_reads_the_record_as_it_stood_then(wired, monkeypatch) -> None:
+    """With `before`, the PRs merged and the comments left before it, a PR's fixes, the
+    issues traced to a PR that the items sync has opened before it, and no open issues: they
+    are today's. The tracker's own edge time is a backfill's, after every bound, and is not
+    read."""
+    from server.core.errors import ValidationError
+    from server.observability import degradations
+
+    def caused(issue: int, repo: str = REPO) -> dict[str, Any]:
+        return {
+            "src_ref": f"{REPO}#900",
+            "dst_ref": f"{repo}#{issue}",
+            "rel_type": "caused_by",
+            "direction": "in",
+            "observed_at": datetime(2026, 12, 1),
+        }
+
+    # the items sync lacks 503; 504 is another repository's issue, so the items sync's 504
+    # is not it
+    monkeypatch.setattr(
+        _Repo,
+        "opened",
+        {501: datetime(2026, 9, 10), 502: datetime(2026, 9, 20), 504: datetime(2026, 1, 1)},
+    )
+    fixes = {
+        "src_ref": f"{REPO}#800",
+        "dst_ref": f"{REPO}#555",
+        "rel_type": "fixes",
+        "direction": "out",
+        "observed_at": datetime(2026, 12, 1),
+    }
+    edges = [caused(501), caused(502), caused(503), caused(504, "other/repo"), fixes]
+    wired["src"] = _Source(edges=edges)
+    name = "DB::MergeTreeData::loadDataParts"
+
+    now = await h.handle_code_symbol_history(
+        CodeSymbolHistoryInput(org=ORG, namespace=NS, name=name)
+    )
+    assert now.before == "" and now.summary["caused_issues"] == [501, 502, 503, 504]
+    assert now.summary["open_issues_naming"] == 1
+
+    then = await h.handle_code_symbol_history(
+        CodeSymbolHistoryInput(
+            org=ORG, namespace=NS, name=name, before="2026-09-15T02:00:00.5+02:00"
+        )
+    )
+    # echoed as the SQL applies it: UTC, whole seconds
+    assert then.before == "2026-09-15T00:00:00Z"
+    assert then.summary["caused_issues"] == [501]
+    assert then.open_issues_naming == [] and then.summary["open_issues_naming"] == 0
+    assert [p["pr_number"] for p in then.prs] == [900, 850, 800, 700]
+    # the tracker's fixes edge makes the PR a fix in the record as it stood then
+    renamed = next(p for p in then.prs if p["pr_number"] == 800)
+    assert renamed["is_fix"] and [i["number"] for i in renamed["linked_issues"]] == [555]
+
+    earlier = await h.handle_code_symbol_history(
+        CodeSymbolHistoryInput(org=ORG, namespace=NS, name=name, before="2026-08-15")
+    )
+    assert [p["pr_number"] for p in earlier.prs] == [850, 800, 700]
+    assert earlier.review_comments == [] and earlier.summary["caused_issues"] == []
+    assert [e["pr_number"] for e in earlier.regression_prs] == [850]
+
+    linked_facts = _Repo.items_by_number
+
+    async def _unread(self, org, ns, numbers, *, within_head=True):
+        if not within_head:
+            raise TimeoutError
+        return await linked_facts(self, org, ns, numbers)
+
+    # issue times that cannot be read drop the traced issues alone, and say so; the linked
+    # issues and the tracker's fixes stay
+    monkeypatch.setattr(_Repo, "items_by_number", _unread)
+    with degradations.scoped():
+        unread = await h.handle_code_symbol_history(
+            CodeSymbolHistoryInput(org=ORG, namespace=NS, name=name, before="2026-09-15")
+        )
+        notes = degradations.current()
+    assert unread.summary["caused_issues"] == [] and "issue_times_unread" in unread.causes
+    assert not any("issue_facts_unread" in n for n in notes)
+    by_pr = {p["pr_number"]: p for p in unread.prs}
+    assert by_pr[900]["linked_issues"][0]["title"] == "Crash on restart"
+    assert by_pr[800]["is_fix"] and [i["number"] for i in by_pr[800]["linked_issues"]] == [555]
+    assert unread.tracker_namespace == QA and not unread.tracker_unavailable
+    assert unread.prs[0]["qa"]["has_test"] is True
+    assert "code_index: issue_times_unread (TimeoutError)" in notes
+
+    for bad in ("soon", "1960-01-01"):
+        with pytest.raises(ValidationError) as ei:
+            await h.handle_code_symbol_history(
+                CodeSymbolHistoryInput(org=ORG, namespace=NS, name=name, before=bad)
+            )
+        assert ei.value.to_detail()["code"] == "BAD_TIME"
+
+
+@pytest.mark.asyncio
+async def test_before_is_whole_seconds_in_every_filter() -> None:
+    """The SQL bind truncates `{before:DateTime}` to whole seconds; the issue-time filter
+    reads the same bound, so an issue opened at the bound's second is out, as a PR merged
+    then is."""
+    before = h._before_of("2026-09-15T00:00:00.5Z")
+    assert before == datetime(2026, 9, 15) and h._before_of("") is None
+
+    class Items:
+        async def items_by_number(self, org, ns, numbers, *, within_head=True):
+            return {7: {"opened_at": datetime(2026, 9, 15)}}
+
+    edge = {"src_ref": "o/r#1", "dst_ref": "o/r#7", "rel_type": "caused_by", "direction": "in"}
+    kept, ok = await h._links_before(Items(), ORG, NS, [edge], before)  # type: ignore[arg-type]
+    assert (kept, ok) == ([], True)
 
 
 @pytest.mark.asyncio
@@ -670,7 +794,14 @@ async def test_without_a_tracker_record_only_a_review_comment_names_the_function
         return {"verdict": "history", "symbol": {"path": path}, "summary": counts}
 
     inputs = BriefInputs(
-        org=ORG, ns=NS, pr_number=1, merge_sha="m", title="t", changed_paths=[], diff=""
+        org=ORG,
+        ns=NS,
+        pr_number=1,
+        merge_sha="m",
+        title="t",
+        changed_paths=[],
+        diff="",
+        diff_unread=False,
     )
     defs = [("DB::Exception::Exception", path)]
     hist = await review_brief_build._history_section(call, inputs, defs)

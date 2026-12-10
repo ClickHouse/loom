@@ -3,7 +3,8 @@ beside LOOM_CODE_REPOS_JSON.
 
 The environment variable is the operator's; this table is everyone's. A
 person adds a repository (or a branch of one) from the Repositories page,
-becomes its first maintainer, and the ingest worker clones and indexes it.
+becomes its first maintainer (through a delegated token, the account that created
+it does), and the ingest worker clones and indexes it.
 ``config_entries()`` (authorization) and ``configured_repos()`` (every other
 reader) stay synchronous, so this module keeps an in-process snapshot refreshed by
 ``refresh_db_repos`` (boot and every ``code_repos_refresh_seconds`` on every process,
@@ -24,6 +25,7 @@ from typing import Any
 
 from server.code.domain.index.remote import parse_remote
 from server.code.domain.index.repos import (
+    WHOLE_TREE,
     RepoConfig,
     registry_repos,
     registry_unread,
@@ -121,7 +123,9 @@ def row_to_config(r: dict[str, Any]) -> RepoConfig:
         git_dir=git_dir_for(repo),
         git_remote=str(r.get("git_remote") or remote_for(repo)),
         git_branch=str(r.get("git_branch") or "master"),
-        path_prefixes=tuple(str(p) for p in (r.get("path_prefixes") or ()) if str(p)),
+        # A row with no prefixes (or only the empty one) is the whole tree, as an operator entry
+        # is: `()` would keep no path where a consumer tests `startswith(prefixes)`.
+        path_prefixes=tuple(str(p) for p in (r.get("path_prefixes") or ()) if str(p)) or WHOLE_TREE,
         github_token=decrypt_token(str(r.get("github_token_enc") or "")),
         git_proxy_identity=str(r.get("git_proxy_identity") or ""),
         org_readable=False,

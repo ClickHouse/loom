@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from server.cli import code_backfill_workers
 from server.cli._ch import connect_code_plane
 from server.cli.code_maintenance import _compact_after_bulk
-from server.cli.code_run import _identity, _note, _repo_cfg
+from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
 from server.core.background import gather_or_cancel
 from server.llm import customer
 
@@ -293,7 +293,7 @@ async def worker_run(args: argparse.Namespace, head: str, started: int) -> _Run:
     from server.core.ch import get_client
     from server.embedding.embedder import get_embedder
 
-    cfg = _repo_cfg(args)
+    cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     embedder = get_embedder() if args.embed else None
@@ -429,7 +429,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         run = await worker_run(args, worker.head, worker.started)
         return await code_backfill_workers.serve(run, worker)
     # Before declaring the org: an unconfigured entry records nothing.
-    cfg = _repo_cfg(args)
+    cfg = _local_entry(_repo_cfg(args))
     await connect_code_plane(get_client(), args)
     org, ns = _identity(args)
     repo = CodeRepo()
@@ -1083,6 +1083,7 @@ async def _record_manual_pass(
 
 async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace) -> int:
     from server.code.workers.embed_recovery import CodeEmbedRecoveryResult, _embed_rows
+    from server.core import org_registry
     from server.embedding.embedder import get_embedder
     from server.settings import settings
 
@@ -1145,6 +1146,11 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
 
         await connect_code_plane(get_client(), args)  # declares the org it now writes
     while rows:
+        # Read per page: an org suspended mid-run stops the command, as it stops a worker.
+        refused = await org_registry.work_refused()
+        if refused is None or not org_registry.takes_work(org, refused):
+            print(f"  {org} is not active on this cell — stopping", file=sys.stderr)
+            return await _finish(1)
         n = await _embed_rows(
             repo,
             "code_chunks",
@@ -1153,6 +1159,7 @@ async def _backfill_embed(repo: Any, org: str, ns: str, args: argparse.Namespace
             text_of=lambda r: str(r.get("context_text") or r.get("content") or ""),
             max_attempts=settings.code_embed_max_attempts,
             result=result,
+            refused=refused,
         )
         total += n
         print(

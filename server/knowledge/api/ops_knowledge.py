@@ -145,7 +145,7 @@ knowledge_restore = Operation(
     handler=handle_knowledge_restore,
     idempotent=True,  # a second call finds the document live and restores nothing
     required_role=Role.WRITER,
-    audit=True,
+    audit=False,  # the handler writes its own row, before its first write
     client_timeout_s=PUBLISHER_WAIT_TIMEOUT_S,  # taking back a restore a purging erasure overlapped
 )
 

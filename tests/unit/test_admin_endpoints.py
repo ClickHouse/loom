@@ -120,6 +120,23 @@ def test_schema_status_accounts_for_boot_views_and_keeps_missing_and_extra_drift
     assert body["drift"] is bool(missing_view or extra_view)
 
 
+def test_schema_status_on_lite_expects_no_analyst_views(client, monkeypatch, tmp_path):
+    # Only the analyst user's setup writes them, and chDB has no analyst user.
+    from server.insights.app import admin_routes
+    from server.settings import settings
+
+    (tmp_path / "001_base.sql").write_text("CREATE TABLE loom.memory (value UInt8);")
+    monkeypatch.setattr(admin_routes, "MIGRATIONS_DIR", tmp_path)
+    monkeypatch.setattr(settings, "storage", "chdb")
+
+    async def listed():
+        return ["memory", "_migration_lock"]
+
+    monkeypatch.setattr(admin_repo, "list_loom_tables", listed)
+    body = client.get("/v1/admin/schema.status").json()
+    assert (body["missing"], body["extra"], body["drift"]) == ([], [], False)
+
+
 def test_audit_summary_default_window(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -603,6 +620,60 @@ def test_ratelimit_set_writes_the_override_through_and_applies_it_here(
     assert ("ns-x", "memory") not in get_limiter()._ns_overrides
 
 
+def test_tenant_quota_set_writes_the_override_through_and_applies_it_here(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An org's own limit reaches every process through loom.runtime_overrides; this
+    process holds the org to it at once, and a clear restores the default."""
+    from server.core import org_quota, pg
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    body = {"org": "acme", "unit": "memories", "limit": 50}
+    r = client.post("/v1/admin/tenant_quota.set", json=body)
+    assert r.status_code == 200 and r.json()["previous"] is None
+    assert persisted == [("tenant.quota", ("acme", "memories"), {"limit": 50})]
+    assert write_tags == ["admin.tenant_quota_set"]
+    assert org_quota.limit("acme", "memories") == 50
+    clear = {"org": "acme", "unit": "memories", "clear": True}
+    r = client.post("/v1/admin/tenant_quota.set", json=clear)
+    assert r.status_code == 200 and r.json()["previous"] == 50
+    assert persisted[-1] == ("tenant.quota", ("acme", "memories"), None)
+    assert org_quota.own_limit("acme", "memories") is None
+    for bad in (
+        {"org": "acme", "unit": "memories", "limit": 0},
+        {"org": "acme", "unit": "bytes", "limit": 5},
+        {"org": "acme", "unit": "memories"},
+        {"org": "acme", "unit": "memories", "limit": 5, "clear": True},
+    ):
+        assert client.post("/v1/admin/tenant_quota.set", json=bad).status_code == 422
+    assert len(persisted) == 2
+    org_quota.reset()
+
+
+def test_tenant_quota_set_stores_no_unenforced_limit_under_the_postgres_authority(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The memories and documents limits wait for the Postgres authority's counters: one
+    set there answers 409 and stores nothing; code_repos is enforced in both modes."""
+    from server.core import org_quota, pg
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    from server.core.errors import PreconditionFailedError
+
+    for unit in ("memories", "documents"):
+        with pytest.raises(PreconditionFailedError) as refused:
+            client.post("/v1/admin/tenant_quota.set", json={"org": "a", "unit": unit, "limit": 5})
+        assert refused.value.status_code == 409
+        assert refused.value.extra["reason"] == "quota_not_enforced"
+    assert persisted == [] and org_quota.own_limit("a", "memories") is None
+    body = {"org": "a", "unit": "code_repos", "limit": 5}
+    assert client.post("/v1/admin/tenant_quota.set", json=body).status_code == 200
+    assert org_quota.limit("a", "code_repos") == 5
+    org_quota.reset()
+
+
 def test_an_invalid_value_is_refused_before_it_is_stored(client: TestClient) -> None:
     """A stored override binds every process and outlives restarts."""
     r = client.post("/v1/admin/budget.set", json={"op": "memory.set", "budget_ms": -5})
@@ -653,3 +724,33 @@ def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None
         == 200
     )
     assert write_tags == ["admin.ratelimit_set", "admin.budget_set"]
+
+
+@pytest.mark.parametrize(("local", "actor"), [(True, "you"), (False, "dev-admin")])
+def test_a_setting_change_without_a_token_names_the_single_user(
+    monkeypatch: pytest.MonkeyPatch, local: bool, actor: str
+) -> None:
+    """Fails when a setting changed without a token on a single-user server only this
+    machine reaches is recorded under another name than `you`, or when another server
+    records `you`."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from server.insights.app import admin_models, settings_changes
+    from server.insights.app import admin_routes as admin
+    from tests.unit.single_user import serve
+
+    serve(monkeypatch, **({} if local else {"public_base_url": "https://loom.example"}))
+    changed: list[str] = []
+
+    async def change(name: str, value: Any, **kw: Any) -> None:
+        changed.append(kw["actor"])
+
+    monkeypatch.setattr(settings_changes, "change", change)
+    request = SimpleNamespace(
+        url=SimpleNamespace(hostname="127.0.0.1", scheme="http", netloc="127.0.0.1:7777"),
+        headers={},
+    )
+    inp = admin_models.SettingSetInput(name="recall_default_limit", value=5)
+    asyncio.run(admin.admin_settings_set(request, inp, None))  # type: ignore[arg-type]
+    assert changed == [actor]

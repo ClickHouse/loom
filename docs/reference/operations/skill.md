@@ -59,6 +59,7 @@ Publish or reject a revision of a namespace's skill, or archive the skill.
 | `state` | `Literal['published', 'unpublished', 'archived']` | The skill's state after the call: `published`, `unpublished` or `archived`. |
 | `revision_state` | `Literal['', 'draft', 'published', 'rejected', 'superseded', 'withdrawn']` | The state of `revision` after the call; empty when `revision` is 0. |
 | `published_revision` | `int` | The served revision's number after the call; 0 when none is served. |
+| `operations` | `list[SkillOperation]` | The operations and MCP tools the published revision's text named when it was saved, judged against the build that answers; empty for `reject` and `archive`. |
 
 ## `skill.delete`
 
@@ -103,10 +104,11 @@ Copy another namespace's published skill into this namespace as its next draft.
 | `revision` | `int` | The revision stored, or the skill's latest when nothing was stored; 0 for a refused folder. |
 | `content_sha256` | `str` | The hash of the files the server read from the original, as `skill.check` computes it. |
 | `revision_state` | `Literal['', 'draft', 'published', 'rejected', 'superseded', 'withdrawn']` | The state of `revision`: `draft` for one this call stored. |
-| `refusals` | `list[SkillNote]` | Every rule that refused the save: the package rules of `skill.check`, and the namespace's bounds. |
+| `refusals` | `list[SkillNote]` | Every rule that refused the save: the package rules of `skill.check`, the namespace's bounds, and `evidence_unreadable` for each entry of `evidence` that names no row the caller can read. |
 | `findings` | `list[SkillNote]` | What a reviewer may want to read; a finding refuses nothing. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the text names, as `skill.check` reports them. |
 | `current` | `SkillCurrent \| None` | On a conflict, the skill's latest revision; otherwise None. |
+| `no_publisher` | `str` | Why the draft this call stored may have nobody to publish it: `sign_in_off` (the server runs without sign-in, so no caller is a person) or `no_other_admin` (no admin grant on the namespace names someone other than the draft's contributors). |
 | `forked_from` | `SkillForkedFrom \| None` | The original's revision the call read, as `{namespace, name, revision, content_sha256}`, whether or not the call stored a revision. |
 
 ## `skill.get`
@@ -154,6 +156,7 @@ Read one skill: its `SKILL.md`, its frontmatter and the files beside it.
 | `contributors` | `list[str]` | Everyone who saved part of the answered revision's unpublished text: each saver's subject and the principal that created its token. |
 | `open_draft` | `SkillOpenDraft \| None` | The latest revision when no decision names it; None when the skill has no open draft, and for a caller who may not write to the namespace. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the answered revision named when it was saved, against this build's registry. |
+| `no_publisher` | `str` | Why the answered draft may have nobody to publish it: `sign_in_off` (the server runs without sign-in, so no caller is a person) or `no_other_admin` (no admin grant on the namespace names someone other than `contributors`). |
 | `forked` | `bool` | Whether the answered revision's text was copied from another namespace's skill by `skill.fork`, or was saved over such a copy; false for a built-in and when no revision is answered. |
 | `forked_from` | `SkillForkedFrom \| None` | The original of a forked revision, as `{namespace, name, revision, content_sha256}`; None unless `forked` is true and the caller may read the original's namespace. |
 | `history` | `list[SkillHistoryEntry]` | With `history`, every act recorded on the skill, oldest first, each decision with its note; empty for a caller who may not write to the namespace. |
@@ -204,6 +207,7 @@ Save a skill folder as the next draft revision of the namespace's skill.
 | `note` | `str` | `''` | What this revision changes and why, at most 500 characters. |
 | `source` | `SkillSource` | *(computed)* | Where the files come from, each value at most 512 characters. |
 | `source_class` | `str \| None` | `None` | `derived`, `external` or `imported` to say the text is not the writer's own; None (the default) records `asserted`. |
+| `evidence` | `list[SkillEvidence]` | *(computed)* | The runs and memories this revision was built from, as ids: at most 50. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -214,10 +218,11 @@ Save a skill folder as the next draft revision of the namespace's skill.
 | `revision` | `int` | The revision stored, or the skill's latest when nothing was stored; 0 for a refused folder. |
 | `content_sha256` | `str` | The hash of the files sent, as `skill.check` computes it. |
 | `revision_state` | `Literal['', 'draft', 'published', 'rejected', 'superseded', 'withdrawn']` | The state of `revision`: `draft` for one this call stored. |
-| `refusals` | `list[SkillNote]` | Every rule that refused the save: the package rules of `skill.check`, and the namespace's bounds. |
+| `refusals` | `list[SkillNote]` | Every rule that refused the save: the package rules of `skill.check`, the namespace's bounds, and `evidence_unreadable` for each entry of `evidence` that names no row the caller can read. |
 | `findings` | `list[SkillNote]` | What a reviewer may want to read; a finding refuses nothing. |
 | `operations` | `list[SkillOperation]` | The operations and MCP tools the text names, as `skill.check` reports them. |
 | `current` | `SkillCurrent \| None` | On a conflict, the skill's latest revision; otherwise None. |
+| `no_publisher` | `str` | Why the draft this call stored may have nobody to publish it: `sign_in_off` (the server runs without sign-in, so no caller is a person) or `no_other_admin` (no admin grant on the namespace names someone other than the draft's contributors). |
 
 ## `skill.usage`
 

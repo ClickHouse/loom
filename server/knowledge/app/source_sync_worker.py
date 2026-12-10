@@ -31,6 +31,22 @@ refusal. The listing the mirror read gate needs records the oldest confirmation 
 stored copy, so a copy whose access was not confirmed within the stale window stops every
 copy of the source being served until it is confirmed or retired.
 
+While the source's sync state holds a refresh request (`knowledge.source.sync_now`), every
+selected resource is due for one read of its text, a `snapshot` one and one that waits to
+be tried again included. The turn records the request's stamp on each resource it asked
+for text (`refreshed_for`), whatever the resource's answer, and not for a refusal in a turn
+a refusal ended, so a turn the bound cuts keeps the request and the next one reads only the
+resources not yet stamped; the first complete turn clears it. The reads spend the pass's
+document bound and time bound as scheduled reads do.
+
+A registration's selection changes only through a replacement its owner registered, which
+keeps the source ID and advances the selection generation. The first turn after one
+retires every copy under the source's tag whose resource the selection no longer holds,
+before anything else and without the worker, and records the generation once it reached
+the end; a turn the pass bound cuts inside the sweep goes on from the copies still stored.
+A resource both selections hold keeps its copy, its address and its entry, so it is not
+read again; an added one has no copy and is read by that turn.
+
 A turn needs the owner's standing (an active directory account, no revocation since the
 registration, a writer grant in the namespace), the collection's current approval of the
 registration's mode and the owner's worker account at the registered generation; each
@@ -96,6 +112,10 @@ _LISTED = "worker_listed_at"
 # is not read again for its metadata alone. A read for the metadata that times out waits
 # half the stale window instead (`retry_at`), as a resource without a copy does.
 _REFUSED_AT = "refused_at"
+# On a resource's entry: the stamp of the refresh request its text was last asked for.
+_REFRESHED_FOR = "refreshed_for"
+# The mirror sync state key for the selection generation whose sweep reached the end.
+_SWEPT = "worker_selection_swept"
 
 
 async def registered(src: KnowledgeSource) -> KnowledgeSource | None:
@@ -120,15 +140,16 @@ async def require_current(src: KnowledgeSource) -> None:
             raise sync.SourceGone(sync._cursor_of(src))
 
 
-type Authority = Literal["current", "gone", "unserved"]
+type Authority = Literal["current", "gone", "revoked", "unserved"]
 
 
 async def authority(src: KnowledgeSource, directory: LiveSourceDirectory) -> Authority:
     """`current` while the collection approves the registration's mode at its generation and
     the owner's worker account is active at the registered generation, as `CurrentRead`
     checks them for each request; `gone` when a read no longer matches, which no later read
-    undoes for this registration; `unserved` when this process's routes file does not
-    provision the profile. A read that fails raises."""
+    undoes for this registration; `revoked` when the account still matches and its owner
+    disconnected it, which asked for no copy's deletion; `unserved` when this process's
+    routes file does not provision the profile. A read that fails raises."""
     try:
         config, _ = decode_worker_source(src)
     except WorkerSourceRefused:
@@ -147,12 +168,11 @@ async def authority(src: KnowledgeSource, directory: LiveSourceDirectory) -> Aut
     if (
         approval != config.approval_generation
         or record is None
-        or not record.active
         or record.binding.connection_generation != config.owner_connection_generation
         or record.binding.profile_digest != config.profile_digest
     ):
         return "gone"
-    return "current"
+    return "current" if record.active else "revoked"
 
 
 async def account_current(src: KnowledgeSource, directory: LiveSourceDirectory) -> bool:
@@ -221,6 +241,19 @@ class _Copy:
         read = max((t for t in (refused, copied) if t), default=None)
         return interval is not None and (read is None or now - read >= timedelta(seconds=interval))
 
+    def refresh_due(self, requested: str) -> bool:
+        """Whether the waiting refresh request stamped `requested` ('' when none waits)
+        still owes this resource a read of its text."""
+        return bool(requested) and self.entry.get(_REFRESHED_FOR) != requested
+
+    def forget(self) -> None:
+        """Drop what the entry says of a copy that is gone or replaced, keeping the
+        request its text was read for."""
+        kept = self.entry.get(_REFRESHED_FOR)
+        self.entry.clear()
+        if kept:
+            self.entry[_REFRESHED_FOR] = kept
+
     def check_due(self, now: datetime) -> bool:
         return not self.confirmed_within(_stale() / 2, now)
 
@@ -260,11 +293,14 @@ class _Turn:
         directory: LiveSourceDirectory,
         run: sync.Pass,
         result: sync.TurnResult,
+        requested: str = "",
     ) -> None:
         self.src = src
         self.directory = directory
         self.run = run
         self.result = result
+        # The stamp of the refresh request that waited when the turn started, or ''.
+        self.requested = requested
         self.config, _ = decode_worker_source(src)
         # Stored copies whose resource answered `unsupported` as their confirmation was
         # about to lapse.
@@ -363,7 +399,7 @@ class _Turn:
             return False
         self.result.changed += 1
         if not copy.stored:
-            copy.entry.clear()
+            copy.forget()
         copy.stored = copy.named = True
         copy.entry["sha"] = reading.content_sha256
         return True
@@ -377,7 +413,7 @@ class _Turn:
 
     async def visit(self, copy: _Copy, now: datetime) -> None:
         """Copy or check one resource; a refusal that ends the turn fails its result."""
-        due = copy.copy_due(self.config.interval_seconds, now)
+        due = copy.copy_due(self.config.interval_seconds, now) or copy.refresh_due(self.requested)
         content = due and self.run.left > 0
         if due and not content:
             # Out of the document bound: the copy waits for a pass with room, which the
@@ -390,6 +426,9 @@ class _Turn:
             answer = await self._ask(copy.item, content=content)
         except WorkerReadRefused as refusal:
             await self._refused(copy, refusal, asked, content=content)
+            # A refusal in a turn a refusal ended is not taken as the resource's answer: the
+            # request still owes it a read.
+            self._refreshed(copy, content=content and self.result.status == "ok")
             return
         if isinstance(answer, WorkerReading):
             if await self._write(copy, answer):
@@ -401,6 +440,14 @@ class _Turn:
                 self._retry_later(copy, asked, resource_word=True)
         if copy.stored:
             copy.entry["verified_at"] = asked.isoformat()
+        self._refreshed(copy, content=content)
+
+    def _refreshed(self, copy: _Copy, *, content: bool) -> None:
+        """The waiting refresh request has had its read of this resource's text, whatever
+        the resource's answer was: recorded once the answer is applied, so the request
+        reads it once."""
+        if content and self.requested:
+            copy.entry[_REFRESHED_FOR] = self.requested
 
     async def _authority_holds(self) -> bool:
         with sequential_reads():
@@ -431,7 +478,7 @@ class _Turn:
             if await sync.retire(self.src, copy.uri):
                 self.result.removed += 1
             copy.stored = False
-            copy.entry.clear()
+            copy.forget()
             self._retry_later(copy, asked, resource_word=True)
             self.result.note = "copy_unconfirmable"
 
@@ -466,7 +513,7 @@ class _Turn:
             if copy.stored and await sync.retire(self.src, copy.uri):
                 result.removed += 1
             copy.stored = False
-            copy.entry.clear()
+            copy.forget()
             self._retry_later(copy, asked, resource_word=True)
             return
         if reason == "unsupported" and not copy.stored:
@@ -503,7 +550,9 @@ async def _known_copies(
     src: KnowledgeSource, selected: tuple[ResourceIdentity, ...], recorded: dict[str, Any]
 ) -> list[_Copy]:
     """Each selected resource's copy. A copy's address is its source ID's and its resource's,
-    and a registration's selection never changes, so every stored copy is a selected one."""
+    and a replaced selection keeps the source ID, so a resource both selections hold keeps
+    its copy and its entry. The copies of resources a replacement took out are not read
+    here: the sweep retires them (`_sweep`)."""
     uris = [resource_uri(src.source_id, item.id) for item in selected]
     tag = source_id_tag(src.source_id)
     with sequential_reads():
@@ -515,9 +564,43 @@ async def _known_copies(
         if uri in stored:
             entry = dict(raw)
         else:
-            entry = {"retry_at": raw["retry_at"]} if "retry_at" in raw else {}
+            entry = {k: raw[k] for k in ("retry_at", _REFRESHED_FOR) if k in raw}
         copies.append(_Copy(item, uri, uri in stored, entry, stored.get(uri, False)))
     return copies
+
+
+async def _sweep(
+    src: KnowledgeSource,
+    generation: int,
+    selected: tuple[ResourceIdentity, ...],
+    detail: dict[str, Any],
+    run: sync.Pass,
+    result: sync.TurnResult,
+) -> None:
+    """Retire the copies the selection no longer holds, once per replaced selection: every
+    live copy the sync wrote under the source's tag whose address is not a selected
+    resource's. It asks the worker nothing and spends no place in the document bound. A
+    first generation's selection was never replaced, so it is never swept. Out of time,
+    the sweep stops and records nothing, so the next turn lists the copies again; only a
+    sweep that reached the end records its generation."""
+    if generation <= 1 or detail.get(_SWEPT) == generation:
+        return
+    held = {resource_uri(src.source_id, item.id) for item in selected}
+    with sequential_reads():
+        stored = await source_store.source_revisions(
+            src.org, src.mirror, source_id_tag(src.source_id), searchable_only=False
+        )
+    for copy in stored:
+        if copy["source_uri"] in held:
+            continue
+        if run.budget.exhausted():
+            result.mark(sync.TurnMark.PASS_BOUND)
+            return
+        await require_current(src)
+        pass_context.check_stop()
+        if await sync.retire(src, copy["source_uri"]):
+            result.removed += 1
+    result.kind_state[_SWEPT] = generation
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
@@ -529,16 +612,24 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     src = dataclasses.replace(src, mirror=mirror)
     result = sync.TurnResult(mirror=mirror, full=True)
     detail = json_object((await sync.mirror_state(src, mirror)).get("detail", ""))
+    # The refresh request the turn started with, which its end clears by this stamp.
+    requested = str(json_object(state.get("detail", "")).get("requested_at") or "")
     async with private_sync.mirror_costs(src.org, mirror, sync.WORKER):
         set_worker_identity(sync.WORKER, org=src.org, namespace=mirror)
-        await _sync_copies(src, detail, run, result)
+        await _sync_copies(src, detail, run, result, requested=requested)
     return result
 
 
 async def _sync_copies(
-    src: KnowledgeSource, detail: dict[str, Any], run: sync.Pass, result: sync.TurnResult
+    src: KnowledgeSource,
+    detail: dict[str, Any],
+    run: sync.Pass,
+    result: sync.TurnResult,
+    *,
+    requested: str = "",
 ) -> None:
     config, selected = decode_worker_source(src)
+    await _sweep(src, config.selection_generation, selected, detail, run, result)
     recorded = detail.get(WORKER_COPIES)
     copies = await _known_copies(src, selected, recorded if isinstance(recorded, dict) else {})
     listed = str(detail.get(_LISTED) or "")
@@ -548,7 +639,9 @@ async def _sync_copies(
     due = [
         c
         for c in copies
-        if c.copy_due(config.interval_seconds, now) or (c.stored and c.check_due(now))
+        if c.copy_due(config.interval_seconds, now)
+        or c.refresh_due(requested)
+        or (c.stored and c.check_due(now))
     ]
     oldest = _oldest_confirmation(copies)
     if not due and oldest is not None and oldest.isoformat() == listed:
@@ -564,10 +657,13 @@ async def _sync_copies(
         # This process's routes file does not provision the profile: an operator's matter.
         result.fail("unavailable", "unavailable")
         return
-    if not await connected_accounts.worker_owner_standing(src):
+    # A revoked account keeps the registration and every copy, unserved, until the
+    # source is retired; its turn fails on every pass, which is no failure of the pass.
+    result.owner_revoked = held == "revoked"
+    if result.owner_revoked or not await connected_accounts.worker_owner_standing(src):
         result.fail("owner_unavailable", "owner_unavailable")
         return
-    work = _Turn(src, directory, run, result)
+    work = _Turn(src, directory, run, result, requested)
     await _visit_due(work, due, now)
     await work.retire_lapsing(copies)
     _keep(result, copies)

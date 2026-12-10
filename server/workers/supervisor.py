@@ -339,9 +339,9 @@ class WorkerSupervisor:
                 )
                 retry_streak = failures.completed(ctx)
                 # A clean pass that found nothing sleeps the
-                # spec's idle interval; a pass that did work keeps the
-                # interval; one that noted a failed leg retries sooner on a
-                # long-interval worker.
+                # spec's idle interval, one that left work its behind interval;
+                # a pass that did work keeps the interval; one that noted a
+                # failed leg retries sooner on a long-interval worker.
                 await self._sleep_or_drain(
                     next_interval_seconds(
                         spec,
@@ -453,14 +453,18 @@ def next_interval_seconds(
     """How long a finished pass holds the loop. A clean pass
     that marked itself idle (`pass_context.mark_idle()`: no stub, no orphan,
     no unentitied row) on a spec with an `idle_interval_seconds` waits that
-    long. A pass with a noted failed leg on a worker whose interval is longer
-    than `worker_partial_retry_s` retries after that long, doubled for each
-    further failing pass in a row (`streak`), never past the interval. Every other
-    pass waits the interval, so the poll follows the work instead of running
-    hundreds of empty passes an hour."""
+    long, and one that marked itself behind (`pass_context.mark_behind()`) on a
+    spec with a `behind_interval_seconds` waits that long. A pass with a noted failed
+    leg on a worker whose interval is longer than `worker_partial_retry_s` retries
+    after that long, doubled for each further failing pass in a row (`streak`), never
+    past the interval. Every other pass waits the interval, so the poll follows the
+    work instead of running hundreds of empty passes an hour."""
     idle = spec.idle_interval_seconds
     if idle is not None and idle > 0 and not partial and ctx is not None and ctx.idle:
         return float(idle)
+    behind = spec.behind_interval_seconds
+    if behind is not None and behind > 0 and not partial and ctx is not None and ctx.behind:
+        return float(behind)
     interval = float(spec.interval_seconds)
     if partial and interval > settings.worker_partial_retry_s:
         return min(interval, settings.worker_partial_retry_s * float(2 ** max(streak - 1, 0)))

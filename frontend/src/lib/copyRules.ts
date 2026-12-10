@@ -1,7 +1,7 @@
 // What a copy rule selects, in words, what the rule dialog's fields send, and what a
-// preview, a run and a past run say. The one place the wording lives: the Copy rules page
-// and its dialogs read it.
-import type { CopyRule, CopyRuleConditions, CopyRuleRun } from "../api/copyRules";
+// preview, a run, a schedule, a rule's last unattended run and a past run say. The one
+// place the wording lives: the Copy rules page and its dialogs read it.
+import type { CopyRule, CopyRuleConditions, CopyRuleLastRun, CopyRuleRun } from "../api/copyRules";
 import { ApiError } from "./errors";
 import { fmtInt } from "./format";
 import { isRecord } from "./guards";
@@ -9,8 +9,9 @@ import { isRecord } from "./guards";
 /** A rule's name as the server takes one (`server/memory/domain/copy_rules.py`). */
 export const RULE_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-/** The server's bounds on a condition's text, a tag list and the update window. */
-export const LIMITS = { text: 256, tags: 50, days: 3650 } as const;
+/** The server's bounds on a condition's text, a tag list, the update window, and the
+ *  readers and the window of a served-to condition. */
+export const LIMITS = { text: 256, tags: 50, days: 3650, readers: 20, servedDays: 90 } as const;
 
 /** The types the dialog offers. A profile and a definition are never copied by a rule, and
  *  a rule saved elsewhere with another type keeps it. */
@@ -25,6 +26,15 @@ export const COPY_RULES_ABSENT = "Copy rules are not available on this deploymen
 
 const isText = (v: unknown): v is string => typeof v === "string" && v !== "";
 const isTags = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every(isText);
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1;
+
+/** A served-to condition in words; null unless it holds its two numbers and nothing else. */
+function servedWords(v: unknown): string | null {
+  if (!isRecord(v) || Object.keys(v).some((k) => k !== "readers" && k !== "within_days")) return null;
+  const { readers, within_days: days } = v;
+  if (!isCount(readers) || !isCount(days)) return null;
+  return `served to at least ${readers} ${readers === 1 ? "reader" : "readers"} in ${days} ${days === 1 ? "day" : "days"}`;
+}
 
 /** Each condition's words, in the order a rule states them; null for a value the condition
  *  does not take. */
@@ -42,11 +52,13 @@ const WORDS: Record<keyof CopyRuleConditions, (v: unknown) => string | null> = {
         : `updated in the last ${v} days`
       : null,
   agent: (v) => (isText(v) ? `from agent ${v}` : null),
+  served_to: servedWords,
 };
 
 const KNOWN = Object.keys(WORDS) as (keyof CopyRuleConditions)[];
 
-/** The conditions that select; the update window and the agent only narrow a rule. */
+/** The conditions that select; the update window, the agent and served-to only narrow a
+ *  rule. */
 const SELECTING = ["memory_type", "key_prefix", "tags_all", "tags_any", "pinned", "verified"] as const;
 
 /** Whether the conditions hold one that selects. */
@@ -81,6 +93,9 @@ export interface ConditionsForm {
   /** The window as typed; "" for none. */
   days: string;
   agent: string;
+  /** The served-to condition's readers and days as typed; "" for none. Both or neither. */
+  servedReaders: string;
+  servedDays: string;
 }
 
 export const EMPTY_FORM: ConditionsForm = {
@@ -92,6 +107,8 @@ export const EMPTY_FORM: ConditionsForm = {
   verified: false,
   days: "",
   agent: "",
+  servedReaders: "",
+  servedDays: "",
 };
 
 /** The conditions the fields state: only the ones that are set. A key prefix and an agent
@@ -99,6 +116,8 @@ export const EMPTY_FORM: ConditionsForm = {
  *  space at either end is part of the rule, and a save without it would select other keys. */
 export function toConditions(form: ConditionsForm): CopyRuleConditions {
   const days = form.days.trim();
+  const readers = form.servedReaders.trim();
+  const servedDays = form.servedDays.trim();
   return {
     ...(form.type && { memory_type: form.type }),
     ...(form.keyPrefix.trim() && { key_prefix: form.keyPrefix }),
@@ -108,6 +127,7 @@ export function toConditions(form: ConditionsForm): CopyRuleConditions {
     ...(form.verified && { verified: true as const }),
     ...(days && { updated_within_days: Number(days) }),
     ...(form.agent.trim() && { agent: form.agent }),
+    ...(readers && servedDays && { served_to: { readers: Number(readers), within_days: Number(servedDays) } }),
   };
 }
 
@@ -122,6 +142,8 @@ export function formOf(conditions: CopyRuleConditions): ConditionsForm {
     verified: conditions.verified === true,
     days: conditions.updated_within_days === undefined ? "" : String(conditions.updated_within_days),
     agent: conditions.agent ?? "",
+    servedReaders: conditions.served_to === undefined ? "" : String(conditions.served_to.readers),
+    servedDays: conditions.served_to === undefined ? "" : String(conditions.served_to.within_days),
   };
 }
 
@@ -338,12 +360,106 @@ export function runRefusal(e: unknown): keyof typeof RUN_REFUSED | null {
   return e.serverMessage.includes(RUN_BUSY) ? "busy" : null;
 }
 
+// What a rule's schedule and its last unattended run say.
+
+/** The interval the Schedule switch consents to, in hours. Any other interval is set
+ *  through the API, an SDK or the command line. */
+export const DAILY_HOURS = 24;
+
+/** The Schedule switch's label, and the button that consents from the preview. */
+export const SCHEDULE_SWITCH = "Run daily";
+export const SCHEDULE_LABEL = "Schedule daily";
+
+/** Under the owner's switch: a scheduled run accepts nothing. */
+export const SCHEDULE_HINT = "Runs propose; someone other than you accepts";
+
+/** Why the owner's switch is off-limits while the rule is paused. */
+export const SCHEDULE_NEEDS_ENABLED = "Enable the rule to schedule it.";
+
+/** Above the rules while the deployment makes no scheduled run. */
+export const RUNS_OFF = "Scheduled runs are turned off on this deployment. Schedules are kept.";
+
+/** What the Revise dialog says of a rule that holds a schedule. */
+export const REVISE_ENDS_SCHEDULE = "Editing the conditions turns the schedule off";
+
+/** What a consent says when the answering server names the schedule among the fields it
+ *  does not know (a replica of the build before schedules, during a rolling upgrade). */
+export const SCHEDULE_IGNORED =
+  "Nothing was scheduled: this server does not store schedules yet. Try again in a moment.";
+
+/** Whether `rule` holds a schedule, live or paused. A rule a server answers without one
+ *  holds none. */
+export const scheduled = (rule: Pick<CopyRule, "schedule">): boolean => whole(rule.schedule?.every_hours) > 0;
+
+/** A rule's schedule in words. */
+export function scheduleWords(rule: Pick<CopyRule, "schedule" | "enabled">): string {
+  const hours = whole(rule.schedule?.every_hours);
+  if (hours === 0) return "Not scheduled";
+  const every =
+    hours === DAILY_HOURS ? "Scheduled daily" : hours === 1 ? "Runs every hour" : `Runs every ${fmtInt(hours)} hours`;
+  return rule.enabled ? every : `${every}; paused`;
+}
+
+/** Why the previewed rule cannot be scheduled, or null: the preview is whole. A preview with
+ *  nothing new to propose can be: a schedule is for what matches later. */
+export function scheduleUnavailable(answer: Pick<CopyRuleRun, "truncated">): string | null {
+  if (answer.truncated === null) return SOURCE_COUNTS_WITHHELD;
+  return answer.truncated === false ? null : "Narrow the rule first.";
+}
+
+/** What the last run proposed, with the writes that failed when there were any. */
+export function lastRunCounts(run: Pick<CopyRuleLastRun, "applied" | "failed">): string {
+  const failed = whole(run.failed);
+  return `proposed ${fmtInt(whole(run.applied))}` + (failed > 0 ? `, ${fmtInt(failed)} could not be written` : "");
+}
+
+/** The rule's undecided proposals when its last run ended. */
+export const undecidedWords = (run: Pick<CopyRuleLastRun, "pending">) => `Undecided: ${fmtInt(whole(run.pending))}`;
+
+/** Why a run was refused, by its code (`RUN_REASONS` in
+ *  `server/memory/domain/copy_rules.py`; `copyRules.test.ts` reads the codes there). */
+const RUN_STOPPED: Record<string, string> = {
+  owner_lost_access: "Stopped: the owner no longer reads the source or writes here by a grant.",
+  owner_revoked: "Stopped: the owner's sign-in was revoked or deactivated after they scheduled it.",
+  restricted: "Stopped: a scheduled run never reads a restricted namespace.",
+  rule_too_wide: `Stopped: the rule selects more than ${MOST} memories. Narrow it.`,
+  usage_unavailable: "Stopped: read receipts are off, so the served-to condition cannot be checked.",
+  conditions_unreadable: "Stopped: this server cannot read what the rule selects.",
+};
+
+/** A failed run is tried again whatever its code; one code says what failed. */
+const RUN_FAILED = "Failed. It is tried again within the hour.";
+const RUN_FAILED_BY: Record<string, string> = {
+  standing_unverified: "Failed: the owner's access could not be checked. It is tried again within the hour.",
+};
+
+/** What the last run's outcome and reason say under its line; null for a run that ran,
+ *  whose line says what it proposed. A null reason is one the server withheld from a viewer
+ *  who neither owns the rule nor reads its source: it is said so, never guessed from the
+ *  outcome. A refused run's code, or an outcome, this dashboard does not know is said with
+ *  the code. */
+export function runWords(outcome: string, reason: string | null | undefined): string | null {
+  const unknown = (code: string) => `Stopped for a reason this dashboard does not know (${code}).`;
+  if (outcome === "ran") return null;
+  if (outcome === "waiting")
+    return `Waiting: ${RUN_BOUNDS.pending} proposals undecided. Decide some and the next run proposes more.`;
+  if (outcome !== "refused" && outcome !== "failed") return unknown(outcome);
+  if (reason == null) return "Stopped. The reason is shown to the rule's owner and to readers of the source.";
+  if (outcome === "failed") return Object.hasOwn(RUN_FAILED_BY, reason) ? RUN_FAILED_BY[reason] : RUN_FAILED;
+  return Object.hasOwn(RUN_STOPPED, reason) ? RUN_STOPPED[reason] : unknown(reason || outcome);
+}
+
 /** One preview's or run's record, as Past runs lists it. */
 export interface PastRun {
   rule: string;
   revision: number;
   /** True only for a record that says it wrote. */
   run: boolean;
+  /** What started a run (`manual`, `schedule` or `request`); null for a record that does
+   *  not say. */
+  trigger: string | null;
+  /** The owner on whose authority a run was made; null for a record that does not say. */
+  authorizedBy: string | null;
   /** What the run proposed, or what the preview would have; null when the record
    *  withholds it. */
   proposed: number | null;
@@ -368,27 +484,49 @@ export function pastRun(subject: Record<string, unknown>): PastRun | null {
     const v = subject[field];
     return typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null;
   };
+  const text = (field: string) => {
+    const v = subject[field];
+    return isText(v) ? v : null;
+  };
   const rule = subject.rule_id;
   const revision = count("revision");
   const run = subject.dry_run === false;
   if (typeof rule !== "string" || rule === "" || revision === null) return null;
+  // Every reader of the namespace reads the two, with or without the source's counts.
+  const made = { trigger: text("trigger"), authorizedBy: text("authorized_by") };
   const failed = count("failed") ?? 0;
   if (subject.source_counts === WITHHELD) {
     const applied = run ? count("applied") : null;
     if (run && applied === null) return null;
-    return { rule, revision, run, proposed: applied, held: null, failed, withheld: true };
+    return { rule, revision, run, ...made, proposed: applied, held: null, failed, withheld: true };
   }
   const noop = count("noop");
   const refused = count("refused");
   const proposed = count(run ? "applied" : "would_apply");
   if (noop === null || refused === null || proposed === null) return null;
   const reasons = isRecord(subject.reasons) ? subject.reasons : {};
-  return { rule, revision, run, proposed, held: heldBack({ noop, refused, reasons }), failed, withheld: false };
+  const held = heldBack({ noop, refused, reasons });
+  return { rule, revision, run, ...made, proposed, held, failed, withheld: false };
 }
 
-/** A past record's kind, and its count of proposals: a preview proposed none, so its count
- *  says so. */
-export const pastKind = (past: PastRun) => (past.run ? "Run" : "Preview");
+/** A past record's kind: a preview, the owner's own run (a record that names no trigger
+ *  is one), a run the schedule started, or one a service account asked for. */
+export function pastKind(past: Pick<PastRun, "run" | "trigger">): string {
+  if (!past.run) return "Preview";
+  return past.trigger === "schedule" ? "Scheduled" : past.trigger === "request" ? "Requested" : "Run";
+}
+
+/** Who a past record's By names: the owner on whose authority the run was made when the
+ *  record says, else `actor`, who made the call; and for a run a service account asked
+ *  for, that account beside the owner. */
+export function pastBy(past: PastRun | null, actor: string): { authorizer: string; requester: string | null } {
+  return {
+    authorizer: past?.authorizedBy ?? actor,
+    requester: past?.trigger === "request" && past.authorizedBy !== null && actor !== "" ? actor : null,
+  };
+}
+
+/** A past record's count of proposals: a preview proposed none, so its count says so. */
 export const pastProposed = (past: PastRun) => {
   if (past.proposed === null) return WITHHELD;
   return past.run ? fmtInt(past.proposed) : `${fmtInt(past.proposed)} would be`;

@@ -47,7 +47,7 @@ Discover the namespaces in the org a person can join or ask for: public ones and
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `query` | `str` | `''` | Substring match on the namespace name or description, or on a public namespace's guide summary. |
 | `limit` | `int` | `50` | At most this many rows, most members first. |
-| `include_closed` | `bool` | `False` | `closed` rows (bench/scratch) are omitted unless asked for, and then listed only where the caller holds a grant or request, or to a flat admin. |
+| `include_closed` | `bool` | `False` | `closed` rows (bench/scratch) are omitted unless asked for, and then listed only where the caller, or a delegated token's creator, holds a grant or request, or to a flat admin. |
 | `kinds` | `list[str]` | *(computed)* | Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty lists every kind. |
 
 | Output field | Type | Meaning |
@@ -138,12 +138,13 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `capture_generation_io` | `bool \| None` | Whether prompt/completion text goes to Langfuse; None inherits the server default. |
 | `coverage_sweep` | `bool \| None` | Forces the extraction coverage sweep on or off; None lets the density gates decide. |
 | `consolidation_enabled` | `bool \| None` | True when background `memory.consolidate` runs on this namespace. |
-| `daily_cost_cap_usd` | `float \| None` | Upstream spend cap per rolling 24 hours, in USD; 0 inherits the global cap. |
-| `daily_user_cost_cap_usd` | `float \| None` | Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default. |
+| `daily_cost_cap_usd` | `float \| None` | Upstream spend cap over the current hour and the 24 before it, in USD; 0 inherits the global cap. |
+| `daily_user_cost_cap_usd` | `float \| None` | Separate daily cap for each named user_id, USD; 0 inherits the server default. |
 | `budget_alert_inbox` | `str \| None` | Task inbox owned by this namespace for budget warnings; empty disables them. |
 | `reminder_inbox` | `str \| None` | Task inbox owned by this namespace that receives its weekly reminder; empty for none. |
 | `conflict_threshold` | `float \| None` | Cosine at which a write is flagged `conflicted`; None inherits the server threshold. |
 | `retention_days` | `int \| None` | Rows older than this many days are deleted, except memory, document and chunk rows under the Postgres authority; 0 inherits the global retention. |
+| `effective_retention_conversations_days` | `int \| None` | Effective conversation TTL in days: namespace `retention_days` when non-zero, otherwise deployment `retention_conversations_days` (0 = forever). |
 | `warm_days` | `int \| None` | Rows older than this many days move to the warm tier; 0 inherits the global tiering. |
 | `visibility` | `Literal['private', 'public'] \| None` | `private` (members only) or `public` (readable org-wide, listed by `namespace.browse`). |
 | `requires_approval` | `bool \| None` | Read only under `inherit`: true makes every self-join, viewer included, wait for an admin. |
@@ -323,11 +324,14 @@ Enumerate every namespace the caller can see (own + granted + public).
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `active_only` | `bool` | `True` | True lists active namespaces only; false includes soft-deleted ones. |
 | `tags` | `list[str]` | *(computed)* | ANY-match filter |
-| `limit` | `int` | `200` | At most this many rows, in namespace-name order; 1 to 2,000. |
+| `limit` | `int` | `200` | Rows per page, in namespace-name order; 1 to 2,000. |
+| `cursor` | `str \| None` | `None` | Resume after the previous page with the same filters; unset for the first page. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[_NamespaceEntry]` | The org's registry rows matching the filters, in namespace-name order. |
+| `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
+| `truncated` | `bool` | True when more rows follow this page (`next_cursor` is set). |
 
 ## `namespace.list_categories`
 
@@ -397,7 +401,7 @@ Record a visit to a namespace, clearing its new mark.
 
 ## `namespace.register`
 
-Create a shared memory workspace within an org; caller becomes admin.
+Create a shared memory workspace within an org; caller (a delegated token: its creator) becomes admin.
 
 `POST /v1/namespace.register` · MCP `loom_namespace_register` · role `viewer` · idempotent · audited
 
@@ -416,7 +420,7 @@ Create a shared memory workspace within an org; caller becomes admin.
 | `coverage_sweep` | `bool \| None` | `None` | The extraction coverage sweep per namespace. |
 | `consolidation_enabled` | `bool \| None` | `None` | background memory.consolidate |
 | `daily_cost_cap_usd` | `float \| None` | `None` | 0.0 inherits the global cap. |
-| `daily_user_cost_cap_usd` | `float \| None` | `None` | Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default. |
+| `daily_user_cost_cap_usd` | `float \| None` | `None` | Separate daily cap for each named user_id, USD; 0 inherits the server default. |
 | `budget_alert_inbox` | `str \| None` | `None` | Existing task inbox owned by this namespace for budget warnings; empty disables them. |
 | `reminder_inbox` | `str \| None` | `None` | Task inbox owned by this namespace that receives its weekly reminder, where every reader of the inbox sees how much waits and which accounts should act; empty turns the reminder off and None, the default, keeps the stored inbox. |
 | `conflict_threshold` | `float \| None` | `None` | Omitted keeps the stored threshold; an explicit null inherits LOOM_CONFLICT_THRESHOLD. |
@@ -442,6 +446,7 @@ Create a shared memory workspace within an org; caller becomes admin.
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `updated_at` | `datetime` | When the registry row was written (UTC, whole seconds). |
 | `visibility` | `Literal['private', 'public']` | The visibility stored by this write (`private` for a restricted namespace). |
+| `retention_applies_by` | `datetime \| None` | When a change of `retention_days` reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
 
 ## `namespace.register_category`
 
@@ -657,11 +662,35 @@ Draft changes to a namespace's extraction rules, categories and guide from what 
 | `proposals` | `list[TuneProposal]` | The drafts, extraction instructions first, then categories, the guide, chunking and extractor routes. |
 | `guide_revision` | `int \| None` | The guide's current revision (0: none written), which a guide draft's `expected_revision` carries; None when the guide could not be read. |
 | `categories_registered` | `int \| None` | Categories registered in the namespace now; None when they could not be read. |
-| `extraction_policy` | `str \| None` | The operator extraction policy the namespace's extractions run under (the org's, then the namespace's), for an org admin; None otherwise. |
+| `extraction_policy` | `str \| None` | The operator extraction policy the namespace's extractions run under (the org's, then the namespace's), for the org's admin or an admin of the namespace; None otherwise. |
 | `extraction_policy_unavailable` | `str` | Why `extraction_policy` is None, or "". |
 | `chunking` | `ChunkingSample \| None` | The namespace's documents re-chunked at the current values, the evidence a chunking draft is judged on; null when the namespace has no live document or the sample could not be read. |
 | `skipped` | `list[str]` | Sections that drafted nothing, as "section: reason": a read that failed, or evidence that rules the draft out. |
 | `model_used` | `bool` | Proposals use no model: every draft is built from the rows, the documents, the audit and the current settings. |
+
+## `namespace.tune_apply`
+
+Apply the guide and category drafts of `namespace.tune` that a person reviewed, each named by its id.
+
+`POST /v1/namespace.tune_apply` · MCP `loom_namespace_tune_apply` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `proposals` | `list[TuneApplyProposal]` | required | The drafts to apply, 1 to 20, in the order they are applied. |
+| `min_rows` | `int` | `5` | The `min_rows` the drafts were read with (default 5, 2 to 10,000). |
+| `max_category_proposals` | `int` | `5` | The `max_category_proposals` the drafts were read with (default 5, 0 to 20). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `results` | `list[TuneApplyResult]` | One result per proposal, in the order sent. |
+| `applied` | `int` | Results with status `applied`. |
+| `noop` | `int` | Results with status `noop`. |
+| `refused` | `int` | Results with status `refused`. |
+| `not_proposed` | `int` | Results with status `not_proposed`. |
+| `not_applicable` | `int` | Results with status `not_applicable`. |
+| `failed` | `int` | Results with status `failed`. |
 
 ## `namespace.validate`
 

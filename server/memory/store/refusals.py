@@ -20,8 +20,10 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, ChecksRequiredError, ValidationError
 from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.repo_base import _CHClient
+from server.core.vectors.index import state as index_state
 from server.erasure.domain.scopes import may_cover
 from server.memory.domain import refusals
+from server.memory.domain.vector_index import MEMORY_INDEX
 
 # Protocol constant: an eraser acquires every stripe of its scope (a user erasure the
 # organization's too); a publisher one stripe of each of its scopes.
@@ -34,6 +36,12 @@ _writer: Callable[[], str] | None = None
 _shared_permit: ContextVar[tuple[str, str, str, str] | None] = ContextVar(
     "shared_refusal_permit", default=None
 )
+
+
+class RefusalLocked(pg.PostgresUnavailableError):
+    """An erasure holds, or waits for, the organization's or the namespace's refusal lock
+    (`lock_postgres`). Raised before any statement that writes, so nothing was sent; the
+    answer stays the retryable 503 of a Postgres outage."""
 
 
 _CH_SCOPE = (
@@ -246,12 +254,22 @@ async def shared_retirement(ch: _CHClient, row: Mapping[str, Any]) -> AsyncItera
 
 
 async def _delete_old_shared(ch: _CHClient, row: Mapping[str, Any]) -> None:
+    """The key's rows below the retirement, in the table and in the history of shared
+    copies: a read at a past record time serves no copy whose source cannot be proved."""
     set_query_tag("memory.retire_orphan_shared")
+    params = {c: row[c] for c in ("org", "namespace", "memory_key", "version")}
     await ch.execute(
         "DELETE FROM loom.shared WHERE org={org:String} "
         "AND namespace={namespace:String} AND memory_key={memory_key:String} "
         "AND version < {version:UInt64}",
-        params={c: row[c] for c in ("org", "namespace", "memory_key", "version")},
+        params=params,
+        settings={"lightweight_deletes_sync": 2},
+    )
+    await ch.execute(
+        "DELETE FROM loom.shared_versions WHERE org = {org:String} "
+        "AND namespace = {namespace:String} AND memory_key = {memory_key:String} "
+        "AND version < {version:UInt64}",
+        params=params,
         settings={"lightweight_deletes_sync": 2},
     )
 
@@ -558,25 +576,50 @@ async def lock_postgres(
 ) -> None:
     """Lock scope admission before generation rows, including empty/new namespaces. An
     erasure locks its scope exclusively; a user erasure also locks the organization
-    exclusively (`erasure_fence_names`), a namespace erasure shares it with writers."""
-    scopes: dict[str, bool] = {}
+    exclusively (`erasure_fence_names`), a namespace erasure shares it with writers.
+
+    A writer does not queue for its organization and namespace locks: only an erasure
+    takes them exclusively, and a try-lock fails while one holds or waits for them, so
+    the writer answers `RefusalLocked` rather than holding a pooled connection for the
+    erasure's whole run. Its user locks, which a forget takes exclusively, and every later
+    lock of the transaction wait up to `pg_commit_lock_timeout_ms`. An erasure waits on
+    its own connection, unbounded."""
     orgs = {str(row["org"]) for row in rows}
-    if erasure is not None:
-        orgs.add(erasure[1])
-    exclusive_org = erasure is not None and erasure[0] == "user_id"
-    # Every transaction takes organization locks first, including multi-namespace erasure.
-    for org in sorted(orgs):
-        fn = "pg_advisory_xact_lock" if exclusive_org else "pg_advisory_xact_lock_shared"
-        await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", _scope("org", org, ""))
+    namespaces: dict[str, bool] = {}
+    users: dict[str, bool] = {}
     for row in rows:
         org = str(row["org"])
-        scopes[_scope("namespace", org, str(row["namespace"]))] = False
-        scopes[_scope("user_id", org, str(row.get("user_id") or "-"))] = forgetting
+        namespaces[_scope("namespace", org, str(row["namespace"]))] = False
+        users[_scope("user_id", org, str(row.get("user_id") or "-"))] = forgetting
     if erasure is not None:
-        scopes[_scope(*erasure)] = True
-    for name, exclusive in sorted(scopes.items()):
-        fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
-        await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
+        orgs.add(erasure[1])
+        if erasure[0] == "user_id":
+            users[_scope(*erasure)] = True
+        else:
+            namespaces[_scope(*erasure)] = True
+    exclusive_org = erasure is not None and erasure[0] == "user_id"
+    org_locks = {_scope("org", org, ""): exclusive_org for org in orgs}
+    # Every transaction takes organization locks first, including multi-namespace
+    # erasure, then namespace locks, then user locks.
+    for name, exclusive in [*sorted(org_locks.items()), *sorted(namespaces.items())]:
+        if erasure is not None:
+            await _advisory_lock(conn, name, exclusive=exclusive)
+        elif not await _try_shared_lock(conn, name):
+            raise RefusalLocked("an erasure holds this scope's writes; retry")
+    if erasure is None:
+        await pg.bound_lock_waits(conn)
+    for name, exclusive in sorted(users.items()):
+        await _advisory_lock(conn, name, exclusive=exclusive)
+
+
+async def _advisory_lock(conn: Any, name: str, *, exclusive: bool) -> None:
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    await conn.execute(f"SELECT {fn}(hashtextextended($1, 0))", name)
+
+
+async def _try_shared_lock(conn: Any, name: str) -> bool:
+    sql = "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))"
+    return bool(await conn.fetchval(sql, name))
 
 
 async def _matches_postgres(
@@ -1147,7 +1190,9 @@ async def _embedding_retirements(
 
 
 async def _delete_old_vector(ch: _CHClient, row: Mapping[str, Any]) -> None:
-    """Clean an orphan without introducing a row after a physical erasure."""
+    """Clean an orphan without introducing a row after a physical erasure, and ask the
+    memory vector index to drop the copies of what it deleted (`request_purge`): the
+    publication holds its locks here, so the drop is left to the index build."""
     set_query_tag("memory.retire_orphan_vector")
     await ch.execute(
         "DELETE FROM loom.memory_embeddings WHERE org={org:String} "
@@ -1170,4 +1215,7 @@ async def _delete_old_vector(ch: _CHClient, row: Mapping[str, Any]) -> None:
             )
         },
         settings={"lightweight_deletes_sync": 2},
+    )
+    await index_state.request_purge(
+        MEMORY_INDEX, str(row["org"]), str(row["namespace"]), actor="process:memory-refusals", ch=ch
     )

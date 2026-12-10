@@ -16,7 +16,8 @@ to the table takes none from the calls beside it.
 A lister's read runs once at a time for one kind, namespace, limit and read scope, and
 for whether the call reads sequentially (`_shared`): the calls that ask for it while it
 runs share the read after it, whoever makes them (`ANY_CALLER`), so forty of them at
-once cost two reads of each kind and not forty. Nothing is kept once they are answered.
+once cost two reads of each kind and not forty. A note the read made (`degradations`)
+is listed in each call it answers. Nothing is kept once they are answered.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from server.core.errors import LoomServerError
 from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
+from server.knowledge.app.worklist import open_reports
 from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import definition_disputes, stewardship
 from server.memory.domain.definition_disputes import BOTH_STAND
@@ -151,6 +153,7 @@ async def _definition_disputes(
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
     "definition_dispute": _definition_disputes,
+    "report": open_reports,
     "review": _reviews,
     "skill_draft": waiting_drafts,
 }
@@ -158,7 +161,7 @@ LISTERS: dict[str, Lister] = {
 # The kinds whose lister answers every caller of a namespace the same: one read of such
 # a kind answers the calls of them all. The read of a kind not named here is shared by
 # the calls of one caller only, so a lister that reads its caller is left out.
-ANY_CALLER: frozenset[str] = frozenset({"definition_dispute", "review", "skill_draft"})
+ANY_CALLER: frozenset[str] = frozenset({"definition_dispute", "report", "review", "skill_draft"})
 
 
 async def _rows(
@@ -217,15 +220,18 @@ async def _rows(
 # and whether the request reads sequentially. Two calls with the same key are answered
 # the same.
 _ReadKey = tuple[str, str, str, int, Caller | None, ReadFilters, bool]
+# What one read answers the calls that share it: the lister's answer and the notes the
+# read made.
+_Noted = tuple[_Read, list[degradations.Entry]]
 # The read of a key that has not started: the calls that ask for it are answered by it.
-_next: dict[_ReadKey, asyncio.Task[_Read]] = {}
+_next: dict[_ReadKey, asyncio.Task[_Noted]] = {}
 # The read of a key that runs: the one in `_next` starts when it ends.
-_running: dict[_ReadKey, asyncio.Task[_Read]] = {}
+_running: dict[_ReadKey, asyncio.Task[_Noted]] = {}
 # How many calls wait for a read.
-_waiting: dict[asyncio.Task[_Read], int] = {}
+_waiting: dict[asyncio.Task[_Noted], int] = {}
 
 
-async def _shared(key: _ReadKey, read: Callable[[], Awaitable[_Read]]) -> _Read:
+async def _shared(key: _ReadKey, read: Callable[[], Awaitable[_Noted]]) -> _Noted:
     """What `read` answers, with one read of `key` running at a time in this process. A
     call that asks while one runs is answered by the read after it, with every other
     call that asked meanwhile. That read starts after the call asked, so it holds what
@@ -254,8 +260,8 @@ async def _shared(key: _ReadKey, read: Callable[[], Awaitable[_Read]]) -> _Read:
 
 
 async def _turn(
-    key: _ReadKey, read: Callable[[], Awaitable[_Read]], before: asyncio.Task[_Read] | None
-) -> _Read:
+    key: _ReadKey, read: Callable[[], Awaitable[_Noted]], before: asyncio.Task[_Noted] | None
+) -> _Noted:
     if before is not None:
         # Whatever it answers: its failure is for the calls it answers.
         await asyncio.wait([before])
@@ -264,7 +270,7 @@ async def _turn(
     return await read()
 
 
-def _turn_ended(key: _ReadKey, ended: asyncio.Task[_Read]) -> None:
+def _turn_ended(key: _ReadKey, ended: asyncio.Task[_Noted]) -> None:
     for turns in (_next, _running):
         if turns.get(key) is ended:
             del turns[key]
@@ -272,10 +278,19 @@ def _turn_ended(key: _ReadKey, ended: asyncio.Task[_Read]) -> None:
         ended.exception()  # read here: every call may have left before it failed
 
 
+async def _noted(kind: str, org: str, namespace: str, limit: int, caller: Caller) -> _Noted:
+    """A lister's answer with the notes its read made. The read runs under the request
+    of one of the calls it answers, so the notes are kept out of that request's list:
+    each call lists them when it takes the answer. A read that fails keeps none."""
+    with degradations.scoped() as notes:
+        return await LISTERS[kind](org, namespace, limit, caller), notes
+
+
 async def _entries(
     kind: Kind, org: str, namespace: str, limit: int, caller: Caller
 ) -> _Read | NotListed:
-    """One lister's answer, or the kind as unavailable when its read fails."""
+    """One lister's answer with its read's notes listed in this call, or the kind as
+    unavailable when its read fails."""
     try:
         key = (
             kind.kind,
@@ -284,11 +299,13 @@ async def _entries(
             limit,
             None if kind.kind in ANY_CALLER else caller,
             request_scope(),
-            # Under the Postgres authority a call that waited at the barrier reads
-            # sequentially, and shares no read with a call that does not.
+            # Under the Postgres authority a call the barrier sends to sequential reads
+            # shares no read with a call that reads plain.
             sequential_reads_active(),
         )
-        return await _shared(key, lambda: LISTERS[kind.kind](org, namespace, limit, caller))
+        answer, notes = await _shared(key, lambda: _noted(kind.kind, org, namespace, limit, caller))
+        degradations.restore(notes)
+        return answer
     except Exception as e:  # noqa: BLE001 — one kind's read must not hide the others
         log.warning("worklist kind %s could not be read: %s", kind.kind, type(e).__name__)
         code = e.code if isinstance(e, LoomServerError) else LoomServerError.code

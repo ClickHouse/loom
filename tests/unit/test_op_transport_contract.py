@@ -63,6 +63,20 @@ _HEX = "abcdef0123456789"  # a commit sha, a batch id and a plain string at once
 _BODIES: dict[str, dict[str, Any]] = {
     "memory.touch": {"memory_key": "k", "clear_expiry": True},
     "memory.apply": {"target": {"keys": ["k"]}},
+    # A cluster hash is 64 lower-case hex characters, and a cluster holds two members.
+    "memory.consolidate_apply": {
+        "clusters": [
+            {
+                "cluster_hash": "a" * 64,
+                "canonical_key": "k",
+                "canonical_value": "v",
+                "members": [
+                    {"memory_key": key, "memory_id": key, "content_sha256": "a" * 64}
+                    for key in ("k1", "k2")
+                ],
+            }
+        ]
+    },
     "run.grade": {"run_id": "r", "grade": "pass"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},
     "code.scip_ingest": {"batch_id": "00000000-0000-4000-8000-000000000001"},
@@ -126,6 +140,11 @@ _BODIES: dict[str, dict[str, Any]] = {
     "knowledge.source.worker_link": {
         "name": "probe",
         "connection_id": "00000000-0000-4000-8000-000000000004",
+    },
+    # A disconnect names the worker and the profile of the caller's own accounts.
+    "knowledge.source.worker_disconnect": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
     },
     # An upload names the hash of its text and what the text is.
     "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},

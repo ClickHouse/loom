@@ -73,8 +73,8 @@ returns a signed statement that a connection is provisioned; it takes exactly th
 `{}` as `application/json` and no query string, and with `enrollment` off the worker
 does not serve it. When a profile carries an authorization block,
 `POST /v1/authorize/start` and `POST /v1/authorize/finish` run a person's own
-authorization; they take no body and no query string, and a worker with no block does
-not serve them. The worker answers a query string, a body on a read or authorization
+authorization and `POST /v1/authorize/revoke` ends it; they take no body and no query
+string, and a worker with no block does not serve them. The worker answers a query string, a body on a read or authorization
 route, or a transfer encoding with `400` and `invalid`, and on the enrollment route also
 a body other than `{}`, another content type or a content encoding; the proxy refuses
 most of these first with its own non-JSON error page, whose statuses the
@@ -111,10 +111,11 @@ carries no token, realm, upstream endpoint or document data. The issuer verifies
 the enrollment key's public half, which must differ from its grant key, and consumes the
 nonce once. Enrollment has its own four slots, apart from read slots.
 
-Two more grant operations belong to the same family: the same key, audience and life,
-and the same binding with generation `1`, because the connection is new. They run a
-person's own authorization of an account through a profile's reviewed authorization
-block, and they share the four enrollment slots.
+Three more grant operations belong to the same family: the same key, audience and
+life, and the same binding. They run and end a person's own authorization of an account
+through a profile's reviewed authorization block, and they share the four enrollment
+slots. A start and a finish name a new connection, so their generation is `1`; a
+revocation names the generation the issuer stores for the account.
 
 - `authorize_start` carries Loom's `state`. The worker answers the address the person's
   browser opens: the block's authorization endpoint with the block's client, redirect
@@ -129,6 +130,14 @@ block, and they share the four enrollment slots.
   binding record, redeems the code at the block's token endpoint with the verifier, and
   stores the token record. Only the call that created the binding record redeems the
   code; a repeat answers `ok` once the token is stored and `unavailable` until then.
+  After its token write the finish reads the binding record again, and when that record
+  is no longer active it deletes the token it wrote and answers `denied`.
+- `authorize_revoke` carries the family's claims alone. The worker answers
+  `{"status": "ok", "credential": "deleted"}` once the connection's binding record is
+  revoked and no version of its token record is left, and `"kept"` for a record an
+  operator wrote or one of another binding, which it leaves as it is
+  ([credentials](#credentials)). It needs no state key and no client secret, and calls
+  no endpoint.
 
 The worker stores a token reply only when it is a bearer token with a positive life and
 no scope outside the block's. A token endpoint that refuses the code, or answers `200`
@@ -161,10 +170,25 @@ holds a token or lacks its audience answers `denied`.
 A read and an enrollment of an `oauth` record load the token record after the binding
 record. The profile must carry an authorization block and have the record's audience,
 else the answer is `denied` and the token record is not read. A token record that is
-missing, deleted, destroyed or past its `expires_at` answers `reconnect`. The bearer is
-the stored access token with that audience, under the same checks as an operator's
-token: a resource id or a reply that holds it is refused. The check before each upstream
-request reads the binding record alone.
+missing, deleted or destroyed answers `reconnect`, and so does one past its `expires_at`
+that holds no refresh token. The bearer is the stored access token with that audience,
+under the same checks as an operator's token: a resource id or a reply that holds it is
+refused. The check before each upstream request reads the binding record alone.
+
+A token record that holds a refresh token and has 60 seconds or less to its `expires_at`
+is refreshed at the profile's reviewed token endpoint before it is used. A grant that
+names another organization or profile than the binding record answers `denied` before
+the token record is loaded, so no other profile's block refreshes it. A refresh rewrites the token record, over the version the load read, and never the binding record:
+the generation stays, so every grant, the account and its sources hold. A reply that
+passes the check of the first token is stored and used. A grant the endpoint refuses as
+`invalid_grant` is recorded by rewriting the token record expired and without its refresh
+token, so that load and every later one answer `reconnect` and none presents the refused
+token again. Any other failure of the endpoint writes nothing: a token that has not
+expired is used and an expired one answers `unavailable`. A refresh whose write the
+mount refuses uses the record another replica stored, and answers `reconnect` when that
+record has expired or is gone. Each process runs one refresh a connection at a time,
+apart from the read that started it, so a token the endpoint rotated is stored even when
+that read has ended.
 
 Every record write names the version it replaces, so a path that already holds a record,
 of any binding, is never overwritten by a create, and of two writers over one version of
@@ -180,6 +204,16 @@ write the mount refuses changes nothing. A write that timed out or got no answer
 have landed, so its caller reads the path again. The mount is the one store that holds
 state outside Loom's own
 ([storage authority](storage-authority.md#the-source-workers-secret-mount)).
+
+A revocation changes a connection the worker wrote in two writes, in this order: the
+binding record is rewritten with `state: "revoked"`, then every version of the token
+record is deleted. A read loads the binding record before the token and refuses a
+revoked one, and a refresh in flight writes with a check-and-set on a version the delete
+removed, so its write is refused and no token is left. For a connection with no record,
+a worker whose profile carries a block and admits the grant's organization creates the
+binding record a finish would create and revokes it, so a finish still on its way
+redeems nothing; that record holds no credential. A second revocation answers the same
+word and writes nothing.
 
 ## Reads
 
@@ -208,8 +242,10 @@ profile without one has the same digest under a build that knows no block.
 
 ## What it does not do
 
-The worker runs no local server commands, refreshes no token and keeps no copy of a
-document after it replies. It acquires an OAuth grant only through a profile's reviewed
-authorization block, at Loom's signed request: it reads no authorization server's
-metadata, registers no client and calls no address a server names. It does not index,
+The worker runs no local server commands and keeps no copy of a document after it
+replies. It acquires an OAuth grant only through a profile's reviewed authorization
+block, at Loom's signed request, and refreshes only a token a person authorized through
+such a block, at that block's token endpoint: it reads no authorization server's
+metadata, registers no client and calls no address a server names. It refreshes no token
+an operator provisioned and none ahead of a read. It does not index,
 store or cache what it reads, and it does not log request or document content.

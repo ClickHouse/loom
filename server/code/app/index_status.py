@@ -34,11 +34,11 @@ from server.code.api.models_status import (
 from server.code.app.common import require_code_intel, resolve_code_identity
 from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.state import IndexState, shown_detail
 from server.code.store.index import CodeRepo
 from server.core.background import create_deferred_task
+from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
@@ -220,7 +220,7 @@ def reset_repo_status_cache() -> None:
 _lag_cache: dict[tuple[str, str, str], int] = {}
 _LAG_CACHE_MAX = 4096
 _ledger_passes_cache: TtlCache[str, dict[str, dict[str, Any]]] = TtlCache(
-    lambda: settings.code_status_ledger_passes_ttl_s, maxsize=16
+    lambda: settings.code_status_ledger_passes_ttl_s, name="code.ledger_passes", maxsize=16
 )
 
 
@@ -424,6 +424,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         namespace=ns,
         provider=cfg.provider,
         profile=cfg.profile,
+        indexer=cfg.indexer,
         compiler_candidates=candidates,
         quality_warnings=warnings + await _calibration_warnings(org, ns),
         git_head=git_head,
@@ -500,6 +501,7 @@ async def _index_quality(
 ) -> tuple[list[str], list[str]]:
     from server.code.app.index.producer_inference import tree_producers, worker_owns
     from server.code.domain.index.compiler_tiers import TIERS
+    from server.code.domain.index.repos import externally_indexed
 
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)
@@ -507,6 +509,12 @@ async def _index_quality(
         degradations.partial("code_index", "compiler_inference_unread", e)
         logger.debug("code status: compiler inference unavailable for %s: %s", cfg.namespace, e)
         candidates = []
+    if externally_indexed(cfg):
+        # No fetch, pass or compiler tier of this deployment is owed to the entry: the
+        # one gap to name is an index that has not arrived.
+        if git_head:
+            return candidates, []
+        return candidates, ["No index of this entry has been received from its indexer yet."]
 
     def value(key: str) -> str:
         return _s((state.get(key) or {}).get("value"))
@@ -915,7 +923,7 @@ async def handle_code_index_errors(input: CodeIndexErrorsInput) -> CodeIndexErro
 
 
 _recent_commits_cache: TtlCache[tuple[str, str, int], list[dict[str, Any]]] = TtlCache(
-    lambda: settings.code_status_recent_commits_ttl_s, maxsize=256
+    lambda: settings.code_status_recent_commits_ttl_s, name="code.recent_commits", maxsize=256
 )
 
 

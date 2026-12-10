@@ -31,6 +31,8 @@ from server.identity.app import skills as skills_app
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, read_filters_bound
 from server.identity.store import skills as skills_store
+from server.knowledge.app import worklist as knowledge_worklist
+from server.knowledge.store import reports as reports_store
 from server.memory.api.models_lifecycle import (
     DefinitionClaim,
     DefinitionDispute,
@@ -271,6 +273,27 @@ def skill_acts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return acts
 
 
+@pytest.fixture(autouse=True)
+def open_reports(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The namespace's open problem reports as the store answers them, oldest filed
+    first: none until a test adds one."""
+    rows: list[dict[str, Any]] = []
+
+    async def open_counts(org: str, namespace: str) -> dict[str, Any]:
+        assert (org, namespace) == ("o", "n")
+        by_kind = [r["kind"] for r in rows]
+        counts = {kind: by_kind.count(kind) for kind in ("missing", "incorrect", "outdated")}
+        return {**counts, "oldest_at": min((r["created_at"] for r in rows), default=None)}
+
+    async def list_reports(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
+        assert (org, namespace, kw["oldest_first"]) == ("o", "n", True)
+        return rows[: kw["limit"]]
+
+    monkeypatch.setattr(reports_store, "open_counts", open_counts)
+    monkeypatch.setattr(reports_store, "list_reports", list_reports)
+    return rows
+
+
 ASSIGNED = datetime(2026, 1, 1, 9, tzinfo=UTC)
 REVIEWED = datetime(2026, 2, 1, 9, tzinfo=UTC)
 RAN_OUT = datetime(2026, 5, 2, 9, tzinfo=UTC)
@@ -400,6 +423,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
     assert [k.kind for k in out.kinds] == [
         "conflict",
         "definition_dispute",
+        "report",
         "stale_verification",
         "proposal",
         "skill_draft",
@@ -488,6 +512,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 4),
         ("definition_dispute", 0),
+        ("report", 0),
         ("stale_verification", 0),
         ("proposal", 1),
         ("skill_draft", 0),
@@ -644,6 +669,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         noted = degradations.current()
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 4),
+        ("report", 0),
         ("stale_verification", 0),
         ("review", 0),
         ("proposal", 0),
@@ -806,14 +832,17 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         out = _run(kinds=asked)
         assert all(k.kind != "skill_draft" for k in out.kinds)
         assert [n.model_dump() for n in out.not_listed] == [
-            {"kind": "skill_draft", "cause": "role", "listing_role": "writer", "code": ""}
+            {"kind": "report", "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": "skill_draft", "cause": "role", "listing_role": "writer", "code": ""},
         ]
         assert out.entries == []
     assert reads == []
-    for role in ("writer", "admin"):
+    # A writer is listed the drafts and not the reports, which an admin lists.
+    for role, withheld in (("writer", ["report"]), ("admin", [])):
         _as(monkeypatch, role)
         out = _run()
-        assert ([e.target_key for e in out.entries], out.not_listed) == (["deploy-notes"], [])
+        assert [e.target_key for e in out.entries] == ["deploy-notes"]
+        assert [n.kind for n in out.not_listed] == withheld
     assert len(reads) == 2
 
 
@@ -846,11 +875,14 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         # A writer revises a disputed definition; an admin's record that both apply is in
         # the reason's words.
         "definition_dispute": ("viewer", "memory.update_by_id", "writer", 1),
+        # The report queue is its admins' to list and to settle.
+        "report": ("admin", "knowledge.reports.update", "admin", 1),
         "review": ("viewer", "stewardship.review", "writer", 1),
         # A draft is its writers' to read and an admin's to decide.
         "skill_draft": ("writer", "skill.decide", "admin", 1),
     }
     assert worklist_app.LISTERS["skill_draft"] is skill_worklist.waiting_drafts
+    assert worklist_app.LISTERS["report"] is knowledge_worklist.open_reports
 
 
 def test_a_reason_names_the_owning_agent_exactly_while_the_owner_rule_lists_its_settling_op() -> (
@@ -1107,6 +1139,8 @@ def test_calls_that_differ_share_no_read(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(namespace_worklist, "caller_on", caller)
     monkeypatch.setattr(_Numbered, "reach", (("o", "n"), ("o", "m"), ("p", "n")))
+    # The stand-in kind answers each caller its own: no read of it is shared by two.
+    monkeypatch.setattr(worklist_app, "ANY_CALLER", frozenset())
 
     async def scenario() -> _Numbered:
         (lister,) = _table(monkeypatch, _kind("report"), report=_Numbered("report")).values()
@@ -1182,6 +1216,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     under_stewardship: list[StewardshipItem],
     disputed: _DisputeRead,
     skill_acts: list[dict[str, Any]],
+    open_reports: list[dict[str, Any]],
 ) -> None:
     """Fails when a kind is named in `ANY_CALLER` and its lister reads the caller: the
     answer made for one caller would be served to another."""
@@ -1189,6 +1224,17 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     under_stewardship.append(_steward_item("policy/refunds", "overdue"))
     disputed.disputes = [_dispute("refund")]
     skill_acts.append(_act("triage", 1, "save", 1))
+    open_reports.append(
+        {
+            "report_id": "r-1",
+            "kind": "incorrect",
+            "state": "open",
+            "target_kind": "memory",
+            "target_key": "policy/refunds",
+            "target_copy": "",
+            "created_at": AT,
+        }
+    )
 
     async def scenario() -> dict[str, int]:
         return {
@@ -1196,7 +1242,12 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
             for kind in sorted(worklist_app.ANY_CALLER)
         }
 
-    assert asyncio.run(scenario()) == {"definition_dispute": 1, "review": 1, "skill_draft": 1}
+    assert asyncio.run(scenario()) == {
+        "definition_dispute": 1,
+        "report": 1,
+        "review": 1,
+        "skill_draft": 1,
+    }
 
 
 def test_a_call_that_reads_sequentially_shares_no_read_with_one_that_does_not(
@@ -1313,6 +1364,94 @@ def test_a_shared_read_that_fails_is_unavailable_in_each_call_that_shared_it(
     assert (_read_number(after), after.not_listed) == (3, [])
 
 
+class _Noting(_Numbered):
+    """A numbered lister whose every read notes that it could not read the stamps of
+    the namespace's copies, as the report lister's read of them does."""
+
+    async def __call__(
+        self, org: str, namespace: str, limit: int, caller: Caller
+    ) -> tuple[int, bool, list[Entry]]:
+        degradations.partial("knowledge", "copy_stamps_unread")
+        return await super().__call__(org, namespace, limit, caller)
+
+
+UNREAD = "knowledge: copy_stamps_unread"
+
+
+async def _noted_call() -> tuple[NamespaceWorklistOutput, list[str]]:
+    """A call under a note list of its own, as a transport binds one a request: its
+    answer and the notes its response carries."""
+    degradations.begin()
+    out = await _call()
+    return out, degradations.current()
+
+
+def test_every_call_a_shared_read_answers_carries_the_reads_notes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a note a lister's read made reaches only the call the read was started
+    for: a call that joined the read is answered its entries with no word that they are
+    fewer than the whole."""
+    _ch([]).install(monkeypatch)
+
+    async def scenario() -> list[tuple[NamespaceWorklistOutput, list[str]]]:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Noting("report")).values()
+        # Two calls share the first read and two the read after it.
+        pair = [asyncio.create_task(_noted_call()) for _ in range(2)]
+        await lister.reading.wait()
+        later = [asyncio.create_task(_noted_call()) for _ in range(2)]
+        await _asked()
+        lister.gate.set()
+        answers = await asyncio.gather(*pair, *later)
+        assert lister.reads == 2
+        return answers
+
+    answers = asyncio.run(scenario())
+    assert [_read_number(out) for out, _notes in answers] == [1, 1, 2, 2]
+    # Each call's own list names the note, once.
+    assert [notes for _out, notes in answers] == [[UNREAD]] * 4
+
+
+def test_a_call_gets_a_shared_reads_notes_after_the_call_that_started_it_was_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the notes of a read stay with the request it was started under: that
+    call was cancelled, and the call the read still answers gets none."""
+    _ch([]).install(monkeypatch)
+
+    async def scenario() -> tuple[NamespaceWorklistOutput, list[str]]:
+        (lister,) = _table(monkeypatch, _kind("report"), report=_Noting("report")).values()
+        started, joined = (asyncio.create_task(_noted_call()) for _ in range(2))
+        await lister.reading.wait()
+        started.cancel()
+        await asyncio.wait([started])
+        assert started.cancelled() and lister.stopped == []
+        lister.gate.set()
+        return await joined
+
+    out, notes = asyncio.run(scenario())
+    assert (_read_number(out), notes) == (1, [UNREAD])
+
+
+def test_the_notes_of_a_shared_read_that_fails_are_dropped_with_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call is answered a note of a read that gave it no entries: the kind
+    is unavailable in each call the read answers, and that is the one note of each."""
+    _ch([]).install(monkeypatch)
+
+    async def scenario() -> list[tuple[NamespaceWorklistOutput, list[str]]]:
+        listers = _table(monkeypatch, _kind("report"), report=_Noting("report", fails=(1,)))
+        pair = [asyncio.create_task(_noted_call()) for _ in range(2)]
+        await listers["report"].reading.wait()
+        listers["report"].gate.set()
+        return await asyncio.gather(*pair)
+
+    for out, notes in asyncio.run(scenario()):
+        assert [(n.kind, n.cause) for n in out.not_listed] == [("report", "unavailable")]
+        assert notes == ["namespace.worklist: kind_unavailable (report)"]
+
+
 def test_a_kind_with_no_lister_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     _table(monkeypatch, _kind("report"))
     _ch([]).install(monkeypatch)
@@ -1400,6 +1539,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 1),
         ("definition_dispute", 0),
+        ("report", 0),
         ("stale_verification", 0),
         ("review", 0),
         ("proposal", 1),
@@ -1524,6 +1664,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     assert table == [
         "conflict",
         "definition_dispute",
+        "report",
         "stale_verification",
         "review",
         "proposal",

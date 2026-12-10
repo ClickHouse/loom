@@ -1173,6 +1173,10 @@
               "body",
               "options"
             ],
+            "source_worker_disconnect": [
+              "body",
+              "options"
+            ],
             "source_worker_enroll": [
               "body",
               "options"
@@ -1332,6 +1336,10 @@
               "options"
             ],
             "consolidate": [
+              "body",
+              "options"
+            ],
+            "consolidate_apply": [
               "body",
               "options"
             ],
@@ -1774,6 +1782,10 @@
               "body",
               "options"
             ],
+            "tune_apply": [
+              "body",
+              "options"
+            ],
             "validate": [
               "body",
               "options"
@@ -1829,11 +1841,35 @@
         "org": {
           "class": "OrgOps",
           "methods": {
+            "create": [
+              "body",
+              "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
             "model_calls": [
               "body",
               "options"
             ],
+            "retention": [
+              "body",
+              "options"
+            ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "set_retention": [
+              "body",
+              "options"
+            ],
+            "update": [
               "body",
               "options"
             ]
@@ -2626,6 +2662,7 @@
           "block_order",
           "only_sections",
           "include_decisions",
+          "namespace_scope",
           "user_id",
           "session_id",
           "run_id",
@@ -2913,6 +2950,9 @@
               "body"
             ],
             "sso_unlink": [
+              "body"
+            ],
+            "tenant_quota_set": [
               "body"
             ],
             "token_mint": [
@@ -3237,6 +3277,7 @@
           "keys",
           "filter",
           "search",
+          "rows",
           "limit",
           "dry_run",
           "expire",
@@ -3520,6 +3561,9 @@
           "if_superseded_by",
           "only_if_superseded"
         ],
+        "rows_of": [
+          "preview"
+        ],
         "search": [
           "query",
           "memory_type",
@@ -3715,6 +3759,7 @@
               "filters",
               "predicates",
               "as_of",
+              "known_as_of",
               "limit",
               "namespace"
             ],
@@ -3764,7 +3809,8 @@
         "list": [
           "active_only",
           "tags",
-          "limit"
+          "limit",
+          "cursor"
         ],
         "list_categories": [
           "namespace"
@@ -4035,7 +4081,8 @@
           "kind",
           "since",
           "until",
-          "limit"
+          "limit",
+          "run_namespaces"
         ],
         "scope": [
           "begin_kwargs"

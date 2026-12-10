@@ -21,8 +21,8 @@ import asyncio
 import hashlib
 import hmac
 import ipaddress
+import math
 import time
-from collections import OrderedDict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -32,12 +32,11 @@ from typing import Any
 from server.core.ch import sequential_reads
 from server.core.ch_writes import async_insert_settings
 from server.core.repo_base import _default_client
+from server.core.ttl_cache import TtlCache
 
 TABLE = "loom.auth_attempts"
 # Seconds a key seen over its limit is refused here without a query.
 _KNOWN_OVER_S = 10.0
-# Keys remembered at most; a spray of distinct keys must not grow it unbounded.
-_KNOWN_OVER_MAX = 10_000
 # Seconds a check waits for a free slot before it is refused.
 _SLOT_WAIT_S = 1.0
 
@@ -100,6 +99,16 @@ class Admission:
     at: datetime
 
 
+async def allow_all(gates: list[tuple[Attempts, str]]) -> bool:
+    """`Attempts.allow` under every (limit, key) at once, all of one window: the attempt is
+    recorded under each gate or, refused at the first count, under none."""
+    try:
+        async with slot():
+            return await _admit(gates, released=False) is not None
+    except Busy:
+        return False
+
+
 async def admit(gates: list[tuple[Attempts, str]]) -> Admission | None:
     """Record one attempt that counts as a failure until `release`d (a
     sign-in) under every (limit, key) and say whether it may go on. As in
@@ -131,9 +140,11 @@ async def slot() -> AsyncIterator[None]:
 
 
 _sem: tuple[Any, asyncio.Semaphore] | None = None
-# (kind, key digest) → clock time until which it is known over its limit,
-# oldest first.
-_known_over: OrderedDict[tuple[str, str], float] = OrderedDict()
+# (kind, key digest) → clock time until which it is known over its limit. The clock is
+# wall time (`_clock`), so the cache keeps no expiry of its own.
+_known_over: TtlCache[tuple[str, str], float] = TtlCache(
+    math.inf, name="auth.attempts_over", maxsize=10_000, fresh_s=_KNOWN_OVER_S
+)
 
 
 def _semaphore() -> asyncio.Semaphore:
@@ -186,10 +197,7 @@ def _over(gates: list[tuple[Attempts, str]], counts: list[int], *, with_this_one
 
 
 def _remember_over(key: tuple[str, str]) -> None:
-    _known_over[key] = _clock() + _KNOWN_OVER_S
-    _known_over.move_to_end(key)
-    if len(_known_over) > _KNOWN_OVER_MAX:
-        _known_over.popitem(last=False)
+    _known_over.put(key, _clock() + _KNOWN_OVER_S)
 
 
 async def _counts(gates: list[tuple[Attempts, str]], *, released: bool) -> list[int]:

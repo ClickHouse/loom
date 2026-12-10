@@ -16,9 +16,7 @@ from tests.unit.test_memory_search_service import StubCH
 
 
 def _reset() -> None:
-    _common._BUDGET_LAST_EMIT.clear()
-    _common._BUDGET_WINDOW_ROWS.clear()
-    _common._BUDGET_SUPPRESSED.clear()
+    _common._BUDGET_WINDOWS.clear()
     es._queue.clear()
     if es._drain_task is not None:
         es._drain_task.cancel()
@@ -71,7 +69,7 @@ async def test_budget_violation_is_an_event_on_the_stream_not_an_audit_row(
         )
     assert audit_rows == [], "a budget violation is not an audit row"
     assert es.queued() == 1
-    _common._BUDGET_LAST_EMIT["memory.set\x1fo\x1fn"] -= 61
+    _common._BUDGET_WINDOWS.get("memory.set\x1fo\x1fn").start -= 61
     await _common.emit_budget_violation(
         op_name="memory.set",
         request_id="r2",

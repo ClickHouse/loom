@@ -7,7 +7,7 @@ row, not what that agent or session can read, so a view filtered on it never sta
 everything the subject knows. The ledger calls filed under the subject say what was
 attempted and what succeeded in the window, nothing more. The settings section reads
 the namespace guide and categories, and the operator extraction policy only for a
-caller who may read it (an org admin).
+caller who may read it (the org's admin or an admin of the namespace).
 
 It changes nothing it reads: plain reads of the namespace's rows, ledger, directory row,
 guide, categories, grants and extraction policy, and no recall credit. Its one write is

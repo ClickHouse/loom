@@ -305,10 +305,15 @@ provider. In Add a source, the Account choice says that everyone who can see the
 reads a shared credential's copies, and that a connected account's rule depends on the
 provider and the account. Check's answer states the rule, shown under the check's
 result, and Add also stays off until that answer carries a policy the dashboard words
-(`collection_wide`, `source_permission_checked`, `owner_only` or `unavailable`): with no
-`access_rule`, `not_stated` or a policy it does not know, the dialog says the server did
-not say who can read the copies and asks to check again. A code the dashboard does not
-know never reads as one it knows.
+(`collection_wide`, `source_permission_checked`, `owner_only`, `current_team_access` or
+`unavailable`): with no `access_rule`, `not_stated` or a policy it does not know, the
+dialog says the server did not say who can read the copies and asks to check again. A
+code the dashboard does not
+know never reads as one it knows. A source worker's registration shows how it reads
+beside its kind on the source's row: read live, a snapshot, or refreshed on its
+interval, and that a copy is stored when the rule says one is kept. Its details word the
+policy or the reason nobody reads it, whether a copy is kept, and that only the
+selected resources are read.
 
 | Operation                                                                                         | Role   | Does                                                                                                                                                          |
 | ------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -475,6 +480,13 @@ collection only that person read its documents stay until the collection is eras
 `collection.delete` from an admin of it, or by a `namespace` erasure, which an admin of
 it or an org admin requests.
 
+The sources of a collection left with no reader keep syncing: Loom retires none of them.
+The status of any user erasure in the org (`erasure.status`, and the details of an erasure
+on the dashboard's Erasures page) names them, as the org stands when it is read
+([sources left without a reader](./memory/retention-and-erasure.md#sources-left-without-a-reader)).
+An org admin then erases the collection with a `namespace` erasure, or asks a platform
+admin to grant it a reader.
+
 A source whose namespace stops being the repository's trunk (a repository retired by
 editing the deployment's configuration, or a branch that now outranks the trunk) keeps
 syncing into its namespace, and the documents it writes from then on carry no
@@ -527,7 +539,36 @@ cut at its bound (see above). `loom knowledge source list`, `add` and `update` c
 these ops on a running server as the token's principal, with repeatable `--link` and
 `--item-json` (and `--remove-link`, `--remove-item-json` for `update`); `add` reads the
 credential from a file (`--credential-file`). The `worker-*` commands call the source
-worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#command-line)).
+worker setup ops, and `loom knowledge source live --name <source> --resource <id>` reads
+one selected resource of a worker source through the caller's linked account and prints
+it, storing nothing. The server answers them only to a call that declares session
+protection, which a command does when its output is a terminal
+([command line](../architecture/mcp-source-worker-boundary.md#command-line)).
+
+On a source worker profile whose operator allows it, a member of the collection connects
+their own account in a browser. `knowledge.source.worker_accounts` marks such a profile
+`authorization: person` and gives its `connect_url`; every other profile is `operator`,
+where an operator provisions the connection the member enrolls. The browser opens the
+authorization server's page and returns with one of four results: `connected` (the
+account is linked and serves the person's own reads in the collection), `declined` (the
+person refused the consent), `expired` (the attempt is older than ten minutes, was
+already used, or was started in another browser or by another person; start again) and
+`unavailable` (the person's access or the collection's approval changed meanwhile, or
+the worker could not finish; start again). Loom passes the code to the worker and never
+holds the token
+([a person's own authorization](../architecture/mcp-source-worker-boundary.md#a-persons-own-authorization)).
+
+A member disconnects their own account on a profile with
+`knowledge.source.worker_disconnect`, or `loom knowledge source worker-disconnect
+--namespace <ns> --worker-id <id> --profile-digest <digest>`. Loom stops reading through
+the account at once, then asks the worker to delete the stored token, and answers what
+became of the credential: `deleted`; `kept`, for a credential an operator wrote, which
+the operator removes; `pending`, when the worker has not confirmed the deletion yet, so
+run it again; or `none`, when you have no account there. Sources that read through the
+account stop. Their stored copies are kept, stop being served at once, and are removed
+when the source is retired, so a disconnect deletes no document. Connecting again
+creates a new connection
+([worker account stores](../architecture/mcp-source-worker-boundary.md#worker-account-stores)).
 
 | Code                     | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -547,7 +588,8 @@ worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#c
 | `SOURCE_DELETE_PENDING`  | `add` names a removed source whose documents are still waiting to be retired.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `SOURCE_DOCUMENTS_KEPT`  | `add` names a removed source whose kept documents are still live; retire them first with `knowledge.source.remove` and `delete_documents=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `SOURCE_REPLACED`        | `update`, `rotate`, `sync_now` or `push_confirm`'s source was removed and added again during the call (409); act on the current source.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| `SOURCE_WORKER_OWNED`    | `check`, `update`, `rotate`, `push_configure`, `push_status` or `push_confirm` names a worker-owned source, which these operations do not manage, `sync_now` names one that is not assigned to a worker subject, or `add` or `worker_assign` names a removed one that was not assigned to a worker subject (422); a retry is refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `SOURCE_WORKER_OWNED`    | `check`, `rotate`, `push_configure`, `push_status` or `push_confirm` names a worker-owned source, which these operations do not manage, `update` names one with any change but `paused`, `update` with `paused` or `sync_now` names a worker row that is neither a source worker's registration nor assigned to a worker subject, or `add` or `worker_assign` names a removed one that was not assigned to a worker subject (422); a retry is refused the same way.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `SOURCE_PAUSED`          | `sync_now` names a paused worker source (409); resume it with `update` (`paused: false`), then ask again.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `SOURCE_RETIRING`        | `add` or `worker_assign` names a removed source assigned to a worker subject whose removal is not cleared yet (409); retry later, or use another name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `OVERLOADED`             | Another write of the namespace's sources held the lease past a short wait; or `add` or `update` would store a source a build without items cannot read while such a build may still serve ([rolling upgrades](../architecture/rolling-upgrades.md), rule 49); or an `update` or `rotate` found the source's items, config or credential changed by another write during its probe (503, `retry_after_s`).                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `SOURCE_ADDRESS_TAKEN`   | `knowledge.source.worker.put` names a document whose address holds a live document the source does not own (409); nothing is written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
@@ -557,6 +599,57 @@ worker setup ops ([command line](../architecture/mcp-source-worker-boundary.md#c
 | `CONFIRM_REQUIRED`       | `remove`'s `confirm` is not the source's name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 A probe's error names the HTTP status (`http_403`), never the store's response text.
+
+### Changing a source worker's selection
+
+The owner of a source worker's registration changes which resources it holds and keeps
+the source: its id, its name and the stored copies of the resources that stay. Only the
+selection changes. Another worker, profile, account, mode, interval or team access is a
+removal and a new registration.
+
+The owner reads the source's id from `loom knowledge source list` (`worker.source_id`,
+answered to the owner alone), then previews and registers the new selection with it:
+
+```bash
+loom knowledge source worker-preview --namespace handbook --name wiki \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode snapshot --selection-file selection.json --replaces <source id> \
+  --save preview.json
+loom knowledge source worker-register --namespace handbook --name wiki \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode snapshot --selection-file selection.json --replaces <source id> \
+  --preview-file preview.json
+```
+
+The preview saves its answer to the new file `--save` names and prints a summary; the
+registration prints its answer as JSON on standard output. Each adds one or two sentences
+on standard error. The preview checks the new selection through the owner's account,
+writes nothing on the server and says what the change does:
+
+```text
+Adds 2, removes 1, keeps 3; 1 stored copies will be removed.
+Members who linked this source must link it again.
+```
+
+The second line is printed for a source shared with the team: a member's link is made
+for one selection, so each member links again (`loom knowledge source worker-link`). The
+registration prints what becomes of the stored copies: "1 stored copies will be
+removed; the rest are kept.", "Stored copies are kept." or "Nothing is stored for this
+source." The source's next sync turn removes the copies of the resources taken out and
+reads the added ones; a kept resource's copy is not read again. A paused source stays
+paused, and its removed copies go on the first turn after it is resumed.
+
+A refused replacement says why. `denied` adds "Only the selection changes: the worker,
+profile, connection, mode, interval and team access must be the source's own."; it is
+also what a source the caller does not own answers. `stale` means the source changed
+since the preview (it was paused, resumed or replaced again), so preview again.
+`name_taken` adds "The server that answered does not replace selections yet. Try
+again." Both commands declare session protection at a terminal, so the preview's answer
+is saved with `--save` and never through a redirect, which does not declare and is
+answered `denied`. A caller in a declared session sends the same fields to
+`knowledge.source.worker_preview` and `knowledge.source.worker_register`. The operations
+and their checks are in
+[replacing a selection](../architecture/mcp-source-worker-boundary.md#replacing-a-selection).
 
 ### A source assigned to a worker subject
 
@@ -611,8 +704,25 @@ subject that assigned it), its `sync` and its `uri_prefix`
 ([the start of its copies' addresses](#searching-one-source-and-reading-a-copy-by-its-id)).
 The dashboard lists it with "Synced by",
 "Managed by" and its status, and offers a writer of the namespace one action, Sync now:
-it is changed where it was assigned. `knowledge.source.sync_now` records a request, and
-the worker subject's next turn runs at once. The other source operations refuse the
+it is changed by the subject that assigned it. `knowledge.source.sync_now` records a
+request, and the worker subject's next turn runs at once. That subject pauses and
+resumes the source with `knowledge.source.update` (`paused`), and every reader of the
+namespace sees `paused` on its list entry:
+
+```bash
+loom knowledge source update --namespace fleet-scout --name notes --pause
+```
+
+```text
+notes: paused. Its copies are withheld after 2030-01-02T00:00:00+00:00 and deleted on 2030-01-09T00:00:00+00:00 unless it is resumed and verified.
+```
+
+Nothing verifies a paused source, so its copies stop being served at the first time and
+are deleted at the second; a source that holds no copy answers "Nothing is stored for
+this source." `--resume` answers "Stored copies are kept."; it needs the admin role on
+the namespace, as assigning the source does, where a pause needs writer. A paused source
+refuses `sync_now` with `SOURCE_PAUSED` (409), and the command prints the command that
+resumes it. The other source operations, and `update` with any other change, refuse the
 source with `SOURCE_WORKER_OWNED`. The design is in
 [document sources](../architecture/document-sources.md#a-source-a-worker-syncs-for-an-agent).
 
@@ -758,10 +868,33 @@ From then on a copy answers as a document that does not exist:
   counts of a draft still count it, because it is stored.
 - `knowledge.reads` reports the `knowledge.get` calls at its address as it does for an
   address that holds no document.
+- `namespace.worklist` lists an open report about it with no address.
 
 The copies are served again when a turn ends without an error, with nothing uploaded or
 embedded again. A document a member stored under the source's address prefix is withheld
 with them. An erasure still covers a withheld copy.
+
+The source list says what follows from the last verification. For each assigned source,
+`knowledge.source.list` and `knowledge.source.inspect` answer in `sync`:
+
+- `copies_withheld_at`: when its copies stop being served unless the worker verifies the
+  connection first.
+- `copies_delete_at`: when they are deleted unless it does.
+- `copies_withheld`: how many of its copies are withheld now, present only between those
+  two times, and 0 when the source holds no copy.
+
+`knowledge.source.list` also answers `copy_counts.withheld_sources`, how many of the
+namespace's sources are between the two times. `loom knowledge source list --namespace
+<ns>` prints the same answer as JSON. Both times follow the two settings as they are when
+the call is made. For up to 30 seconds after a worker verifies a source, the list can
+show it as served while a search still leaves its copies out.
+
+In the dashboard, a withheld source's row reads "Copies withheld" where a source that
+waits for nobody reads "Synced", and says under it how many copies are withheld, since
+when nobody verified the connection, and when they are deleted unless the worker verifies
+them. A source that waits for a person keeps its own badge and shows the same line. The
+Library's **Sources** button carries a warning mark, and its name says how many sources
+have withheld copies. The section opens from the address: `/library?namespace=<namespace>&sources=open`.
 
 The bound covers three cases:
 
@@ -868,23 +1001,37 @@ states it in `access_rule`, as codes:
 | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential, or one assigned to a worker subject.                                                                                                         |
 | `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. |
-| `owner_only`                | At most the source's owner: a connected `notion` source.                                                                                                                                                                                                                           |
+| `owner_only`                | At most the source's owner: a connected `notion` source, or a source worker's registration only its owner reads.                                                                                                                                                                   |
+| `current_team_access`       | The source's owner, and each member of the collection who links their own account, through that account: a source worker's `live` registration shared with the team.                                                                                                               |
 | `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                              |
-| `not_stated`                | The answer does not say. It never means nobody: the readers of a worker source that is not assigned follow from its registration, and a source another build wrote may be served by that build.                                                                                    |
+| `not_stated`                | The answer does not say. It never means nobody: a worker row this build cannot read as a registration, and a source another build wrote, may be served by that build.                                                                                                              |
 
 - `reason`, on an `unavailable` source: `auth_off` (the deployment requires no sign-in,
   so no reader can be checked) or `mirrored_sources_off`
   (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is off, which stops every connected and
-  crawl source).
+  crawl source and every live read of a source worker's registration). A source
+  worker's registration has two more: `worker_copies_off` (a `snapshot` or
+  `selected_refresh` registration while `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED`
+  is off, so no copy is written or served; one written earlier stays stored until the
+  source is removed) and `worker_paused` (a paused registration, of which every read
+  is refused). A `live` registration shared with the team answers `owner_only` while
+  `LOOM_KNOWLEDGE_SOURCE_WORKER_TEAM_READS_ENABLED` is off: that switch refuses every
+  member's read and not the owner's.
 - `limits`, on a `source_permission_checked` source, name the provider's shares the
   check does not follow: `groups_not_expanded` (a share to a group admits nobody),
   `selected_groups_only` (a share to a group admits its members only when the crawl
   selects that group) and `link_shares_not_read` (a share to anyone with the link admits
   nobody).
 - `stores_copy`: whether the source stores copies of what it reads; `null` when the
-  policy is `not_stated`. It stays `true` on an `unavailable` source, whose copies are
-  kept and not served. A connected source's owner also gets live results from the
-  provider in their own searches.
+  policy is `not_stated`. It stays `true` on an `unavailable` connected, crawl or
+  shared mirrored source, whose copies are kept and not served. A connected source's
+  owner also gets live results from the provider in their own searches. A source
+  worker's registration answers `true` only while the sync keeps its copy: an unpaused,
+  owner-only `snapshot` or `selected_refresh` registration with
+  `LOOM_KNOWLEDGE_SOURCE_WORKER_COPIES_ENABLED` on. It answers `false` for a `live`
+  registration, which is read from the provider when asked, and `null` with sign-in
+  off and for a `snapshot` or `selected_refresh` registration that is paused or whose
+  copies are turned off, which may still hold copies written earlier.
 - `later_matches`: whether a later sync pass may bring in documents the items do not
   name now. `false` when every item of a `gdrive` source is one `file`; `true` for a
   folder, shared drive, filter, page, database or project, and for a `recording` source,
@@ -892,7 +1039,9 @@ states it in `access_rule`, as codes:
   when it lists a container and `false` when it names its documents. `null` when the
   policy is `not_stated`, and for a
   caller who is not shown the items: a reader who is not a connected source's owner gets
-  the other four fields.
+  the other four fields. A source worker's registration answers `false` to every
+  reader whenever its policy is stated: it reads the resources it selected, in every
+  mode, and its mode and interval say how fresh they are.
 
 A sign-in session, and a personal token that reads as its creator, read as that person.
 A service account's token, an agent's token and a request on behalf of someone read as
@@ -909,35 +1058,48 @@ whole, and `loom call knowledge.source.inspect` reads one source.
 A `source_permission_checked` or `owner_only` source admits a reader only while the read
 check holds a current listing of the provider's permissions for it: a complete listing no
 older than `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. `knowledge.source.inspect` answers
-that state in `permission_evidence`, for a connected source, to its owner while their
-standing on it holds:
+that state in `permission_evidence`. Who is answered depends on whose account reads the
+source:
 
-| `permission_evidence` | Means                                                                                                                                                                                                                        |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fresh`               | The read check holds a current listing for the source.                                                                                                                                                                       |
-| `stale`               | It holds none, so the check admits nobody to the copies. One code for any cause: no complete listing inside the bound, a namespace without exactly one live mirror, or the owner's connection not confirmed for the request. |
-| `unknown`             | The state could not be read. Ask again.                                                                                                                                                                                      |
+- A source connected with one person's account: that person, while their standing on it
+  holds. The state says whether their account at the provider still lists the items.
+- A `source_permission_checked` source no person owns (one added with a shared
+  credential, or a crawl): the administrators of its collection. The state says whether
+  the collection's copies are current.
 
-Every other case answers `""`: a source added with a shared credential or a crawl, a
-collection-wide source, a caller who is not the owner (an administrator of the
-collection included), a token that reads as no person, an owner whose standing lapsed,
-and a deployment with sign-in or permission-checked sources off. `""` is also what a
-source with no such state answers, so it confirms nothing. A source that has not
-finished its first sync has no listing yet and reads `stale`; a sync that completes its
-listing makes it current. `knowledge.source.list` does not answer the state.
+| `permission_evidence` | Means                                                                                                                                                                                                                                                                                                            |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fresh`               | The read check holds a current listing for the source.                                                                                                                                                                                                                                                           |
+| `stale`               | It holds none, so the check admits nobody to the copies. One code for any cause: no complete listing inside the bound, a namespace without exactly one live mirror, the owner's connection not confirmed for the request, or a crawl whose approval is not current or whose listing is of an earlier generation. |
+| `unknown`             | The state could not be read. Ask again.                                                                                                                                                                                                                                                                          |
+
+Every other case answers `""`: a collection-wide source, a worker source, a connected
+source to a caller who is not its owner (an administrator of the collection included),
+a token that reads as no person, an owner whose standing lapsed, a source no person
+owns to a reader who is not an administrator of the collection or whose grant could not
+be verified, a deployment with sign-in off, and a connected or crawl source on a
+deployment with permission-checked sources off. `""` is also what a source with no such
+state answers, so it confirms nothing. A source that has not finished its first sync
+has no listing yet and reads `stale`; a sync that completes its listing makes it
+current. `knowledge.source.list` does not answer the state.
 `loom call knowledge.source.inspect` prints it, and a source's details in the dashboard
 word it in a **Permissions** row.
+
+On a deployment that requires sign-in, an administrator of the collection is also
+answered who connected a source, in `owner_subject` of `knowledge.source.list` and
+`knowledge.source.inspect`: the person to ask to reconnect it. Nothing else of a
+connected source is shown to them.
 
 When a source's copies cannot be read, the cause is answered by its own field, to the
 callers entitled to it:
 
-| What is wrong                          | Where it is answered                                                                                                                        | Who sees it                           |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| The account is disconnected            | `connection.list`: the kind's `connected` is `false`                                                                                        | The account's owner                   |
-| Sync is turned off                     | `knowledge.source.list`: `enabled` is `false`                                                                                               | Any reader                            |
-| The provider lacks a capability        | `access_rule`: `owner_only`, or a code in `limits`                                                                                          | Any reader                            |
-| The provider refused                   | `sync.status` of the source; a `collection_wide` source also answers `sync.error`, or `sync.reason` when it is assigned to a worker subject | Whoever is shown the source's details |
-| The permission evidence is not current | `knowledge.source.inspect`: `permission_evidence`                                                                                           | The source's owner                    |
+| What is wrong                          | Where it is answered                                                                                                                        | Who sees it                                                                             |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| The account is disconnected            | `connection.list`: the kind's `connected` is `false`                                                                                        | The account's owner                                                                     |
+| Sync is turned off                     | `knowledge.source.list`: `enabled` is `false`                                                                                               | Any reader                                                                              |
+| The provider lacks a capability        | `access_rule`: `owner_only`, or a code in `limits`                                                                                          | Any reader                                                                              |
+| The provider refused                   | `sync.status` of the source; a `collection_wide` source also answers `sync.error`, or `sync.reason` when it is assigned to a worker subject | Whoever is shown the source's details                                                   |
+| The permission evidence is not current | `knowledge.source.inspect`: `permission_evidence`                                                                                           | A connected source's owner; the collection's administrators for a source no person owns |
 
 ### Syncing a source
 
@@ -979,6 +1141,16 @@ source: design-docs
 sync enabled on the server: yes
 starts: after 2026-01-01T00:02:00+00:00
 ```
+
+For a worker source the command adds what becomes of its stored copies ("Stored copies
+are kept."), from the answer's `copies`. A source worker's registration that keeps
+copies takes the request from its owner or a namespace administrator: its next turn in
+the sync worker's pass reads every selected resource once. `loom knowledge source
+update --pause` pauses a registration ("Stored copies are kept and are not served while
+it is paused.") and `--resume` resumes it; `loom knowledge source remove` prints "Its
+stored copies will be removed." or "Nothing is stored for this source." on standard
+error, beside its JSON answer
+([pause, resume and refresh on request](../architecture/mcp-source-worker-boundary.md#pause-resume-and-refresh-on-request)).
 
 | `starts`                             | The answer                                                            | What happens                                                                                                                                                         |
 | ------------------------------------ | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1355,6 +1527,9 @@ the worker's failure streak only as part of an outage of most orgs:
   so dormant orgs never hide an outage of the active ones. A refusal every org's
   credentials share, such as a provider refusing every token exchange of a host whose
   clock is off, is not counted either.
+- A copied source whose owner disconnected the worker account it reads through fails
+  each turn `owner_unavailable` until it is removed. The disconnect is the owner's own
+  act, so that turn is left out the same way.
 - A folder or shared drive the account no longer sees ends its turn `failed`, as a
   provider's error does, and counts: Loom asking for an item by a wrong id gets the same
   answer. The cost: a lost folder fails every turn of its source until it is shared
@@ -1867,6 +2042,14 @@ state per namespace (an MCP worker source's is under the mirror and the source's
 none when the page holds no such hit; when that state cannot be read, `synced_at` is `""`
 and the response's `degraded` lists `knowledge: synced_at_unread`.
 
+A copy's hit also says whether its source is syncing: `use_guidance.freshness.source`
+reads `unchanged`, `not_syncing` or `unknown`, from the same sync state and with no
+further read ([the value per kind of document](memory/history-and-provenance.md#using-retrieved-guidance)).
+`not_syncing` means the source waits for a person, its last turn failed, or nothing
+verified the copy for more than a day; the hit's `next_step` is `recheck_source`. Before
+relying on such a copy, open the hit's `source_link` or pass `document_id` to the host's
+own read tool.
+
 `loom_search` prints a knowledge hit as
 `- [<source_uri>] <title> (<source_link>, <date>) <passage>`, the date as the source's
 UTC day and each part left out when the hit has none, and under a hit of an imported copy
@@ -1877,7 +2060,8 @@ be read as data. In the Library, a passage is headed by its document's title and
 the source's date as **Source date**; one whose document has a link has **Source link**
 beside the button that opens the document in Loom, in a new tab, and only for a link that
 passes the same check again in the browser. A passage of an imported copy also says which
-source it is from and when its text was last checked.
+source it is from and when its text was last checked, and ends that line with **source
+not syncing** when the hit's `use_guidance.freshness.source` is `not_syncing`.
 
 **Exact keys.** An extracted file's chunks carry the names their blocks define or read
 (the tables and columns a SQL statement creates and reads, a TOML key path). In hybrid
@@ -2628,6 +2812,78 @@ sync if the source no longer lists it. How restore orders its reads and writes a
 erasures, other writes and the sweep, and the cases it cannot take back: [failure and
 recovery](../architecture/failure-and-recovery.md#knowledge-restore).
 
+A restore removes the delete's retirement rows, so after it the chunks alone no longer
+say the document was ever deleted. Each call that answers therefore writes one
+`knowledge.restore` audit row itself. For a restore it holds `source_uri`, `revision`, `deleted_at` (when
+the delete was stamped) and `restored_version` (the version the restore wrote), and it
+is written before the first write of the restore: when the row cannot be written the
+call answers 503 `BACKEND_UNAVAILABLE`, nothing is restored, and calling it again is
+safe. A call that restores nothing records `restored: false` with its `reason`. A read
+at a record time between `deleted_at` and the restore answers the document as deleted.
+
+### Reading a document at a past time
+
+`loom.chunks` keeps the chunks of every ingestion and `loom.chunk_supersessions` when
+each was retired, so the passages a namespace served at a record time can be read
+again. Documents have one clock, the record time: `knowledge.get` and
+`knowledge.search` take `known_as_of` and no `as_of`.
+
+```bash
+curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"source_uri": "doc://runbook", "known_as_of": "2030-01-01T09:00:00Z"}'
+```
+
+- **`knowledge.get` with `known_as_of`** answers the document as the namespace held it
+  then. `as_recorded` is `exact` when the document has not been written since: the
+  answer is today's read. It is `identified` when it has: the full text of an earlier
+  ingestion is not stored, so `content` is null and `passages` holds the chunks of the
+  ingestion that was live then, in order, each with its `section_path`, `doc_version`
+  and `revision`; `title`, `tags` and `metadata` are today's. `doc_version` and
+  `recorded_at` name that ingestion, `since` is `current`, `changed` or `deleted`, and
+  `superseded_at` is when it was retired. A document deleted since is returned by its
+  address with `since: "deleted"` and without title, tags or metadata. A document not
+  yet written, or deleted at the time asked, answers `found: false`.
+- **`knowledge.get` with `revision`** answers the passages of the ingestion that
+  recorded that revision, with the same fields. It is not combined with `known_as_of`.
+  The block names that ingestion's record time and lists `pending` while it is inside
+  the settle window.
+- **`knowledge.search` with `known_as_of`** searches the passages live then in the one
+  namespace, with today's model, statistics and reranker. Each hit carries
+  `doc_version`, `recorded_at`, `since` (`current` or `changed`), `superseded_at` and
+  `restored_since`, and its `title` is today's. A document deleted since is not found
+  by meaning; read it by its address. The search reads the passages stored under
+  today's embedding model. When a document it could return was live then with passages
+  under another model, the block lists `cut` and names no document: `knowledge.list`
+  gives the addresses, and `knowledge.get` with the same `known_as_of` reads each
+  ([another embedding model](memory/past-time-reads.md#documents)).
+- **`restored_since`** marks a document that was restored after the time asked by a
+  build that recorded no delete time: it may have been deleted then.
+- **The block.** `knowledge.get` answers it as `history_coverage` (`coverage` on that op
+  says how much of a file's text was extracted) and `knowledge.search` as `coverage`.
+  It names `documents` at `identified` with `retained_from`, the oldest stored
+  ingestion of the namespace, and what in the answer is today's: the access check, and
+  for passages the title and tags, and for a search the ranking and the vectors. The
+  gaps and what each means: [past-time reads](memory/past-time-reads.md#documents).
+- **What is never returned.** A chunk an erasure stamped, a document an unfinished
+  erasure may cover, a mirrored copy (it keeps no history and answers at level `none`),
+  and the original file. Access is the caller's access now.
+
+`knowledge.inspect` lists each document's ingestions as `revisions`, newest first and
+at most 50: `doc_version`, `revision`, `recorded_at`, `retired_at` (null while live) and
+`passages`. With `source_uri` the report is of that one document, live or deleted
+(`deleted_at` is then set), and every other section is named in `skipped` as not read.
+
+`loom history document <source_uri> --namespace <ns> --known-as-of <time>` prints the
+title, the marks and the passages, `--revision <n>` one revision, and `--revisions`
+the list; `loom history search <query> --documents --known-as-of <time>` prints a hit a
+line. Each ends with the coverage sentence and exits 3 under `--fail-incomplete` when
+the block is missing or has a gap. In the dashboard, the Library shows "As recorded
+at": with a time set, **Find a passage** and a document's panel read at that time, the
+panel marks a document "changed since", "deleted since" or "may have been deleted
+then", and the write actions are unavailable. The panel lists the document's
+**Revisions**; choosing one opens it.
+
 ### Moving documents
 
 In the dashboard, **Move to…** on a document row or selection offers places the
@@ -3050,7 +3306,9 @@ The `document_blob_gc` sweep, with a bucket:
 
 The bucket and prefix are this deployment's alone: two deployments sharing one prefix
 delete each other's originals. Erasure does not wait for the walk: it deletes the scope's
-objects before their rows ([retention and erasure](./memory/retention-and-erasure.md)).
+objects before their rows, and a user's erasure keeps another user's write of the same
+bytes, which that user's upload record locates
+([retention and erasure](./memory/retention-and-erasure.md)).
 
 Switch to `s3` only when every replica runs a build that reads the row's location: an
 older build reads the empty `data` column and answers the download `410 BLOB_GONE`. For

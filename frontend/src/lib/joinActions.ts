@@ -16,20 +16,38 @@ import { invalidateShared } from "./sharedReads";
  *
  * `JoinState` is where the caller stands on one namespace, derived from the
  * server's standing fields and nothing else:
- *   member   — a live grant (`my_status = member` / `member_role` set), or on a code
- *              branch a role read through an inheriting account's creator
- *              (`my_role` with no grant of its own)
+ *   member   — a role the gate admits a read with: the caller's own live grant, or one
+ *              read through a creator (an inheriting account's, or a delegated token's)
+ *              — `my_role` on a code branch, `held_role` on a tracker namespace
  *   pending  — a request on file
+ *   held     — a grant of the caller's own that admits no read (a delegated token's own,
+ *              which its gate reads only on a restricted namespace its claim names, beside
+ *              its creator's grant): no join changes it, a leave ends it
  *   open     — not joined; the rule admits a reader at once
  *   approval — not joined; a maintainer approves
- *   closed   — not joinable from here
+ *   closed   — not joinable from here: by the namespace's rule, or because the join of
+ *              the caller's own would admit nothing (`joinsThroughCreator`)
  */
-export type JoinState = "member" | "pending" | "open" | "approval" | "closed";
+export type JoinState = "member" | "pending" | "held" | "open" | "approval" | "closed";
 export type JoinPolicy = "open" | "approval" | "closed";
 
-export function joinState(input: { member: boolean; pending: boolean; join_policy?: JoinPolicy | "" }): JoinState {
+/** Whether a delegated token (whoami's `delegated`) is admitted by the account that created
+ *  it alone: everywhere but a restricted namespace its gate reads only that account's grant
+ *  (`authz._check_delegated`), so a join or request of the token's own admits nothing and
+ *  the account joins. */
+export function joinsThroughCreator(delegated: boolean, classification: string | undefined): boolean {
+  return delegated && classification !== "restricted";
+}
+
+export function joinState(input: {
+  member: boolean;
+  pending: boolean;
+  held?: boolean;
+  join_policy?: JoinPolicy | "";
+}): JoinState {
   if (input.member) return "member";
   if (input.pending) return "pending";
+  if (input.held) return "held";
   if (input.join_policy === "closed") return "closed";
   return input.join_policy === "open" ? "open" : "approval";
 }
@@ -84,12 +102,18 @@ export async function withdrawTarget(t: JoinTarget): Promise<boolean> {
   }
 }
 
-/** Confirm, then `namespace.leave`. Resolves true when left. */
-export async function leaveTarget(t: JoinTarget): Promise<boolean> {
+/** What leaving a grant this token does not read with ends. */
+export const LEAVE_HELD = "Your own grant here ends; what this token reads does not change.";
+
+/** Confirm, then `namespace.leave`; `held`: the grant admits this token no read. Resolves
+ *  true when left. */
+export async function leaveTarget(t: JoinTarget, held = false): Promise<boolean> {
   if (
     !(await confirmAction({
       title: `Leave ${t.label}?`,
-      message: "You stop seeing this index and new tokens no longer include it. You can join again any time.",
+      message: held
+        ? LEAVE_HELD
+        : "You stop seeing this index and new tokens no longer include it. You can join again any time.",
       confirmLabel: "Leave",
     }))
   )

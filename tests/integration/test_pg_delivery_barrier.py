@@ -141,16 +141,51 @@ async def test_the_barrier_reads_the_owed_deliveries_through_their_index(
     seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
 ) -> None:
     conn, generations = seeded
-    assert await pg_memory.unsearchable_through(ORG, None) == {
-        "a": generations[ORG, "a"],
-        "c": generations[ORG, "c"],
-    }
-    assert await pg_memory.unsearchable_through(ORG, ["a", "b"]) == {"a": generations[ORG, "a"]}
-    assert await pg_memory.unsearchable_through(ORG, None, pg_memory.MEMORY_ROW) == {
-        "a": generations[ORG, "a"]
-    }
-    assert await pg_memory.unsearchable_through(OTHER, None) == {"b": generations[OTHER, "b"]}
+    searched = pg_memory.SEARCHED
+
+    async def behind(org: str, namespaces: Any, owed: int = searched) -> dict[str, int]:
+        # With a window, so the statement carries the write stamps' clause too.
+        seen = await pg_memory.barrier(org, namespaces, owed, 20.0)
+        assert not seen.fresh  # no namespace holds a stamp
+        return seen.behind
+
+    assert await behind(ORG, None) == {"a": generations[ORG, "a"], "c": generations[ORG, "c"]}
+    assert await behind(ORG, ["a", "b"]) == {"a": generations[ORG, "a"]}
+    assert await behind(ORG, None, pg_memory.MEMORY_ROW) == {"a": generations[ORG, "a"]}
+    assert await behind(OTHER, None) == {"b": generations[OTHER, "b"]}
     await _read_through_the_index(conn, sent)
+    for sql in sent:
+        plan = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", sql)
+        assert "namespace_write_stamps_pkey" in "\n".join(r[0] for r in plan)
+
+
+async def test_the_barrier_sees_a_stamp_within_the_window_in_a_namespace_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncpg
+
+    from server.core import write_stamps
+
+    searched = pg_memory.SEARCHED
+    async with own_database() as dsn:
+        conn = await asyncpg.connect(dsn)
+        try:
+            # The statement a cleared delivery's transaction sends before its commit.
+            await write_stamps.raise_stamps(conn, [(ORG, "b")])
+            monkeypatch.setattr(pg, "fetch", conn.fetch)
+            for namespaces in (["a", "b"], None):
+                seen = await pg_memory.barrier(ORG, namespaces, searched, 20.0)
+                assert seen == pg_memory.Barrier({}, True)
+            assert not (await pg_memory.barrier(ORG, ["a"], searched, 20.0)).fresh
+            assert not (await pg_memory.barrier(OTHER, None, searched, 20.0)).fresh
+            assert not (await pg_memory.barrier(ORG, ["b"], searched, 0.0)).fresh
+            # Past the window and its second of slack, the stamp no longer counts.
+            await conn.execute(
+                "UPDATE loom.namespace_write_stamps SET stamp = now() - interval '25 seconds'"
+            )
+            assert not (await pg_memory.barrier(ORG, ["b"], searched, 20.0)).fresh
+        finally:
+            await conn.close()
 
 
 async def test_the_watermark_capture_reads_the_owed_deliveries_through_their_index(
@@ -172,6 +207,49 @@ async def test_the_search_backlog_reads_the_owed_deliveries_through_their_index(
     assert await pg_memory.search_backlog(ORG, "a", generations[ORG, "a"])
     assert not await pg_memory.search_backlog(ORG, "a", settled + parked)
     assert not await pg_memory.search_backlog(ORG, "b", generations[ORG, "b"])
+    await _read_through_the_index(conn, sent)
+
+
+async def test_a_keys_owed_revisions_are_read_through_the_index_once(
+    seeded: tuple[Any, dict[tuple[str, str], int]], sent: list[str]
+) -> None:
+    """Namespace "a" owes one memory row, at version 1, and one search document. The lookup
+    finds the first by its key, and a help claim for its seq takes it alone, though the
+    other is due too; rolled back, so the other tests see the seeded rows."""
+    conn, generations = seeded
+    settled, parked, _ = _DELIVERIES[ORG]["a"]
+    owing = settled + parked + 1
+    key, through, owed = ("ag", "us", "se", "k"), generations[ORG, "a"], pg_memory.MEMORY_ROW
+    transaction = conn.transaction()
+    await transaction.start()
+    try:
+        # A distinct value per identity field, so a field read against another's
+        # placeholder finds nothing; a trigger copies the payload's fields to their columns.
+        await conn.execute(
+            "UPDATE loom.memory_revisions SET user_id = 'us', "
+            'row = \'{"agent": "ag", "session_id": "se", "memory_key": "k"}\' '
+            "WHERE org = $1 AND namespace = 'a' AND seq IN ($2::bigint, $2::bigint + 1)",
+            ORG,
+            owing,
+        )
+        assert await pg_memory.owed_seqs(ORG, "a", through, owed, key) == [owing]
+        assert await pg_memory.owed_seqs(ORG, "a", through, owed, key, except_version=1) == []
+        assert await pg_memory.owed_seqs(ORG, "a", through, owed, ("se", "us", "ag", "k")) == []
+        assert await pg_memory.owed_seqs(ORG, "a", through, owed, ("ag", "us", "se", "x")) == []
+        assert await pg_memory.owed_seqs(ORG, "b", generations[ORG, "b"], owed, key) == []
+        assert await pg_memory.search_backlog(ORG, "a", through, owed, seqs=[owing])
+        assert not await pg_memory.search_backlog(ORG, "a", through, owed, seqs=[owing + 1])
+        assert not await pg_memory.search_backlog(ORG, "a", through, owed, seqs=[1])
+        await conn.execute(
+            "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 second' "
+            "WHERE org = $1 AND namespace = 'a' AND seq IN ($2::bigint, $2::bigint + 1)",
+            ORG,
+            owing,
+        )
+        claims = await pg_memory.claim_due(10, scope=(ORG, "a"), seqs=[owing], refused=[])
+    finally:
+        await transaction.rollback()
+    assert [(c.org, c.namespace, c.seq) for c in claims] == [(ORG, "a", owing)], claims
     await _read_through_the_index(conn, sent)
 
 
@@ -206,7 +284,7 @@ async def test_the_scoped_claim_reads_the_owed_deliveries_through_their_index(
             "WHERE (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq) "
             "AND NOT d.settled AND d.lease_until <> 'infinity'"
         )
-        claims = await pg_memory.claim_due(10, scope=(ORG, "a"))
+        claims = await pg_memory.claim_due(10, scope=(ORG, "a"), refused=[])
     finally:
         await transaction.rollback()
     settled, parked, owed = _DELIVERIES[ORG]["a"]
@@ -278,7 +356,8 @@ async def test_the_barrier_reads_one_owed_delivery_of_a_namespace_far_behind(
                 return await conn.fetch(sql, *args)
 
             monkeypatch.setattr(pg, "fetch", fetch)
-            assert await pg_memory.unsearchable_through(ORG, ["ns1", "ns2"]) == {"ns1": generation}
+            seen = await pg_memory.barrier(ORG, ["ns1", "ns2"], pg_memory.SEARCHED, 0.0)
+            assert seen.behind == {"ns1": generation}
             # A search of listed namespaces probes each one. The whole org's barrier is left
             # to the planner: it reads either every namespace or every owed delivery.
             await conn.execute(f"PREPARE barrier AS {sent[0]}")

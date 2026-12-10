@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import pg
+from server.core import pg, usage_counters
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text, served_content_sha256
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -29,8 +29,10 @@ from server.memory.domain.temporal_sql import served_status_sql, served_statuses
 from server.memory.domain.transcript_rows import TRANSCRIPT_ROW_SQL
 from server.memory.store import pg_memory
 from server.memory.store.rows import (
+    LIVE_HEADS_IDS_MAX,
     Identity,
     IdentityKey,
+    IdHead,
     MemoryRow,
     _hydrate,
     identity_key,
@@ -334,6 +336,80 @@ async def derived_sources(
     return out
 
 
+# One row for each key whose newest row carries one of the ids. Judged per key: a
+# namespace restored into itself under another agent holds an id under two keys, one
+# deleted leaves the other live, and a restore over a key replaces its id without a
+# delete. An alias named as its column would shadow the column the expression reads, and
+# argMax skips a null argument, so the nullable time is read through a tuple. The answer
+# is bounded by the ids asked and the keys that hold them.
+_LIVE_HEADS_SQL = """
+        SELECT namespace,
+               toString(argMax(memory_id, version)) AS id,
+               argMax(tuple(tombstoned_at), version).1 AS deleted_at,
+               toString(argMax(status, version)) AS head_status,
+               argMax(redacted_at IS NOT NULL, version) AS redacted
+        FROM loom.memory
+        WHERE org = {org:String}
+          AND (namespace, agent, user_id, session_id, memory_key) IN (
+              SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory
+              WHERE org = {org:String} AND memory_id IN {ids:Array(UUID)}
+                AND (empty({namespaces:Array(String)}) OR namespace IN {namespaces:Array(String)}))
+        GROUP BY namespace, agent, user_id, session_id, memory_key
+        HAVING argMax(memory_id, version) IN {ids:Array(UUID)}
+        ORDER BY namespace, id
+        """
+
+
+async def live_heads(
+    org: str,
+    ids: Sequence[str],
+    namespaces: Sequence[str] | None = None,
+    *,
+    strong: bool,
+    ch: _CHClient | None = None,
+) -> list[IdHead]:
+    """The head of each key of `org` whose newest row carries one of `ids`, deleted,
+    rejected and redacted heads included: a namespace that holds an id under two keys
+    answers two. `namespaces`: only heads in these; None reads every namespace of `org`,
+    an empty list none. An id that is no UUID holds no head. `strong`: read with
+    sequential consistency. More than `LIVE_HEADS_IDS_MAX` ids is a ValueError. On
+    ClickHouse the namespaces go a form field a statement."""
+    if len(ids) > LIVE_HEADS_IDS_MAX:
+        raise ValueError(f"live_heads reads at most {LIVE_HEADS_IDS_MAX} ids a call")
+    wanted: set[str] = set()
+    for memory_id in ids:
+        try:
+            wanted.add(str(UUID(memory_id)))
+        except ValueError:
+            continue
+    if not wanted:
+        return []
+    if pg.enabled():
+        return await pg_memory.live_heads(org, sorted(wanted), namespaces)
+    if namespaces is not None and not namespaces:
+        return []
+    ch = ch or _default_client()
+    sequential = strong and read_your_writes_enabled()
+    sql = _LIVE_HEADS_SQL + (_SEQUENTIAL if sequential else "")
+    params: dict[str, Any] = {"org": org, "ids": sorted(wanted), "namespaces": []}
+    if namespaces is None:
+        rows = await ch.query_all(sql, params=params)
+    else:
+        # Sorted, so the slices' rows join in the statement's own order.
+        params["namespaces"] = sorted(set(namespaces))
+        rows = await query_all_sliced(ch, sql, params, "namespaces")
+    return [
+        IdHead(
+            namespace=str(r["namespace"]),
+            memory_id=str(r["id"]),
+            tombstoned_at=r["deleted_at"],
+            status=str(r["head_status"]),
+            redacted=bool(r["redacted"]),
+        )
+        for r in rows
+    ]
+
+
 async def namespaces_of_id(
     org: str, memory_id: str, *, strong: bool, ch: _CHClient | None = None
 ) -> list[str]:
@@ -344,29 +420,14 @@ async def namespaces_of_id(
     answer."""
     if pg.enabled():
         return await pg_memory.namespaces_of_id(org, memory_id)
-    ch = ch or _default_client()
-    # Judged per key by its newest row: a namespace restored into itself under another
-    # agent holds the id under two keys, one deleted leaves the other live, and a
-    # restore over a key replaces its id without a delete.
-    sql = """
-        SELECT DISTINCT namespace FROM (
-            SELECT namespace FROM loom.memory
-            WHERE org = {org:String}
-              AND (namespace, agent, user_id, session_id, memory_key) IN (
-                  SELECT namespace, agent, user_id, session_id, memory_key FROM loom.memory
-                  WHERE org = {org:String} AND memory_id = {mid:UUID})
-            GROUP BY namespace, agent, user_id, session_id, memory_key
-            HAVING argMax(memory_id, version) = {mid:UUID}
-               AND argMax(tombstoned_at IS NULL, version)
-        )
-        ORDER BY namespace
-        """
-    params = {"org": org, "mid": memory_id}
-    sequential = strong and read_your_writes_enabled()
-    rows = await ch.query_all(sql + (_SEQUENTIAL if sequential else ""), params=params)
-    if not rows and not sequential and read_your_writes_enabled():
-        rows = await ch.query_all(sql + _SEQUENTIAL, params=params)
-    return [str(r["namespace"]) for r in rows]
+    live = _live_namespaces(await live_heads(org, [memory_id], strong=strong, ch=ch))
+    if not live and not strong and read_your_writes_enabled():
+        live = _live_namespaces(await live_heads(org, [memory_id], strong=True, ch=ch))
+    return live
+
+
+def _live_namespaces(heads: Sequence[IdHead]) -> list[str]:
+    return sorted({h.namespace for h in heads if h.tombstoned_at is None})
 
 
 async def get_by_id(
@@ -601,6 +662,8 @@ _GUIDANCE_COLUMNS = (
     "files",
     "source_resource_id",
     "source_trace",
+    # The recorded writer, which a taken-up search hit names as its `author`.
+    "actor",
 )
 
 
@@ -1770,36 +1833,10 @@ async def count_by_namespace(
 
 
 async def _overlay_usage_totals(row: MemoryRow, ch: _CHClient) -> MemoryRow:
-    """Overlay append-only usage counters when the totals table has data.
-
-    Hot paths write `memory_usage_events`; the SummingMergeTree totals
-    become authoritative over the row's own counters once non-zero. A failed read
-    keeps the row's own counters and is noted (`memory: usage_totals_unread`): every
-    caller answers a read (`memory.get`, `memory.get_by_id`, `memory.list`, the bulk get).
-    """
-    try:
-        totals = await ch.query_one(
-            """
-            SELECT
-                sum(evidence_count) AS evidence_count,
-                sum(recall_count) AS recall_count,
-                -- Events other than recalls carry the epoch here.
-                nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
-            FROM loom.memory_usage_totals
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND memory_id = {mid:UUID}
-            """,
-            params={
-                "org": row.org,
-                "ns": row.namespace,
-                "mid": row.memory_id,
-            },
-        )
-    except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the row
-        degradations.partial("memory", "usage_totals_unread", e)
-        return row
-    return _with_usage(row, totals)
+    """The row with its usage counters raised to its usage totals (`usage_counters`). A
+    failed read keeps the row's own counters and is noted (`memory: usage_totals_unread`)."""
+    [raised] = await overlay_usage_totals_many([row], ch=ch)
+    return raised
 
 
 async def overlay_usage_totals_many(
@@ -1808,50 +1845,31 @@ async def overlay_usage_totals_many(
     """`_overlay_usage_totals` for rows of one namespace, in one statement."""
     if not rows:
         return rows
-    ch = ch or _default_client()
+    by_id = await usage_totals_by_id(
+        rows[0].org, rows[0].namespace, [str(r.memory_id) for r in rows], ch=ch
+    )
+    return [
+        r.model_copy(update=usage_counters.raised(dict(r), by_id.get(str(r.memory_id))))
+        for r in rows
+    ]
+
+
+async def usage_totals_by_id(
+    org: str, namespace: str, memory_ids: list[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """The summed usage totals of the namespace's `memory_ids`, by memory_id, as
+    `usage_counters.raised` takes them; none when the read fails (noted as
+    `memory: usage_totals_unread`)."""
+    if not memory_ids:
+        return {}
     try:
-        totals = await ch.query_all(
-            """
-            SELECT
-                memory_id,
-                sum(evidence_count) AS evidence_count,
-                sum(recall_count) AS recall_count,
-                -- Events other than recalls carry the epoch here.
-                nullIf(max(last_recalled_at), toDateTime(0)) AS last_recalled_at
-            FROM loom.memory_usage_totals
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND memory_id IN {mids:Array(UUID)}
-            GROUP BY memory_id
-            """,
-            params={
-                "org": rows[0].org,
-                "ns": rows[0].namespace,
-                "mids": [str(r.memory_id) for r in rows],
-            },
+        totals = await (ch or _default_client()).query_all(
+            usage_counters.TOTALS_BY_ID, params={"org": org, "ns": namespace, "ids": memory_ids}
         )
     except Exception as e:  # noqa: BLE001 — usage totals are optional; keep the rows
         degradations.partial("memory", "usage_totals_unread", e)
-        return rows
-    by_id = {str(t["memory_id"]): t for t in totals}
-    return [_with_usage(r, by_id.get(str(r.memory_id))) for r in rows]
-
-
-def _with_usage(row: MemoryRow, totals: dict[str, Any] | None) -> MemoryRow:
-    """The row with the usage totals' counters where they are non-zero."""
-    if not totals:
-        return row
-    updates: dict[str, Any] = {}
-    usage_evidence = int(totals.get("evidence_count") or 0)
-    usage_recall = int(totals.get("recall_count") or 0)
-    usage_last_recalled = totals.get("last_recalled_at")
-    if usage_evidence > 0:
-        updates["evidence_count"] = usage_evidence
-    if usage_recall > 0:
-        updates["recall_count"] = usage_recall
-    if usage_last_recalled:
-        updates["last_recalled_at"] = usage_last_recalled
-    return row.model_copy(update=updates) if updates else row
+        return {}
+    return {str(t["memory_id"]): t for t in totals}
 
 
 # The memory rows the inventory counts: not tombstoned and in a served status

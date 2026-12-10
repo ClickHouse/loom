@@ -165,10 +165,13 @@ def test_namespace_retirement_clears_a_crawl_approval_on_a_worker_marked_row(
     assert not worker.active and not worker.approval_enc and not worker.registrant_subject
 
 
+_MIRROR = "mirror-of-the-namespace"
+
+
 def _remove_worker(
     fake: Any, monkeypatch: pytest.MonkeyPatch, legacy_only: bool, *, admin: bool, caller: str
 ) -> tuple[Any, dict[Any, Any]]:
-    from server.knowledge.app import connected_accounts, connected_sources
+    from server.knowledge.app import connected_accounts, connected_sources, mirrors
     from server.operations.base import Role
 
     _, worker_key = _seed_worker_row(fake, legacy_only)
@@ -180,8 +183,13 @@ def _remove_worker(
     async def role(_org: str, _namespace: str, wanted: Role) -> bool:
         return admin or wanted == Role.WRITER
 
-    async def forbidden(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("a worker source counts no documents")
+    async def mirror_of(_org: str, _namespace: str) -> str:
+        return _MIRROR
+
+    async def copies(_org: str, namespace: str, _tag: str, **_: Any) -> int:
+        # Only the mirror's copies are counted, for the `copies` word of the answer.
+        assert namespace == _MIRROR, "a worker source counts no documents of its namespace"
+        return 1
 
     caller_auth = object()
     monkeypatch.setattr(sources.authz, "row_in_scope", role)
@@ -189,7 +197,8 @@ def _remove_worker(
     monkeypatch.setattr(connected_sources, "current_auth", lambda: caller_auth)
     monkeypatch.setattr(connected_sources.request_work, "mark_mirrored", lambda: True)
     monkeypatch.setattr(connected_accounts, "own_subject", AsyncMock(return_value=(ORG, caller)))
-    monkeypatch.setattr(store, "count_documents", forbidden)
+    monkeypatch.setattr(mirrors, "live_mirror", mirror_of)
+    monkeypatch.setattr(fake, "count_documents", copies)
     return worker_key, before
 
 
@@ -208,8 +217,9 @@ def test_remove_retires_a_worker_row_in_place(
             )
         )
     )
-    # The copies are queued, uncounted: the delete request is the queue's answer.
-    assert out.documents_pending == 0
+    # The copies are queued: the delete request is the queue's answer, and the count of
+    # the mirror's copies only chooses the answer's word.
+    assert (out.documents_pending, out.copies) == (0, "retiring")
     worker = fake.rows[worker_key]
     assert queued == [worker.source_id]
     assert not worker.active and worker.pending_delete
@@ -235,7 +245,7 @@ def test_removing_a_retired_worker_row_answers_the_queue(
             )
         )
     )
-    assert out.documents_pending == 0
+    assert (out.documents_pending, out.copies) == (0, "retiring" if mirror else "none")
     assert fake.rows[worker_key].pending_delete is mirror and not fake.rows[worker_key].active
 
 
@@ -1057,7 +1067,7 @@ def test_a_source_parked_past_the_bound_is_retired_and_imports_again(
     assert library.copies(src.source_id) == []
     assert list(parked.entries) == [src.source_id]
     expired_at = world.now.replace(microsecond=0).isoformat()
-    shown = sources._assigned_sync(world.rows["notes"], world.states["notes"])
+    shown = sources._assigned_sync(world.rows["notes"], world.states["notes"], world.now)
     assert (shown.copies_expired_at, shown.status) == (expired_at, "ok")
     world.tick(_clear_bound() + 1)
     _pass()
@@ -1216,7 +1226,7 @@ def test_a_paused_source_is_not_counted_silent(world: Any, library: Any, parked:
         _pass_in(ctx)
     assert ctx.public_counts == {"expired_silent": 0, "expired_waiting": 0, "silent_over_day": 1}
     shown = {
-        name: sources._assigned_sync(world.rows[name], world.states[name]).silent
+        name: sources._assigned_sync(world.rows[name], world.states[name], world.now).silent
         for name in ("aa", "bbb")
     }
     assert shown == {"aa": False, "bbb": True}

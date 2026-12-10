@@ -151,6 +151,14 @@ SELECT profile_digest, generation, active, resource_space FROM loom.mcp_worker_a
 WHERE org = $1 AND namespace = $2 AND subject = $3 AND worker_id = $4 AND connection_id = $5
 """
 
+# One owner's accounts on one profile of a collection, active ones first and then the
+# latest written; the index on (subject, org, namespace) serves it.
+_ACCOUNTS_OF = """
+SELECT connection_id, generation, active FROM loom.mcp_worker_accounts
+WHERE subject = $1 AND org = $2 AND namespace = $3 AND worker_id = $4 AND profile_digest = $5
+ORDER BY active DESC, updated_at DESC, connection_id LIMIT $6
+"""
+
 _REVOKE = f"""
 UPDATE loom.mcp_worker_accounts
 SET active = false, updated_at = clock_timestamp(),
@@ -291,6 +299,22 @@ def _reader_account(row: Record | None) -> tuple[str, AccountState] | None:
     return row["profile_digest"], AccountState(
         row["generation"], row["active"], row["resource_space"]
     )
+
+
+async def accounts_of(
+    conn: Connection,
+    org: str,
+    namespace: str,
+    subject: str,
+    worker_id: UUID,
+    profile_digest: str,
+    *,
+    limit: int,
+) -> list[tuple[UUID, int, bool]]:
+    """The connection, generation and standing of up to `limit` accounts `subject` holds
+    on one profile of a collection, active ones first."""
+    rows = await conn.fetch(_ACCOUNTS_OF, subject, org, namespace, worker_id, profile_digest, limit)
+    return [(row["connection_id"], row["generation"], row["active"]) for row in rows]
 
 
 async def revoke_account(

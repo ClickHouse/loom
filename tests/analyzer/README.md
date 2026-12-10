@@ -25,9 +25,14 @@ cases/               one module per plane; each exposes cases() -> list[Case]
                      lightweight / rewrite), census, exports, ledger reads
   planes.py          handlers through their Input models (`filled` axis fills every
                      optional field with a typed dummy) + the plane repositories
+  knowledge_sources.py
+                     checked sources: mirror access reads, chunk and search-candidate
+                     statements, document reads and discovery, source history
   workers.py         pure *_sql builders and constants, recall builder, worker passes,
                      admin readers, boot reads
   tracker.py         tracker links, daily roll-up, backport report and record-vector readers
+  auth.py            server/auth/: grant and revocation reads, the sign-in state's
+                     compare-and-set, the JIT registry reads, SCIM reads
 shapes.txt           committed shape list: <shape12>\t<200-char head, literals masked>
 test_corpus.py       the tests CI runs
 ```

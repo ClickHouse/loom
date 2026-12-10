@@ -1,9 +1,18 @@
-"""The curator's scheduled pass: once a cadence, in each namespace whose mode is not
-`off`, count what `curator.status` reports, store the namespace's finding counts and
-record the pass as one run ledger row; in `assist` mode, also ask a model whether each
-pending proposal fits the namespace's guide, decide which of the questions people keep
-asking a shared document could answer, and draft an answer to those as candidates for
-an administrator's review.
+"""The curator's scheduled pass and its stored requests for opinions: once a cadence,
+in each namespace whose mode is not `off`, count what `curator.status` reports, store
+the namespace's finding counts and record the pass as one run ledger row; in `assist`
+mode, also ask a model whether each pending proposal fits the namespace's guide, decide
+which of the questions people keep asking a shared document could answer, and draft an
+answer to those as candidates for an administrator's review; and at every tick, before
+its passes, serve the requests for a model's opinion on chosen proposals that wait in
+the ledger.
+
+A request is a run ledger row under an id range of its own, which no read of passes
+takes. A tick takes the oldest queued request of a namespace under the namespace's
+lease, runs the model step for the proposals the row names, under the gates and the
+cost cap of a pass, and closes the row with the opinions. It closes a request no worker
+took in time, or whose worker stopped, without a call. What is open, who took it and
+when are the row and the lease.
 
 The row says when the pass ran, how it ended and what it counted. A pass changes no
 fact. It runs the namespace's usage report, integrity report and worklist and stores
@@ -28,6 +37,7 @@ from datetime import datetime
 from itertools import groupby
 from typing import Any
 
+from server.core import org_quota, org_registry
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now
 from server.core.leases import LeaseBusy, cluster_lease
@@ -47,7 +57,7 @@ from server.memory.store import curator as store
 from server.memory.store import finding_counts as counts_store
 from server.settings import settings
 from server.tasks.app import run
-from server.tasks.domain.session_runs import pass_started_s
+from server.tasks.domain.session_runs import pass_started_s, request_filed_s
 from server.workers import pass_context
 from server.workers.status import record_pass
 
@@ -85,9 +95,10 @@ class _Due:
 
 
 async def run_pass() -> dict[str, int]:
-    """One tick: a pass in each namespace that is due, the longest without one first.
-    None starts later than `TICK_START_SECONDS` into the tick; the rest wait for the
-    next. A namespace whose pass fails is noted and the tick goes on."""
+    """One tick: the requests for opinions that wait, then a pass in each namespace
+    that is due, the longest without one first. None starts later than
+    `TICK_START_SECONDS` into the tick; the rest wait for the next. A namespace whose
+    request or pass fails is noted and the tick goes on."""
     set_query_tag(f"worker.{WORKER}")
     with record_pass(WORKER) as rec:
         done = rec.outcome = await _tick()
@@ -96,7 +107,15 @@ async def run_pass() -> dict[str, int]:
 
 async def _tick() -> dict[str, int]:
     began = time.monotonic()
-    done = {"due": 0, "passes": 0, "skipped": 0, "busy": 0, "failed": 0}
+    done = {
+        "due": 0,
+        "passes": 0,
+        "skipped": 0,
+        "busy": 0,
+        "failed": 0,
+        "requests": 0,
+        "requests_closed": 0,
+    }
     if not await gates.fleet_ready():
         return done
     opted = await store.opted_in(limit=_OPTED_IN_CAP + 1)
@@ -106,6 +125,11 @@ async def _tick() -> dict[str, int]:
         opted = opted[:_OPTED_IN_CAP]
     if not opted:
         return done
+    refused = await org_registry.work_refused()
+    if refused is None:  # a shut cell gate: nothing may be taken
+        return done
+    opted = [r for r in opted if org_registry.takes_work(r["org"], refused)]
+    await _serve_requests(opted, began, done)
     due = await _due(opted, int(time.time()))
     done["due"] = len(due)
     # Read once a tick: a pass stores its finding counts only on a fleet at their table.
@@ -123,6 +147,131 @@ async def _tick() -> dict[str, int]:
             log.warning("curator: pass failed in %s/%s: %s", d.org, d.namespace, e)
             pass_context.note_failure(e, "pass")
     return done
+
+
+async def _serve_requests(opted: list[dict[str, str]], began: float, done: dict[str, int]) -> None:
+    """Serve the requests for opinions that wait in the namespaces among `opted`, one a
+    namespace, before the tick's passes, and count into `done` the requests served and
+    those closed without a call. None starts later than `TICK_START_SECONDS` into the
+    tick. A namespace whose request fails is noted and the tick goes on."""
+    for org, namespace in await _waiting(opted):
+        pass_context.check_stop()
+        if time.monotonic() - began > codes.TICK_START_SECONDS:
+            break
+        try:
+            served, closed = await _request(org, namespace)
+            done["requests"] += served
+            done["requests_closed"] += closed
+        except LeaseBusy:
+            done["busy"] += 1  # its holder serves the request, or the next tick does
+        except Exception as e:  # noqa: BLE001 — one namespace's request must not stop the others
+            done["failed"] += 1
+            log.warning("curator: request failed in %s/%s: %s", org, namespace, type(e).__name__)
+            pass_context.note_failure(e, "request")
+
+
+async def _waiting(opted: list[dict[str, str]]) -> list[tuple[str, str]]:
+    """The namespaces among `opted` (by org and name) that hold an `active` request
+    row among their newest `REQUEST_ROWS_A_TICK` of the last `REQUEST_TICK_BACK_SECONDS`,
+    the one whose oldest such request was filed first going first."""
+    oldest: dict[tuple[str, str], int] = {}
+    lower = int(time.time()) - codes.REQUEST_TICK_BACK_SECONDS
+    for org, rows in groupby(opted, key=lambda r: r["org"]):
+        names = sorted(r["namespace"] for r in rows)
+        for at in range(0, len(names), _NAMESPACES_A_READ):
+            page = names[at : at + _NAMESPACES_A_READ]
+            for row in await run.request_rows(org, page, lower, codes.REQUEST_ROWS_A_TICK):
+                if str(row["status"]) == "active":
+                    # Newest first: the last active row of a namespace is its oldest.
+                    oldest[org, str(row["namespace"])] = request_filed_s(str(row["run_id"]))
+    return sorted(oldest, key=lambda at: (oldest[at], *at))
+
+
+async def _request(org: str, namespace: str) -> tuple[int, int]:
+    """The namespace's open requests, under its lease: the requests served, 0 or 1,
+    and those closed without a call. A row that reads `expired` or `abandoned` is
+    closed as that; one that reads `running` is left to its taker; of the `queued`
+    ones the oldest is taken. A namespace that may not be read is left alone, so its
+    request reads `expired` in time. `LeaseBusy` when another holder keeps the lease."""
+    served = await gates.served(org, namespace)
+    if not served:
+        return 0, 0
+    async with cluster_lease(f"curator:{org}:{namespace}", ttl_s=codes.PASS_SECONDS):
+        # As of every write that landed: a request another replica just took is seen.
+        now_s, closed = int(time.time()), 0
+        with sequential_reads():
+            mode = await store.pass_mode(org, namespace)
+            rows = await run.request_rows(
+                org, [namespace], now_s - codes.REQUEST_TICK_BACK_SECONDS, codes.REQUEST_ROWS_A_TICK
+            )
+        queued: tuple[Any, codes.RequestFacts] | None = None
+        for row in rows:  # newest first: the last queued row is the oldest
+            if str(row["status"]) != "active":
+                continue
+            facts = codes.request_facts(run.pass_metadata(row))
+            state = codes.request_state(
+                status="active",
+                outcome="",
+                filed_s=request_filed_s(str(row["run_id"])),
+                taken_s=facts.taken_s,
+                now_s=now_s,
+            )
+            if state == codes.REQUEST_QUEUED:
+                queued = row, facts
+            elif state != codes.REQUEST_RUNNING:
+                await run.close_request(row, failed=True, metadata=_closed(facts, state, None))
+                closed += 1
+        if queued is None:
+            return 0, closed
+        row, facts = queued
+        if mode != codes.MODE_ASSIST:
+            # The namespace's consent to model calls was withdrawn since the request.
+            stored = _closed(facts, codes.REQUEST_MODE_CHANGED, None)
+            await run.close_request(row, failed=False, metadata=stored)
+            return 0, closed + 1
+        if served == gates.RESTRICTED:
+            await restricted_access.note_worker_access(WORKER, org=org, namespace=namespace)
+        await _taken_request(org, namespace, row, facts)
+    return 1, closed
+
+
+async def _taken_request(org: str, namespace: str, row: Any, facts: codes.RequestFacts) -> None:
+    """Take the request row, run the model step for the proposals it names and close
+    the row with what the step did. A step that raises closes the row as abandoned and
+    raises. A worker stopped by the supervisor or by a lost lease writes nothing more:
+    the row stays `active` and taken, and a later tick closes it. No opinion is stored
+    before the closing write."""
+    began = time.monotonic()
+    row = await run.take_request(row, int(time.time()))
+    facts = codes.request_facts(run.pass_metadata(row))
+    try:
+        work = await curator_opinions.run_step(org, namespace, began, chosen=facts.ids)
+        # An erasure that reaches the namespace may have deleted a proposal the step
+        # names.
+        filed_s = request_filed_s(str(row["run_id"]))
+        if await gaps.erasure_since(org, namespace, filed_s, set()):
+            work.opinions, work.unanswered = [], []
+    except Exception:
+        stored = _closed(facts, codes.REQUEST_ABANDONED, None)
+        await run.close_request(row, failed=True, metadata=stored)
+        raise
+    outcome = codes.REQUEST_MODE_CHANGED if work.mode_changed else codes.REQUEST_DONE
+    await run.close_request(row, failed=False, metadata=_closed(facts, outcome, work))
+
+
+def _closed(
+    facts: codes.RequestFacts, outcome: str, work: curator_opinions.ModelWork | None
+) -> dict[str, Any]:
+    """What a closed request row says of its request: counts, codes and the opinions,
+    as a pass row holds its model step, and no id list. `work` is None for a request
+    closed without a model step."""
+    work = work or curator_opinions.ModelWork()
+    return {
+        "asked": facts.asked,
+        "taken_s": facts.taken_s,
+        "outcome": outcome,
+        "priced": not work.unpriced,
+    } | work.metadata()
 
 
 def _is_due(newest: Any, now_s: int, cadence_s: int, mode: str) -> bool:
@@ -228,6 +377,14 @@ async def _pass(due: _Due, counts_ready: bool) -> bool:
     return True
 
 
+def _memory_room(org: str) -> bool:
+    """Whether the org may take a new memory: a drafted answer becomes one once accepted,
+    so an org at its memories limit spends no draft call and its questions stay
+    draftable for a later pass."""
+    room = org_quota.headroom(org, org_quota.MEMORIES)
+    return room is None or room > 0
+
+
 async def _recorded_pass(
     org: str, namespace: str, mode: str, started_s: int, counts_ready: bool
 ) -> None:
@@ -259,7 +416,12 @@ async def _recorded_pass(
         if work is not None and outcome == codes.OUTCOME_OK:
             walked = await _walk(org, namespace, began)
             outcome = (walked.ended if walked else "") or outcome
-        if work is not None and walked is not None and outcome == codes.OUTCOME_OK:
+        if (
+            work is not None
+            and walked is not None
+            and outcome == codes.OUTCOME_OK
+            and _memory_room(org)
+        ):
             await _draft(org, namespace, began, started_s, walked, work)
             if work.mode_changed:
                 outcome = codes.OUTCOME_MODE_CHANGED

@@ -50,6 +50,7 @@ def test_the_body_org_follows_flag_then_token_then_dev(
         query="q",
         top_k=3,
         search_mode="bm25_hybrid",
+        namespace_scope=None,
         json_agent=False,
     )
     assert shell._cmd_memory_search(args) == 0
@@ -128,19 +129,133 @@ def test_ingest_transcript_read_timeout_is_one_line_and_exit_1(
     assert len(err) == 1 and "TimeoutError" in err[0] and "0 turn(s)" in err[0]
 
 
-def _search_args() -> argparse.Namespace:
-    return argparse.Namespace(
-        server_url="http://x",
-        token="t",
-        org="o",
-        namespace="n",
-        agent="cli",
-        user_id="-",
-        query="secret query text",
-        top_k=3,
-        search_mode="bm25_hybrid",
-        json_agent=False,
-    )
+def _search_args(**more: Any) -> argparse.Namespace:
+    base: dict[str, Any] = {
+        "server_url": "http://x",
+        "token": "t",
+        "org": "o",
+        "namespace": "n",
+        "agent": "cli",
+        "user_id": "-",
+        "query": "secret query text",
+        "top_k": 3,
+        "search_mode": "bm25_hybrid",
+        "namespace_scope": None,
+        "json_agent": False,
+    }
+    return argparse.Namespace(**{**base, **more})
+
+
+def _answering(monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any]) -> list[dict[str, Any]]:
+    """`memory.search` answers `answer`; the bodies sent."""
+    import httpx
+
+    sent: list[dict[str, Any]] = []
+
+    async def _post(self: Any, url: str, json: dict[str, Any], headers: Any) -> httpx.Response:
+        sent.append(json)
+        return httpx.Response(200, json=answer)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _post)
+    return sent
+
+
+def _taken_up_hit(namespace: str, key: str, author: str, excerpt: str) -> dict[str, Any]:
+    return {
+        "namespace": namespace,
+        "memory_key": key,
+        "author": author,
+        "content_excerpt": excerpt,
+        "similarity": 0.5,
+        "source": "fact",
+    }
+
+
+def test_namespace_scope_is_sent_and_the_hits_print_under_their_namespace(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the flag is not sent, when a taken-up hit is printed among the home
+    hits or without its namespace and writer, when a home search with no hit returns
+    before the taken-up hits print, or when a stored control character reaches the
+    terminal."""
+    home = {"memory_key": "mine", "content_excerpt": "my note", "similarity": 0.9}
+    taken = [
+        _taken_up_hit("team-a", "rules/lint", "human:ada@example.com", "Run make\nlint.\x1b[2J"),
+        _taken_up_hit("team-b", "rules/test", "", "Run the tests."),
+        _taken_up_hit("team-a", "rules/push", "agent:bot", "Push once."),
+    ]
+    sent = _answering(monkeypatch, {"results": [home], "taken_up_results": taken})
+    assert shell._cmd_memory_search(_search_args(namespace_scope="taken_up")) == 0
+    assert sent[0]["namespace_scope"] == "taken_up"
+    assert capsys.readouterr().out.splitlines() == [
+        "  1 hit(s) for 'secret query text':",
+        "   1. mine  (sim=0.900)",
+        "      my note",
+        "  From team-a (taken up):",
+        "   1. rules/lint  (sim=0.500)  by human:ada@example.com",
+        "      Run make lint. [2J",
+        "   2. rules/push  (sim=0.500)  by agent:bot",
+        "      Push once.",
+        "  From team-b (taken up):",
+        "   1. rules/test  (sim=0.500)",
+        "      Run the tests.",
+    ]
+
+    _answering(monkeypatch, {"results": [], "taken_up_results": taken[1:2]})
+    assert shell._cmd_memory_search(_search_args(namespace_scope="taken_up")) == 0
+    assert capsys.readouterr().out.splitlines()[:2] == [
+        "  (no hits in n)",
+        "  From team-b (taken up):",
+    ]
+
+
+def test_no_flag_sends_no_scope(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command sends a scope the caller did not choose, which would
+    override the deployment's default, or prints a group for an answer with none."""
+    sent = _answering(monkeypatch, {"results": []})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert "namespace_scope" not in sent[0]
+    assert capsys.readouterr().out == "  (no hits)\n"
+    parsed = _parser().parse_args(["memory-search", "--namespace", "n", "--query", "q"])
+    assert parsed.namespace_scope is None
+    with pytest.raises(SystemExit):
+        _parser().parse_args(
+            ["memory-search", "--namespace", "n", "--query", "q", "--namespace-scope", "every"]
+        )
+
+
+def test_json_agent_carries_taken_up_results(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the envelope leaves the taken-up hits out, gives them another shape
+    than `results`, drops the writer, or has no list for an answer with none."""
+    taken = [_taken_up_hit("team-a", "rules/lint", "human:ada@example.com", "Run make lint.")]
+    _answering(monkeypatch, {"results": [], "taken_up_results": taken})
+    assert shell._cmd_memory_search(_search_args(json_agent=True)) == 0
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["results"] == []
+    assert envelope["taken_up_results"] == [
+        {
+            "memory_key": "rules/lint",
+            "content": "Run make lint.",
+            "similarity": 0.5,
+            "source": "fact",
+            "temporal_anchor": "",
+            "namespace": "team-a",
+            "author": "human:ada@example.com",
+        }
+    ]
+    _answering(monkeypatch, {"results": []})
+    assert shell._cmd_memory_search(_search_args(json_agent=True)) == 0
+    assert json.loads(capsys.readouterr().out)["taken_up_results"] == []
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser()
+    shell._add_shell_client_parsers(parser.add_subparsers(dest="command"))
+    return parser
 
 
 @pytest.mark.parametrize(

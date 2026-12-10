@@ -18,7 +18,7 @@ import logging
 import math
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
-from typing import Protocol
+from typing import ClassVar, Protocol
 
 from server.embedding import local_models
 from server.embedding._cache import cached_embed
@@ -67,6 +67,10 @@ class LocalEmbedder:
     """Synchronous ONNX inference off the event loop: one inference per call on every
     thread the process has (`onnx_threads`), or, in a process that embeds in bulk, one
     per text on one-thread streams (`one_thread_streams`)."""
+
+    # The module that reports this client's usage (usage meter); "": it runs in this
+    # process, and no provider bills it.
+    usage_reporter: ClassVar[str] = ""
 
     def __init__(self, spec: str) -> None:
         try:

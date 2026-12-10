@@ -417,7 +417,7 @@ def test_two_agents_that_read_one_row_file_one_report_bound_to_it(
     )
     lookups: list[tuple[str, str, bool]] = []
 
-    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
+    async def lookup(identity: Any, input: Any, *, usage: bool, wide: bool = True) -> Any:
         lookups.append((identity.agent, identity.session_id, wide))
         if (identity.agent, identity.user_id, identity.session_id) == ("mcp", "bob", "s1"):
             return stored
@@ -446,7 +446,7 @@ def test_a_version_read_in_another_row_files_no_report_on_the_row_there_now(
     mcp = _stored_row(version=100, value={"t": "$10"}, agent="mcp", user_id="bob", session_id="-")
     rows = {"mcp": mcp}
 
-    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
+    async def lookup(identity: Any, input: Any, *, usage: bool, wide: bool = True) -> Any:
         found = rows.get(identity.agent)
         return found if found is not None or not wide else mcp
 
@@ -477,7 +477,7 @@ def test_a_wildcard_agent_binds_the_report_to_a_row_of_its_own_user(
     bob = _stored_row(version=4, value={"t": "b"}, agent="cli", user_id="bob", session_id="s1")
     newest = [carol]
 
-    async def lookup(identity: Any, input: Any, *, wide: bool = True) -> Any:
+    async def lookup(identity: Any, input: Any, *, usage: bool, wide: bool = True) -> Any:
         # agent "*" drops every identity filter: the newest row at the key, any user's.
         return newest[0] if identity.agent == "*" else None
 
@@ -1891,7 +1891,9 @@ def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
 
     seen: list[str] = []
 
-    async def lookup(identity: Any, input: MemoryGetInput, *, wide: bool = True) -> Any:
+    async def lookup(
+        identity: Any, input: MemoryGetInput, *, usage: bool, wide: bool = True
+    ) -> Any:
         seen.append(input.memory_key)
         return _Row()
 
@@ -2068,7 +2070,7 @@ def test_a_service_account_registry_that_cannot_be_read_files_nothing(
 
     monkeypatch.setattr(record_writes, "folded_person", people.folded_person)
     monkeypatch.setattr("server.auth.aliases.login_handle", same)
-    monkeypatch.setattr(service_accounts, "_creators", {})
+    service_accounts._creators.clear()
     owners = {"sa:bot": ("alice", "service_account"), "sa:agent-x": ("agent-x", "agent")}
     down = [True]
 

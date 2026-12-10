@@ -41,7 +41,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    brings it back there. A move N makes builds the row with every column; its chunks and
    table rows are copied with `SELECT *` and keep every column.
    - Each process checks `loom._migrations` and the carried tables' metadata time
-     every 2 s in the background and then re-reads the column lists.
+     in the background each time it renews its acknowledgement (every 7.5 s, below),
+     and then re-reads the column lists.
    - A write that took the lists before the `ALTER` would still drop the column. So
      each process acknowledges the lists it carries by in `loom.carry_acks` (a
      fingerprint per carried table), once no write that took older lists is in flight,
@@ -241,15 +242,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     ligatures `ﬁ` and `ĳ`, full-width letters, superscripts, fractions, `ª`, `º`, `ſ`).
     For the other scripts the two builds write separate nodes until N-1 stops serving,
     and a node N-1 wrote keeps its fragment name until a write states that entity again.
+    N also keeps apart names that N-1 merges on spelling alone: two different identifiers
+    (`decisions.py` and `decision.py`) and names whose numbers differ (`windows 10` and
+    `windows 1.0`). N-1 keeps folding a new such mention into its look-alike until it stops
+    serving; N splits a stored fold the next time a write names that mention.
 14. **An erasure N-1 runs misses the tables N adds.** N-1's saga and its census do not
     know `entity_triple_rows` and `entity_edge_rows`, so an erasure it runs during the
     rollout leaves their rows in its scope and still records the saga `completed`. Once
     N-1 stops serving, re-verify the erasures completed since the rollout began:
     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes, in each
     one's scope, the rows of those two tables whose memory has no live row and no row
-    written since the saga's census (orphan row links). Of the saga's steps it runs one
-    again, `read_receipts.delete`, bounded to the receipts that landed after the saga's
-    census ([read receipts](read-receipts.md#erasure)), and it touches nothing else:
+    written since the saga's census (orphan row links). Of the saga's steps it runs two
+    again: `read_receipts.delete`, bounded to the receipts that landed after the saga's
+    census ([read receipts](read-receipts.md#erasure)), and `shared_versions.delete`,
+    bounded to the versions stamped before that census (rule 158). It touches nothing
+    else:
     data written in the scope after the erasure finished, its links included, stays,
     tombstoned by `memory.delete` or not.
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
@@ -1124,7 +1131,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     memory is folded again only at its next event. N counts the compensations, writes the
     base back and keeps as the last activity the later of the last recall, the newest credit
     that still counts, and the memory's own last write. N saves its watermark as the fold's
-    cursor at the end of every complete pass that pending mutations did not skip, so an N
+    cursor at the end of every complete pass, so an N
     leader that starts cold folds what the last one had not reached; an N-1 leader reads
     that cursor as a partial scan's and resumes from it too, and N reads the reset an N-1
     pass leaves as no saved watermark. An erasure an N-1 process runs does not know the
@@ -1350,7 +1357,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     `sections` list that names one of them with a validation error, and its answer
     holds no field for them. A client that wants every section sends the empty list,
     which both builds accept, and reads a section missing from the answer as not
-    computed; `loom curator status` does both. No gate holds the rollout, and a rollback
+    computed; `loom curator status` does both. N-1 lists in `pin` only the facts served
+    on 3 of the last 7 days and sends no `readers`, `sessions` or `partial`; the command
+    and the dashboard print the days alone for a finding without `readers`. No gate
+    holds the rollout, and a rollback
     leaves nothing behind. `tests/unit/test_curator_status.py` and
     `tests/unit/test_cli_curator.py` check N's side, and the mixed-version gate does not
     check this rule.
@@ -1472,7 +1482,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     selects more rows than the caller wrote, and a block that lost a key acts on its
     defaults. While both builds serve, the same call is refused by one replica and run
     by another, so a client sends only the documented keys of `target`,
-    `target.filter`, `target.search`, `expire`, `lock`, `label` and `demote`. Rule 12
+    `target.filter`, `target.search`, an entry of `target.rows`, `expire`, `lock`,
+    `label` and `demote`. Rule 12
     does not hold inside these objects: a field a later build adds to one of them is
     refused by the build before, not ignored. A field removed from one of them is
     refused from then on, not served and named in `ignored_args`. No gate holds the
@@ -1539,9 +1550,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     to a run). The gate covers the roll forward only: after a rollback the rules stay stored, nothing reads
     them, and a namespace erasure N-1 runs leaves the rules stored in the erased
     namespace or reading from it (names, typed conditions and the owner's subject, no
-    memory value) until the erasure is run again on N. A condition a later build adds
-    makes a rule unreadable on this build, never wider: `list` serves it with
-    `readable: false` and `run` answers 422 before it reads a memory
+    memory value) until the erasure is run again on N. A condition a later build adds,
+    such as `served_to`, makes a rule unreadable on this build, never wider: `list`
+    serves it with `readable: false` and `run` answers 422 before it reads a memory
     ([copy rules](copy-rules.md#rolling-upgrades)).
     `tests/unit/test_copy_rule_ops.py` checks N's side, and the mixed-version gate does
     not check this rule.
@@ -1764,17 +1775,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 103. **A review brief's payload version** (`PAYLOAD_VERSION` in
      `server/code/app/index/review_brief.py`, no migration): N rebuilds a stored brief of a
-     lower version on read and stores it under the same key, and once, the same way, a
-     merged brief of its own version stored drifted without `drift_placed`, or without
-     `history_ranked` with history verdict `regressions` or a `not_read` history cause; any
-     other brief keeps the read order it was stored with. Every merged build of N writes
-     these keys (the change that raises the version deletes them and these rebuilds). N also
-     writes `history_named`, which a build before `history_ranked` checks in its place, so
-     such a build serves N's briefs as stored; the release after N deletes that write. N-1
-     serves a brief of N's higher version as it is, answering its verdict (where N-1 has
-     one) by its own rules, and never rewrites a row of its own version or higher, or one a
-     newer build marked. So a bump that adds a cause N-1 does not know ships N-1's reading
-     of that cause first (rule 3), or N-1 can settle a brief N leaves `unsettled`. A brief
+     lower version on read and stores it under the same key; a brief of its own version
+     keeps what it was built with. N-1 serves a brief of N's higher version as it is,
+     answering its verdict (where N-1 has one) by its own rules, and never rewrites a row of
+     its own version or higher, or one a newer build marked under `rebuilt_for`. So a bump
+     that adds a cause N-1 does not know ships N-1's reading of that cause first (rule 3),
+     or N-1 can settle a brief N leaves `unsettled`. N-1 serves only the stored sections
+     and the payload keys it knows, and budgets only a section's `rows`, so a list N adds
+     that a budget must trim is stored beside the sections and put in its section by N's
+     `serve` (the symbols section's `not_read` is stored as `symbols_not_read`). A brief
      N-1's ingest writes while both serve is of N-1's version, and N rebuilds it once. N
      rebuilds nothing, and marks nothing, while `code.impact` may place no line of the files
      the brief lists, or of any file when it lists none or may list only part
@@ -1783,19 +1792,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      a brief N builds then whose build names `placement_pending` is not stored. On a
      rebuild, that server process then serves the old brief for five minutes without
      building it; a later read once placement runs builds it. Which files N holds during its
-     re-extraction is rule 4's. A build that cannot store its brief writes the old one again
-     with `rebuilt_for` set to its version, with the replaced row's `version` column plus
-     one, so any build stored later replaces it, and neither build tries that row again
-     until a higher version serves, whatever made the build fail, with one exception in N; a
-     row whose marker could not be written is built again by the next read. The exception: N
-     writes no marker for a build refused with `OVERLOADED`, and that server process does
-     not build it again for 30 seconds; N builds again a marker whose notes name
-     `OVERLOADED`, such as one N-1 writes for a refused build while both serve; N-1 keeps
-     honoring N's markers, none of which name `OVERLOADED`. A rebuild's `version` is its
-     host's clock: on a host whose clock runs behind the stale row's writer by more than the
-     time since that write, the stored rebuild loses to the row, and reads build again until
-     the clock passes it. Both builds read the same rows, so a rollback leaves rebuilt
-     briefs as newer rows N-1 serves as they are
+     re-extraction is rule 4's. A build that finds nothing and notes nothing writes the old
+     brief again with `found_nothing_for` set to its version, with the replaced row's
+     `version` column plus one, so any build stored later replaces it, and no build that
+     reads `found_nothing_for`, of that version or lower, tries the row again; a row whose
+     marker could not be written is built again by the next read. A build that raises, notes
+     a failed read, or comes back unstored for a cause other than placement pending writes no
+     marker, and its server process serves the old brief for 30 seconds without building it;
+     while a build of the row runs, that process serves the old brief too. A build before
+     `found_nothing_for` marks a failed build under `rebuilt_for`, unless the build was
+     refused with `OVERLOADED`, and builds again a `rebuilt_for` marker whose notes name
+     `OVERLOADED`. N does not read `rebuilt_for`, so N builds a row such a build marked.
+     Such a build rebuilds a row N marked once and then marks it (or holds it, after a
+     refusal), unless it had marked it before N did: N's marker keeps `rebuilt_for` and its
+     notes, so that build reads the row as it marked it. The release after N deletes this
+     rule's `rebuilt_for` text: no build it runs beside writes that marker. A rebuild's
+     `version` is its host's clock: on a host whose clock runs behind the stale row's writer
+     by more than the time since that write, the stored rebuild loses to the row, and reads
+     build again until the clock passes it. Both builds read the same rows, so a rollback
+     leaves rebuilt briefs as newer rows N-1 serves as they are
      ([PR history](../features/code-index/history-and-prs.md)). No gate holds the rollout.
      `tests/unit/test_code_review_brief_mirror.py` checks N's side, and the mixed-version
      gate does not check this rule.
@@ -2027,9 +2042,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      cannot be searched until it is older than the grace, where N-1's worker embeds it
      within a pass (5 to 30 seconds). A restored row keeps its snapshot's `created_at`,
      so one created more than `embedding_worker_orphan_recent_seconds` (900) ago is
-     found only by the full scan (every
-     `embedding_worker_orphan_full_scan_seconds`, 1800) on either build; N's full scan
-     takes it once it is older than the grace. This ends when no N-1 replica serves.
+     found by N-1's full scan (every 1800 seconds) or once N's walk over every memory
+     reaches its slice, which takes it once it is older than the grace. N-1 leaves the
+     walk's cursor in `loom.worker_status` as it found it, since it sets none of its
+     own. This ends when no N-1 replica serves.
      While N-1 runs the worker (rule 6) it embeds a copied row within a pass and also
      stubs a write in flight, which can
      replace that write's vector and conflict mark. A copy rule's run is served by N
@@ -2210,14 +2226,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      the projection yet is read in the table's order. The migration waits for the
      mutation ([upgrades](../operations/upgrades.md#how-migrations-run)): one that
      outlasts `LOOM_MIGRATE_MUTATION_WAIT_S` stops the boot with the file unrecorded
-     and goes on in ClickHouse, and the next boot runs the file again, each statement
-     of which can run twice. After a rollback the projection and the settings stay
-     and N-1 keeps writing through them. `tests/integration/test_graph_link_projection.py`
-     checks that the reads by fact use the projection, that parts stored before the
-     migration carry it afterwards, that a link delete and an erasure remove their
-     links from it, and that the file runs twice. The mixed-version gate has N-1
-     insert a row link and then delete it, and checks that the link enters and then
-     leaves the projection.
+     and goes on in ClickHouse, and the next boot runs the file again: its metadata
+     statements run twice, and a `MATERIALIZE PROJECTION` whose mutation is still
+     running is waited on instead of being issued again. After a rollback the
+     projection and the settings stay and N-1 keeps writing through them.
+     `tests/integration/test_graph_link_projection.py` checks that the reads by fact
+     use the projection, that parts stored before the migration carry it afterwards,
+     that a link delete and an erasure remove their links from it, and that the file
+     runs twice. The mixed-version gate has N-1 insert a row link and then delete it,
+     and checks that the link enters and then leaves the projection.
 125. **A list ordered by date** (`order` on `knowledge.list`; no migration): N answers
      `order: "recent"` with the documents newest first by the `dated_at` column of rule
      106, which N's schema holds before N serves, and issues for that order a cursor
@@ -2564,7 +2581,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      with `dry_run: false` is that writer: N answers it 503 `OVERLOADED` with
      `retry_after_s: 30` until every live replica has the table, and a replica of a
      build without it refuses the call with 403 and writes nothing, so a scheduler
-     retries until the rollout is done. The answer of `memory.copy_rule.run` gains
+     retries until the rollout is done. The worker `copy_rule_runs` is the other
+     writer: its pass reads no rule until every live replica has the table, and N-1
+     has no such worker. The answer of `memory.copy_rule.run` gains
      `source_counts`, `outcome` and `reason`, and its seven counts over the source can
      be `null`, only for such a run by an account that does not read the source: a
      preview and the owner's run answer every count as before. After a rollback the
@@ -2612,24 +2631,45 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_vector_search_option.py` checks the refusal and that it writes
      nothing, `tests/unit/test_vector_index_worker.py` the drop under the setting,
      and the mixed-version gate does not check this rule.
-142. **The usage fold's counter rows** (`loom.memory_usage_counters`, Postgres migration
-     `020_memory_usage_counters.sql`): under the Postgres authority, N's fold raises a
-     memory's `evidence_count`, `recall_count` and `last_recalled_at` in that table and
-     leaves the head's row alone; N-1's fold still merges them into the row. N's head reads
-     serve the greater of the two, so N loses nothing either fold raised. N-1's head reads
-     see the row alone: while an N replica leads the fold, a count it raised is missing from
-     an N-1 head read and from a revision N-1 builds from that head; N's reads of that head
-     still serve it. Delivered, that revision's `loom.memory` row holds the lower counts at
-     a newer version, and `memory.list`'s score order and the auto-promote gate read them
-     until the fold's next pass, which finds the lower counts against the usage totals and
-     raises them again. `memory.get`, `memory.list` and `memory.bulk_get` on either build
-     lay ClickHouse's usage totals over the head. After a rollback, a head keeps the counts
-     its row last held until N-1's fold next folds the memory, at its next usage event. An
-     N-1 erasure leaves the scope's counter rows, which hold no content. N's sweep of their
-     ids' deletion evidence removes them; once N-1 has swept that evidence, they stay until
-     N erases the namespace, and a snapshot restore that brings one of those ids back serves
-     its old counts until then. `tests/integration/test_pg_authority.py` checks N's side,
-     and the mixed-version gate does not check this rule.
+142. **The usage counters are read beside the row** (`loom.memory_usage_counters`, Postgres
+     migration `020_memory_usage_counters.sql`, and `server/core/usage_counters.py`): N's
+     fold writes no `loom.memory` row and no Postgres head. Under the Postgres authority it
+     raises a memory's `evidence_count`, `recall_count` and `last_recalled_at` in that
+     table, and every ClickHouse read of the counters on N serves the greater of the row's
+     and those `memory_usage_totals` sums. N-1's fold still raises the counters in the
+     `loom.memory` row with a lightweight `UPDATE` and merges them into the Postgres head,
+     and N-1's reads see the row alone. While an N replica leads the fold, a count it raised
+     is missing from N-1's reads, from a revision N-1 builds from that head, and from
+     `memory.list`'s score order and the auto-promote gate on N-1; N's reads of the same
+     rows still serve it. `memory.list` and `memory.outcome` on N take the greater of the
+     head's counts and the totals too, as `memory.get` and `memory.bulk_get` do under the
+     ClickHouse authority; under the Postgres authority `memory.get` and `memory.bulk_get`
+     serve the head with its counter row, one fold pass behind the totals. On N-1 the four
+     serve the totals' sums where those are not zero, one evidence fewer than N for a memory
+     with evidence events. A row N-1's fold raised keeps those counts as the floor N serves:
+     a retraction on N lowers the totals but not the row, so `memory.get` and
+     `memory.outcome` on N serve no less than the row's count, and under the Postgres
+     authority each revision built from a head carries the head's folded counts into its
+     `loom.memory` row, which sets that floor again. While an N-1 replica leads, its writes
+     only raise counts N already serves, and both builds read the same cursor in
+     `worker_status`. N-1's first passes after N led, or after a rollback, find rows below
+     their totals and raise them again. N's fold also copies the totals it folds into the
+     memory's `memory_reinforcement` row (migration `164_reinforcement_usage_counters.sql`),
+     which N's `memory.list` by score and stack read for their order; a row N-1's fold
+     writes there names no memory, so N orders that memory by its `loom.memory` row, which
+     N-1's fold raised. The same migration stamps the totals' `bumped_at` with the time an
+     event arrived: N-1's fold takes that as a memory's last activity, seconds after the
+     event's own time and later for an event that lands late, where N's takes the event's
+     time. The authority mover still lets N-1's counter `UPDATE` through without passing
+     its scope back; the exemption and `tests/fixtures/previous_usage_fold.py` go once N-1
+     has no such fold. N no longer reads `memory_usage_fold_max_pending_mutations`, and a
+     settings file that still sets it is logged as an unknown key. An N-1 erasure leaves the
+     scope's counter rows, which hold no content. N's sweep of their ids' deletion evidence
+     removes them; once N-1 has swept that evidence, they stay until N erases the namespace,
+     and a snapshot restore that brings one of those ids back serves its old counts until
+     then. `tests/unit/test_usage_counter_reads.py`, `tests/unit/test_usage_fold_worker.py`
+     and `tests/integration/test_pg_authority.py` check N's side, and the mixed-version gate
+     does not check this rule.
 
 143. **The roles a token wields on `/v1/whoami`** (`wielded_roles`, no migration): N's
      whoami lists, beside `roles` as minted, the flat roles the checks count, where a
@@ -2743,6 +2783,573 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      answers the operation as an unknown one and serves the head N amended
      (`memory_amend_across`).
 
+150. **A SCIP delta that lists skipped files** (`skipped_files`, written by
+     `scripts/scip_harness/scip_to_delta.py`) is `delta_version` 2; one that lists none
+     stays 1. N's `code_scip_apply` applies both and marks each skipped file stale. N-1's
+     applies version 1 only and ignores `skipped_files`, so it fails a version-2 batch
+     (`unsupported delta_version 2`) and leaves the tier's watermark, and a rollback past
+     N does the same; `loom code scip-retry <batch_id>` applies it once N runs the
+     workers, as long as no later batch for that tier has applied (a retry after one
+     would move the watermark back). A compiler-tier worker applies the delta its own
+     build's harness wrote. In `tests/unit/test_code_scip_skipped_documents.py`, a
+     converted upload with a skipped document fails under a worker that applies version 1
+     only and applies with its mark under N's.
+
+     Only N's apply empties a mark, once every round of that apply has landed
+     (`_mark_stale` in `server/code/app/index/scip_delta.py`). N-1 neither reads nor empties
+     a mark, and its whole-namespace state reads (`code.index_status`'s `state`, the as-of
+     block, `code.repos`) list every mark N wrote, emptied ones too, while it serves beside
+     N and after a rollback; a converter bug that marks a whole tree puts one entry a file
+     there. A file N marked and N-1 then applied reads stale, and constructor coverage
+     incomplete, until N applies the file again: its next change, or a full run of the tier.
+     The file's rows cannot end the mark instead: an apply is two inserts, and an apply that
+     rewrites no row of an unchanged file leaves the same rows as one whose edge insert
+     raised. A mark kept too long reads stale; one ended on a partial apply would hide the
+     failure the mark exists for. A marked file that N-1 deletes is never applied by N
+     again, so N's next apply of the tier empties its mark when the entry's mirror holds the
+     delta's commit and the commit holds no file at that path, its names read as the keys
+     the store writes them by — so a name that is not UTF-8 matches its `replace` spelling
+     and an existing file is never read as gone; a mirror that cannot be read, or lacks the
+     commit, keeps the mark. `tests/integration/test_code_scip_stale_mark.py` applies these
+     orders.
+
+     A kept delta file (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's
+     CLI applies a retained version-2 file as version 1, so a skipped file's partial entry
+     replaces its rows and no stale mark is written. Apply a kept file with the CLI of the
+     build that wrote it, during a rollout or a rollback. N's reader refuses a version it
+     does not apply. No gate holds the rollout.
+
+151. **A conditional write, a pin and a `memory.delete_version` commit only over the head
+     they read under the Postgres authority** (no migration, no setting): N holds a
+     `memory.set` with `if_match_sha256`, and a pin that changes the value or adds the pin,
+     to the very head they read, checks the hash against the head its guards read, and
+     copies a row back above a delete's tombstone only over that tombstone. N still takes
+     the key's lease for each, as N-1 does, so while both serve the lease orders them and no
+     N-1 write runs inside one of N's. Without it, three N-1 paths would each write over a
+     write that already answered success: its pin, held only to the head's protection; its
+     conditional `memory.set`, which reads the head again for the hash and commits over that
+     second read; and its `memory.delete_version`, which copies a row back with no head
+     check. The release after N takes no lease for them under Postgres: N and that release
+     both compare-and-set at commit, and both send back a `memory.set` whose key a tombstone
+     covered after its read (an `if_match_sha256='absent'` creator and a pin of a key with
+     no live row among them), so in either order the write whose head moved starts over. An
+     N-1 plain `memory.set` or `memory.bulk_set` that found no live row can still land under
+     such a tombstone, as before N. After a rollback every replica takes the lease.
+     `tests/integration/test_pg_authority.py` checks the orders with the lease off,
+     `tests/unit/test_memory_key_write_lock.py` that N still takes it, and the mixed-version
+     gate does not check this rule.
+
+152. **An entry indexed by another Loom instance** (`indexer` on an entry of
+     `LOOM_CODE_REPOS_JSON`; no migration, no setting and no gate): N-1 ignores the key
+     and treats the entry as its own. Its ingest worker clones the remote, fetches it
+     each pass and indexes the entry from its indexed commit once it has one; its
+     serving processes clone the mirror for history reads; its compiler tiers take the
+     entry up; and its `code.refresh` runs a pass. The key is process configuration:
+     name it only in the configuration of processes that run N, once every replica
+     does. N-1 answers a `code.repos` call whose `fields` names `indexer` with a 422, as
+     for any field it does not know. A status snapshot a process of N-1 published
+     carries no `indexer` and parses as `local` on N until a process of N publishes the
+     next; `code.repos` takes the field from the entry and `code.index_status` reads no
+     snapshot, so neither answers from it. Nothing is written differently, so nothing
+     is gated. After a rollback N-1 clones the entry's remote and indexes it as above,
+     or reports its fetch tier failing where it cannot reach the remote: remove the
+     entry from `LOOM_CODE_REPOS_JSON` before the rollback to avoid the clone
+     ([rollback note](../operations/upgrades.md#rollback)).
+     `tests/unit/test_code_indexed_elsewhere.py` checks N's side; the mixed-version gate
+     does not check this rule.
+
+153. **An erasure captures what its removed deliveries landed** (Postgres authority; no
+     migration, no setting and no gate): N's saga runs a step after `pg_memory.delete`,
+     `memory.refusals.delivered`, which records refusals again from the scope's
+     `loom.memory_versions` and `loom.memory_embeddings` rows, so a memory row or search
+     document of either build that lands after the `memory.refusals` step read history is
+     captured before the ClickHouse steps remove it. A ClickHouse-authority saga does not
+     run it. Nor does a replay after a restore: after a Postgres restore ClickHouse holds
+     what was written after the erasure, and a replay after a ClickHouse restore runs no
+     `pg_memory.delete`, so no wait has late landings to capture, and the refusals the first
+     run recorded are in Postgres, which that restore leaves alone. A resumed saga that runs
+     `pg_memory.delete` again (a census found its rows) runs `memory.refusals.delivered`
+     again too. An open erasure requeued after a Postgres restore runs both captures again:
+     the restore can undo refusal rows they recorded while ClickHouse's checkpoint still
+     lists them, and the scope's intake is still blocked, so the rerun refuses no later
+     write. The rerun reads only what ClickHouse still holds, so a refusal the restore
+     undid is lost once the saga has run the ClickHouse steps after the captures
+     (`memory_versions.delete` among them), and so is every refusal a completed erasure
+     recorded after the restore's point, since its Postgres-restore replay runs no
+     capture. That holds for both captures' refusals, with or without the Keeper fence.
+     N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
+     after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
+     `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
+     step waits only for those fences and N-1 does not run the capture.
+     `tests/unit/test_pg_authority.py` checks the step's place,
+     `tests/unit/test_memory_refusals.py` that it reads only those two tables, takes no
+     Keeper drain and tags its statements apart, `tests/unit/test_restore_reconcile.py` that
+     a Postgres-restore replay leaves it out, that a resume rerunning `pg_memory.delete`
+     runs it again and that a Postgres-restore requeue reruns both captures, and
+     `tests/integration/test_pg_authority.py` a memory row and a search document that land
+     after the refusal step.
+
+154. **A session ended in its key** (`family:<id>` in `loom.oauth_signin_state`, no
+     migration and no gate). `jwt_leeway_seconds` now accepts at most 300, so a
+     deployment that sets `LOOM_JWT_LEEWAY_SECONDS` above that lowers it to 300 or less
+     before the roll starts; otherwise N fails settings validation at boot and the roll
+     stalls while N-1 serves. N ends a session by moving its key to
+     `<generation>:ended:<at>:<nonce>`, never undone, and writes the session's
+     revocation row for about a day instead of 30. N-1 compares the exact
+     `<generation>:ended` a refusal writes, so it reads N's value as a later generation:
+     its refresh of the current token raises a replay, which answers "this session has
+     ended" while the row exists and otherwise ends the session again with a 30-day row
+     and the replay's answer. Both refuse. N-1's code or device grant whose first save
+     meets an ended key answers 503 until the code or device grant expires and mints
+     nothing, as before. N reads the value an N-1 refusal writes as before. When an N-1
+     replay or access-token logout left the key current with a 30-day row, N retires the
+     key (`retire_refresh`, the refusal form) at the current token's next refresh or
+     logout, and that row covers the session. A subject revocation on N-1 counts a
+     session a logout ended more than a day earlier as ended by it, which only raises
+     the count it reports. The SCIM provisioning census (`server/cli/cell_scim.py`) on N
+     reads both ended forms as naming no current token. Run from N-1, it refuses while a
+     refresh grant whose save met an ended key is unexpired (up to 30 days); run it from
+     N. N-1 never reads the `idp_revoked:<id>` marks N writes. After a rollback the
+     ended keys keep refusing until they are swept. `tests/unit/test_session_end.py`
+     checks how each form of an ended key answers on N and, through a copy of N-1's
+     comparisons, on N-1; the mixed-version gate does not check this rule.
+
+155. **An enforcing `memory.apply` names the rows a preview showed** (`target.rows` on
+     the request and `version_text` on each row of the answer; no migration): N accepts
+     `dry_run: false` only with `target.rows`, each `{memory_key, version}`, and refuses
+     an enforcing call by `keys`, a filter or a search with 422 `VALIDATION_FAILED`.
+     N-1 refuses `rows` as an unknown key of `target` (rule 88), with the same 422. So
+     while both builds serve, an enforcing call in either form is refused by the
+     replicas of one build, and a refusal writes nothing: a client previews and applies
+     against one build, or sends the call again until a replica of its own build
+     answers. A preview N-1 serves carries no `version_text`; the Python SDK's
+     `MemoryClient.rows_of`, `loom memory apply --out` and the dashboard's **Expire by
+     filter** build no rows from it and write nothing. N stores the answer of an
+     enforcing call under its idempotency key and N-1 does not read it: a repeat that
+     reaches N-1 is refused there for its `rows`, so no row is written twice. No gate
+     holds the rollout, nothing is stored for it, and a rollback leaves nothing behind.
+     `tests/unit/test_memory_apply.py`, `tests/unit/test_sdk_memory_apply.py` and
+     `tests/unit/test_cli_memory.py` check N's side, and the mixed-version gate does not
+     check this rule.
+
+156. **The ids a consolidation run records** (`source_memory_ids`, `output_memory_id` and
+     a server-written `ran_at` on `loom.consolidation_runs`; no migration, the columns
+     exist): N-1 writes a run row with no ids and the column's own time, and reads the
+     columns only to answer `consolidations.list`, which answers the ids N wrote. N's
+     reader of merged ids (`live_or_merged` in `server/memory/app/id_liveness.py`) follows
+     a tombstoned memory only through a `written` row that names its id at the
+     tombstone's second, so a memory N-1 merged reads as gone on N and never as
+     existing. A rollback needs no step: N-1 ignores the ids N stored.
+     `tests/unit/test_memory_id_liveness.py` checks that a row without ids is not
+     followed, and the mixed-version gate does not check this rule.
+
+157. **The evidence a skill revision names** (the key `evidence` of `origin` on a `save`
+     row of `loom.skills`; no migration, no column): N-1 does not read the `evidence`
+     field of `skill.save`. The key is no close match of a field of that save, so N-1
+     serves the call, stores no evidence and names the field in `ignored_args`;
+     `loom skill save` then says the evidence was not recorded and exits 1. N-1 does not
+     publish a revision N saved with evidence: its `origin` holds a key N-1 does not
+     know, which N-1 answers with 409 "saved by a newer build; retry", and a retry
+     reaches N, which reads the rows the revision names. N-1 rejects, archives, reads and
+     deletes such a revision as any other. N-1 answers files equal to the latest
+     revision's as unchanged, so a save that only drops or changes evidence writes
+     nothing there: during the rollout a retry reaches N, and after a rollback such a
+     revision is replaced only by a save with other files. A rollback needs no step: the
+     revisions stay, and N-1 publishes none of them.
+     `tests/unit/test_skill_evidence.py` checks that the key is no close match and
+     `tests/unit/test_skill_decide.py` that a build without the key refuses the publish;
+     the mixed-version gate does not check this rule.
+
+158. **The history of shared copies** (`loom.shared_versions`, filled by
+     `shared_versions_mv`, migration `167_shared_versions.sql`): the view copies every
+     row inserted into `loom.shared`, whichever build inserts it, so a promote or a
+     demote by N-1 is in the history, and N reads it at a past record time. N-1's insert
+     does not pin `deduplicate_blocks_in_dependent_materialized_views`; the history is
+     sorted by `(org, namespace, memory_key, version)`, so a block N-1 sends twice
+     leaves one row there. N-1 answers a search at a past time with no shared copy, as
+     before. N-1 does not know the table: an erasure N-1 runs retires the copies in
+     `loom.shared` and leaves their history rows, and a `memory.redact` N-1 serves
+     scrubs `loom.shared` alone. N hides part of what is left: a copy whose current row
+     an erasure retired or deleted in place is served at no time, and N's erasure fence
+     hides every shared copy of the namespace while the erasure runs. N does not hide
+     the rest: a version N-1 redacted keeps its text in the history and a search at a
+     past record time on N returns it, and an erased version of a key that another
+     source promoted again is a hit on N, its text withheld only when the erasure's
+     refusal matches it. Both last until N removes the rows, so as soon as the roll ends
+     run `loom erasure-re-verify --completed-since <start of the roll> --resume`, which
+     counts, for each erasure completed since, the history rows of its scope stamped
+     before its census and deletes them with the erasure's `shared_versions.delete`
+     step, and repeat each `memory.redact` of a promoted version that N-1 served during
+     the roll. After a rollback the view keeps filling the table and nothing reads it.
+     `tests/integration/test_past_time_shared.py` checks that an insert with none of N's
+     settings fills the history once and that the command counts and deletes the rows an
+     erasure without the step left; the mixed-version gate checks that a promote by each
+     build and a demote by N-1 are in the history (`shared_history_across`).
+159. **The receipt of a document read under a read scope that does not resolve** (rows
+     of `loom.read_receipts`, no migration, no column): `knowledge.search` and
+     `knowledge.get` take no user and no session, so a token narrowed to a session, or
+     to a user with no pin, is served a read whose scope did not resolve. N files its
+     receipt under the token's subject with user and session `-`
+     ([read receipts](read-receipts.md#a-read-scope-that-does-not-resolve)). N-1 serves
+     the read, writes no receipt and logs each such answer. While both serve, such a
+     read has a receipt or none by the replica that answered it, and a missing receipt
+     means "not recorded". N-1 reads and erases the rows N wrote as any receipt. No gate
+     holds the rollout, and a rollback needs no step. `tests/unit/test_read_receipts.py`
+     checks N's side, and the mixed-version gate does not check this rule.
+
+160. **The cost rollup resumes from `ingested_at`** (`ingested_hwm` on
+     `loom.agent_cost_rollup_daily`, its per-month sentinel rows and the query of
+     `agent_cost_rollup_refresh`, migration 168): N-1's `cost.summary` reads the rollup
+     for one org, which never matches a sentinel's empty org, and a live tail of the
+     ledger rows with `ts > max(ts_hwm)`. The new query still writes `ts_hwm` = max(ts)
+     of its refresh on every data row, capped at ClickHouse's clock, so N-1 counts no
+     row twice except one stamped ahead of that clock, which it counts twice until the
+     clock passes its `ts`; uncapped, that row would hide every org's later events from
+     N-1. It misses the rows with a `ts` at or below the max that the 70 s
+     `ingested_at` margin has not yet let a refresh fold, for at most the margin plus
+     one refresh. Budgets read `loom.agent_spend_hourly` and are unaffected. A rollback
+     keeps N's query, so N-1's `cost.summary` keeps that lag until N serves again; nothing
+     else needs a step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's
+     tail over the new rollup, and the mixed-version gate does not check this rule.
+
+161. **A consolidation preview that is applied** (`memory.consolidate_apply`, and
+     `cluster_hash` and `members` on each `consolidated` entry of a `memory.consolidate`
+     dry run; no migration): N-1 does not have the op and answers it as an unknown
+     operation, and its dry run carries no `cluster_hash`, so a client offers no apply
+     from a preview N-1 served. A preview N served is applied only by a replica on N:
+     while both builds serve, a client sends the apply again until a replica on N
+     answers, and a refused call writes nothing. The chosen clusters are a new op and not
+     a field of `memory.consolidate` because N-1 would ignore the field and merge every
+     cluster. The hash is keyed with the deployment's root secret, which both builds hold,
+     and nothing is stored for a preview: no gate holds the rollout and a rollback leaves
+     nothing behind. The summaries, tombstones and run rows an apply wrote are the rows a
+     merging call writes, which N-1 reads. `tests/unit/test_consolidate_apply_handler.py`
+     checks N's side, and the mixed-version gate does not check this rule.
+
+162. **A whole-namespace search past the scope ceiling** (`SCOPE_TOO_LARGE`, no
+     migration): N refuses a `memory.search` or `memory.search_trace` that reads a
+     whole namespace whose kept count passes `LOOM_SEARCH_SCOPE_CEILING_ROWS`
+     ([search cost per tenant](failure-and-recovery.md#search-cost-per-tenant)). N-1
+     serves it, so while both serve the same request is served or refused by the
+     replica it reaches. The refusal is a cost bound, not an access rule, so nothing
+     depends on every replica refusing. N-1 has no such setting and the default needs
+     nothing configured; no gate holds the rollout, and a rollback needs no step.
+     `tests/unit/test_search_scope_bounds.py` checks N's side, and the mixed-version
+     gate does not check this rule.
+
+163. **A withheld opinion in `curator.status`** (no migration): N serves a verdict only
+     for a proposal's content now at the guide's revision now, lists every other pending
+     proposal that has a stored opinion under `opinions.withheld` with `proposal_changed`
+     or `evidence_changed`, counts them in `proposals.opinion_withheld`, and answers no
+     `earlier_guide`. N-1 serves an opinion given under an earlier revision of the guide
+     in `items` with `earlier_guide: true`, and answers neither `withheld` nor
+     `opinion_withheld`. N's dashboard and `loom curator status` read such an item as
+     withheld with `evidence_changed`, show no verdict for it, and read a missing
+     `withheld` as an empty list. N-1's dashboard and command, answered by N, show the
+     verdicts N serves and no line for a withheld one. The pass rows are unchanged, and
+     each build reads the other's. No gate holds the rollout and a rollback needs
+     nothing. `frontend/src/views/admin/Proposals.test.tsx` and
+     `tests/unit/test_cli_curator.py` check how N reads N-1's answer; the mixed-version
+     gate does not check this rule.
+
+164. **A namespace's write stamp** (`loom.namespace_write_stamps`, a Postgres table N-1
+     never reads, rules 1 and 9): N raises it before the commit of each clear of a
+     searched target and of each transaction that holds a direct ClickHouse write, and
+     after any other direct write. N-1 raises none, so while N-1 serves, a write it
+     cleared or wrote directly leaves no stamp. N's search reads the stamps of every
+     namespace it reads in its barrier's statement, and N keeps setting and reading the
+     KeeperMap write key, and keeps the re-reads that catch such a write, until N-1 no
+     longer serves: N+1 stops reading the key, and N+2 drops it under rule 8. A rollback
+     needs no step: N-1 ignores the table and reads its own key.
+     `tests/unit/test_write_stamps.py` checks when N raises it and
+     `tests/unit/test_search_barrier.py` how a search reads it; the mixed-version gate
+     does not check this rule.
+
+165. **An upload record's location** (`loom.blob_uploads.location`, migration
+     `169_blob_upload_location.sql`): N records the object an end user's upload stores
+     before storing it, and a user erasure on N keeps every object another user's record
+     locates and the catalog rows naming them, so that user's upload of the same bytes
+     in flight keeps its original. N-1 inserts its records without the column and reads
+     none of it, and its user erasure still deletes every object under an original's
+     prefix and every catalog row of it. While N-1 serves, another user's upload of the
+     same bytes in flight can answer `410 BLOB_GONE` once its document lands, from an
+     N-1 erasure, or from an N erasure when N-1 wrote that upload: N reads a record
+     without a location as one that keeps nothing. Nothing runs after the rollout, and a
+     rollback needs no step. `tests/unit/test_document_object_store.py` checks that a
+     record without a location keeps nothing, and the mixed-version gate does not check
+     this rule.
+
+166. **An erasure's Postgres step runs in pages** (`pg_erasure_page_rows`, a new LIVE
+     setting N-1 neither reads nor needs; no migration, no wire change): N removes the
+     scope in transactions of at most that many heads and revisions, each cut from what
+     Postgres still holds, so no cursor or list lives in a process. N-1 resuming a saga N
+     started runs its one transaction over what N's pages left. N removed every user row
+     in the same page as the consolidated rows it fed, so N-1's read of the dependents
+     through the keys still held misses none still present. N resumes an N-1 run the same
+     way, and an N-1 run committed all of its scope or none. Only N's last page marks the
+     step, so a restore between pages runs it again on either build. A rollback needs no
+     step. `tests/integration/test_pg_authority.py` checks a run stopped between pages and
+     resumed, and the mixed-version gate does not check this rule.
+
+167. **A document hit's source freshness `not_syncing`** (no migration): on a hit of a
+     copy a source's worker keeps, N serves `use_guidance.freshness.source` as
+     `unchanged`, `not_syncing` or `unknown` from the source's sync state, and
+     `not_applicable` on a writer's own document. N-1 serves `unknown` for every
+     document hit. The value is derived on each read and stored in no row, blob or
+     parked page, so N-1 never reads `not_syncing`; while both builds serve, the same
+     hit can read `not_syncing` from N and `unknown` from N-1. A client generated with
+     a closed enum reads the value once it is regenerated. Nothing runs after the
+     rollout, and a rollback needs no step. `tests/unit/test_knowledge_use_guidance.py`
+     checks the value, and the mixed-version gate does not check this rule.
+
+168. **Rows carry their retention stamps** (migration 171: `retention_days`,
+     `org_retention_days` and `warm_days` on the tables under namespace retention,
+     `retention_changed_at` and `retention_lowered_at` on `loom.namespaces`,
+     `loom.org_retention` and `loom.retention_restamps`): N-1 inserts without the stamp
+     columns. Its rows read 0 there, and so does a `memory_versions_mv` copy of one,
+     except on the tables whose writes keep a newer build's columns (rule 2): an N-1
+     write to `loom.memory` or `loom.documents` takes the previous version's stamps.
+     N-1's `namespace.register` writes a directory row without the two change times, so
+     any N-1 register sets them back to 0, and an N-1 retention change sets neither. No
+     TTL reads a stamp in this release: every clause still names each namespace, so a
+     wrong stamp expires nothing. The release whose clauses read the stamps trusts
+     neither the stamps nor the change times written while N-1 served. Before a clause
+     reads a table's stamps, it sets every row's stamps to its namespace's current
+     values: each nonzero value where the stamp differs, and 0 on the rows of namespaces
+     whose own value is 0. It starts that only once no process older than itself is live.
+     An N-1 lowering is not recalculated, as before this migration, and an N-1 register
+     that resets `retention_lowered_at` drops a pending recalculation; those parts record
+     the new expiry at their next merge. Only the lease holder runs the reconcile pass
+     and the `retention_recalc` worker; an N-1 holder still holds a table's MODIFY TTL
+     behind unfinished mutations, an N holder sends it at once. A rollback needs no step:
+     N-1 ignores the columns and the two tables.
+     `tests/unit/test_retention_stamp_census.py` checks that every insert outside
+     `ch.insert` sets its target's stamps; the mixed-version gate does not check this
+     rule.
+
+169. **A delegated token's standing and role in the listings, and `delegated` on
+     `/v1/whoami`** (no migration): for a token with a `creator` claim, N's `code.repos`
+     lists the token's own grant or request as `my_status` and the role its gate admits
+     as `my_role` (`authz.delegated_role`), N's `tracker.source.list` lists that role as
+     `held_role` beside the token's own `member_role` and `pending_role`, and N's whoami
+     says `delegated`. N-1 lists the creator's standing and uncapped role, no
+     `held_role` and no `delegated`. N's dashboard reads a namespace without `held_role`
+     through `member_role`, and a whoami without `delegated` as a token that is not
+     delegated, as N-1's dashboard does; N-1's dashboard ignores the new fields and
+     reads N's `my_status` and `member_role` as membership. So a tab whose reads a
+     replica of the other build answered offers a delegated token what N-1's dashboard
+     offers: a Leave that ends nothing, verbs above the token's claim, or a grant of its
+     own read as access. A restricted or closed repository the token holds only by a row
+     of its own is listed by N's `code.repos` and named in N's refusals, and N-1 answers
+     it as a name that does not exist. The server checks every call on both builds, so
+     the window admits nothing more, and it lasts until the tab reads again from one
+     build. No gate holds the rollout. `tests/unit/test_code_repos_maintainer_truth.py`,
+     `tests/unit/test_tracker_source_list.py`, `tests/unit/test_auth_routes.py` and
+     `frontend/src/lib/trackerSources.test.ts` check N's side, and the mixed-version
+     gate does not check this rule.
+
+170. **A person-authorized worker account** (the source worker and the worker routes
+     file, no migration): N serves `POST /v1/worker-connect/start` and
+     `/v1/worker-connect/finish`, which call the worker's two authorization routes for a
+     profile the routes file marks `person_authorization`. A server one release behind
+     serves neither route (404), never calls the worker's authorization routes, and
+     refuses to load a routes file that holds the key. A worker one release behind
+     refuses to start on a configuration that holds an authorization block, and reads a
+     connection record a newer worker wrote for an authorized account as `unavailable`.
+     So every worker replica is upgraded first, then every server replica, and only then
+     are the block and the key added. Before a rollback the key is removed from the
+     routes file; accounts a person authorized stop reading on an older worker, and each
+     person connects again after it. N's `knowledge.source.worker_disconnect` calls the
+     worker's revoke route: a server one release behind answers the operation as
+     unknown and honours a revoked account row as it always has, and a worker one
+     release behind answers the route `404`, so the disconnect answers
+     `credential: pending` while the row's revocation holds. N keeps a source whose
+     owner's account is revoked, with its copies; a Loom process one release behind
+     that runs the source sync worker ends that registration and queues its copies for
+     retirement at the source's next turn. So people disconnect only once every Loom
+     process runs N, and a rollback to N-1 retires every copied source whose owner
+     disconnected.
+     `tests/unit/test_mcp_worker_route_config.py`,
+     `tests/integration/test_worker_authorize_routes.py` and
+     `tests/integration/test_worker_disconnect.py` check the server's half,
+     `source_worker/tests/test_profile_authorization.py` and
+     `source_worker/tests/test_authorization.py` the worker's, and the mixed-version
+     gate does not check this rule.
+
+171. **Each org's use is metered in `loom.usage_meter`** (migration 172, a new table, fed
+     by the ledger's and the cost accumulator's hooks): N-1 meters nothing, so while
+     both serve, the requests and the model spend that N-1 replicas serve are in no
+     meter row. A day is fully metered only when every process that served that day
+     ran migration 172 or later, which billing checks by reading every row of
+     `loom.instances` hourly ([billing](../operations/billing.md#rolling-upgrades)).
+     N-1 never reads the table, and its rows are counts with no content. A rollback
+     leaves the table and its rows; nothing writes to it until N serves again, and the
+     meter's metrics and alerts go silent with N's processes. No gate holds the rollout.
+     `tests/unit/test_usage_meter.py` checks N's side, and the mixed-version gate does
+     not check this rule.
+
+172. **A request for the curator's opinions** (no migration): N's curator worker serves
+     a request for a model's opinion on chosen proposals from a row of `loom.agent_runs`
+     under an id range of its own, `curq-` and the second it was filed, at the version
+     floor of a pass row
+     ([a request for opinions](curator.md#a-request-for-opinions)). A replica of N-1
+     never reads the range as a pass: its pass statement ends at the `cur-` prefix, so
+     the row moves no cadence and N-1 runs no pass for it. While N-1 holds the worker
+     lease the request stays queued, no model is called for it, and `curator.status` on
+     N reads `expired` once it is 20 minutes old. N-1's `run.list` and `run.get` serve
+     the row as a run of `loom-curator`, with proposal ids, keyed hash prefixes, codes
+     and counts and no key or text; N leaves it out of both. A run a caller opens under
+     such an id on N-1 is written below the version floor and is never read as a
+     request. N-1's `curator.status` answers no `opinions.request`, which a client of N
+     reads as no request. N-1 reads no request row for opinions either: its
+     `curator.status` serves none that a request stored, and a pass it runs asks about
+     such a proposal again and stores its own opinion, at most 20 calls a pass under the
+     namespace's cost cap. No gate holds the rollout. A rollback needs no step: the rows
+     stay in the ledger as runs, and no build reads them as passes.
+     `tests/unit/test_curator_worker.py` and `tests/unit/test_pass_run_id.py` check N's
+     side, and the mixed-version gate does not check this rule.
+
+173. **The memory vector index** (`loom.memory_vectors` and `loom.memory_vector_state`,
+     migration `174_memory_vectors.sql`, the worker `memory_vector_index` and the live
+     settings `memory_vector_index_max_namespaces_per_org` and
+     `memory_vector_index_min_rows`): N-1 reads and writes neither table. A `method` row
+     that says `hnsw` is the stored value N-1 cannot honour: it writes search documents
+     with no index row, erases without the partition drop and redacts without the purge
+     request. So the selection writes no `method` row while a process below the
+     migration is live in any deployment on the store, and a fleet it cannot read stops
+     it too: no index is chosen while N-1 serves. An index chosen before an N-1 process
+     appears is not verified while that process is live; once it is gone the index is
+     built again from an empty partition
+     ([the memory vector index](clickhouse.md#the-memory-vector-index)). No search
+     reads the index in this build, and the cap's default, `0`, writes no row. Before a
+     rollback, set `memory_vector_index_max_namespaces_per_org` to `0` and wait for
+     `loom.memory_vectors` to hold no row ([rollback](../operations/upgrades.md#rollback)):
+     N-1's erasure does not reach that table. `tests/unit/test_memory_vector_selection.py`
+     checks the fleet gate and that it writes nothing, and the mixed-version gate does
+     not check this rule.
+
+174. **A worker source's selection is replaced, and the source is paused and refreshed**
+     (no migration): N's `knowledge.source.worker_preview` and
+     `knowledge.source.worker_register` take `replaces` and write the new selection as
+     the next version of the held row, with its selection generation advanced. A replica
+     older than N ignores `replaces` and checks the name as a new source's, so it answers
+     `name_taken`. A preview and a registration answered by different builds therefore
+     answer `stale` or `name_taken` and never write: the evidence binds the held source
+     ID and the next generation, which an older registration compares with a new ID's
+     first generation. A new registration's fingerprint is the same on both builds, since
+     the registration it hashes already carried `paused: false`. An older replica that
+     runs the sync worker takes turns over a replaced selection as over any registration:
+     it reads the added resources and keeps the kept ones, and it does not retire a copy
+     outside the selection, so that copy stays stored and served to its owner until a
+     turn of N sweeps it; an older turn keeps the mirror state's `worker_selection_swept`
+     as it found it. An older replica honours a registration's `paused` flag (it takes no
+     turn and serves no copy) and has no operation that writes it, and its turn clears a
+     refresh request without reading every selected resource once. `worker.source_id`
+     and `worker.team_access` are absent from an older replica's list and inspect
+     answers, which a client reads as a server that does not replace selections. Nothing
+     runs after the rollout, and a rollback needs no step: an older build reads a
+     replaced row as a registration of that selection.
+     `tests/unit/test_mcp_worker_setup_register.py` pins a new registration's
+     fingerprint, and the mixed-version gate does not check this rule.
+
+175. **The cursor of `memory.proposals`** (no migration): N answers `next_cursor` on a
+     listing that leaves proposals and reads the page after it when the value comes back
+     as `cursor`. N-1 does not know the field: it names `cursor` in `ignored_args`,
+     answers its first page again and carries no `next_cursor`. So while both builds
+     serve, a client that pages can get a first page for a cursor. Every client that
+     sent a cursor and finds it in `ignored_args` appends nothing of that answer and
+     stops: `loom proposals list` prints nothing of it, says after how many proposals the
+     list is cut and exits 1, and the dashboard's **Load more** leaves with a line that
+     says more proposals wait. A first page is asked with no `cursor` field, so N-1 names
+     nothing for it. Within one second N lists by id in the direction of `order` and N-1
+     by last write, so two pages read from the two builds can order the proposals of one
+     second differently; a cursor is only ever read by N. The cursor is computed for each
+     answer and stored nowhere, so nothing runs after the rollout and a rollback needs no
+     step; a cursor issued before a rollback is ignored by N-1 like any other.
+     `tests/unit/test_cli_proposals.py`, `tests/unit/test_proposals_listing.py` and
+     `frontend/src/views/admin/Proposals.test.tsx` check both sides, and the
+     mixed-version gate does not check this rule.
+
+176. **A delegated token's standing in `namespace.browse`** (no migration): for a token
+     with a `creator` claim, N's browse lists the token's own grant or request as
+     `my_status` and the role its gate admits as `my_role` (`authz.delegated_role`), and
+     with `include_closed` also lists a closed namespace where only the token's own row
+     is, as `code.repos` does under rule 169. N-1 lists the creator's standing and role
+     and lists a closed namespace by the creator's rows alone. N's browse shows a guide
+     summary on a private repository only where it lists a role; N-1 shows one where the
+     creator is a member. N's `tracker.source.list` also lists no `held_role` for such a
+     token on a restricted namespace while `LOOM_RESTRICTED_SERVE=false`, where N-1 lists
+     one. A client that reads a replica of each build sees one or the other until its
+     next read; the server checks every join, leave and read on both builds, and no gate
+     holds the rollout. `tests/unit/test_join_policy.py` and
+     `tests/unit/test_delegated_role.py` check N's side, and the mixed-version gate does
+     not check this rule.
+
+177. **A local embedder saved from the dashboard** (no migration): N saves a model
+     configuration whose embedding provider is `local` (Admin › Models,
+     `POST /v1/admin/models`) and reads one back. A previous build whose
+     `EmbeddingSetup` does not take `local` cannot open that sealed configuration. Such
+     a process refuses to start, with an error that names the signing secret although
+     the secret is fine. One already running logs a refresh failure every few seconds,
+     keeps its earlier model settings and stops acknowledging model changes. While a
+     rebuild to the local model is pending it can take `configuration_lock` and mark the
+     switch failed; with no stored vectors the save applies at once, and such a process,
+     whose admission no pending change closed, keeps embedding writes with its earlier
+     model beside N's local ones. This departs from rule 3: N writes the value its own release first
+     reads. Only a deployment that saves a local embedder from the dashboard is exposed;
+     one chosen with `LOOM_EMBEDDING_MODEL` writes no saved configuration. No code gate
+     holds the save: step 8 of the [upgrade procedure](../operations/upgrades.md#upgrade-procedure)
+     saves a local embedder only once every replica runs N, and the
+     [rollback](../operations/upgrades.md#rollback) resets the model settings to the
+     environment first. `tests/unit/test_provider_activation.py` checks N's save, and
+     the mixed-version gate does not check this rule.
+
+178. **A delegated token's first admin grant and join offer** (no migration): a namespace
+     a delegated token creates (`code.repo.add`, `code.repo.add_branch`,
+     `tracker.source.add`, `namespace.register`, a snapshot restore) gets its first admin
+     grant for the token's creator on N and for the token's own subject on N-1; a
+     collection's stays the token's on both. Both are ordinary grant rows that either build
+     reads; the one N-1 writes admits the token nowhere but a restricted namespace, as
+     before, and the creator joins or an admin grants them. Taking back a soft-deleted
+     name follows the grant: N-1 accepts the token's own admin grant and N the gate's
+     ADMIN check, which reads its creator's, so until the rollout ends one replica can
+     register the name again where the other refuses it as taken. N's Repositories page
+     offers a delegated token no join or request off a restricted namespace where it
+     cannot read, reading `delegated` from whoami, which both builds answer. Nothing runs
+     after the rollout and a rollback needs no step. `tests/unit/test_admin_grantee.py`,
+     `tests/unit/test_namespace_claimable.py` and the dashboard's `repositoryCard`,
+     `trackerSources` and `RepositoryCard` tests check N's side, and the mixed-version
+     gate does not check this rule.
+
+179. **Under the Postgres memory authority, TTLs read the retention stamps** (migration
+     176: the restamp columns of `loom.retention_restamps`, `retention_lengthened_at` on
+     `loom.namespaces` and `loom.org_retention`, `loom.retention_backfills` and
+     `loom.retention_tables`): a ClickHouse-only deployment keeps TTLs that name each
+     namespace, and its new workers do nothing. Under the Postgres authority N's
+     `retention_backfill` and `retention_restamp` workers and N's `org.set_retention` wait
+     until no live process runs a schema below migration 176 (`instances.read_below`),
+     and N counts a backfill walk only if it started after the last heartbeat of every
+     N-1 process (`retention_state.walks_trusted_after`), known however long ago it
+     stopped (`instances._prune` keeps the newest row of each schema version): an N-1
+     process that joins after a table switched (a rollback, a pod restarted on the old
+     image) sends every table back to the clause that names each namespace at N's next
+     reconcile pass, and the backfill walks every stamp again once it is gone,
+     whichever build held the lease. So nothing reads a stamp N-1 could have written: an
+     N-1 writer stamps without the send deadline the restamp's delay counts on, and N-1's
+     `namespace.register` writes `retention_lengthened_at` back to 0, so no hold list
+     names a lengthening it made. The backfill trusts no stamp N-1 wrote: it sets every
+     row's stamps to its namespace's and org's current values. N-1 serving beside an N
+     process that already waits writes the directory rows N's reads expect, since each
+     new column defaults to 0. N's clause that names each namespace applies each
+     namespace's current value at once and names each org default after them, so the
+     rows of an org's namespaces keep the org's days while the walk runs. Only while an
+     N-1 process holds the lease does its clause leave the org defaults out, and those
+     rows follow the table default. Before a rollback, set `retention_days` on those
+     namespaces where the table default is shorter than the org's.
+     `tests/unit/test_retention_fixed_clause.py`, `tests/unit/test_retention_restamp.py`,
+     `tests/integration/test_retention_restamp.py` and `tests/integration/test_instances.py`
+     check N's side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
@@ -2769,6 +3376,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - `memory.amend` on this build writes a correction and the head's copy two stamps
   above it; a base build that has no such op answers 404 and serves the amended key's
   current text (rule 149);
+- a promote by each build, and a demote by the base build, are in the history of shared
+  copies: after each, this build states where that history starts and lists no gap of
+  the shared copies with a count (`shared_history_across`, rule 158);
 - while a base build without the migration serves, this build refuses
   `knowledge.schema_checks.set`, `knowledge.schema_checks.run`, and
   `knowledge.query_history.add` with `query_log` false, with a 503 and a 30-second

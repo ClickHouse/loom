@@ -98,6 +98,12 @@ from server.memory.store.inserts import (
     insert_embedding_rows,
     insert_memory_versions,
 )
+from server.memory.store.key_slices import (
+    agent_key_at,
+    agent_keys_through,
+    next_memory_org,
+    slice_end,
+)
 from server.memory.store.lifecycle import (
     authority_heads,
     bulk_tombstone_scope,
@@ -142,6 +148,7 @@ from server.memory.store.reads import (
     key_heads_across_sessions,
     key_holds_established_fact,
     list_by_namespace,
+    live_heads,
     live_keys,
     live_row_count,
     live_tally,
@@ -154,6 +161,7 @@ from server.memory.store.reads import (
     served_key_rows,
     session_writers,
     statuses_by_ids,
+    usage_totals_by_id,
     versions_above,
     versions_by_ids,
     whole_rows,
@@ -188,11 +196,13 @@ from server.memory.store.redaction import (
 from server.memory.store.rows import (
     EMBEDDING_PERSISTED_COLS,
     ENTITY_SUMMARY_PERSISTED_COLS,
+    LIVE_HEADS_IDS_MAX,
     MEMORY_PERSISTED_COLS,
     SESSION_SUMMARY_PERSISTED_COLS,
     ZERO_UUID,
     Identity,
     IdentityKey,
+    IdHead,
     MemoryRow,
     _hydrate,
     build_embedding_row,
@@ -219,16 +229,20 @@ from server.memory.store.sql import (
     read_your_writes_enabled,
 )
 from server.memory.store.sweeps import (
+    SliceOrphans,
     find_embedding_stubs,
     find_expired_candidates,
     find_memories_to_reindex,
     find_memories_without_embedding_rows,
+    find_orphans_in_slice,
     in_flight_cutoff,
     memory_mirror_rows_for_keys,
 )
 from server.memory.store.usage import record_usage_event
 
 __all__ = [
+    "agent_key_at",
+    "agent_keys_through",
     "_hydrate",
     "_MEMORY_FINAL_PROJECTION",
     "next_version",
@@ -287,6 +301,8 @@ __all__ = [
     "find_history_target",
     "find_memories_to_reindex",
     "find_memories_without_embedding_rows",
+    "find_orphans_in_slice",
+    "SliceOrphans",
     "find_orphan_duplicates",
     "find_related_by_entities",
     "find_unentitied_keys",
@@ -294,6 +310,10 @@ __all__ = [
     "get_by_id",
     "in_flight_cutoff",
     "namespaces_of_id",
+    "next_memory_org",
+    "live_heads",
+    "IdHead",
+    "LIVE_HEADS_IDS_MAX",
     "get_by_key",
     "get_canonical_row",
     "actors_by_key",
@@ -324,6 +344,7 @@ __all__ = [
     "list_by_namespace",
     "list_history",
     "overlay_usage_totals_many",
+    "usage_totals_by_id",
     "live_embedding_rows_for_key",
     "live_rows_for_keys",
     "conflict_marks",
@@ -374,6 +395,7 @@ __all__ = [
     "serialize_value",
     "SESSION_SUMMARY_PERSISTED_COLS",
     "session_writers",
+    "slice_end",
     "status_before",
     "status_by_rows",
     "status_divergence_sql",

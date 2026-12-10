@@ -20,6 +20,9 @@ import pydantic
 import pytest
 
 from server.core import instances, leases
+from server.core.ch import caller_shaped_var
+from server.core.ch_params import FIELD_BYTES, format_bind_value
+from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -29,17 +32,20 @@ from server.core.errors import (
     PreconditionFailedError,
     ValidationError,
 )
+from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_copy_rules import (
     MemoryCopyRuleDeleteInput,
     MemoryCopyRuleListInput,
     MemoryCopyRuleSetInput,
 )
 from server.memory.app import copy_rules
-from server.memory.domain.copy_rules import MAX_RULES
+from server.memory.domain.copy_rules import MAX_RULES, CopyRuleConditions
+from server.memory.store import receipt_reads
 from server.memory.store.copy_rule_runs import run_row
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.principals import ORG, acting_as, principal
+from tests.unit.single_user import NOT_LOCAL, serve
 
 TEAM, SOURCE = "team", "alice-notes"
 # The names of an index's own namespaces: a document mirror and a code store.
@@ -451,6 +457,21 @@ def test_the_copy_rules_gate_names_its_migration_file() -> None:
     assert files == [f"{copy_rules.COPY_RULES_MIGRATION:03d}_memory_copy_rules.sql"]
 
 
+async def test_the_local_single_user_owns_its_rules(
+    rules: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a call without a token on a single-user server only this machine
+    reaches cannot save a rule, or the rule is owned by someone else than `you`; or
+    when any other server stores one for a call without a token."""
+    serve(monkeypatch)
+    out = await save(None)
+    assert out.revised and out.rule.owner == "you"
+    for posture in NOT_LOCAL.values():
+        serve(monkeypatch, **posture)
+        error = await refused(rules, AuthInsufficientError, None)
+        assert str(error) == "a person saves a copy rule"
+
+
 def test_the_copy_rule_runs_gate_names_its_migration_file() -> None:
     migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
     creates = re.compile(r"CREATE TABLE IF NOT EXISTS loom\.memory_copy_rule_runs\b")
@@ -732,3 +753,173 @@ async def test_a_save_that_stores_no_new_consent_makes_no_check(rules: Any) -> N
     await refused(rules, AuthInsufficientError, ALICE, "runbooks", **CONSENT)
     await refused(rules, AuthInsufficientError, ALICE, "runbooks", **{**CONSENT, "enabled": False})
     assert len(rules.standing_asked) == 3
+
+
+_SERVED = {"tags_all": ["runbook"], "served_to": {"readers": 3, "within_days": 30}}
+
+
+async def test_a_save_with_served_to_is_refused_while_receipts_are_off(
+    rules: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With receipts off the condition would read as one nothing matches: the save is a
+    422 that stores nothing, and the same body is stored once receipts are on. A rule
+    without the condition is saved either way."""
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    error = await refused(rules, ValidationError, ALICE, conditions=_SERVED)
+    assert (error.status_code, error.extra) == (422, {"reason": "usage_unavailable"})
+    assert (
+        str(error)
+        == copy_rules.USAGE_UNAVAILABLE
+        == "a served_to condition needs read receipts, which are turned off on this deployment"
+    )
+    assert (await save(ALICE, "plain")).revised
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    out = await save(ALICE, "other", conditions=_SERVED)
+    assert out.rule.conditions == _SERVED and out.rule.readable
+
+
+async def test_a_stored_served_to_rule_is_paused_and_unscheduled_while_receipts_are_off(
+    rules: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save that stores no conditions is not refused: with receipts off the owner
+    pauses a stored rule that holds the condition, resumes it and ends its schedule, so
+    its recorded runs can be stopped without deleting it. A save that stores conditions
+    holding it, over the same id or a deleted one, is refused."""
+    await save(ALICE, conditions=_SERVED, enabled=True)
+    assert (await save(ALICE, conditions=_SERVED, **CONSENT)).rule.schedule.live
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+
+    paused = await save(ALICE, conditions=_SERVED, enabled=False)
+    assert (paused.revised, paused.rule.enabled, paused.rule.revision) == (False, False, 1)
+    resumed = await save(ALICE, conditions=_SERVED, enabled=True)
+    assert resumed.rule.enabled and resumed.rule.schedule.live
+    ended = await save(ALICE, conditions=_SERVED, enabled=True, schedule_hours=0)
+    assert ended.rule.schedule is None and ended.rule.conditions == _SERVED
+
+    fewer = {**_SERVED, "served_to": {"readers": 2, "within_days": 30}}
+    for conditions in (fewer, {**_SERVED, "pinned": True}):
+        error = await refused(rules, ValidationError, ALICE, "runbooks", conditions=conditions)
+        assert error.extra == {"reason": "usage_unavailable"}
+    assert rules.rows[(ORG, TEAM, "runbooks")]["revision"] == 1
+    await delete(ALICE)
+    again = await refused(rules, ValidationError, ALICE, "runbooks", conditions=_SERVED)
+    assert again.extra == {"reason": "usage_unavailable"}
+    # The condition taken out of the stored rule is a save like any other.
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    await save(ALICE, conditions=_SERVED)
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    plain = await save(ALICE, conditions={"tags_all": ["runbook"]})
+    assert (plain.revised, plain.rule.conditions) == (True, {"tags_all": ["runbook"]})
+
+
+class _Statements:
+    """A client that answers no row and keeps each statement with whether it ran under
+    the caller-shaped ceilings."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, bool]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        self.seen.append((sql, caller_shaped_var.get()))
+        return []
+
+    async def query_one(self, sql: str, params: Any = None, **_: Any) -> None:
+        self.seen.append((sql, caller_shaped_var.get()))
+
+
+async def _evaluated(conditions: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> _Statements:
+    """The statements one preview of a rule with `conditions` sends, over a source that
+    holds nothing."""
+
+    @asynccontextmanager
+    async def published_reads(org: str, namespaces: list[str]) -> Any:
+        yield
+
+    monkeypatch.setattr(copy_rules.pg_validation, "published_reads", published_reads)
+    ch = _Statements()
+    await copy_rules._evaluate(
+        ORG,
+        TEAM,
+        "runbooks",
+        SOURCE,
+        CopyRuleConditions.model_validate(conditions),
+        dry_run=True,
+        scope=WHOLE_NAMESPACE,
+        now=naive_utc_now(),
+        ch=ch,
+    )
+    return ch
+
+
+async def test_an_evaluation_without_served_to_makes_no_receipts_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rule without the condition reads what it read before the condition existed: no
+    statement names the receipts and none runs under the caller-shaped ceilings, with
+    receipts on or off. The same evaluation of a rule that holds it reads the receipts
+    under the ceilings, so the record is not blind."""
+    for enabled in (True, False):
+        monkeypatch.setattr(settings, "read_receipts_enabled", enabled)
+        plain = await _evaluated({"tags_all": ["runbook"]}, monkeypatch)
+        assert len(plain.seen) == 2
+        assert not any("read_receipts" in sql or shaped for sql, shaped in plain.seen)
+
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    served = await _evaluated(_SERVED, monkeypatch)
+    [candidates, copies] = served.seen
+    assert "FROM loom.read_receipts" in candidates[0] and candidates[1] is True
+    assert "uniqUpTo(20)" in candidates[0] and "{served_readers:UInt8}" in candidates[0]
+    assert "read_receipts" not in copies[0] and copies[1] is False
+
+    # Receipts off: the refusal comes before any statement.
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    with pytest.raises(ValidationError) as refusal:
+        await _evaluated(_SERVED, monkeypatch)
+    assert refusal.value.extra == {"reason": "usage_unavailable"}
+
+
+async def test_a_served_to_rule_with_a_key_prefix_reads_the_receipts_under_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The receipts a rule's candidates are selected by are those under its
+    `key_prefix`, a range of the receipts' sort key, so a longer prefix reads fewer. A
+    rule that states none reads the namespace's."""
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    [(under, _), _] = (await _evaluated({**_SERVED, "key_prefix": "runbook/"}, monkeypatch)).seen
+    receipts = under.split("FROM loom.read_receipts")[1]
+    assert "kind = 'memory' AND startsWith(item_key, {c_prefix:String})" in receipts
+    [(whole, _), _] = (await _evaluated(_SERVED, monkeypatch)).seen
+    assert "FROM loom.read_receipts" in whole and "c_prefix" not in whole
+
+
+async def test_the_readers_read_answers_every_pair_a_form_field_at_a_time() -> None:
+    """A bound list travels as one form field, which ClickHouse refuses past
+    `http_max_field_value_size` ("Field value too long"). The pairs of 1,000 candidates
+    with 100-byte keys are 174 KB as one list: they go out in fields of at most
+    `FIELD_BYTES`, each statement's keys those of its own pairs, and every pair is
+    answered."""
+    pairs = [(f"runbook/{i:04d}/" + "k" * 87, f"{i:064x}") for i in range(1000)]
+    sent: list[dict[str, Any]] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            sent.append(params)
+            return [
+                {"item_key": key, "content_sha256": sha, "readers": [f"reader-{sha[-4:]}"]}
+                for key, sha in params["pairs"]
+            ]
+
+    read = await receipt_reads.readers_by_key(
+        ORG,
+        SOURCE,
+        pairs,
+        since=naive_utc_now(),
+        ch=_CH(),  # type: ignore[arg-type]
+    )
+    assert len(sent) > 1
+    for params in sent:
+        assert len(format_bind_value(params["pairs"]).encode()) <= FIELD_BYTES
+        assert len(format_bind_value(params["keys"]).encode()) <= FIELD_BYTES
+        assert params["keys"] == sorted({key for key, _ in params["pairs"]})
+    assert [pair for params in sent for pair in params["pairs"]] == pairs
+    assert read == {pair: frozenset({f"reader-{pair[1][-4:]}"}) for pair in pairs}

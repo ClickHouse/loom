@@ -36,6 +36,7 @@ from server.code.app.index.pass_budget import (
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
+from server.core import org_registry
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -154,8 +155,12 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     # A deleted directory row means retired — the worker must
     # not keep fetching and indexing it.
     repos = [c for c in selected_repos(org, namespace) if (c.org, c.namespace) not in inactive]
+    # An org that is not active on this cell waits, watermark unmoved; a shut cell gate
+    # takes no entry.
+    repos = list(org_registry.taken(repos, await org_registry.work_refused(), lambda c: c.org))
     # Before any entry can be skipped below (no sandbox, an org switched off, a clone).
     await sync_restricted_page_branches(repos, exhausted=budget.exhausted)
+    repos = await _without_indexed_elsewhere(repos)
     repos = _without_unsandboxed(repos, result)
     # Each phase starts at the entry the previous pass cut it
     # at (the cursor that pass left), so the entries after the cut are served
@@ -331,6 +336,27 @@ async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
         return
     if stage:
         result.note = f"bootstrap {stage}"
+
+
+async def _without_indexed_elsewhere(repos: list[Any]) -> list[Any]:
+    """`repos` less the entries another Loom instance indexes: the pass fetches and walks
+    none of them. Each gets its directory row here, so that roles can be granted on its
+    namespace before an index of it arrives, and drops the fetch record left from a
+    time this deployment indexed it (no pass runs that tier again). One being erased
+    gets neither."""
+    from server.code.app.index import tier_health
+    from server.code.app.index.registry import ensure_registered
+    from server.code.domain.index.repos import externally_indexed
+    from server.code.store.index import CodeRepo
+
+    kept: list[Any] = []
+    for cfg in repos:
+        if not externally_indexed(cfg):
+            kept.append(cfg)
+        elif not await erasing.being_erased(cfg.org, cfg.namespace):
+            await ensure_registered(cfg)
+            await tier_health.forget(CodeRepo(), cfg.org, cfg.namespace, ("fetch",))
+    return kept
 
 
 def _without_unsandboxed(repos: list[Any], result: CodeIngestResult) -> list[Any]:
@@ -585,6 +611,42 @@ async def _backfill_missing(
     return backfilled, refused, kept
 
 
+def _owed_after_backfill(
+    found: Any,
+    backfilled: Any,
+    refused: dict[str, str],
+    kept: dict[str, str],
+    prior: dict[str, str],
+) -> int:
+    """What the next reconcile of this commit will measure as missing.
+
+    Only files the backfill indexed and refusals the cache still records were
+    answered: untried, failed, cancelled and dropped refusals stay owed, as do
+    prior-cache paths the cap evicted that are still at head, in scope and without a
+    row, as the next measure excludes paths with a row. The eviction check walks the
+    prior cache, at most 2,000 entries, so an empty cache costs no scope calls.
+    `no_source`
+    names the `skipped_paths` producer that never reached ingest, so
+    `files - len(refused) + no_source` is the indexed count without treating
+    cancelled or failed peers as indexed.
+    """
+    tree = getattr(found, "tree", {})
+    in_scope = getattr(found, "in_scope", None) or (lambda _p: True)
+    indexed_rows: set[str] = getattr(found, "indexed", set())
+    # The prior cache is at most 2,000 entries and is usually empty; iterating it
+    # bounds the second scope scan to the paths the cap could have evicted.
+    evicted = sum(
+        1
+        for p, b in prior.items()
+        if kept.get(p) != b and tree.get(p) == b and p not in indexed_rows and in_scope(p)
+    )
+    if backfilled is None:
+        return len(found.missing) + evicted
+    indexed = int(backfilled.files - len(refused) + backfilled.no_source)
+    recorded = sum(1 for p in refused if p in kept)
+    return max(0, len(found.missing) - (indexed + recorded)) + evicted
+
+
 async def _maybe_reconcile(
     repo: Any,
     cfg: Any,
@@ -621,7 +683,7 @@ async def _maybe_reconcile(
         )
         from server.embedding.embedder import get_embedder
 
-        unindexable = detail.get("unindexable") or {}
+        prior = detail.get("unindexable") or {}
         owed = await read_owed(repo, cfg.org, cfg.namespace)
         found = await find_stale_paths(
             repo,
@@ -631,7 +693,7 @@ async def _maybe_reconcile(
             head,
             max_commits=settings.code_reconcile_max_commits,
             in_scope=await _scope_of(cfg, head),
-            unindexable=unindexable,
+            unindexable=prior,
         )
         drained, heal_budget = await _drain_dependents(repo, cfg, head, found, result, budget)
         healed = None
@@ -656,8 +718,8 @@ async def _maybe_reconcile(
                 )
         left = heal_budget - (healed.files if healed else 0)
         await owe_dependents(repo, cfg, owed, list(found.missing)[: max(0, left)])
-        backfilled, refused, unindexable = await _backfill_missing(
-            repo, cfg, head, found, unindexable, budget, left=left
+        backfilled, refused, kept = await _backfill_missing(
+            repo, cfg, head, found, prior, budget, left=left
         )
         # An indexed path the head tree no longer has can never
         # be healed (show_file returns None on every pass); tombstone it like the commit walk
@@ -699,9 +761,13 @@ async def _maybe_reconcile(
                     "chunks_moved": healed.chunks_moved if healed else 0,
                     "symbols_moved": healed.symbols_moved if healed else 0,
                     "heal_errors": healed.errors if healed else 0,
-                    "missing": len(found.missing),
-                    "backfilled": backfilled.files - len(refused) if backfilled else 0,
-                    "unindexable": unindexable,
+                    # Indexed files and refusals the cache still records are answered;
+                    # untried, failed, cancelled, dropped and evicted paths stay owed.
+                    "missing": _owed_after_backfill(found, backfilled, refused, kept, prior),
+                    "backfilled": (
+                        backfilled.files - len(refused) + backfilled.no_source if backfilled else 0
+                    ),
+                    "unindexable": kept,
                     "dependents_drained": drained.files if drained else 0,
                     "dependents_pending": (
                         deps.pending_total

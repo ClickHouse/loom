@@ -5,7 +5,9 @@ These tests fail when a fetch during a publish answers the text of one revision 
 the number or hash of another; when a receipt names anything but the revision its fetch
 served, or changes after another revision is published; when an inspector's look leaves
 a receipt; when two decisions of one draft share a `seq` or the served state is not the
-later one's; or when a reject or an archive leaves a state a read does not answer.
+later one's; when a reject or an archive leaves a state a read does not answer; or
+when a publish answers another operations report than the names its revision's save
+stored.
 
 Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL, LOOM_CH_*).
 """
@@ -218,6 +220,7 @@ def test_a_rejected_draft_and_an_archived_skill_are_read_as_such(
         "state": "unpublished",
         "revision_state": "rejected",
         "published_revision": 0,
+        "operations": [],
     }
     assert decide(decision="reject", revision=1, note="Again.").json() == rejected.json()
     read = space.ok("skill.get", author, name=name, revision=1, history=True)
@@ -240,6 +243,7 @@ def test_a_rejected_draft_and_an_archived_skill_are_read_as_such(
         "state": "archived",
         "revision_state": "withdrawn",
         "published_revision": 0,
+        "operations": [],
     }
     assert decide(decision="archive").json()["state"] == "archived"
     assert [row["act"] for row in space.acts(ch_client, name)] == [
@@ -253,3 +257,51 @@ def test_a_rejected_draft_and_an_archived_skill_are_read_as_such(
     assert space.ok("skill.get", viewer, name=name, revision=1)["found"] is False
     assert space.ok("skill.list", viewer, kind="team", state="all")["total"] == 0
     assert space.ok("skill.get", author, name=name)["state"] == "archived"
+
+
+def test_a_publish_answers_the_operations_the_save_stored(space: Space, ch_client: Any) -> None:
+    name, reviewer = space.name(), space.person("reviewer@example.test")
+    author = space.token("sa:skill-author")
+    # One operation the server serves and one no build holds, both in code spans.
+    body = "Save with `memory.set`, never with `memory.no_such_op`."
+    saved = space.save(author, folder(name, body))
+    stored = ch_client.query(
+        "SELECT op_names FROM loom.skills WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND name = {name:String} AND act = 'save'",
+        parameters={"org": space.org, "ns": space.ns, "name": name},
+    ).result_rows
+    assert [list(row[0]) for row in stored] == [["memory.set", "memory.no_such_op"]]
+
+    published = space.publish(reviewer, name, saved)
+    assert published.status_code == 200, published.text
+    operations = published.json()["operations"]
+    served, unserved = operations
+    assert served == {
+        "name": "memory.set",
+        "kind": "op",
+        "known": True,
+        "required_role": "WRITER",
+        "mcp": "tool",
+        "toolsets": served["toolsets"],
+        "path": "",
+        "line": 0,
+    }
+    assert served["toolsets"]
+    # A name the server does not serve is answered, and refused the publish nothing.
+    assert unserved == {
+        "name": "memory.no_such_op",
+        "kind": "op",
+        "known": False,
+        "required_role": "",
+        "mcp": "",
+        "toolsets": [],
+        "path": "",
+        "line": 0,
+    }
+    assert published.json()["published_revision"] == 1
+    # The report a read of the published revision answers, and a second publish too.
+    assert space.ok("skill.get", author, name=name)["operations"] == operations
+    again = space.publish(reviewer, name, saved)
+    assert again.status_code == 200, again.text
+    assert again.json()["operations"] == operations
+    assert [row["act"] for row in space.acts(ch_client, name)] == ["save", "publish"]

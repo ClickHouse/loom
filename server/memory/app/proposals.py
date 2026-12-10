@@ -10,9 +10,12 @@ where a regrade replaces the run's verdict, so a count can never drift from
 the grades it was made of.
 
 An authenticated human administrator independent of the proposer accepts with
-`memory.proposal_decide`. The namespace's automatic policy only rejects proposals
-at `reject_after_fails` fails (0 = never). Pass thresholds mark a proposal ready for
-review. A decision writes a full version and mirrors its status onto embeddings.
+`memory.proposal_decide`; on a single-user server only this machine reaches, the one user
+does, from the HTTP op transport, with no proposer to be independent of
+(`reviewers.Reviewer.single_user`), and its audit rows say `single_user`. The namespace's
+automatic policy only rejects proposals at `reject_after_fails` fails (0 = never). Pass
+thresholds mark a proposal ready for review. A decision writes a full version and mirrors
+its status onto embeddings.
 
 Where the regression suite that covers a proposal's key is required, an acceptance
 also needs the suite's checks satisfied for the exact content accepted, at the suite's
@@ -34,7 +37,7 @@ from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
 from server.core.hashing import sha256_value
 from server.core.repo_base import query_all_sliced
-from server.identity.app.reviewers import NotAReviewer, independent, reviewer_subjects
+from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
 from server.knowledge.app import suite_checks
 from server.knowledge.domain import citation_pointer
@@ -50,8 +53,8 @@ PROPOSED = "proposed"
 Decision = Literal["accept", "reject"]
 
 
-async def _accepting_reviewer(org: str, namespace: str, actor: str) -> set[str]:
-    """The subjects of the caller accepting a proposal (`reviewer_subjects`), internal
+async def _accepting_reviewer(org: str, namespace: str, actor: str) -> Reviewer:
+    """The caller accepting a proposal (`reviewer_subjects`), internal
     callers included. Every refusal is one answer: it does not say which test failed."""
     try:
         return await reviewer_subjects(org, namespace, actor)
@@ -229,7 +232,7 @@ async def decide(
     ordinary conflict flow now (`mark_peers_conflicted`)."""
     import server.memory.store as memory_repo
 
-    reviewers = await _accepting_reviewer(org, namespace, actor) if decision == "accept" else set()
+    reviewer = await _accepting_reviewer(org, namespace, actor) if decision == "accept" else None
 
     if ch is None:
         from server.core.ch import get_client
@@ -253,9 +256,7 @@ async def decide(
         if isinstance(row, DecideResult):
             out.append(row)
             continue
-        code = _refusal(
-            row, decision, reviewers, None if sent is None else sent.get(key, ""), checks.get(key)
-        )
+        code = _refusal(row, reviewer, None if sent is None else sent.get(key, ""), checks.get(key))
         if code:
             out.append(_undecided(key, code, row, checks.get(key)))
             continue
@@ -281,7 +282,15 @@ async def decide(
     # non-active flips, and an accepted proposal's mirror still says proposed.
     await memory_repo.mirror_status_to_embeddings(to_write, ch=ch)
     await _audit_decisions(
-        org, namespace, decided, decision, checks, actor=actor, reason=reason, policy=policy
+        org,
+        namespace,
+        decided,
+        decision,
+        checks,
+        actor=actor,
+        reason=reason,
+        policy=policy,
+        single_user=reviewer is not None and reviewer.single_user,
     )
     if decision == "accept":
         await _surface_conflicts(org, decided)
@@ -446,31 +455,34 @@ async def _not_pending(org: str, namespace: str, keys: list[str], *, ch: Any) ->
 
 def _refusal(
     row: Any,
-    decision: Decision,
-    reviewers: set[str],
+    reviewer: Reviewer | None,
     sent: str | None,
     checks: suite_checks.Checks | None = None,
 ) -> str:
-    """The code that leaves the picked `row` pending, '' when the decision stands. `sent`
-    is the hash the reviewer read; None for a decision that names no text. `checks` is
-    the state of the row's content under the suite that covers its key, None when no
-    suite does.
+    """The code that leaves the picked `row` pending, '' when the decision stands.
+    `reviewer` is who accepts (`_accepting_reviewer`); None for a rejection. `sent` is the
+    hash the reviewer read; None for a decision that names no text. `checks` is the state
+    of the row's content under the suite that covers its key, None when no suite does.
 
     An acceptance binds the whole value. A rejection is bound by the stored hash, which
     the listing serves, or by the hash of the served value, which a full read serves:
     the two differ for an object with a null field, which the JSON column drops.
 
     A required suite refuses last, after the reviewer and the hash: its checks hold an
-    acceptance the other rules allow and allow none they refuse."""
+    acceptance the other rules allow and allow none they refuse.
+
+    The reviewer's independence of the proposer is `Reviewer.independent_of`, which an
+    unknown proposer never passes but the single user always does: with one person there
+    is no proposer to be independent of, and a proposal written without a token names
+    none."""
     from server.core.hashing import hash_text, served_content_sha256
     from server.memory.domain.trust import is_valid_actor, subject_of
 
-    if decision == "accept":
+    if reviewer is not None:
         proposer = str(row.actor or "")
-        if not is_valid_actor(proposer):
-            return triage.PROPOSER_UNKNOWN
-        if not independent(reviewers, {subject_of(proposer)}):
-            return triage.NOT_INDEPENDENT
+        known = is_valid_actor(proposer)
+        if not reviewer.independent_of({subject_of(proposer)} if known else ()):
+            return triage.NOT_INDEPENDENT if known else triage.PROPOSER_UNKNOWN
         if row.value_truncated or sent != sha256_value(row.value):
             return triage.CHANGED
         held = checks is not None and checks.required and checks.state != "satisfied"
@@ -515,10 +527,12 @@ async def _audit_decisions(
     actor: str,
     reason: str,
     policy: ProposalPolicy | None,
+    single_user: bool,
 ) -> None:
     """One audit row per decided row. `checks` holds the suite checks an acceptance read,
     by key: the row of a key a suite covers records the suite, its revision and the
-    state the content was accepted in."""
+    state the content was accepted in. `single_user` marks an acceptance by the one user
+    of a single-user server, which no independent person reviewed."""
     from server.observability import audit as _audit
 
     # A caller's reason is kept on a rejected row (`rejection_reason`), which erasure
@@ -541,6 +555,7 @@ async def _audit_decisions(
                 "memory_id": str(row.memory_id),
                 "content_sha256": str(getattr(row, "content_sha256", "") or ""),
                 **why,
+                **({"single_user": True} if single_user else {}),
                 **(
                     {"checks": {"suite": c.suite, "revision": c.revision, "state": c.state}}
                     if (c := checks.get(str(row.memory_key))) is not None

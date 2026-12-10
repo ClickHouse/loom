@@ -42,7 +42,9 @@ Reason = Literal[
 ]
 Review = Literal["human", "process", "stale", "none", "unknown"]
 Source = Literal["asserted", "extracted", "observed", "derived", "imported", "external", "unknown"]
-SourceState = Literal["unchanged", "changed", "missing", "not_applicable", "unknown"]
+# `not_syncing`: a document copy whose source needs a person, failed its last turn or
+# was verified by nobody for more than a day.
+SourceState = Literal["unchanged", "changed", "missing", "not_syncing", "not_applicable", "unknown"]
 CodeState = Literal[
     "fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"
 ]
@@ -181,6 +183,16 @@ def guidance_for_row(
     return _decided(source, lifecycle, _review(row), freshness, dispute_state)
 
 
+def document_guidance(source_class: str, source_state: str = "") -> UseGuidance:
+    """The guidance of a document hit, whose lifecycle and review are not read. With no
+    `source_state` from a sync state, only a writer's own document (`asserted`) is known
+    to have no source."""
+    state = source_state or ("not_applicable" if source_class == "asserted" else "unknown")
+    return guidance_for_row(
+        {"source_class": source_class}, code_state="not_applicable", source_state=state
+    )
+
+
 def at_code_state(guidance: UseGuidance, code_state: CodeState) -> UseGuidance:
     """`guidance` as its other facts decide it with the code at `code_state`: what a reader
     serves for a revision whose links were checked against another branch than its answer's."""
@@ -220,7 +232,11 @@ def _decided(
             "diagnostic_only",
         ),
         (dispute_state == "unresolved", "clarify_dispute", "dispute_unresolved"),
-        (freshness.source in {"changed", "missing"}, "recheck_source", "source_recheck_needed"),
+        (
+            freshness.source in {"changed", "missing", "not_syncing"},
+            "recheck_source",
+            "source_recheck_needed",
+        ),
         (
             freshness.code in {"changed", "unresolved", "missing"},
             "recheck_source",

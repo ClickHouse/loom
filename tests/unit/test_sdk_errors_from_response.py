@@ -120,6 +120,7 @@ def test_a_5xx_is_backend_unavailable_and_a_429_rate_limited_whatever_the_code()
 _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "VALIDATION_FAILED": ValidationError,
     "VECTOR_INPUT_TOO_LARGE": ValidationError,
+    "SCOPE_TOO_LARGE": ValidationError,  # a 422 a whole-namespace search is refused with
     "BAD_CONFIG": ValidationError,  # a 422 a document source's config or item is refused with
     "KNOWN_AS_OF_IN_FUTURE": ValidationError,  # a 422 a read of the past is refused with
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with
@@ -164,6 +165,8 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "NAMESPACE_HOLDS_ASSIGNED_SOURCE": PreconditionFailed,
     # A removed assignment's copies are still queued for retirement: mapped by status.
     "SOURCE_RETIRING": PreconditionFailed,
+    # A paused worker source takes no refresh request: mapped by status.
+    "SOURCE_PAUSED": PreconditionFailed,
     "CLAIM_LOST": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "SOURCE_ADDRESS_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "COLLECTION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
@@ -174,6 +177,17 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "SENSITIVE_DEFINITION_REFUSED": ValidationError,  # a 422 with no SDK class
     "ERASURE_RUNNING": PreconditionFailed,  # a 409 the server names retryable
     "WRONG_CELL": WrongCell,
+    "ORG_SUSPENDED": AuthInsufficient,  # a 403 with no SDK class: mapped by status
+    "ORG_NOT_FOUND": NotFound,  # a 404 with no SDK class: mapped by status
+    # The org directory's refusals, with no SDK class of their own: mapped by status.
+    "ORG_EXISTS": PreconditionFailed,
+    "CELL_FULL": PreconditionFailed,
+    "OWNER_CLAIM_SPENT": PreconditionFailed,
+    # An org at its limit on what it holds: 409s with no SDK class, mapped by status.
+    "QUOTA_EXCEEDED": PreconditionFailed,
+    "REPO_QUOTA": PreconditionFailed,
+    "DIRECTORY_RECONCILING": PreconditionFailed,  # its Retry-After says when to ask again
+    "ORG_REGISTRY_UNAVAILABLE": BackendUnavailable,  # no directory here: never retried
     "TENANCY_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried
     "MODEL_CALL_UNATTRIBUTED": BackendUnavailable,  # a 500 with no SDK class: mapped by status
     "MODEL_CALLS_DISABLED": AuthInsufficient,  # a 403 with no SDK class: mapped by status
@@ -191,12 +205,16 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ANALYSIS_UNAVAILABLE": BackendUnavailable,  # a 503 with no SDK class, never retried
     "ASSISTANT_UNAVAILABLE": BackendUnavailable,  # a 503 with no SDK class, never retried
     "ASSISTANT_UPSTREAM_FAILED": BackendUnavailable,  # a 503 with no SDK class
+    # The process admission's refusals: a 429 is always RateLimited, a 413 has no class.
+    "SERVER_BUSY": RateLimited,
+    "PAYLOAD_TOO_LARGE": LoomError,
 }
 
 
 def test_every_server_error_maps_to_its_documented_sdk_class() -> None:
     import server.auth.keyring  # defines NO_SIGNING_KEY
     import server.code.app.ingest  # defines ENTRY_LEASE_NOT_HELD
+    import server.core.admission  # defines SERVER_BUSY and PAYLOAD_TOO_LARGE
     import server.core.runtime_overrides  # defines OVERRIDE_NOT_STORED
     import server.identity.app.policy_gate  # defines POLICY_FORBIDDEN
     import server.memory.app.pg_admission  # noqa: F401 — defines ADMISSION_CONTENDED

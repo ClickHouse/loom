@@ -83,8 +83,9 @@ class CodeRepoSummary(ProjectedRow):
     readable: bool = True
     # How the namespace is joined and where the caller stands, so the Code view can
     # render Join / Request access / Cancel without a second call. `my_status` is read
-    # from the caller's own rows (a delegated token's creator's): `member` when a live
-    # grant exists there, `pending` when a request is on file, else `none`.
+    # from the caller's own rows (a delegated token's own too, not its creator's: what a
+    # leave or a withdraw ends): `member` when a live grant exists there, `pending` when a
+    # request is on file, else `none`.
     join_policy: str = "approval"
     # The access class for this row: "restricted" where its entry (a registry
     # access row winning over the configuration), the classification snapshot or
@@ -93,9 +94,10 @@ class CodeRepoSummary(ProjectedRow):
     # repository is a member, and must still see "restricted".
     classification: str = ""
     my_status: str = "none"
-    # The caller's role on the entry (`admin` = maintainer): its own grant's (a delegated
-    # token's creator's), else, for a service account that inherits its creator's grants,
-    # the creator's on an entry that is not restricted, so the card knows who may add a
+    # The caller's role on the entry (`admin` = maintainer): its own grant's, else, for a
+    # service account that inherits its creator's grants, the creator's on an entry that
+    # is not restricted; a delegated token's, its creator's within the token's own claim,
+    # as its gate admits it (`authz.delegated_role`). So the card knows who may add a
     # branch; where the entry came from (`config` = the operator's JSON, `registry` =
     # added from the page); and a registry entry's first-index progress: queued →
     # cloning → indexing → embedding → ready | error, with a JSON detail
@@ -107,6 +109,9 @@ class CodeRepoSummary(ProjectedRow):
     source: str = "config"
     stage: str = ""
     stage_detail: str = ""
+    # Who builds the index: `local` (this deployment) or `external` (another Loom instance
+    # ships it; this deployment keeps no mirror of the repository).
+    indexer: str = "local"
     # The same coverage triple as code.index_status.
     chunks_total: int = 0
     chunks_embedded: int = 0
@@ -123,7 +128,7 @@ class CodeRepoSummary(ProjectedRow):
     # already reveal: `token_scope` (restricted; the caller holds a live grant but this
     # token does not name the namespace — re-sign-in with a token that does),
     # `not_member` (no grant; join or request), `closed` (otherwise). Empty on a
-    # readable row.
+    # readable row, and where a grant read of the listing failed.
     unreadable_reason: str = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.
@@ -389,8 +394,8 @@ class CodeRepoAddOutput(BaseModel):
     classification: str
     # queued at creation; the worker moves it (see CodeRepoSummary.stage)
     index_stage: str = ""
-    # `admin` when the caller became the index's first maintainer; '' for a caller with no
-    # subject.
+    # `admin` when the caller became the index's first maintainer (a delegated token: the
+    # account that created it did); '' for a caller with no subject.
     my_role: str = "admin"
     # The branch head SHA the remote answered with at add time.
     remote_head: str = ""

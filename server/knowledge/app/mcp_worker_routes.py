@@ -37,6 +37,8 @@ class WorkerProfile:
     digest: str
     modes: frozenset[WorkerMode]
     team_access: bool = False
+    # A person connects their own account on the profile from a browser.
+    person_authorization: bool = False
 
     # The strict routes model fixes each field's shape; a profile never names every org.
     def __post_init__(self) -> None:
@@ -104,6 +106,12 @@ class WorkerRoutes:
     def enrolls(self, worker_id: UUID) -> bool:
         """Whether the operator gave this worker an enrollment key."""
         return worker_id in self._enrollment
+
+    def grant_signer(self, worker_id: UUID) -> tuple[str, Ed25519PrivateKey] | None:
+        """The issuer and key that sign a grant of the enrollment family for this worker,
+        whatever the collection's approval: a revocation needs none."""
+        identity = self._enrollment.get(worker_id)
+        return None if identity is None else (identity.issuer, identity.request_signer)
 
     def permits(
         self, worker_id: UUID, org: str, profile_digest: str, mode: WorkerMode, team: bool

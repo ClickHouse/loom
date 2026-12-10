@@ -11,8 +11,10 @@ record, so a run store that drops every row cannot pass it.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -38,7 +40,7 @@ from server.memory.domain.copy_rules import (
 )
 from server.settings import settings
 from tests.unit.principals import ORG, acting_as, principal
-from tests.unit.test_copy_rule_preview import NOW, SOURCE, TEAM, _memory, _rule, mid, run
+from tests.unit.test_copy_rule_preview import H1, NOW, SOURCE, TEAM, _memory, _rule, mid, run
 from tests.unit.test_copy_rule_preview import preview as preview
 from tests.unit.test_copy_rule_preview import stubbed as stubbed
 
@@ -146,9 +148,11 @@ async def test_the_run_function_reads_no_request_state(
         raise AssertionError("the run read the request's principal or scope")
 
     for module in (copy_rules, copy_ops):
-        for name in ("current_auth", "request_scope", "writer_actor"):
+        for name in ("request_scope", "acting_actor"):
             monkeypatch.setattr(module, name, request_state)
+    monkeypatch.setattr(copy_rules, "current_auth", request_state)
     monkeypatch.setattr(copy_rules, "person", request_state)
+    # copy_ops reads the caller through `single_user.acting_subject`, which reads this.
     monkeypatch.setattr("server.auth.context.current_auth", request_state)
     inserted, audits, scopes = [], [], []
 
@@ -338,6 +342,128 @@ async def test_an_evaluation_that_fails_is_recorded_failed_and_due_in_an_hour(
     assert (soon.state, soon.next_due) == ("not_due", NOW + timedelta(hours=1))
 
 
+SERVED = '{"served_to":{"readers":2,"within_days":30},"tags_all":["runbook"]}'
+
+
+def _readers(world: Any, monkeypatch: pytest.MonkeyPatch, answer: Any) -> None:
+    """The receipts read of a `served_to` rule answers `answer`, or raises it."""
+
+    async def readers_by_key(org: str, namespace: str, pairs: Any, **named: Any) -> Any:
+        world.calls.append(("readers_by_key", org, namespace, list(pairs), named["since"]))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(copy_rules.receipt_reads, "readers_by_key", readers_by_key)
+
+
+async def test_receipts_off_records_refused_usage_unavailable(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With receipts off a `served_to` rule is recorded refused and reads nothing: a run
+    recorded `ran` with zeros would look like a rule nothing matches. It is due again
+    one interval later, and runs once receipts are on."""
+    world.rules["runbooks"] = _scheduled(conditions=SERVED)
+    world.read = [_memory("a", actor="human:alice"), _memory("b", actor="human:alice")]
+    _readers(world, monkeypatch, {("a", H1): frozenset({"alice", "bob", "carol"})})
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    off = await unattended(world)
+    assert (off.state, off.outcome, off.reason) == ("recorded", "refused", "usage_unavailable")
+    assert _recorded(world.runs[-1]) == ("refused", "usage_unavailable", 0, 0, 0)
+    assert (world.calls, world.written) == ([], [])
+    early = await unattended(world, now=NOW + timedelta(hours=23))
+    assert (early.state, early.next_due) == ("not_due", NOW + timedelta(hours=24))
+
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    later = NOW + timedelta(days=1)
+    on = await unattended(world, now=later)
+    assert (on.outcome, on.reason, on.output.matched) == ("ran", "", 1)
+    # `b` was served to nobody: it is not matched, listed or counted under a reason.
+    assert world.written == ["a"] and on.output.reasons == {}
+    assert [row.memory_key for row in on.output.rows] == ["a"]
+    assert world.calls[1] == (
+        "readers_by_key",
+        ORG,
+        SOURCE,
+        [("a", H1), ("b", H1)],
+        later - timedelta(days=30),
+    )
+
+
+async def test_a_failing_receipts_read_proposes_nothing(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preview and the owner's run of a `served_to` rule answer the backend's error as
+    it is when the receipts read fails, and a requested run records it. None of them
+    proposes the candidate, which the same run proposes once the read answers."""
+    world.rules["runbooks"] = _scheduled(conditions=SERVED)
+    world.read = [_memory("a", actor="human:alice")]
+    down = BackendUnavailableError("the receipts did not answer")
+    _readers(world, monkeypatch, down)
+    for call in ({}, {"dry_run": False, "revision": 3}):
+        with pytest.raises(BackendUnavailableError) as raised:
+            await run(ALICE, **call)
+        assert raised.value is down
+    requested = await unattended(world)
+    assert (requested.outcome, requested.reason) == ("failed", "usage_unavailable")
+    assert world.written == []
+
+    _readers(world, monkeypatch, {("a", H1): frozenset({"bob", "carol"})})
+    assert (await run(ALICE, dry_run=False, revision=3)).applied == 1
+    assert world.written == ["a"]
+
+
+async def test_a_served_to_rule_is_too_wide_by_the_count_that_takes_the_writer_in(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound of 1,000 is judged on the candidates read, whose count of readers takes
+    the writer in. 1,001 memories that reach the rule's two readers only with their
+    writer counted are a truncated preview that matches nothing and a run refused as
+    too wide, though none of them meets the condition."""
+    world.rules["runbooks"] = _scheduled(conditions=SERVED)
+    world.read = [_memory(f"k{n:04d}", actor="human:alice") for n in range(MAX_CANDIDATES + 1)]
+    own = {(row.memory_key, H1): frozenset({"alice", "bob"}) for row in world.read}
+    _readers(world, monkeypatch, own)
+    preview = await run(ALICE)
+    assert (preview.truncated, preview.matched, preview.rows) == (True, 0, [])
+    with pytest.raises(ValidationError) as wide:
+        await run(ALICE, dry_run=False, revision=3)
+    assert wide.value.extra == {"reason": "rule_too_wide"}
+    requested = await unattended(world)
+    assert (requested.outcome, requested.reason) == ("refused", "rule_too_wide")
+    assert world.written == []
+    # One memory fewer is the whole of what the candidates read selects: it runs.
+    world.read = world.read[:MAX_CANDIDATES]
+    whole = await run(ALICE)
+    assert (whole.truncated, whole.matched) == (False, 0)
+
+
+async def test_a_failed_evaluation_of_a_served_to_rule_records_failed_usage_unavailable_and_another_rules_records_error(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A receipts read that fails proposes nothing and is recorded under its own code,
+    due again in an hour. The same failure of a rule without the condition stays
+    `error`: the code says recorded reads were involved only when they were."""
+    world.read = [_memory("a")]
+    _readers(world, monkeypatch, BackendUnavailableError("the receipts did not answer"))
+    world.rules["runbooks"] = _scheduled(conditions=SERVED)
+    failed = await unattended(world)
+    assert (failed.outcome, failed.reason) == ("failed", "usage_unavailable")
+    assert _recorded(world.runs[-1]) == ("failed", "usage_unavailable", 0, 0, 0)
+    assert world.written == []
+    soon = await unattended(world, now=NOW + timedelta(minutes=59))
+    assert (soon.state, soon.next_due) == ("not_due", NOW + timedelta(hours=1))
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise BackendUnavailableError("the read did not answer")
+
+    world.rules["runbooks"] = _scheduled()
+    monkeypatch.setattr(copy_rules.repo, "candidates", down)
+    other = await unattended(world, now=NOW + timedelta(hours=2))
+    assert (other.outcome, other.reason) == ("failed", "error")
+    assert world.written == []
+
+
 async def test_a_rule_passed_stale_is_read_again_under_the_claim(world: Any) -> None:
     """The caller's copy of the rule only names it. The rule that runs is the one
     stored when the claim is held: a copy that still shows a live schedule runs
@@ -382,6 +508,160 @@ async def test_a_run_row_that_is_not_stored_fails_the_run_and_keeps_the_earlier_
     assert [r["started_at"] for r in world.runs] == [NOW]
     world.insert_fails = False
     assert (await unattended(world, now=NOW + timedelta(days=2))).state == "recorded"
+
+
+async def test_a_failed_attempt_is_made_again_only_when_retries_allow(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An attempt that ends `failed` is made again `retries` times after a wait, and
+    the run leaves one row whatever the attempts: the second attempt's when it did not
+    fail, the failure when every attempt failed. A run with no retry is one attempt,
+    and an outcome that is not `failed` is never tried again."""
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        # The owner's standing is readable by the second attempt.
+        world.standing = after
+
+    # The module's own wait, not the event loop's.
+    waiting = SimpleNamespace(sleep=sleep, timeout=asyncio.timeout)
+    monkeypatch.setattr(copy_rule_unattended, "asyncio", waiting)
+
+    async def run_with(retries: int, first: str, then: str, at: datetime) -> Any:
+        nonlocal after
+        world.standing, after = first, then
+        del world.asked_standing[:], waits[:]
+        return await run_unattended(
+            world.rules["runbooks"],
+            trigger="request",
+            requester="sa:scheduler",
+            now=at,
+            retries=retries,
+        )
+
+    after = ""
+    world.read = [_memory("a")]
+    once = await run_with(0, "unverified", "ok", NOW)
+    assert (once.outcome, len(world.asked_standing), waits, len(world.runs)) == ("failed", 1, [], 1)
+    hour = timedelta(hours=1)
+    mended = await run_with(1, "unverified", "ok", NOW + hour)
+    assert (mended.outcome, mended.output.applied) == ("ran", 1)
+    assert (len(world.asked_standing), waits) == (2, [copy_rule_unattended.RETRY_WAIT_S])
+    assert [_recorded(r) for r in world.runs[1:]] == [("ran", "", 1, 0, 1)]
+    both = await run_with(1, "unverified", "unverified", NOW + timedelta(days=2))
+    assert (both.outcome, both.reason) == ("failed", "standing_unverified")
+    assert (len(world.asked_standing), len(waits), len(world.runs)) == (2, 1, 3)
+    # A refusal is the owner's to mend, not the server's: one attempt.
+    refused = await run_with(1, "owner_lost_access", "ok", NOW + timedelta(days=2) + hour)
+    assert (refused.outcome, len(world.asked_standing), waits) == ("refused", 1, [])
+    assert len(world.runs) == 4
+
+
+async def test_a_slow_failed_attempt_is_recorded_and_not_made_again(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run's row is stored under the rule's claim, whose work time is bounded. An
+    attempt that failed after more than one statement's bound of it leaves no room for
+    a second one and the row: the failure is recorded, and the rule is due in an hour.
+    A second attempt there would be cut with the claim and leave the rule due at every
+    pass."""
+    clock = [0.0]
+    bound = copy_rule_unattended.leases.statement_bound(copy_rules.RUN_CLAIM_TTL_S)
+
+    async def slow(*asked: Any) -> str:
+        world.asked_standing.append(asked)
+        clock[0] += bound + 1
+        return "unverified"
+
+    monkeypatch.setattr(copy_rule_unattended, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(copy_rule_unattended, "RETRY_WAIT_S", 0.0)
+    monkeypatch.setattr(copy_rule_unattended, "standing", slow)
+    world.read = [_memory("a")]
+    done = await run_unattended(
+        world.rules["runbooks"], trigger="request", requester="sa:scheduler", now=NOW, retries=1
+    )
+    assert (done.state, done.outcome, len(world.asked_standing)) == ("recorded", "failed", 1)
+    assert [_recorded(r) for r in world.runs] == [("failed", "standing_unverified", 0, 0, 0)]
+
+
+async def test_a_second_attempt_that_outlasts_its_bound_is_cut_and_the_failure_recorded(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second attempt gets one statement's bound of the claim's work time. One that
+    does not end in it is cut, and the first attempt's failure is recorded under the
+    claim. Left to run, it would be cut with the claim and nothing would be recorded."""
+    never = asyncio.Event()
+
+    async def hangs_the_second_time(*asked: Any) -> str:
+        world.asked_standing.append(asked)
+        if len(world.asked_standing) > 1:
+            await never.wait()
+        return "unverified"
+
+    monkeypatch.setattr(copy_rule_unattended.leases, "statement_bound", lambda _: 0.2)
+    monkeypatch.setattr(copy_rule_unattended, "RETRY_WAIT_S", 0.0)
+    monkeypatch.setattr(copy_rule_unattended, "standing", hangs_the_second_time)
+    world.read = [_memory("a")]
+    done = await asyncio.wait_for(
+        run_unattended(
+            world.rules["runbooks"], trigger="request", requester="sa:scheduler", now=NOW, retries=1
+        ),
+        5,
+    )
+    assert (done.state, done.outcome, len(world.asked_standing)) == ("recorded", "failed", 2)
+    assert [_recorded(r) for r in world.runs] == [("failed", "standing_unverified", 0, 0, 0)]
+
+
+async def test_a_scheduled_run_writes_its_own_audit_row_and_a_requested_one_does_not(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No request ends a scheduled run, so the run writes its `memory.copy_rule.run`
+    row: after the run row is stored, under what started it, with the subject a
+    requested run's row holds. A requested run writes none: the transport does."""
+    audits: list[tuple[Any, ...]] = []
+
+    async def emit(event: str, **named: Any) -> str:
+        audits.append((event, len(world.runs), named))
+        return ""
+
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    world.read = [_memory("a"), _memory("b")]
+    asked = await unattended(world)
+    assert (asked.state, audits) == ("recorded", [])
+    world.rules["runbooks"] = _scheduled(schedule_hours=1)
+    done = await run_unattended(
+        world.rules["runbooks"],
+        trigger="schedule",
+        requester="process:copy-rule-runs",
+        now=NOW + timedelta(hours=2),
+    )
+    assert (done.state, done.outcome) == ("recorded", "ran")
+    [(event, stored_before, named)] = audits
+    # Written once the run's row is stored: both of the two runs' rows are.
+    assert (event, stored_before) == ("memory.copy_rule.run", 2)
+    subject = named.pop("subject")
+    assert named == {"org": ORG, "namespace": TEAM, "actor": "process:copy-rule-runs"}
+    assert subject == copy_rules._whole_subject(done.output, world.rules["runbooks"], "schedule")
+    assert {name: subject[name] for name in ("trigger", "executed_as", "authorized_by")} == {
+        "trigger": "schedule",
+        "executed_as": "copy_rule:runbooks@3",
+        "authorized_by": "alice",
+    }
+    assert set(RUN_SUBJECT_KEPT) | set(RUN_SUBJECT_WITHHELD) <= set(subject)
+    # A recorded refusal is audited too: the row says the schedule ran and wrote nothing.
+    world.standing = "owner_revoked"
+    refused = await run_unattended(
+        world.rules["runbooks"],
+        trigger="schedule",
+        requester="process:copy-rule-runs",
+        now=NOW + timedelta(hours=4),
+    )
+    assert (refused.outcome, len(audits)) == ("refused", 2)
+    assert (audits[1][2]["subject"]["applied"], audits[1][2]["subject"]["trigger"]) == (
+        0,
+        "schedule",
+    )
 
 
 # ---------------------------------------------------------------- a service account's run

@@ -57,6 +57,7 @@ from server.memory.domain import lock as _lock
 from server.memory.domain.delete_marks import copied_trace
 from server.memory.domain.embed_text import _build_embed_text, key_axis_text
 from server.memory.domain.excerpt import build_excerpt
+from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_embedded
 from server.memory.domain.trust import attests, row_content_sha256
 from server.memory.store import key_write_lock, pg_memory
@@ -422,7 +423,7 @@ def _update_embedding_row(
         temporal_confidence=getattr(existing, "temporal_confidence", 0.0),
         reinforcement_count=getattr(existing, "reinforcement_count", 1),
         last_reinforced_at=getattr(existing, "last_reinforced_at", None),
-        source_resource_id=getattr(existing, "source_resource_id", "") or "",
+        source_resource_id=memory_row["source_resource_id"] or "",
         mentioned_at=getattr(existing, "mentioned_at", None),
         invalid_at=getattr(existing, "invalid_at", None),
         # The version row's status (a verdict's, else the row's own: a conflicted row edited
@@ -680,6 +681,17 @@ def _revised_trace(existing: MemoryRow, new_value: Any) -> dict[str, str]:
     if new_value == existing.value:
         return {}
     return {"source_trace": copied_trace(existing.source_trace)}
+
+
+def _saved_support(input: Any, existing: MemoryRow, pipeline: bool) -> dict[str, str]:
+    """What a caller's save of the text of a row graded `cited` resets: the grade, the
+    stored citations and the source they name, as a `memory.set` revision does. The
+    person who saves the text stands behind it without the old source, also when the
+    text is unchanged. A revision that names no value keeps them, and so does a
+    pipeline's, which nobody asked for."""
+    if pipeline or input.value is None or existing.grounding != CITED:
+        return {}
+    return {"grounding": "", "evidence": "", "source_resource_id": ""}
 
 
 def _refuse_stood_behind(head: MemoryRow) -> None:
@@ -1001,9 +1013,9 @@ async def _commit_revision(
     policy: dict[tuple[str, str], int] | None,
 ) -> pg_memory.Committed:
     """Under Postgres: the version row committed over the very head the write read
-    (`heads_unchanged(exact=True)`, as `_insert_revision` checks it on ClickHouse) and the
-    policy its guard ran at, owing its document (the commit decides the old vectors'
-    retirement from the head it replaces). Nothing reaches ClickHouse unless it commits."""
+    (`heads_unchanged`, as `_insert_revision` checks it on ClickHouse) and the policy its
+    guard ran at, owing its document (the commit decides the old vectors' retirement from
+    the head it replaces). Nothing reaches ClickHouse unless it commits."""
     from server.memory.app import pg_admission
     from server.memory.store import pg_publish
 
@@ -1014,7 +1026,7 @@ async def _commit_revision(
             targets=pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW | owed,
             admission=pg_memory.Admission(
                 generations=dict(policy or {}),
-                recheck=pg_memory.heads_unchanged({identity_key(memory_row): existing}, exact=True),
+                recheck=pg_memory.heads_unchanged({identity_key(memory_row): existing}),
             ),
         )
     except (pg_memory.AdmissionMoved, pg_memory.HeadMoved):
@@ -1155,6 +1167,7 @@ async def _write_revision(
         run_id=revision_run_id,
         **_authorship(existing, pipeline),
         **_revised_trace(existing, new_value),
+        **_saved_support(input, existing, pipeline),
         tombstoned_at=None,
         char_limit=input.char_limit,
         content_sha256=new_sha,

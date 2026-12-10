@@ -1,13 +1,16 @@
 """Operations a collection sets up source workers with: an administrator's profile list
 and approval, a member's list of approved profiles, link of their own worker account and
-link of that account to a team worker source, the unlink of a reader, and a writer's
-preview and registration of a worker source on that account."""
+link of that account to a team worker source, the unlink of a reader, a member's
+disconnect of their own account, and a writer's preview and registration of a worker
+source on that account."""
 
 from server.knowledge.api.models_worker_setup import (
     WorkerAccountsInput,
     WorkerAccountsOutput,
     WorkerApproveInput,
     WorkerApproveOutput,
+    WorkerDisconnectInput,
+    WorkerDisconnectOutput,
     WorkerEnrollInput,
     WorkerEnrollOutput,
     WorkerLinkInput,
@@ -23,6 +26,7 @@ from server.knowledge.api.models_worker_setup import (
 )
 from server.knowledge.app.mcp_worker_setup_accounts import handle_worker_accounts
 from server.knowledge.app.mcp_worker_setup_approve import handle_worker_approve
+from server.knowledge.app.mcp_worker_setup_disconnect import handle_worker_disconnect
 from server.knowledge.app.mcp_worker_setup_enroll import handle_worker_enroll
 from server.knowledge.app.mcp_worker_setup_link import handle_worker_link, handle_worker_unlink
 from server.knowledge.app.mcp_worker_setup_preview import handle_worker_preview
@@ -110,6 +114,20 @@ knowledge_source_worker_unlink = Operation(
     maturity="experimental",
 )
 
+# A viewer, as for the enrollment it ends: it revokes only the caller's own account rows.
+# Idempotent: once no account is active the answer is the same, and a call that answered
+# `pending` is completed by a new call, which asks the worker again.
+knowledge_source_worker_disconnect = Operation(
+    name="knowledge.source.worker_disconnect",
+    input_model=WorkerDisconnectInput,
+    output_model=WorkerDisconnectOutput,
+    handler=handle_worker_disconnect,
+    idempotent=True,
+    required_role=Role.VIEWER,
+    audit=True,
+    maturity="experimental",
+)
+
 # A writer, as `knowledge.source.add` needs for a source on the caller's own account:
 # the preview is the registration's first half and spends the worker's checks, so the
 # caller who cannot register gets nothing from it. Not idempotent, so no answer is
@@ -130,7 +148,7 @@ knowledge_source_worker_preview = Operation(
 )
 
 # Not idempotent: a retry after a lost answer reads `name_taken`, since the first call
-# registered the name.
+# registered the name. A replacement's retry is answered as its first call.
 knowledge_source_worker_register = Operation(
     name="knowledge.source.worker_register",
     input_model=WorkerRegisterInput,
@@ -149,6 +167,7 @@ OPERATIONS = [
     knowledge_source_worker_enroll,
     knowledge_source_worker_link,
     knowledge_source_worker_unlink,
+    knowledge_source_worker_disconnect,
     knowledge_source_worker_preview,
     knowledge_source_worker_register,
 ]

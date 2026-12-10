@@ -18,9 +18,10 @@ tombstone (one aimed at an older version) is written again above it.
 
 On the ClickHouse authority only: under Postgres the callers skip both lifts. The commit
 locks the key's head and refuses a write whose head moved since it was read (a delete, a
-delete_version), so the write starts over with a version drawn after it, and ClickHouse
-holds only what has been published (storage-authority.md, "Publication"), so a read of it
-could not fence a write anyway.
+delete_version, a tombstone over a key it found empty too: `pg_memory.write_recheck`), so
+the write starts over with a version drawn after it, and ClickHouse holds only what has
+been published (storage-authority.md, "Publication"), so a read of it could not fence a
+write anyway.
 """
 
 from __future__ import annotations

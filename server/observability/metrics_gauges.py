@@ -32,6 +32,9 @@ _worker_failure_lock = threading.Lock()
 # Failures a pass noted and survived (`pass_context.note_failure`),
 # per worker, for the most recent completed pass.
 _worker_partial_failures: dict[str, int] = {}
+# When each worker's repair walk over loom.memory began (Unix seconds), set at every step
+# (`server/memory/workers/repair_walk.py`); a stalled walk shows as a growing age.
+_repair_walk_started: dict[str, float] = {}
 
 
 class _TTLCache:
@@ -209,6 +212,25 @@ _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
         "(storage probe, every five minutes); above 0 the SLIs undercount",
         "1",
     ),
+    (
+        "loom.cost.rollup_missed_rows",
+        "cost_rollup_missed_rows",
+        "Ledger rows the cost rollup will never count: rows of the last two days its "
+        "month's mark passed before their insert committed, and rows taken in the last "
+        "day dated before the two months it folds (storage probe, every five minutes). "
+        "Affects cost.summary and dashboards, not budgets, which read "
+        "loom.agent_spend_hourly",
+        "1",
+    ),
+    (
+        "loom.budget.rollup_missed_usd",
+        "budget_rollup_missed_usd",
+        "Paid ledger spend (USD) of the three hours before loom.agent_spend_hourly's "
+        "mark whose insert committed after the mark had passed it, so the cost-cap "
+        "reads never count it (storage probe, every five minutes); above 0 the caps "
+        "undercount",
+        "USD",
+    ),
 )
 
 
@@ -336,6 +358,30 @@ def _level_reading(cache: _TTLCache, key: str) -> Callable[[Any], Any]:
     return _cb
 
 
+# When this process started, for the audit verify lag before any progress row exists.
+_PROCESS_STARTED = time.time()
+
+
+def _audit_verify_lag_reading(cache: _TTLCache) -> Callable[[Any], Any]:
+    """Seconds since the oldest audit window the verifier has yet to verify, read from
+    its durable progress row, so every process reports it whichever one runs the
+    verifier, or none does. With no progress row, the seconds since this process
+    started; nothing while the verifier is off or before the first reading."""
+
+    def _cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        if not _settings.audit_verifier_enabled:
+            return []
+        data = cache.get() or {}
+        if "audit_verify_open_since" not in data:
+            return []
+        since = data["audit_verify_open_since"] or _PROCESS_STARTED
+        return [Observation(max(time.time() - since, 0.0))]
+
+    return _cb
+
+
 def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
     """Embedding backlog and vector count, from the state probe."""
     meter.create_observable_gauge(
@@ -355,7 +401,9 @@ def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any
 
 
 def _register_process_gauges(meter: Any) -> None:
-    """File descriptors and the ClickHouse slot gate of this process; no store is touched."""
+    """File descriptors, the ClickHouse slot gate, the usage meter's unlanded age and,
+    under the Postgres authority, the Postgres connections of this process; no store is
+    touched."""
 
     # Process descriptors: fd exhaustion otherwise first shows as every
     # embedding pass failing. Each process
@@ -452,6 +500,149 @@ def _register_process_gauges(meter: Any) -> None:
             description=desc,
             unit="1",
         )
+
+    # The process admission pools (server/core/admission.py): what each holds, and the
+    # requests each refused (cumulative, by reason; too_large is a 413).
+    def _admission_cb(key: str, label: str) -> Callable[[Any], Any]:
+        def _cb(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.core.admission import reading
+
+            pid = str(os.getpid())
+            return [
+                Observation(n, attributes={label: name, "loom.pid": pid})
+                for name, n in reading()[key].items()
+            ]
+
+        return _cb
+
+    meter.create_observable_gauge(
+        name="loom.admission.in_use",
+        callbacks=[_admission_cb("in_use", "pool")],
+        description="What this process's admission pools hold, by pool: requests, held "
+        "calls and uploads in flight, body and upload bytes reserved",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.admission.refused_total",
+        callbacks=[_admission_cb("refused_total", "reason")],
+        description="Requests this process refused with 429 SERVER_BUSY, by the pool that "
+        "was full, or with 413 for a body larger than its pool (too_large); cumulative",
+        unit="1",
+    )
+
+    def _unlanded_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.observability import usage_meter
+
+        return [Observation(round(usage_meter.unlanded_s(), 1))]
+
+    meter.create_observable_gauge(
+        name="loom.meter.unlanded_s",
+        callbacks=[_unlanded_cb],
+        description="Age, seconds, of this process's oldest usage-meter increment no "
+        "flush has landed; 0 when every increment has landed",
+        # an annotation unit: an OTLP-to-Prometheus export names it loom_meter_unlanded_s
+        unit="{second}",
+    )
+
+    def _org_usage_age_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core import org_quota
+
+        return [Observation(round(org_quota.measure_age_s(), 1))]
+
+    meter.create_observable_gauge(
+        name="loom.org_usage.measure_age_s",
+        callbacks=[_org_usage_age_cb],
+        description="Age, seconds, of the last count of every org's live memories and "
+        "sources this process read; 0 where no org limit is counted",
+        # an annotation unit: an OTLP-to-Prometheus export names it
+        # loom_org_usage_measure_age_s
+        unit="{second}",
+    )
+    # Under the ClickHouse authority too: an erasure reaches a pre-copy's Postgres.
+    if _settings.pg_dsn:
+        _register_pg_pool_gauges(meter)
+
+
+def _register_pg_pool_gauges(meter: Any) -> None:
+    """This process's Postgres connections (server/core/pg.py): the pool, the sessions
+    it opens outside it by class, and the refusals of each with 503 OVERLOADED. A
+    connect that fails is an outage, counted with POSTGRES_UNAVAILABLE, never here.
+    Each point carries `loom.pid`: the processes of one pod are summed, not merged."""
+
+    def _pid() -> dict[str, str]:
+        return {"loom.pid": str(os.getpid())}
+
+    def _pool_cb(key: str) -> Callable[[Any], Any]:
+        def _cb(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.core.pg import pool_reading
+
+            return [Observation(int(pool_reading()[key]), attributes=_pid())]
+
+        return _cb
+
+    for key, desc in (
+        ("in_use", "Pooled Postgres connections in use by this process"),
+        ("idle", "Pooled Postgres connections open and idle in this process"),
+        ("size", "Pooled Postgres connections open in this process"),
+        ("max", "Most pooled Postgres connections this process opens"),
+        ("waiters", "Tasks waiting for a pooled Postgres connection in this process"),
+    ):
+        meter.create_observable_gauge(
+            name=f"loom.pg.pool.{key}", callbacks=[_pool_cb(key)], description=desc, unit="1"
+        )
+
+    def _dedicated_cb(key: str) -> Callable[[Any], Any]:
+        def _cb(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.core.pg import pool_reading
+
+            return [
+                Observation(counts[key], attributes={"class": name, **_pid()})
+                for name, counts in pool_reading()["dedicated"].items()
+            ]
+
+        return _cb
+
+    meter.create_observable_gauge(
+        name="loom.pg.dedicated.in_use",
+        callbacks=[_dedicated_cb("in_use")],
+        description="Postgres sessions this process holds open outside the pool, by class",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.pg.dedicated.max",
+        callbacks=[_dedicated_cb("max")],
+        description="Most Postgres sessions this process opens outside the pool, by class",
+        unit="1",
+    )
+
+    def _overloaded_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.pg import pool_reading
+
+        return [
+            Observation(count, attributes={"kind": kind, **_pid()})
+            for kind, count in pool_reading()["overloaded_total"].items()
+        ]
+
+    meter.create_observable_gauge(
+        name="loom.pg.overloaded_total",
+        callbacks=[_overloaded_cb],
+        description="Waits for a pooled Postgres connection or a dedicated session that ran "
+        "out, by kind (cumulative): a request's wait answers 503 OVERLOADED; proof counts "
+        "retirement proofs that waited past their deadline",
+        unit="1",
+    )
 
 
 def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
@@ -793,6 +984,15 @@ def _register_worker_gauges(meter: Any) -> None:
         unit="1",
     )
 
+    meter.create_observable_gauge(
+        name="loom.repair.walk_age_seconds",
+        callbacks=[_repair_walk_ages],
+        description="Seconds since the current walk of a repair scan over loom.memory "
+        "began, per worker (embedding_worker, entity_extractor). It grows past the "
+        "walk's usual length when the walk stalls.",
+        unit="s",
+    )
+
     # Breaker state needs no CH round-trip, so it gets its own callback.
     def _breaker(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -940,6 +1140,71 @@ def _register_health_gauges(meter: Any) -> None:
         unit="1",
     )
 
+    def _cache_evictions(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.ttl_cache import evictions
+
+        return [Observation(n, attributes={"cache": name}) for name, n in evictions()]
+
+    # A count that keeps rising means a cache drops entries requests still read: its
+    # cap is below this process's working set (raise it in process_cache_entries).
+    meter.create_observable_counter(
+        name="loom.cache.evictions",
+        callbacks=[_cache_evictions],
+        description="Live entries a process cache dropped for its cap since start, by cache",
+        unit="1",
+    )
+
+    def _retention(name: str) -> Callable[[Any], Any]:
+        def observe(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.storage.retention_state import readings
+
+            return [Observation(v, attributes=dict(k)) for k, v in readings(name).items()]
+
+        return observe
+
+    # Read from the retention workers' last passes in the lease holder; untenanted, per
+    # table. A process that stops running them stops reporting after three passes.
+    for name, description, unit in (
+        ("restamp_pending_pairs", "Retention changes a table has not restamped yet", "1"),
+        (
+            "restamp_oldest_change_time_seconds",
+            "When the oldest retention change a table has not restamped was made "
+            "(Unix seconds; 0 with none pending)",
+            "s",
+        ),
+        ("restamp_orgs_waiting", "Orgs with a retention change a table has not restamped", "1"),
+        ("recalc_pending_pairs", "Retention lowerings a table has not recalculated yet", "1"),
+        ("patch_bytes", "Uncompressed bytes of a table's lightweight-update patch parts", "By"),
+        ("hold_entries", "Lengthened namespaces and orgs a table's TTL holds, by kind", "1"),
+        (
+            "hold_unapplied_namespaces",
+            "Lengthened namespaces and orgs missing from a table's installed TTL",
+            "1",
+        ),
+        ("backfill_pending_tables", "Retention stamps whose backfill has not finished", "1"),
+        (
+            "ttl_unapplied",
+            "1 when the last reconcile pass could not install a table's planned TTL, else 0",
+            "1",
+        ),
+    ):
+        meter.create_observable_gauge(
+            name=f"loom.retention.{name}",
+            callbacks=[_retention(name)],
+            description=description,
+            unit=unit,
+        )
+    meter.create_observable_counter(
+        name="loom.retention.patch_refusals",
+        callbacks=[_retention("patch_refusals")],
+        description="Lightweight restamps ClickHouse refused for patch size since start",
+        unit="1",
+    )
+
     def _audit_dropped(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
@@ -1019,6 +1284,13 @@ def register_state_gauges(
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
         _register_store_gauges(meter, reading)
+        meter.create_observable_gauge(
+            name="loom.audit.verify_lag_seconds",
+            callbacks=[_audit_verify_lag_reading(cache)],
+            description="Seconds since the oldest audit window the verifier has yet to "
+            "verify; grows while the verifier is behind, stalled or not running",
+            unit="s",
+        )
         _register_integrity_gauges(meter, reading)
         _register_retention_gauges(meter, _rseries)
         _register_code_plane_gauges(meter, _series)
@@ -1084,6 +1356,24 @@ def set_worker_partial_failures(name: str, count: int) -> None:
             _worker_partial_failures[_clamp_ns(name)] = max(0, int(count))
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
+
+
+def set_repair_walk_started(worker: str, started: float) -> None:
+    """Publish when a worker's current repair walk began. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _repair_walk_started[_clamp_ns(worker)] = float(started)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _repair_walk_ages(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_repair_walk_started.items())
+    now = time.time()
+    return [Observation(max(0.0, now - t), attributes={"worker": w}) for w, t in items]
 
 
 def worker_partial_failures() -> dict[str, int]:

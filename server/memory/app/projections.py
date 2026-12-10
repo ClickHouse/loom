@@ -243,10 +243,10 @@ async def write_entity_edges(
 
     with _traced("ch.insert.entity_edges", pairs=len(edges)):
         # The row links land before the edges: a close that ends an edge looks for them
-        # once its UPDATE is queued (`end_edges`). Synchronous; a replay's repeat
-        # collapses in the ReplacingMergeTree.
+        # once its UPDATE is queued (`end_edges`). Waited, so they are readable when the
+        # edges go in; a replay's repeat collapses in the ReplacingMergeTree.
         if edge_rows:
-            await ch.insert("loom.entity_edge_rows", edge_rows)
+            await ch.insert("loom.entity_edge_rows", edge_rows, settings=async_insert_settings())
         await asyncio.gather(
             ch.insert(
                 "loom.entity_edges",
@@ -608,8 +608,8 @@ async def _insert_triples(
     this write states looks for its link once the close is queued, and
     opens the triple again when it finds one (`reopen_held`)."""
     if triple_rows:
-        # Synchronous; a replay's repeat collapses in the ReplacingMergeTree.
-        await ch.insert("loom.entity_triple_rows", triple_rows)
+        # Waited; a replay's repeat collapses in the ReplacingMergeTree.
+        await ch.insert("loom.entity_triple_rows", triple_rows, settings=async_insert_settings())
     await asyncio.gather(
         *(
             ch.insert(

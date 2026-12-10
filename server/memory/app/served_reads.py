@@ -38,6 +38,18 @@ log = logging.getLogger(__name__)
 # (namespace, memory_key) pairs an answer returned.
 Keys = list[tuple[str, str]]
 
+# The ops whose handler `records_served` wraps: a count of recall reads over the read
+# record names these operations, so it counts the reads a served day is written for.
+RECALL_OPS: tuple[str, ...] = (
+    "memory.search",
+    "memory.ask",
+    "context.pack",
+    "memory.stack",
+    "memory.for_file",
+    "procedure.match",
+    "search.query",
+)
+
 
 def _counted_agent(agent: str) -> bool:
     """False for a reader whose reads are not an agent's: the dashboard, the assistant,
@@ -120,10 +132,11 @@ def _hit_keys(hits: Iterable[Any], namespace: str) -> Keys:
 
 
 def search_keys(input: Any, out: Any) -> Keys:
-    """memory.search: the hits served, unless the caller asked for no usage."""
+    """memory.search: the hits served, the taken-up ones with them, unless the caller
+    asked for no usage."""
     if not input.auto_touch:
         return []
-    return _hit_keys(out.results, input.namespace)
+    return _hit_keys([*out.results, *getattr(out, "taken_up_results", ())], input.namespace)
 
 
 def ask_keys(input: Any, out: Any) -> Keys:

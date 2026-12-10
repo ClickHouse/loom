@@ -173,11 +173,8 @@ def harness(monkeypatch: pytest.MonkeyPatch):
     what it leaves: embedding rows, usage events and audit rows. `verdicts` scripts the
     conflict check per value (clear otherwise); `blacklist` names a refused substring."""
     import server.core.ch as ch_mod
-    from server.settings import settings
 
     no_delete_in_flight(monkeypatch)
-    # One conflict statement per fact: the scripted check stands in for it.
-    monkeypatch.setattr(settings, "memory_write_candidate_batch", 0)
     real_client = ch_mod.get_client
     stubs: list[Any] = []
 
@@ -819,10 +816,10 @@ async def test_an_import_keeps_the_newest_statement_of_an_attribute(
     source exported them in, only the newest stays active, and each result keeps its own
     entry's key."""
 
-    async def _policy(*_: Any, **__: Any) -> str:
-        return "newest_wins"
+    async def _row(*_: Any, **__: Any) -> dict[str, Any]:
+        return {"default_conflict_policy": "newest_wins"}
 
-    monkeypatch.setattr("server.memory.app.conflicts.namespace_conflict_policy", _policy)
+    monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", _row)
     ch = _StoreCH()
     harness(ch)
     entries = [

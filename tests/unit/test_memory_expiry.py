@@ -375,12 +375,19 @@ def test_there_is_no_age_based_sweep() -> None:
 
 
 @pytest.mark.asyncio
-async def test_expired_candidates_leave_ttl_managed_namespaces_to_their_ttl() -> None:
-    """A version row written in a namespace with `retention_days` is past that
-    namespace's table TTL at birth and the next merge drops it — the live row
-    stays, and a pass that read it would rewrite it in a loop. Both reads skip them."""
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_expired_candidates_leave_ttl_managed_namespaces_to_their_ttl(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Under the ClickHouse authority a version row written in a namespace with
+    `retention_days` is past that namespace's table TTL at birth and the next merge
+    drops it: the live row stays, and a pass that read it would rewrite it in a loop.
+    Both reads skip them. Under the Postgres authority loom.memory has no retention TTL,
+    so every expired row is the sweep's."""
+    from server.core import pg
     from server.memory import store as memory_repo
 
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
     seen: list[str] = []
 
     class _CH:
@@ -390,13 +397,14 @@ async def test_expired_candidates_leave_ttl_managed_namespaces_to_their_ttl() ->
             seen.append(sql)
             return [{"1": 1}] if "SELECT 1" in sql else []
 
-    await memory_repo.find_expired_candidates(batch_size=5, ch=_CH())
+    await memory_repo.find_expired_candidates(batch_size=5, ch=_CH(), refused=())
     assert len(seen) == 2
+    ttl_managed = (
+        "NOT IN (SELECT org, namespace FROM loom.namespaces FINAL WHERE retention_days > 0)"
+    )
     for sql in seen:
-        assert (
-            "NOT IN (SELECT org, namespace FROM loom.namespaces FINAL WHERE retention_days > 0)"
-            in sql
-        )
+        assert (ttl_managed in sql) is not postgres
+        assert "lock_mode" in sql
 
 
 @pytest.mark.asyncio
@@ -421,11 +429,11 @@ async def test_expired_candidates_probe_before_the_final_read() -> None:
             return []
 
     quiet = _ECH(hit=False)
-    assert await memory_repo.find_expired_candidates(batch_size=5, ch=quiet) == []
+    assert await memory_repo.find_expired_candidates(batch_size=5, ch=quiet, refused=()) == []
     assert len(quiet.sqls) == 1 and "SELECT 1" in quiet.sqls[0]
 
     due = _ECH(hit=True)
-    await memory_repo.find_expired_candidates(batch_size=5, ch=due, org_filter="o")
+    await memory_repo.find_expired_candidates(batch_size=5, ch=due, org_filter="o", refused=())
     assert len(due.sqls) == 2
     assert "FINAL" in due.sqls[1] and "expires_at <= now()" in due.sqls[1]
     assert "org = {org_filter:String}" in due.sqls[0]  # the probe keeps the scope
@@ -515,7 +523,7 @@ async def test_rows_whose_lock_refuses_their_expiry_are_left_out_before_the_limi
             seen.append(" ".join(sql.split()))
             return [{"1": 1}] if "SELECT 1" in sql else []
 
-    await memory_repo.find_expired_candidates(batch_size=5, ch=_CH())
+    await memory_repo.find_expired_candidates(batch_size=5, ch=_CH(), refused=())
     assert len(seen) == 2, seen
     for sql in seen:
         cut = sql.index("AND NOT (lock_mode")
@@ -612,7 +620,7 @@ async def test_expiry_rechecks_every_authoritative_head_before_planning(
         rows: Any, reads: list[MemoryRow], *, ch: Any, exact: bool, on_commit: Any
     ) -> None:
         assert exact
-        check = pg_memory.heads_unchanged({identity_key(r): r for r in reads}, exact=exact)
+        check = pg_memory.heads_unchanged({identity_key(r): r for r in reads})
         for row in rows:
             check(identity_key(row), stored)
         admitted.extend(reads)

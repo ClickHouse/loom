@@ -6,7 +6,9 @@ sends is the one given on the command line, 0 when none is. These tests fail whe
 without `--apply` saves or deletes, when `--apply` fills `expected_revision` from a read,
 when a conflict or a refusal exits 0, when the text of a draft is printed without the
 line that says it was not reviewed, when a delete says the text is gone while its
-removal is running, or when `--revision 0` is sent as a delete of the whole skill.
+removal is running, when `--revision 0` is sent as a delete of the whole skill, when
+`--evidence` flags are not sent as given, or when a save whose evidence the server
+ignored exits 0.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import httpx
 import pytest
 from loom import cli, cli_skill
 
+from server.core.paths import REPO_ROOT
 from server.identity.api.models_skills import (
     SkillCheckInput,
     SkillDeleteInput,
@@ -299,7 +302,10 @@ def test_show_of_a_draft_says_the_text_was_not_reviewed_before_it_prints_it(
         "unpublished: no revision is published.\n"
         "Revision 1 is an open draft: --revision shows it.\n"
     )
-    assert not {"revision", "history"} & set(server.calls[-1][1])
+    # The read of the skill names neither; the read of its open draft follows it.
+    (_, first), (_, second) = server.calls[-2:]
+    assert not {"revision", "history"} & set(first)
+    assert second["revision"] == 1 and "history" not in second
 
 
 def _delete(*flags: str) -> int:
@@ -435,3 +441,178 @@ def test_a_delete_the_server_cannot_run_exits_2(
     assert _delete("--apply") == 2
     assert "this server does not serve skill.delete" in capsys.readouterr().err
     assert server.calls == []
+
+
+RUN = "run:team:run-2f4d8f0c"
+# A run id may hold a colon: the id is everything after the second.
+SPLIT_RUN = "run:team:batch:7"
+MEMORY = "memory:team:0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11"
+
+
+def _cited(server: _Server) -> None:
+    server.store.runs |= {("team", "run-2f4d8f0c"), ("team", "batch:7")}
+    server.store.memories.add(("team", "0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11"))
+
+
+def test_evidence_flags_are_sent_in_order(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a flag is dropped, reordered or split at a colon of its id, if the plan
+    does not list the entries or the command it prints loses them, or if a run without
+    `--apply` sends them."""
+    _cited(server)
+    flags = ["--evidence", MEMORY, "--evidence", SPLIT_RUN, "--evidence", RUN]
+    assert _save(folder, *flags) == 0
+    out = capsys.readouterr().out
+    assert (
+        f"evidence: 3 entries\n  {MEMORY}\n  {SPLIT_RUN}\n  {RUN}\n"
+        "The server checks at the save that each exists and that this token reads it.\n"
+    ) in out
+    assert out.endswith(
+        f"--namespace team --apply --evidence {MEMORY} --evidence {SPLIT_RUN} --evidence {RUN}\n"
+    )
+    assert server.ops() == ["skill.check", "skill.list"] and server.store.rows == []
+    server.calls.clear()
+    assert _save(folder, *flags, "--apply") == 0
+    ((op, sent),) = server.calls
+    assert op == "skill.save"
+    assert sent["evidence"] == [
+        {"kind": "memory", "namespace": "team", "id": "0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11"},
+        {"kind": "run", "namespace": "team", "id": "batch:7"},
+        {"kind": "run", "namespace": "team", "id": "run-2f4d8f0c"},
+    ]
+    assert json.loads(server.store.rows[-1]["origin"])["evidence"] == sent["evidence"]
+    # Without the flag the field is not sent.
+    server.calls.clear()
+    (folder / "SKILL.md").write_text(SKILL_MD.format(body="A second cut."))
+    assert _save(folder, "--apply", "--expected-revision", "1") == 0
+    assert "evidence" not in server.calls[0][1]
+
+
+@pytest.mark.parametrize(
+    "value", ["run:team", "run", "document:team:d1", "run::r1", "memory:team:", ":team:r1"]
+)
+def test_a_malformed_evidence_flag_exits_2(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    """Fails if a value with fewer than three parts or another kind is sent, with or
+    without `--apply`."""
+    for apply in ((), ("--apply",)):
+        assert _save(folder, "--evidence", value, *apply) == 2
+        assert capsys.readouterr().err == (
+            "loom skill save: name evidence as run:<namespace>:<run id> or "
+            "memory:<namespace>:<memory id>; nothing was sent\n"
+        )
+    assert server.calls == []
+
+
+def test_a_fifty_first_evidence_flag_exits_2(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if more entries than a draft may cite are sent."""
+    flags = [part for n in range(51) for part in ("--evidence", f"run:team:run-{n}")]
+    assert _save(folder, *flags, "--apply") == 2
+    assert capsys.readouterr().err == (
+        "loom skill save: a draft cites at most 50 entries; nothing was sent\n"
+    )
+    assert server.calls == []
+
+
+def test_an_unreadable_evidence_entry_is_printed_as_a_refusal(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a save the server refused for its evidence exits 0 or hides the note."""
+    assert _save(folder, "--evidence", "run:team:run-missing", "--apply") == 1
+    out = capsys.readouterr().out
+    assert "evidence_unreadable" in out and "evidence entry 1 names no row" in out
+    assert out.endswith("refused: 1 rules broken. Nothing was saved.\n")
+    assert server.store.rows == []
+
+
+def test_command_says_when_the_server_ignored_evidence(
+    server: _Server,
+    folder: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server one release behind serves the save, stores no evidence and names the
+    field in `ignored_args`. Fails if the command exits 0, or says nothing."""
+    _cited(server)
+
+    async def behind(input: SkillSaveInput) -> Any:
+        saved = await handle_skill_save(input.model_copy(update={"evidence": []}))
+        return _Ignored(saved.model_dump() | {"ignored_args": ["evidence"]})
+
+    class _Ignored:
+        def __init__(self, body: dict[str, Any]) -> None:
+            self.body = body
+
+        def model_dump_json(self) -> str:
+            return json.dumps(self.body)
+
+    monkeypatch.setitem(HANDLERS, "skill.save", (SkillSaveInput, behind))
+    assert _save(folder, "--evidence", RUN, "--apply") == 1
+    streams = capsys.readouterr()
+    assert streams.err == (
+        "This server did not record the evidence: it is one release behind. Save again "
+        "after the upgrade.\n"
+    )
+    assert streams.out.startswith("saved team/deploy-notes revision 1 as a draft")
+    assert json.loads(server.store.rows[-1]["origin"]) == {}
+
+
+def _saved(**fields: Any) -> dict[str, Any]:
+    """A written save as `skill.save` answers it."""
+    answer = {"written": True, "namespace": "team", "name": "deploy-notes", "revision": 1}
+    return {**answer, "content_sha256": "a" * 64, **fields}
+
+
+WAITS = "Waits for an administrator other than its author, signed in as a person."
+
+
+def test_saved_line_names_cause_and_remedy(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if the command prints the fixed waiting line when the answer carries a
+    code, "Nobody can publish" for a namespace whose only fault is a missing second
+    grant, or the sentence of one code for the other."""
+    # The author is the namespace's only administrator.
+    server.store.admins = ["Alice@Example.com"]
+    assert _save(folder, "--apply") == 0
+    saved, reason = capsys.readouterr().out.splitlines()
+    assert saved.startswith("saved team/deploy-notes revision 1 as a draft")
+    assert reason == (
+        "No other administrator of team holds a grant, so this draft may have nobody to "
+        "publish it. Grant the admin role to a second person; an administrator whose token "
+        "carries the role can publish it now."
+    )
+    assert "Nobody can publish" not in reason and WAITS not in reason
+    off = cli_skill.render_saved(_saved(no_publisher="sign_in_off"), 0).splitlines()[1]
+    assert off == (
+        "Nobody can publish this draft: the server runs without sign-in, so no caller is a "
+        "person. Turn sign-in on."
+    )
+
+
+@pytest.mark.parametrize("fields", [{}, {"no_publisher": ""}, {"no_publisher": "a_later_code"}])
+def test_saved_line_is_unchanged_without_a_code_or_with_an_unknown_one(
+    fields: dict[str, str],
+) -> None:
+    """Fails if a server that answers no field, an empty one or a code this build has
+    no words for changes what a save prints, or the unknown code reaches the terminal."""
+    lines = cli_skill.render_saved(_saved(**fields), 0).splitlines()
+    assert lines[1:] == [WAITS] and "a_later_code" not in lines[0]
+    # A save that wrote nothing prints no waiting line, whatever the field holds.
+    unchanged = cli_skill.render_saved(_saved(written=False, no_publisher="sign_in_off"), 0)
+    assert unchanged.startswith("unchanged: ") and "Nobody" not in unchanged
+
+
+def test_the_command_and_the_dashboard_print_the_same_sentences() -> None:
+    """Fails if a sentence the command prints for a code is not the one the skill's
+    page prints for it, or either surface has words for a code the other lacks."""
+    page = (REPO_ROOT / "frontend/src/views/skills/revision.ts").read_text(encoding="utf-8")
+    assert sorted(cli_skill._NO_PUBLISHER) == ["no_other_admin", "sign_in_off"]
+    for code, sentence in cli_skill._NO_PUBLISHER.items():
+        # The page's template names the namespace as `${namespace}`.
+        assert f"{code}: " in page, code
+        assert sentence.replace("{namespace}", "${namespace}") in page, code

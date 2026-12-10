@@ -21,6 +21,15 @@ _PARENT_NOT_IN = (
     "if(session_id = '', '-', session_id), memory_key FROM loom.memory FINAL"
 )
 
+# The parents of the chunks a statement names, in both anonymous spellings.
+_KEYED = (
+    "(agent, user_id, session_id, memory_key) IN (SELECT agent, "
+    "arrayJoin(if(user_id IN ('', '-'), ['', '-'], [user_id])), "
+    "arrayJoin(if(session_id IN ('', '-'), ['', '-'], [session_id])), "
+    "parent_memory_key FROM loom.memory_chunks WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND "
+)
+
 
 def _cands(*pairs: tuple[str, int]) -> list[dict[str, Any]]:
     return [
@@ -127,22 +136,27 @@ def test_the_neighbour_fallback_binds_every_parameter_its_predicate_names(
     fails and the anchors lose their neighbour windows."""
     import re
 
-    from server.memory.app.retrieval.chunks import (
-        _chunk_identity_pred,
-        _chunk_neighbor_sql,
-        _chunk_parent_pred,
-    )
+    from server.memory.app.retrieval.chunks import _chunk_neighbor_sql
 
     q = _q(query_text="alpha beta", **bounds)
     params: dict[str, Any] = {"q": q.query_vec, "org": q.org, "ns": q.namespace, "model": "m"}
-    pred = _chunk_identity_pred(q, params)
-    if parent := _chunk_parent_pred(q, params):
-        pred = f"{pred}\n{parent}"
     params["chunk_limit"] = 30  # stage-only keys stay out of the neighbour statement
-    sql, bound = _chunk_neighbor_sql([("s1", 3)], chunk_agent_pred=pred, base_params=params)
+    sql, bound = _chunk_neighbor_sql([("s1", 3)], q=q, base_params=params)
     named = set(re.findall(r"\{(\w+):", sql))
     assert named <= set(bound), named - set(bound)
     assert "chunk_limit" not in bound
+    assert _KEYED + "((session_id = {ns0:String}" in " ".join(sql.split())
+
+
+@pytest.mark.asyncio
+async def test_only_a_statement_that_names_its_chunks_reads_their_parents_by_key() -> None:
+    """Stage 1 does not know its chunks before the read; each branch of stage 2 names its own."""
+    (sql1, _), (sql2, _) = await _both_stages(_q(query_text="alpha beta"))
+    sql2 = " ".join(sql2.split())
+    assert _KEYED not in sql1
+    assert sql2.count(_KEYED) == 2
+    assert _KEYED + "(session_id, chunk_index) IN arrayZip({cand_sess:" in sql2
+    assert _KEYED + "(session_id, chunk_index) IN arrayZip({nb_sess:" in sql2
 
 
 @pytest.mark.asyncio

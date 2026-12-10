@@ -14,6 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { memoryMode, QUIET, removeSandbox, unindexed } from "./hook-sandbox.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
+import { commandsKey } from "../lib/command-cost.mjs";
 import { claim as flagsClaim, flagsKey, renderFlag } from "../lib/command-flags.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { packPayload } from "../lib/prompt-pack.mjs";
@@ -1287,8 +1288,9 @@ async function loom(t, { get = { found: false }, getStall = 0, mark = () => ({})
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   });
-  // The requests of the command conventions row are another test's (command-flags.test.mjs).
-  const sent = (op) => requests.filter((r) => r.op === op && !/\/command-flags\//.test(r.body.memory_key));
+  // The requests of the command conventions row and of the command cost row are
+  // other tests' (command-flags.test.mjs, command-cost.test.mjs).
+  const sent = (op) => requests.filter((r) => r.op === op && !/\/command-(?:flags|cost)\//.test(r.body.memory_key));
   return { url: `http://127.0.0.1:${server.address().port}`, requests, sent };
 }
 
@@ -1996,11 +1998,12 @@ test("a read that fails, or has not answered within its bound, prints no line an
   const slow = await loom(t, { get: row(), getStall: 10000, mark: () => ({ at: Date.now() }) });
   const box = sandbox(t, slow);
   const extra = { LOOM_HOOK_TIMEOUT_MS: "20000" };
-  // The ms between the arrivals of the last two row reads, the test cost row's and the
-  // command conventions row's: one sent after the other's bound would come 2,500 ms later.
+  // The ms between the arrivals of the first and the last of the last three row reads, the
+  // test cost row's, the command conventions row's and the command cost row's: one sent
+  // after another's bound would come 2,500 ms later.
   const apart = () => {
-    const [first, second] = slow.requests.filter((q) => q.op === "memory.get").slice(-2);
-    return second.at - first.at;
+    const reads = slow.requests.filter((q) => q.op === "memory.get").slice(-3);
+    return reads.at(-1).at - reads[0].at;
   };
   const started = Date.now();
   const r = await ask(box, { extra });
@@ -2010,8 +2013,8 @@ test("a read that fails, or has not answered within its bound, prints no line an
   assert.equal(slow.sent("memory.get").length, 1);
   // The prompt waited for the read as long as its bound, and not for the answer.
   assert.ok(took >= 2500 && took < 10000, `the hook returned after ${took} ms`);
-  // The two reads were sent together.
-  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 2);
+  // The three reads were sent together.
+  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 3);
   assert.ok(apart() < 2500, `the reads came ${apart()} ms apart`);
   // Nothing is kept of a read that did not answer: the next bug report asks again.
   assert.equal(fs.existsSync(box.row), false);
@@ -2020,7 +2023,7 @@ test("a read that fails, or has not answered within its bound, prints no line an
   assert.deepEqual(await ask(box, { script: "loom-prompt-rows", extra }), QUIET);
   const alone = Date.now() - from;
   assert.ok(alone >= 2500 && alone < 10000, `the row hook returned after ${alone} ms`);
-  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 4);
+  assert.equal(slow.requests.filter((q) => q.op === "memory.get").length, 6);
   assert.ok(apart() < 2500, `the reads came ${apart()} ms apart`);
   assert.equal(fs.existsSync(box.row), false);
   await settled(box);
@@ -2157,7 +2160,7 @@ test("the pointer hook alone reads no row and prints no line, and the row hook a
   assert.equal(server.sent("code.search").length, 1);
 });
 
-test("a bug report's context is the pointer block, then the cost line, then the command conventions lines, then the recall", {
+test("a bug report's context is the pointer block, then the cost line, then the command conventions lines, then the recall, which leaves those rows out", {
   skip: WINDOWS,
 }, async (t) => {
   // What the memory recall answers the prompt with: one record.
@@ -2179,21 +2182,29 @@ test("a bug report's context is the pointer block, then the cost line, then the 
   assert.deepEqual({ code: r.code, stderr: r.stderr }, { code: 0, stderr: "" });
   // One answer, the bytes the pointer hook and the row hook each print, joined by a line end.
   assert.equal(r.stdout, `${JSON.stringify(packPayload(`${BLOCK}\n${lines}`))}\n`);
-  // The two reads are sent together: either may arrive first.
+  // The three reads are sent together: any may arrive first.
   assert.deepEqual(
     server.requests
       .filter((q) => q.op === "memory.get")
       .map((q) => q.body.memory_key)
       .sort(),
-    [KEY, flagsKey({ repo: { id: REPO } })].sort(),
+    [KEY, flagsKey({ repo: { id: REPO } }), commandsKey({ repo: { id: REPO } })].sort(),
   );
   // With the pointers off the same lines come alone, from the session's state.
   assert.equal(context(await ask(box, { extra: { LOOM_PROMPT_PACK: "off" } })), lines);
-  assert.equal(server.requests.filter((q) => q.op === "memory.get").length, 2);
+  assert.equal(server.requests.filter((q) => q.op === "memory.get").length, 3);
   // The recall's block follows the lines.
   const recalled = context(await ask(box, { extra: { LOOM_PROMPT_RECALL: "on" } }));
   assert.ok(recalled.startsWith(`${BLOCK}\n${lines}\n`), recalled);
   assert.match(recalled.slice(`${BLOCK}\n${lines}\n`.length), /use the unit suite/);
+  // The recall asks the pack to leave out the rows the lines came from, and names no key
+  // for a prompt that got no line.
+  const asked = () => server.sent("context.pack").at(-1).body;
+  assert.deepEqual(asked().exclude_keys, [KEY, flagsKey({ repo: { id: REPO } }), commandsKey({ repo: { id: REPO } })]);
+  const question = { prompt: "Which decisions did we record about the loader?", extra: { LOOM_PROMPT_RECALL: "on" } };
+  assert.doesNotMatch(context(await ask(box, question)), /Test cost|mypy/);
+  assert.equal(server.sent("context.pack").length, 2);
+  assert.equal("exclude_keys" in asked(), false);
 });
 
 // --- the timeout of a call that runs the file whole ---------------------------

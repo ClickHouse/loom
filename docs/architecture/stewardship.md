@@ -155,7 +155,9 @@ the row names who did. The namespace target takes no review.
 
 - **The caller is a person.** A service account and a call with no principal answer 403:
   a review says somebody read the text. `actor` comes from the token; no field of the
-  request names a reviewer or a date.
+  request names a reviewer or a date. On a single-user server only its own machine
+  reaches, a call without a token over the HTTP op transport from a loopback peer is the
+  one user, `human:you` ([the one user](security.md#the-one-user)).
 - **The item is under stewardship and its head is reviewable**, by the read the list
   derives `missing` from (`stewardship_heads`, `document_heads`); else 422.
 - **The hash names the live content.** The handler reads the head with sequential
@@ -297,13 +299,51 @@ absent key never reads as zero. A warning, an info finding and a worklist kind a
 neither number. The objective words the three as "2 critical audit findings",
 "1 validation error" and "daily findings are no longer stored".
 
+One key counts the namespace's [schema checks](schema-checks.md#in-the-weekly-reminder):
+
+| Key                     | Counts                                                                 | Posts a reminder | Absent when                                          |
+| ----------------------- | ---------------------------------------------------------------------- | ---------------- | ---------------------------------------------------- |
+| `schema_checks_failing` | The attached checks whose state is `drift`, `unable` or `out_of_date`. | At one or more.  | A live replica is older than the schema-check table. |
+
+The number is the sum of those three states in the `counts.by_state` of
+`knowledge.schema_checks.list`: the list and the pass share one derivation. A check in
+`missing` is not counted. The key is present with 0 when no check needs a person, and
+absent while a rollout of the schema-check table is unfinished or the count's read of
+the fleet's heartbeats fails, so an absent key never reads as zero and the other counts
+decide the post. A pass that reads no number for the key counts no failing check as
+waiting: when nothing else waits it cancels an open reminder (reason `nothing waits`),
+the week's key then holds that task, and the following week's reminder counts the check
+again. The objective words the key as "1 schema check failed or went out of date".
+
+Two keys count the namespace's sources assigned to a worker subject whose
+[copies are withheld](document-sources.md#copies-of-a-connection-nobody-verified):
+
+| Key                 | Holds                                                                                     | Posts a reminder | Absent when            |
+| ------------------- | ----------------------------------------------------------------------------------------- | ---------------- | ---------------------- |
+| `sources_withheld`  | The assigned sources whose copies are withheld now and whose deletion is still ahead.     | At one or more.  | No source is withheld. |
+| `sources_delete_at` | The earliest time the copies of one of those sources are deleted, in whole epoch seconds. | Never by itself. | No source is withheld. |
+
+The count follows the rule of `copy_counts.withheld_sources` in `knowledge.source.list`:
+a source past its withhold time and not past its deletion time, paused or not. A source
+past its deletion time is not counted, so a source whose copies are gone posts no task.
+A present `sources_withheld` is one or more, never 0. The pass reads the stamps the
+withhold check keeps, at most once in 30 s for a namespace on a process, and stamps that
+cannot be read end the namespace's turn as any unread count does: they are never read as
+zero or as every source. The objective words the two as one clause, "2 sources with
+withheld copies (first deletion due 2026-12-14)", the time as a UTC date. A worker that
+verifies after the post leaves the posted brief as it is: the next pass counts no
+withheld source, and cancels the open reminder (reason `nothing waits`) when nothing
+else waits.
+
 The reads are made side by side, each for the one `(org, namespace)`. A count that
 cannot be read ends the namespace's turn: nothing is posted from a partial read, and a
 later pass reads the namespace again.
 
 A draft is listed only to the namespace's admins, and the pass counts every one that
 still holds its text: a draft a redaction blanked is not open for review. Only
-the number reaches the task: no key, term or text of a proposal, a report or a draft.
+the number reaches the task: no key, term or text of a proposal, a report or a draft,
+no key, source or finding of a schema check, and no name of a source with withheld
+copies or title of a copy.
 Naming the inbox is the admin's choice to send these counts, drafts included, to
 everyone who reads that inbox.
 
@@ -342,7 +382,7 @@ posters, and the namespace's admin chose the inbox. The brief holds:
 | `responsible`   | Up to 20 accounts that should act, each with its number of items, most items first. |
 | `accounts`      | The same accounts, lower-cased: the form user erasure matches.                      |
 | `more_accounts` | How many accounts were left out of the 20.                                          |
-| `waiting`       | The four counts of what else waits, by key.                                         |
+| `waiting`       | The counts of what else waits, by key.                                              |
 | `url`           | The Stewardship tab of the namespace, under `public_base_url` when it is set.       |
 
 The objective reads, for example, "Waiting in support: 3 overdue, 1 due soon, 4 pending
@@ -360,11 +400,11 @@ deployment's workers may read it: one whose classification cannot be read is ski
 and so is a restricted one while `LOOM_RESTRICTED_SERVE` is false. A restricted
 namespace that is served is read only after the pass has written its
 `namespace.restricted_access` audit row under the actor `worker:namespace_reminder`; a
-row that is not written ends the namespace's turn, and the counts of proposals, reports
-and drafts are read after that row with the items. The two reads of the pass's own
-reminder tasks come before these checks, so a namespace that holds the week's task and
-no open one costs a handful of statements. The inbox is checked to be the namespace's
-own again at each post.
+row that is not written ends the namespace's turn, and the counts of proposals, reports,
+drafts and schema checks are read after that row with the items. The two reads of the
+pass's own reminder tasks come before these gates, so a namespace that holds the week's
+task and no open one costs a handful of statements. The inbox is checked to be the
+namespace's own again at each post.
 
 **Whether it works.** The `stewardship` section of
 [`curator.status`](curator.md#stewardship) serves a namespace's admin the counts the
@@ -450,21 +490,21 @@ removed.
 
 ## What fails closed
 
-| Condition                                                   | Answer                                                                                                                                                                                                                                                                                         |
-| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A live replica predates the table, or the fleet is not read | `stewardship.assign` and `stewardship.review` answer 503 with a 30-second retry.                                                                                                                                                                                                               |
-| A review by a service account, or with no principal         | 403, nothing written.                                                                                                                                                                                                                                                                          |
-| A review of other content than the memory holds             | 409 with the live hash; no attestation, revoke or review.                                                                                                                                                                                                                                      |
-| A review of other content than the document holds           | 409 with the live hash; no review.                                                                                                                                                                                                                                                             |
-| A document belongs to one user, or its row stores no hash   | It takes no steward (404 for a user's document, 422 for one without a hash); an item that came to hold such a head reads `missing` and takes no review.                                                                                                                                        |
-| The memory moves under the attestation or the revoke        | 503 from the memory's write fence; no review is recorded.                                                                                                                                                                                                                                      |
-| The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass.                                                                                                                                                                                                                                      |
-| The steward cannot sign in                                  | `steward_revoked` on the next read.                                                                                                                                                                                                                                                            |
-| A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state. A review reads its head before it writes, so it has recorded nothing.                                                                                                                                                                      |
-| ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                                                                                                                                                                                                                                          |
-| ClickHouse trails the authority's head of a memory, twice   | 503 with a one-second retry, never `missing` or a 422 for a live memory. While the head's delivery is parked, the call answers this 503 until the delivery is retried ([delivery](storage-authority.md#delivery)).                                                                             |
-| The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                                                                                                                                                                                                                                  |
-| A reminder pass cannot read all it needs                    | Nothing is posted. An older live replica or an unloaded revocation list holds the pass. An unread classification, an unwritten audit row, an unread head or standing, an unread count of proposals, reports or drafts, an unreadable erasure ledger or a busy task writer skips the namespace. |
+| Condition                                                   | Answer                                                                                                                                                                                                                                                                                                        |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A live replica predates the table, or the fleet is not read | `stewardship.assign` and `stewardship.review` answer 503 with a 30-second retry.                                                                                                                                                                                                                              |
+| A review by a service account, or with no principal         | 403, nothing written.                                                                                                                                                                                                                                                                                         |
+| A review of other content than the memory holds             | 409 with the live hash; no attestation, revoke or review.                                                                                                                                                                                                                                                     |
+| A review of other content than the document holds           | 409 with the live hash; no review.                                                                                                                                                                                                                                                                            |
+| A document belongs to one user, or its row stores no hash   | It takes no steward (404 for a user's document, 422 for one without a hash); an item that came to hold such a head reads `missing` and takes no review.                                                                                                                                                       |
+| The memory moves under the attestation or the revoke        | 503 from the memory's write fence; no review is recorded.                                                                                                                                                                                                                                                     |
+| The steward's grant is revoked or expired                   | `steward_no_grant` on the next read, never a silent pass.                                                                                                                                                                                                                                                     |
+| The steward cannot sign in                                  | `steward_revoked` on the next read.                                                                                                                                                                                                                                                                           |
+| A memory is revised while its head is read, twice           | 503 with a one-second retry, never a guessed state. A review reads its head before it writes, so it has recorded nothing.                                                                                                                                                                                     |
+| ClickHouse does not hold a committed write within the wait  | 503, never a state from a stale head.                                                                                                                                                                                                                                                                         |
+| ClickHouse trails the authority's head of a memory, twice   | 503 with a one-second retry, never `missing` or a 422 for a live memory. While the head's delivery is parked, the call answers this 503 until the delivery is retried ([delivery](storage-authority.md#delivery)).                                                                                            |
+| The namespace holds more items than one list reads          | The list fails instead of serving a cut list.                                                                                                                                                                                                                                                                 |
+| A reminder pass cannot read all it needs                    | Nothing is posted. An older live replica or an unloaded revocation list holds the pass. An unread classification, an unwritten audit row, an unread head or standing, an unread count, or source stamp, of the brief's `waiting` map, an unreadable erasure ledger or a busy task writer skips the namespace. |
 
 ## Rolling upgrades
 
@@ -485,7 +525,10 @@ A build without the `reminder_inbox` column resets a namespace's inbox to none o
 `namespace.register` it serves, does not reserve the reminder's kind and has no
 user-erasure step for it, so the reminder pass posts nothing until every live replica
 has the column's migration (rule 127). A build one release behind lists and serves a
-posted reminder as any task.
+posted reminder as any task. A build without the `schema_checks_failing` key posts no
+reminder for a failing check alone and cancels, as `nothing waits`, one a replica that
+has the key posted for it; the following week's reminder carries the count. The same
+holds for a build without the `sources_withheld` key and a source with withheld copies.
 
 ## Source entry points
 

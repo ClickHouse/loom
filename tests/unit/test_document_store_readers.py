@@ -84,6 +84,7 @@ READS: dict[str, frozenset[str]] = {
         {
             "backlog",
             "committed_revision",
+            "erasure_evidence_age",
             "head_hashes",
             "head_lists",
             "head_page",
@@ -95,6 +96,7 @@ READS: dict[str, frozenset[str]] = {
             "parked_count",
             "publication_may_land",
             "serving",
+            "settled_age",
             "unpublished",
         }
     ),
@@ -128,6 +130,7 @@ READS: dict[str, frozenset[str]] = {
             "ingestion_health",
             "longer_document_uris",
             "newest_documents",
+            "one_document",
             "retired_versions",
             "source_jobs",
             "sources_without_document",
@@ -151,6 +154,8 @@ NOT_READS: dict[str, frozenset[str]] = {
             "drop_committed",
             "insert_many",
             "insert_one",
+            "live_source",
+            "new_source",
             "publish",
             "serves_original",
             "version_of",
@@ -213,6 +218,7 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.known_documents",
         "knowledge.app.document_reads.ordinary_source_uris",
         "knowledge.app.document_reads.run_checked_list",
+        "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
         "knowledge.app.hit_documents.fill",
         "knowledge.app.inspect._Inspect.extraction",
@@ -221,7 +227,11 @@ APPLIES = frozenset(
         "knowledge.app.inspect._Inspect.ingestions",
         "knowledge.app.inspect._Inspect.listed",
         "knowledge.app.inspect._Inspect.named",
+        "knowledge.app.inspect._Inspect.one",
         "knowledge.app.inspect._Inspect.withheld",
+        "knowledge.app.past_time._get_at",
+        "knowledge.app.past_time._get_revision",
+        "knowledge.app.past_time._kept",
         "knowledge.app.query._live_versions",
         "knowledge.app.report_refs.revisions_now",
         "knowledge.app.search._where",
@@ -229,6 +239,7 @@ APPLIES = frozenset(
         "knowledge.app.tune._chunking",
         "knowledge.app.tune._routes",
         "knowledge.app.vector_index_read.plan",
+        "knowledge.app.worklist.open_reports",
     }
 )
 
@@ -243,11 +254,13 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_counts": "count",
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
+    "knowledge.app.ingest.handle_knowledge_ingest": "writer",
     "knowledge.app.ingest_run._check_unchanged": "writer",
     "knowledge.app.ingest_run._finish_published": "writer",
     "knowledge.app.ingest_run._overtaken": "writer",
     "knowledge.app.ingest_run._own_publish": "writer",
     "knowledge.app.ingest_run._publish": "writer",
+    "knowledge.app.ingest_run._refuse_past_quota": "writer",
     "knowledge.app.ingest_run._vectors": "writer",
     "knowledge.app.inspect._Inspect.chunks": "count",
     "knowledge.app.inspect._Inspect.decisions": "count",
@@ -263,9 +276,9 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move.handle_knowledge_move": "writer",
     "knowledge.app.pg_serving.stale": "retirement and sync",
     "knowledge.app.restore._claimed": "writer",
+    "knowledge.app.restore._restore": "writer",
     "knowledge.app.restore._undo": "writer",
     "knowledge.app.restore._write_back": "writer",
-    "knowledge.app.restore.handle_knowledge_restore": "writer",
     "knowledge.app.restore_reconcile.held_sources": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
     "knowledge.app.source_retirements._settled": "retirement and sync",
@@ -292,6 +305,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes.handle_knowledge_update_metadata": "writer",
     "knowledge.app.writes.handle_knowledge_upsert": "writer",
     "knowledge.workers.pg_delivery._read_backlog": "count",
+    "knowledge.workers.pg_retention_sweep.sweeps": "count",
 }
 
 # Modules that name `loom.documents` or `loom.chunks`: `store` (walked above),
@@ -304,6 +318,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
     "server/core/hashing.py": "text",
+    "server/core/retention_stamps.py": "text",
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/placeholders.py": "text",
     "server/erasure/app/saga_steps.py": "erasure",
@@ -311,10 +326,10 @@ TABLE_MODULES: dict[str, str] = {
     "server/erasure/store/exports.py": "erasure",
     "server/erasure/store/health.py": "erasure",
     "server/erasure/store/mutations.py": "erasure",
-    "server/erasure/store/steps_chunk_vectors.py": "erasure",
-    "server/erasure/store/steps_ledgers.py": "erasure",
+    "server/erasure/store/steps_index_vectors.py": "erasure",
     "server/erasure/store/steps_memory.py": "erasure",
     "server/erasure/store/steps_pg.py": "erasure",
+    "server/identity/store/org_usage.py": "count",
     "server/insights/store/mentor.py": "count",
     "server/insights/store/provider_index.py": "text",
     "server/knowledge/api/models_knowledge.py": "text",
@@ -324,10 +339,10 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/download_routes.py": "listed",
     "server/knowledge/app/hit_documents.py": "listed",
     "server/knowledge/app/ingest_run.py": "listed",
+    "server/knowledge/app/past_time.py": "listed",
     "server/knowledge/app/pg_delivery.py": "writer",
     "server/knowledge/app/restore_reconcile.py": "listed",
     "server/knowledge/app/search.py": "listed",
-    "server/knowledge/app/vector_index_build.py": "text",
     "server/knowledge/app/vector_index_read.py": "listed",
     "server/knowledge/app/writes.py": "listed",
     "server/knowledge/domain/access_list.py": "text",
@@ -341,6 +356,14 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/documents.py": "store",
     "server/knowledge/store/inspect.py": "store",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
+    # A document's passages and its ingestions are read for the addresses these gave,
+    # and the ingestions under another embedding model under a search's scope;
+    # `retained_from` is a figure over the namespace.
+    "server/knowledge/store/past_time.py": "through: knowledge.app.past_time._get_at, "
+    "through: knowledge.app.past_time._get_revision, through: knowledge.app.past_time._kept, "
+    "through: knowledge.app.search._where, "
+    "through: knowledge.app.inspect._Inspect.listed, through: knowledge.app.inspect._Inspect.one, "
+    "count",
     "server/knowledge/store/pg_documents.py": "store",
     "server/knowledge/store/restore.py": "writer",
     "server/knowledge/store/source_access.py": "mirror",
@@ -350,12 +373,14 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/tune.py": "store",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",
+    "server/memory/store/curator.py": "count",
     "server/memory/store/learnings.py": "count",
     "server/memory/store/term_freq.py": "count",
     "server/observability/otel_probes.py": "count",
     "server/observability/state_inputs.py": "text",
     "server/settings/catalog.py": "text",
     "server/storage/retention_overrides.py": "text",
+    "server/storage/retention_state.py": "text",
 }
 
 _TABLE = re.compile(r"\bloom\.(documents|chunks)\b")

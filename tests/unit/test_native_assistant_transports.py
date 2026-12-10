@@ -317,6 +317,69 @@ def test_native_tool_uses_authenticated_mcp_and_revocation(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_an_admitted_answers_tool_call_scans_over_a_full_share(monkeypatch):
+    """The tool call runs as its own request through the MCP transport, inside the answer's:
+    the answer's up-front admission reaches it, so it is not refused after the model's turn,
+    while an answer never admitted is."""
+    from dataclasses import replace
+
+    from fastapi import FastAPI
+
+    from server.core import tenant_slots
+    from server.transport import mcp, mcp_call
+    from tests.unit.mcp_probe import _Out, serve_probe
+
+    probe = serve_probe(monkeypatch)
+    principal = replace(
+        probe["tokens"]["alice"], consumer="loom-assistant", token_id="assistant-answer-scan"
+    )
+    scanned = []
+    entered = []
+
+    async def handler(inp):
+        entered.append(inp.org)
+        with tenant_slots.vector_scan(inp.org):  # a memory search's scan
+            scanned.append(tenant_slots._VECTOR_SCANS[inp.org])
+        return _Out()
+
+    op = replace(
+        mcp_call.TOOLS_BY_NAME["loom_test_refusal_probe"],
+        name="memory.get",
+        handler=handler,
+        idempotent=True,
+        required_role=Role.VIEWER,
+    )
+    monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, "loom_memory_get", op)
+    monkeypatch.setattr(settings, "mcp_auth_mode", "required")
+    app = FastAPI()
+    mcp.attach(app)
+    monkeypatch.setattr(tools, "_app", app)
+    monkeypatch.setattr(
+        "server.auth.jwt.authenticate_token", AsyncMock(side_effect=lambda token: principal)
+    )
+
+    async def readable(auth, org, ns):
+        return (org, ns) == ("acme", "n"), False
+
+    monkeypatch.setattr("server.transport.mcp_auth._may_read", readable)
+    monkeypatch.setattr(tenant_slots, "vector_scan_cap", lambda: 1)
+    monkeypatch.setattr(tenant_slots, "_VECTOR_SCANS", {})
+
+    async def scenario():
+        native = tools.Tools("acme", "n", "alice", "answer-scan")
+        with tenant_slots.hold("acme"):
+            tenant_slots.admit_vector_scans("acme")
+            tenant_slots._VECTOR_SCANS["acme"] = 1  # another request fills the share
+            await native.call("loom_memory_get", {"memory_key": "one"}, origin="model_tool")
+        assert scanned == [2]
+        with tenant_slots.hold("acme"):  # not admitted: its tool call's first scan refuses
+            with pytest.raises(AssistantUpstreamError):
+                await native.call("loom_memory_get", {"memory_key": "two"}, origin="model_tool")
+        assert scanned == [2] and len(entered) == 2  # served, and refused at its scan
+
+    asyncio.run(scenario())
+
+
 def test_bedrock_binary_stream_uses_guarded_http_and_closes(monkeypatch):
     import struct
     import zlib

@@ -140,6 +140,8 @@ async def _page(request: Request) -> Response:
 
     from server.auth.bearer import bearer_token
     from server.auth.jwt import TokenError
+    from server.auth.public_url import is_loopback_host
+    from server.auth.single_user import single_user_subject
 
     try:
         has_bearer = bearer_token(request.headers.get("Authorization")) is not None
@@ -173,11 +175,18 @@ async def _page(request: Request) -> Response:
     signup_open = settings.self_signup_served()
     # Whether the assistant panel's chat is set up; its starters read Loom either way.
     assistant_on = bool(settings.assistant_enabled)
+    # Whether this page's user makes the single user's decisions (`server.auth.single_user`):
+    # a single-user server only this machine reaches, loaded from this machine. Each op
+    # call checks its own peer again; this only says which controls to offer.
+    single_user = bool(single_user_subject()) and is_loopback_host(
+        request.client.host if request.client else ""
+    )
     nonce = secrets.token_urlsafe(16)
     boot_snippet = (
         f'<script nonce="{nonce}">'
         f"window.__LOOM_PROXY_AUTH = {'true' if has_bearer else 'false'};"
         f"window.__LOOM_AUTH_DISABLED = {'true' if auth_disabled else 'false'};"
+        f"window.__LOOM_SINGLE_USER = {'true' if single_user else 'false'};"
         f"window.__LOOM_SELF_SIGNUP = {'true' if signup_open else 'false'};"
         f"window.__LOOM_ASSISTANT = {'true' if assistant_on else 'false'};"
         f"window.__LOOM_SSO = {'true' if sso else 'false'};"

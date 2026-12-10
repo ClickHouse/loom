@@ -583,7 +583,7 @@ async def test_a_read_by_id_resolves_its_key_behind_the_delivery_barrier(
     delivered: list[tuple[str, list[str], int]] = []
     heads: list[Any] = []
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -1518,7 +1518,7 @@ async def test_a_page_names_its_keys_behind_the_delivery_barrier(
     version = INSTANTS.record_ns - 1
     delivered: list[tuple[str, list[str], int]] = []
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -2329,6 +2329,17 @@ def _no_erasure(monkeypatch: pytest.MonkeyPatch, erasures: list[list[dict[str, s
     monkeypatch.setattr(ledger_reads, "unfinished_reaching", _ledger)
 
 
+def _shares_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace has no shared copy and no history of one."""
+
+    async def _none(
+        _org: str, _ns: str, bounds: list[int], _prefix: str = ""
+    ) -> list[past_time.SharedSet]:
+        return [past_time.SharedSet() for _ in bounds]
+
+    monkeypatch.setattr(past_time, "shared_at_each", _none)
+
+
 async def test_coverage_fence_read_failure_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
     """The erasure ledger is read after the bounds and the counts: when that read fails
     the request fails, and no bound or count read before it is returned."""
@@ -2379,7 +2390,7 @@ async def test_coverage_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -
     delivered: list[tuple[str, list[str], int]] = []
     sent: list[bool] = []
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -2393,7 +2404,7 @@ async def test_coverage_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -
     assert read.at.kinds[0].retained_from == bound_time(INSTANTS.record_ns - 5)
     assert delivered == [("o", ["ns"], pg_memory.MEMORY_ROW)] and sent == [True]
 
-    async def _behind(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _behind(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         raise ProjectionBehindError("the history is behind")
 
     monkeypatch.setattr(pg_validation, "admit", _behind)
@@ -2623,6 +2634,7 @@ async def test_coverage_with_no_time_field_is_the_instant_now(
 
     _stub(monkeypatch, "none")
     _no_erasure(monkeypatch, [[]])
+    _shares_nothing(monkeypatch)
 
     async def _no_counts(*_a: Any, **_k: Any) -> dict[str, int]:
         return {}
@@ -2651,6 +2663,39 @@ async def test_coverage_with_no_time_field_is_the_instant_now(
             await op.handle_namespace_history_coverage(_coverage_input(**fields))
 
 
+async def test_coverage_reads_the_history_starts_and_the_shared_copies_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read of where the skill and guide history starts and the read of the shared
+    copies each wait, inside the read, until the other has started. Fails by the
+    timeout when the op runs one after the other: the first then waits for a read the
+    op has not sent."""
+    import asyncio
+
+    from server.identity.app import namespace_history_coverage as op
+
+    _stub(monkeypatch, "none")
+    _no_erasure(monkeypatch, [[]])
+    started = {"starts": asyncio.Event(), "shared": asyncio.Event()}
+
+    async def _starts(*_a: Any) -> dict[str, datetime]:
+        started["starts"].set()
+        await started["shared"].wait()
+        return {}
+
+    async def _shared(_org: str, _ns: str, asked: list[Any]) -> list[past_time.SharedSet]:
+        started["shared"].set()
+        await started["starts"].wait()
+        return [past_time.SharedSet() for _ in asked]
+
+    monkeypatch.setattr(op, "_history_starts", _starts)
+    monkeypatch.setattr(op, "_shared", _shared)
+    monkeypatch.setattr(op, "utc_now", lambda: NOW)
+    async with asyncio.timeout(1):
+        out = await op.handle_namespace_history_coverage(_coverage_input())
+    assert out.coverage.complete
+
+
 async def test_coverage_of_a_period_is_priced_as_its_own_shape(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2664,6 +2709,7 @@ async def test_coverage_of_a_period_is_priced_as_its_own_shape(
 
     _stub(monkeypatch, "none")
     _no_erasure(monkeypatch, [[]])
+    _shares_nothing(monkeypatch)
 
     async def _no_counts(*_a: Any, **_k: Any) -> dict[str, int]:
         return {}

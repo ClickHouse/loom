@@ -7,7 +7,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { SearchField } from "@clickhouse/click-ui/SearchField";
-import { type Identity, type KnowledgeHit, type KnowledgeSearchResult, type SyncedFrom, searchKnowledge } from "../api";
+import {
+  type Coverage,
+  type Identity,
+  type KnowledgeHit,
+  type KnowledgeSearchResult,
+  type SyncedFrom,
+  searchKnowledge,
+} from "../api";
+import { NOT_ANSWERED, SINCE } from "../components/PastTimeControl";
 import { Alert } from "../components/ui/Alert";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ExternalLink } from "../components/ui/ExternalLink";
@@ -19,6 +27,7 @@ import { humanizeError } from "../lib/errorWords";
 import { citation } from "../lib/locator";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useRowNav } from "../lib/useRowNav";
+import { MAYBE_DELETED } from "./DocumentAtTime";
 
 // The passages a search lists first, and how many more each "Show more" adds.
 const TOP_K = 10;
@@ -93,11 +102,16 @@ function shortName(uri: string): string {
 
 /** Where an imported copy is from and how old its text is at most: its source, and
  *  `synced_at` (an assigned source's last verified turn, an MCP worker copy's last read
- *  that matched its text), never later than now, whatever the two clocks say. */
-function fromText(synced: SyncedFrom): string {
+ *  that matched its text), never later than now, whatever the two clocks say. A copy
+ *  whose source is not syncing says so: its text may be behind the source's. */
+function fromText(synced: SyncedFrom, notSyncing: boolean): string {
   const at = parseChTime(synced.synced_at);
   const checked = at ? relativeTime(new Date(Math.min(at.getTime(), Date.now())).toISOString()) : "";
-  return [synced.name && `from ${synced.name}`, checked ? `checked ${checked}` : "last check unknown"]
+  return [
+    synced.name && `from ${synced.name}`,
+    checked ? `checked ${checked}` : "last check unknown",
+    notSyncing && "source not syncing",
+  ]
     .filter(Boolean)
     .join(", ");
 }
@@ -124,6 +138,8 @@ export function LibraryPassages({
   notSearched = 0,
   placeLabel,
   navEnabled,
+  knownAsOf = null,
+  onCoverage,
   onHitsShown,
   onOpen,
 }: {
@@ -142,6 +158,10 @@ export function LibraryPassages({
   placeLabel?: (namespace: string) => string;
   /** The arrows move through the hits (off while a dialog is open). */
   navEnabled: boolean;
+  /** The record time the search reads at; null searches the documents as they are now. */
+  knownAsOf?: string | null;
+  /** Told the coverage of the answer on screen; null when it has none. */
+  onCoverage?: (coverage: Coverage | null) => void;
   /** Told whether hits show, so the list below hands its row keys over to them. */
   onHitsShown: (shown: boolean) => void;
   /** Open the document a hit is from, in the place it is in. */
@@ -160,8 +180,17 @@ export function LibraryPassages({
   const searching = useRef<AbortController | null>(null);
   // The places the hits on screen were searched in.
   const searchedFor = useRef("");
-  // A search still running when the panel goes (another place) is dropped.
-  useEffect(() => () => searching.current?.abort(), []);
+  // A search still running when the panel goes (another place) is dropped, and the
+  // coverage reported for its hits goes with them.
+  const reportCoverage = useRef(onCoverage);
+  reportCoverage.current = onCoverage;
+  useEffect(
+    () => () => {
+      searching.current?.abort();
+      reportCoverage.current?.(null);
+    },
+    [],
+  );
   const shown = !!hits?.length;
   const rowNav = useRowNav({ enabled: navEnabled && shown });
   const listEl = useRef<HTMLOListElement | null>(null);
@@ -188,7 +217,13 @@ export function LibraryPassages({
   const want = useRef<string | null>(null);
   // A search asked for while the places were still being read.
   const parked = useRef(false);
-  const placesKey = [identity.org, everywhere ? "everywhere" : "here", identity.namespace, ...namespaces].join("\n");
+  const placesKey = [
+    identity.org,
+    everywhere ? "everywhere" : "here",
+    knownAsOf ?? "",
+    identity.namespace,
+    ...namespaces,
+  ].join("\n");
   const search = async (q: string, topK: number) => {
     if (!q) return;
     want.current = q;
@@ -200,16 +235,28 @@ export function LibraryPassages({
     setError(unavailable ?? null);
     if (parked.current) {
       setAnswer(null);
+      onCoverage?.(null);
       return;
     }
     // Hits of other places do not stand for these: a failure here keeps only these places'.
-    if (searchedFor.current !== placesKey) setAnswer(null);
+    // Their coverage goes with them: it describes the answer that left the screen.
+    if (searchedFor.current !== placesKey) {
+      setAnswer(null);
+      onCoverage?.(null);
+    }
     searchedFor.current = placesKey;
     const ctrl = new AbortController();
     searching.current = ctrl;
     try {
-      const found = await searchKnowledge(identity, q, topK, { signal: ctrl.signal, namespaces });
+      const found = await searchKnowledge(identity, q, topK, {
+        signal: ctrl.signal,
+        namespaces,
+        ...(knownAsOf ? { knownAsOf } : {}),
+      });
+      // No block: today's passages from a server that did not read the time.
+      if (knownAsOf && !found.coverage) throw new Error(NOT_ANSWERED);
       if (!ctrl.signal.aborted) {
+        onCoverage?.(found.coverage ?? null);
         const before = new Set(q === asked.query ? (hits ?? []).map(hitKey) : []);
         const added = found.results.some((h) => !before.has(hitKey(h)));
         setAnswer(found);
@@ -262,7 +309,7 @@ export function LibraryPassages({
             // The whole address too, so two documents of one name tell apart; an imported
             // copy's address is a hash, which tells a reader nothing.
             const address = !synced && name !== h.source_uri ? h.source_uri : "";
-            const from = synced ? fromText(synced) : "";
+            const from = synced ? fromText(synced, h.use_guidance?.freshness?.source === "not_syncing") : "";
             // Only a link that passed the check becomes an `href`.
             const link = displayLink(h.source_link);
             const dated = parseChTime(h.source_modified_at) ? h.source_modified_at : null;
@@ -284,6 +331,8 @@ export function LibraryPassages({
                       h.section,
                       cited,
                       matched.length ? `matched ${matched.join(", ")}` : "",
+                      h.since === "changed" ? SINCE.changed.text : "",
+                      h.restored_since ? MAYBE_DELETED : "",
                     ]
                       .filter(Boolean)
                       .join(", ")}
@@ -300,6 +349,10 @@ export function LibraryPassages({
                         <span className="text-text-muted">in {placeLabel(h.namespace)}</span>
                       )}
                       {cited && <Badge size="sm" state="neutral" text={cited} />}
+                      {h.since === "changed" && (
+                        <Badge size="sm" state={SINCE.changed.state} text={SINCE.changed.text} />
+                      )}
+                      {h.restored_since && <Badge size="sm" state="warning" text={MAYBE_DELETED} />}
                       {matched.map((k) => (
                         <Badge key={k} size="sm" state="neutral" text={k} />
                       ))}
@@ -338,7 +391,10 @@ export function LibraryPassages({
       <div className="space-y-3">
         <p id={`${PASSAGES_PANEL_ID}-hint`} className="text-xs text-text-muted">
           {/* No claim of what it searches while the places could not be read. */}
-          {!unavailable && `${hint(everywhere, waiting, namespaces.length + 1, notSearched)} `}
+          {!unavailable &&
+            (knownAsOf
+              ? "Searches the passages this library held at the time set. "
+              : `${hint(everywhere, waiting, namespaces.length + 1, notSearched)} `)}
           Each passage is cited by the revision it was read from and its place.
         </p>
         <form

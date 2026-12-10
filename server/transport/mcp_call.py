@@ -16,13 +16,15 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
+from server.auth.context import caller_org
 from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
-from server.core import llm_free
+from server.core import admission, llm_free, request_work
 from server.core.errors import (
+    ORG_REFUSED,
     BackendUnavailableError,
     LoomServerError,
     SessionProtectionRequiredError,
@@ -33,7 +35,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.logging_config import log_value
 from server.core.naming import named, present
-from server.identity.app.caller_home import caller_org, home_namespace, search_home
+from server.identity.app.caller_home import home_namespace, search_home
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
@@ -129,7 +131,13 @@ async def _ratelimit_retry_once(
     wait = float(rl.retry_after_s or 0.0)
     if wait <= 0 or wait > float(_settings.mcp_ratelimit_retry_max_wait_s):
         return rl
+    # Sleep in the held pool when it has room, so sleeping calls do not fill the request
+    # pool, and run the handler back in the request pool.
+    running = admission.current()
+    moved = running is not None and running.hold()
     await asyncio.sleep(wait)
+    if moved and running is not None:
+        running.unhold()
     return gates.rate_limit(op, auth, target, traffic_class)
 
 
@@ -237,8 +245,8 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     would say there is nothing to search instead of where the org is. A check or a
     fan-out that fails is ledgered and raised, as there is no default to fall back to:
     a refused subject answers the gate's refusal, a server fault answers as raised, any
-    error that is not Loom's a 503, and the caller's own (an org another cell holds, a
-    name past the limit) a tool error, as the gate's."""
+    error that is not Loom's a 503, and the caller's own (an org another cell holds, one
+    its registry refuses, a name past the limit) a tool error, as the gate's."""
     from server.auth import tenancy
     from server.auth.fanout import resolve_fanout
 
@@ -398,7 +406,12 @@ async def _call_tool(
     explicit_identity = not filled_identity_keys(op).isdisjoint(arguments)
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
-    except (WrongCellError, LoomValidationError, PermissionError) as e:
+    except (
+        WrongCellError,
+        *ORG_REFUSED,
+        LoomValidationError,
+        PermissionError,
+    ) as e:
         # Ledgered where raised (`_address_away`, or the defaults read): a refused subject
         # answers as the gate's refusal, the rest as the caller's tool error.
         return _ok(
@@ -424,6 +437,7 @@ async def _call_tool(
     if isinstance(validated, dict):
         return validated  # misspelled-argument refusal, or VALIDATION_FAILED
     input_obj = validated
+    admission.hold_long_poll(op, input_obj)
 
     target = await _authorize_call(req_id, op, input_obj, arguments, auth, request_id)
     if isinstance(target, dict):
@@ -495,7 +509,7 @@ async def _call_tool(
                 result = await op.handler(input_obj)
         except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
             return _handler_failed(
-                e,
+                await gates.handler_refusal(op, e, auth),
                 req_id,
                 name,
                 op,
@@ -513,7 +527,7 @@ async def _call_tool(
             op, arguments, elapsed_ms, request_id, result, mcp_session_id, namer
         )
 
-        _record_success_telemetry(call, result, elapsed_ms)
+        _record_success_telemetry(call, result)
 
         return await _success_response(
             call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint, toolset=toolset
@@ -761,7 +775,7 @@ async def _another_cells_org(
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
         ns = present(arguments.get("namespace"))
         return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
-    except (WrongCellError, LoomValidationError) as e:
+    except (WrongCellError, *ORG_REFUSED, LoomValidationError) as e:
         # The caller's to fix. The identity is not bound yet: the row names the org, which
         # the ledger blanks with the rest of the tuple (`events.for_this_cell`).
         emit_token_refusal(op.name, auth, error_code=e.code, org=org)
@@ -784,9 +798,13 @@ async def _bind_caller_identity(
     # current_auth()-reading handlers (list_mine, browse/join/leave, …) see
     # the caller. HTTP does this in _make_endpoint; without it those reject.
     from server.auth.context import set_current_auth
+    from server.auth.single_user import bind_http_peer
     from server.identity.domain.read_scope import clear_request_read_filters
 
     set_current_auth(auth)
+    # An agent's tool connection never makes the single user's decisions
+    # (`server.auth.single_user`), whatever HTTP request it runs inside.
+    bind_http_peer("")
     clear_request_read_filters()
     # The consumer column — the call's own `consumer`, else
     # the token's subject class — published for the event, audit and budget
@@ -960,6 +978,7 @@ async def _idempotency_gate(
         )
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
+        request_work.mark_replayed()  # no handler ran: the usage meter bills it once
         _emit_mcp_event(
             op.name, arguments, elapsed_ms, success=True, error_code="", request_id=request_id
         )
@@ -1083,8 +1102,8 @@ async def _authorize_call(
     (server/transport/gates.py) — role / namespace check, restricted-access
     audit, first-write registration. Returns the target, or the refusal
     response: AUTH_INSUFFICIENT (a code/tracker index says how to get in),
-    IDENTITY_INCOMPLETE or WRONG_CELL. Any other error propagates, a LoomServerError
-    ledgered first."""
+    IDENTITY_INCOMPLETE, WRONG_CELL, ORG_SUSPENDED or ORG_NOT_FOUND. Any other error
+    propagates, a LoomServerError ledgered first."""
     from server.core.errors import IdentityIncompleteError
 
     try:
@@ -1100,9 +1119,10 @@ async def _authorize_call(
             op.name, arguments, error_code=gates.ROLE_REFUSAL_CODE, request_id=request_id, error=e
         )
         return _ok(req_id, await forbidden_result(op, e, auth, target.org, target.namespace))
-    except (IdentityIncompleteError, WrongCellError) as e:
-        # HTTP's 400 IDENTITY_INCOMPLETE or 409 WRONG_CELL, as a tool result: escaping,
-        # it would become a bare HTTP error with no JSON-RPC frame and lose the batch.
+    except (IdentityIncompleteError, WrongCellError, *ORG_REFUSED) as e:
+        # HTTP's 400 IDENTITY_INCOMPLETE, 409 WRONG_CELL, 403 ORG_SUSPENDED or 404
+        # ORG_NOT_FOUND, as a tool result: escaping, it would become a bare HTTP error with
+        # no JSON-RPC frame and lose the batch.
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
         return _ok(req_id, refusal_result(e))
     except LoomServerError as e:

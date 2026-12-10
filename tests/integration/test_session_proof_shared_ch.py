@@ -37,7 +37,10 @@ from tests.integration._resources import ch_target, unique_org
 
 # Every case reaches ClickHouse itself, by the driver, by a child or over HTTP: none runs
 # without a named store.
-pytestmark = pytest.mark.usefixtures("ch_target_required")
+pytestmark = [
+    pytest.mark.usefixtures("ch_target_required"),
+    pytest.mark.lite_zero_server_uuid,
+]
 
 # The proof's deadline and a request's: both are fixed at five seconds.
 DEADLINE = 5.0

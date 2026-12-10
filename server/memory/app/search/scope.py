@@ -48,6 +48,9 @@ class _SearchRun:
     rerank_cfg_task: asyncio.Task[Any] | None
     calibration_task: asyncio.Task[Any]
     fanout_task: asyncio.Task[Fanout] | None
+    # Which namespaces the caller took up (`taken_up.launch_take_up_read`); None when the
+    # request gets no taken-up hit.
+    taken_up_namespaces_task: asyncio.Task[list[str]] | None = None
     # Scope, filled before the embed (parser-gate prelaunch) or after it.
     namespaces: list[str] = field(default_factory=list)
     # Whether `namespaces` is a priority order (a scoped token's), and the
@@ -70,8 +73,8 @@ class _SearchRun:
     # The term leg (`term_leg.launch`), launched once the search is admitted and joined
     # after the verdict.
     term_task: asyncio.Task[Any] | None = None
-    # Sequential reads, entered once the Postgres barrier waited (`pg_validation.admit`)
-    # and left by `close`.
+    # Sequential reads, entered when the Postgres barrier's statement found a delivery owed
+    # or a write stamp within the window (`pg_validation.admit`), and left by `close`.
     sequential_scope: ExitStack = field(default_factory=ExitStack)
 
     async def __aenter__(self) -> _SearchRun:
@@ -95,6 +98,7 @@ class _SearchRun:
                 self.rerank_cfg_task,
                 self.calibration_task,
                 self.fanout_task,
+                self.taken_up_namespaces_task,
                 self.canonical_task,
                 self.term_task,
                 *self.side_tasks,
@@ -126,10 +130,12 @@ class _SearchRun:
 
 def _launch_scope_reads(input: MemorySearchInput) -> _SearchRun:
     """Phase 4: launch the config-plane reads (rerank config, calibration,
-    fan-out namespaces) as tasks so they overlap the plan/LLM/embed phases,
-    and note whether the token's namespace order is authoritative."""
+    fan-out namespaces, taken-up namespaces) as tasks so they overlap the
+    plan/LLM/embed phases, and note whether the token's namespace order is
+    authoritative."""
     from server.memory.app.embedder_calibration import resolve_calibration
     from server.memory.app.rerank import get_namespace_rerank_config
+    from server.memory.app.search import taken_up
 
     # Config-plane reads depend only on request identity, so they run
     # concurrently with the plan/LLM/embed stages and are awaited at first use.
@@ -152,6 +158,7 @@ def _launch_scope_reads(input: MemorySearchInput) -> _SearchRun:
         rerank_cfg_task=_rerank_cfg_task,
         calibration_task=_calibration_task,
         fanout_task=_fanout_task,
+        taken_up_namespaces_task=taken_up.launch_take_up_read(input),
     )
 
 

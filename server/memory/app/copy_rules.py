@@ -10,8 +10,11 @@ live rules holds and two saves of one id are ordered: the second sees the first'
 conditions select, the destination's rows at their keys and the copies the rule's runs
 proposed. A preview writes nothing. A run writes each new match as a proposal under the
 owner's name (`copy_ops.copy_one`), up to the rule's bound of undecided proposals, so
-the destination's review decides every copy and the owner cannot accept their own. Runs
-of one rule write one at a time, under a claim on the rule.
+the destination's review decides every copy and the owner cannot accept their own. On a
+single-user server only this machine reaches, the one user saves and runs rules
+(`server.auth.single_user.single_user_subject`) and, with no second person, decides the
+copies too (`reviewers.Reviewer.single_user`). Runs of one rule write one at a time,
+under a claim on the rule.
 
 Two callers run a rule. Its owner, signed in, runs the revision they previewed. A
 service account that writes the destination asks for a run of a rule whose schedule is
@@ -37,7 +40,8 @@ import server.memory.store as memory_repo
 from server.auth.authz import row_in_scope, row_reach, scope_refusal
 from server.auth.context import current_auth
 from server.auth.machines import fleet_at
-from server.core import leases
+from server.auth.single_user import acting_subject, single_user_subject
+from server.core import leases, org_quota
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc, naive_utc_now
 from server.core.errors import (
@@ -72,7 +76,7 @@ from server.memory.api.models_copy_rules import (
 from server.memory.app.apply import _REFUSED_STATUS
 from server.memory.app.copy_ops import copy_one
 from server.memory.app.copy_rule_standing import standing
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import acting_actor
 from server.memory.app.search import pg_validation
 from server.memory.domain.copy_outcome import Outcome, destination_outcome, source_exclusion
 from server.memory.domain.copy_rules import (
@@ -88,6 +92,8 @@ from server.memory.domain.copy_rules import (
     next_due,
     schedule_live,
     scoped_run_subject,
+    served_since,
+    served_to_enough,
     stored_conditions,
 )
 from server.memory.domain.delete_marks import copy_rule_trace
@@ -95,6 +101,7 @@ from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.trust import hash_is_set
 from server.memory.store import copy_rule_runs as run_repo
 from server.memory.store import copy_rules as repo
+from server.memory.store import receipt_reads
 from server.operations.base import Role
 from server.settings import settings
 
@@ -121,6 +128,21 @@ _BUSY = "another change to this namespace's copy rules is being saved; retry sho
 RUN_CLAIM_TTL_S = 120
 
 
+# The refusal of a rule that holds `served_to` while read receipts are off: its save,
+# its preview and its run. The dashboard places it on the field by these words.
+USAGE_UNAVAILABLE = (
+    "a served_to condition needs read receipts, which are turned off on this deployment"
+)
+
+
+def _refuse_without_receipts(conditions: CopyRuleConditions) -> None:
+    """Refuse `conditions` that hold `served_to` while read receipts are off, before a
+    save stores them or an evaluation reads a memory: with no receipt recorded the
+    condition would read as one nothing matches."""
+    if conditions.served_to is not None and not settings.read_receipts_enabled:
+        raise ValidationError(USAGE_UNAVAILABLE, reason="usage_unavailable")
+
+
 def _run_claim(org: str, namespace: str, rule_id: str) -> str:
     return "copy-rule-run:" + json.dumps([org, namespace, rule_id])
 
@@ -137,13 +159,15 @@ _RUN_SUBJECT: ContextVar[dict[str, Any] | None] = ContextVar("copy_rule_run_subj
 
 async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleSetOutput:
     """Store the rule, or replace the caller's own, with the schedule the save leaves
-    (`_schedule_left`). A refusal stores nothing."""
+    (`_schedule_left`). A refusal stores nothing. Conditions that hold `served_to` are
+    not stored while read receipts are off; a save that leaves a stored rule's
+    conditions as they are is not refused for them."""
     if input.from_namespace == input.namespace:
         raise ValidationError("a copy rule reads another namespace than the one it writes into")
     for name in (input.namespace, input.from_namespace):
         refuse_unwritable_name(name)
-    owner = person()
-    if owner is None:
+    owner = _rule_person()
+    if not owner:
         raise AuthInsufficientError("a person saves a copy rule")
     if not await fleet_at(get_client(), COPY_RULES_MIGRATION):
         raise OverloadedError(
@@ -153,8 +177,7 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
     # The same answer whether the source exists or not.
     if not await row_in_scope(input.org, input.from_namespace, Role.VIEWER):
         raise await scope_refusal(
-            f"{owner.subject!r} cannot read {input.org}/{input.from_namespace}; "
-            "cannot copy from it",
+            f"{owner!r} cannot read {input.org}/{input.from_namespace}; cannot copy from it",
             Role.VIEWER,
             input.org,
             input.from_namespace,
@@ -169,17 +192,22 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
         stored = await repo.find(input.org, input.namespace, input.rule_id)
         now = naive_utc_now()
         if stored is not None and stored["tombstoned_at"] is None:
-            if stored["owner"] != owner.subject:
+            if stored["owner"] != owner:
                 raise AuthInsufficientError("another person owns this copy rule")
             if stored["from_namespace"] != input.from_namespace:
                 raise PreconditionFailedError("a rule keeps its source: delete it and save another")
             revised = stored["conditions"] != conditions
+            if revised:
+                # A pause, a resume or a schedule change stores no conditions and passes,
+                # so the owner can stop the recorded runs of a rule nothing can evaluate.
+                _refuse_without_receipts(input.conditions)
             revision, created_at = int(stored["revision"]) + int(revised), stored["created_at"]
             kept = _Schedule() if revised else _stored_schedule(stored)
             schedule = _schedule_left(input, kept, revised=revised, revision=revision, now=now)
             if not revised and bool(stored["enabled"]) == input.enabled and schedule == kept:
                 return MemoryCopyRuleSetOutput(rule=_view(stored), revised=False)
         else:
+            _refuse_without_receipts(input.conditions)
             if await repo.live_count(input.org, input.namespace) >= MAX_RULES:
                 raise PreconditionFailedError(
                     f"a namespace holds at most {MAX_RULES} copy rules: delete one first"
@@ -190,14 +218,14 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
             schedule = _schedule_left(input, kept, revised=revised, revision=revision, now=now)
         if schedule.hours and schedule != kept:
             # A new consent time: a pause, a resume or the same consent again stores none.
-            await _refuse_without_standing(input, owner.subject, now)
+            await _refuse_without_standing(input, owner, now)
         await repo.insert(
             repo.rule_row(
                 org=input.org,
                 namespace=input.namespace,
                 rule_id=input.rule_id,
                 revision=revision,
-                owner=owner.subject,
+                owner=owner,
                 enabled=input.enabled,
                 from_namespace=input.from_namespace,
                 conditions=conditions,
@@ -447,8 +475,8 @@ async def handle_copy_rule_run(input: MemoryCopyRuleRunInput) -> MemoryCopyRuleR
             conditions,
             dry_run=input.dry_run,
             scope=request_scope(),
-            actor=writer_actor(),
-            audit_actor=caller.subject if caller is not None else "",
+            actor=acting_actor(),
+            audit_actor=acting_subject(),
             trigger="manual",
             now=naive_utc_now(),
             ch=get_client(),
@@ -564,6 +592,10 @@ async def evaluated(
     )
     outcomes = judged.outcomes
     if not dry_run:
+        # Each proposal is a new key in the destination: a run past the org's memories
+        # limit is refused whole before the first, not cut off partway.
+        proposals = sum(1 for o in outcomes if o.status == "would_apply")
+        org_quota.check(org, org_quota.MEMORIES, proposals)
         origin = copy_rule_trace(rule_id, int(stored["revision"]))
         outcomes = [
             await _propose(
@@ -617,13 +649,20 @@ def conditions_sha256(stored: Mapping[str, Any]) -> str:
     return hashlib.sha256(str(stored["conditions"]).encode()).hexdigest()
 
 
+def _rule_person() -> str:
+    """The person who saves or runs a rule: a person's token's subject, else the single
+    user of a single-user server only this machine reaches; '' for neither."""
+    owner = person()
+    return owner.subject if owner is not None else single_user_subject()
+
+
 def _admit_run(stored: dict[str, Any], input: MemoryCopyRuleRunInput) -> None:
     """Refuse a run that writes, before a memory is read: the caller is the person who
     owns the rule, names the revision the rule is at, and the rule is enabled."""
-    caller = person()
-    if caller is None:
+    caller = _rule_person()
+    if not caller:
         raise AuthInsufficientError("a person runs a copy rule")
-    if caller.subject != stored["owner"]:
+    if caller != stored["owner"]:
         raise AuthInsufficientError("only its owner runs a copy rule")
     revision = int(stored["revision"])
     if input.revision is None:
@@ -663,7 +702,10 @@ async def _evaluate(
 ) -> _Evaluation:
     """The one evaluation a preview and a run share, reading the source in `scope`. A
     run that would cover only a part of what the rule selects is refused before the
-    destination is read."""
+    destination is read. A rule that holds `served_to` is refused before any statement
+    while read receipts are off, and otherwise keeps the candidates whose current
+    content enough readers besides the writer were served (`_served`)."""
+    _refuse_without_receipts(conditions)
 
     def still(_: Any, head: Any) -> bool:
         return head.tombstoned_at is None and matches(conditions, head, now)
@@ -689,6 +731,7 @@ async def _evaluate(
                 "narrow its conditions",
                 reason="rule_too_wide",
             )
+        rows = await _served(org, source, conditions, rows, now=now, ch=ch)
         excluded = [source_exclusion(row, now=now) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
         held = await memory_repo.rows_at_keys(org, namespace, keys, ch=ch)
@@ -705,6 +748,33 @@ async def _evaluate(
     stopped = (0, []) if truncated else (mine["stopped"], mine["stopped_rows"])
     outcomes = _bounded(_outcomes(rows, excluded, held), MAX_PENDING - mine["pending"])
     return _Evaluation(rows, outcomes, truncated, mine["pending"], *stopped)
+
+
+async def _served(
+    org: str,
+    source: str,
+    conditions: CopyRuleConditions,
+    rows: list[Any],
+    *,
+    now: datetime,
+    ch: Any,
+) -> list[Any]:
+    """The candidates `rows` that meet the rule's `served_to`, in their order: one keyed
+    read of the source's receipts names the readers of each candidate's key and current
+    content hash, and a candidate whose readers besides its writer are too few is
+    dropped. A rule without the condition reads nothing and keeps every row."""
+    since = served_since(conditions, now)
+    if since is None:
+        return rows
+    pairs = sorted({(row.memory_key, row.content_sha256) for row in rows})
+    readers = await receipt_reads.readers_by_key(org, source, pairs, since=since, ch=ch)
+    return [
+        row
+        for row in rows
+        if served_to_enough(
+            conditions, row, readers.get((row.memory_key, row.content_sha256), frozenset())
+        )
+    ]
 
 
 def _bounded(outcomes: list[Outcome], room: int) -> list[Outcome]:
@@ -840,8 +910,8 @@ def _whole_subject(
     whole: MemoryCopyRuleRunOutput, stored: Mapping[str, Any], trigger: str
 ) -> dict[str, Any]:
     """The audit subject of a run that was made, from its whole answer: the subject of
-    `run_audit_subject`, and what started the run (`manual` or `request`), the trace its
-    proposals carry and the owner on whose authority it ran."""
+    `run_audit_subject`, and what started the run (`manual`, `request` or `schedule`),
+    the trace its proposals carry and the owner on whose authority it ran."""
     return {
         **_answer_subject(whole.model_dump(mode="json")),
         "trigger": trigger,

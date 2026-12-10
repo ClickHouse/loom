@@ -191,6 +191,18 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         CLIENT_CALL,
     ),
+    # ---- a platform's own administration
+    dict.fromkeys(
+        ("org.create", "org.get", "org.list", "org.update"),
+        "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
+        "router; a self-hosted dashboard has no org directory to show",
+    ),
+    dict.fromkeys(
+        ("org.retention", "org.set_retention"),
+        "an org admin sets the org's default retention from the API or an SDK; the "
+        "Namespaces page shows each namespace's own retention, and the value the org "
+        "default gives is in namespace.get's effective retention",
+    ),
     # ---- a chat client's own feature
     dict.fromkeys(
         (
@@ -260,19 +272,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "read through the API, the command line and the SDKs; no dashboard page calls "
             "it until the Served revisions section"
         ),
-        "knowledge.schema_checks.get": (
-            "Experimental schema checks; the dashboard has no schema check panel yet"
-        ),
-        "knowledge.schema_checks.list": (
-            "Experimental schema checks; the dashboard has no schema check list yet"
-        ),
-        "knowledge.schema_checks.run": (
-            "Experimental schema checks; the dashboard has no schema check panel yet"
-        ),
-        "knowledge.schema_checks.set": (
-            "an admin attaches a check through the API or the CLI; the dashboard has no "
-            "attach dialog yet"
-        ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),
@@ -301,6 +300,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker_assign": (
             "an account host's control plane assigns a source and is the only place it is "
             "changed; the Sources page lists the source and who manages it"
+        ),
+        "knowledge.source.worker_disconnect": (
+            "Experimental source worker setup; the dashboard has no account disconnect control yet"
         ),
         "knowledge.source.worker_enroll": (
             "Experimental source worker setup; the dashboard has no account enrollment view yet"

@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, replace
 from typing import Any
@@ -34,6 +34,7 @@ from server.code.domain.anchor import (
     resolve,
 )
 from server.code.domain.declaration import fingerprint_version
+from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app.code_link_reads import (
@@ -57,7 +58,11 @@ AWAITING_INDEX = "*"
 
 
 async def link_queued(
-    after: QueuePosition | None, limit: int, result: link_pass.PassResult
+    after: QueuePosition | None,
+    limit: int,
+    result: link_pass.PassResult,
+    *,
+    refused: Collection[str],
 ) -> QueuePosition | None:
     """Link the memories queued after `after`: a new or rewritten memory gets the links
     its text and files name; a deleted or no longer served one, and a raw tool
@@ -69,21 +74,30 @@ async def link_queued(
     if not positions:
         return cutoff
     result.queued += len(positions)
-    await link_memories(heads, result)
+    await link_memories(heads, result, refused=refused)
     return positions[-1]
 
 
-async def link_memories(heads: list[dict[str, Any]], result: link_pass.PassResult) -> None:
-    """Link these memory heads, org by org."""
+async def link_memories(
+    heads: list[dict[str, Any]], result: link_pass.PassResult, *, refused: Collection[str]
+) -> None:
+    """Link these memory heads, org by org. An org that is not active on this cell (in
+    `refused`, the pass's `org_registry.work_refused`) is passed over: its memories are
+    linked again by a later write or the backfill."""
     by_org: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in heads:
         by_org[str(r["org"])].append(r)
     for org, org_rows in by_org.items():
-        await _link_org(org, org_rows, result)
+        if org_registry.takes_work(org, refused):
+            await _link_org(org, org_rows, result)
 
 
 async def backfill(
-    after: tuple[str, ...] | None, limit: int, result: link_pass.PassResult
+    after: tuple[str, ...] | None,
+    limit: int,
+    result: link_pass.PassResult,
+    *,
+    refused: Collection[str],
 ) -> tuple[str, ...] | None:
     """Link a page of the memories the queue did not deliver (the first pass, or a worker
     that fell behind the queue's TTL), and drop the links of memories no longer stored.
@@ -93,7 +107,7 @@ async def backfill(
     gone = await store.for_identities([i for i in idents if i not in stored])
     await store.insert(store.tombstones(gone))
     result.unlinked += len(gone)
-    await link_memories(heads, result)
+    await link_memories(heads, result, refused=refused)
     return idents[-1] if len(idents) == limit else None
 
 
@@ -107,12 +121,11 @@ async def _link_org(
         existing[a["memory_id"]].append(a)
     todo: dict[str, list[dict[str, Any]]] = defaultdict(list)
     stale: list[LinkRow] = []
-    unlinkable: set[str] = set()
     for r in rows:
         links = existing.get(r["mid"], [])
         if r.get("tombstoned_at") is not None or is_observation(r):
-            if links:
-                unlinkable.add(r["mid"])  # its links go outright, not as tombstones
+            # tombstoned with the pass's other links; the sweep deletes them a page at a time
+            stale.extend(links)
             continue
         tags = [str(t) for t in r.get("tags") or []]
         cns = code_namespace_for(org, str(r["namespace"]), tags)
@@ -127,8 +140,6 @@ async def _link_org(
             todo[cns].append(r)
         else:
             stale.extend(links)
-    if unlinkable:
-        result.unlinked += await store.drop_unlinkable(org, unlinkable)
     out = store.tombstones(stale)
     result.unlinked += len(stale)
     linked: list[str] = []

@@ -2,7 +2,8 @@
 a relay the test closes, opens again or stalls. The handlers run in the pytest process,
 because the suite's server allows no source on a local address; the recipe and its
 check are written over HTTP, and another tenant's reads go over HTTP too. A report
-that cites a result as evidence is filed and read over HTTP."""
+that cites a result as evidence is filed and read over HTTP. The weekly reminder's
+pass runs in the pytest process too, and the task it posts is read over HTTP."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -21,17 +22,33 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from server.core.datetimes import naive_utc_now
 from server.core.errors import LoomServerError, OverloadedError, PreconditionFailedError
 from server.knowledge.api.models_schema_checks import (
     SchemaCheckRunInput,
     SchemaCheckRunOutput,
 )
 from server.knowledge.domain import schema_checks as rules
+from server.memory.domain import reminders as reminder_rules
 from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration._schema_checks import CheckedSource
 from tests.integration._spawn import loom_server
-from tests.integration.test_schema_checks import AGENT, ZERO_UUID, _post, _rows, _settled, _Team
+from tests.integration.test_namespace_reminder import passes_of
+from tests.integration.test_schema_checks import (
+    AGENT,
+    ZERO_UUID,
+    _post,
+    _rows,
+    _settled,
+    _Team,
+    reminded,
+    reminders_of,
+)
 from tests.unit.principals import acting_as, principal
+
+pytestmark = pytest.mark.lite_differs(
+    "signs in as another ClickHouse account; chDB runs every statement as one user"
+)
 
 KEY = "recipes/daily-users"
 
@@ -239,6 +256,71 @@ async def test_a_renamed_column_reads_drift_and_names_it(checked: _Checked, ch_c
     ]
     assert "account_id" not in out.model_dump_json()
     assert (await checked.get())["item"]["state"] == "drift"
+
+
+@pytest.mark.asyncio
+async def test_a_drift_result_reaches_next_weeks_reminder(
+    checked: _Checked, ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a check that drifted is missing from the next week's task or causes
+    no post, when a check that passed causes one, when a second pass posts again, or
+    when a token of another organization reads the task."""
+    team = checked.team
+    inbox = await asyncio.to_thread(reminded, team)
+    passes = await passes_of(team.org, monkeypatch)
+    now = naive_utc_now()
+    nothing = {"namespaces": 1, "posted": 0, "cancelled": 0, "skipped": 0, "busy": 0, "failed": 0}
+
+    # This week the check passes: nothing waits and nothing is posted.
+    assert (await checked.run()).result.outcome == "passed"
+    assert await passes(now) == nothing
+    assert await asyncio.to_thread(reminders_of, team, inbox) == []
+
+    ch_client.command(
+        f"ALTER TABLE {checked.source.database}.events RENAME COLUMN user_id TO account_id"
+    )
+    assert (await checked.run()).result.outcome == "drift"
+    later = now + timedelta(days=7)
+    assert await passes(later) == {**nothing, "posted": 1}
+    (task,) = await asyncio.to_thread(reminders_of, team, inbox)
+    got = await asyncio.to_thread(team.call, "task.get", task_id=task["task_id"])
+    brief = got["task"]["brief"]
+    assert brief["waiting"] == {
+        "proposals_pending": 0,
+        "proposals_oldest_days": 0,
+        "reports_open": 0,
+        "drafts_pending": 0,
+        "schema_checks_failing": 1,
+    }
+    assert brief["objective"] == (
+        f"Waiting in {team.ns}: 1 schema check failed or went out of date."
+    )
+    assert brief["week"] == reminder_rules.week_key(later)
+    # The task holds the number alone: no key, source or column of the check.
+    for word in (KEY, "warehouse", checked.source.database, "user_id"):
+        assert word not in json.dumps(got["task"])
+
+    # A second pass of the week posts none.
+    assert await passes(later + timedelta(hours=1)) == nothing
+    assert len(await asyncio.to_thread(reminders_of, team, inbox)) == 1
+
+    # Another organization's token reads no task of this one: the gate refuses the org
+    # it does not hold, and its own org holds neither the task nor the inbox.
+    stranger = unique_org("checks-reminder-other")
+    token = mint_test_token(org=stranger, namespaces=["*"], roles=["admin"], subject="x")
+    for org, statuses in ((team.org, (403, 403)), (stranger, (200, 404))):
+        body = {"org": org, "namespace": team.ns}
+        by_id = await asyncio.to_thread(
+            _post, team.url, token, "task.get", {**body, "task_id": task["task_id"]}
+        )
+        listed = await asyncio.to_thread(
+            _post, team.url, token, "task.list", {**body, "inbox": inbox}
+        )
+        assert (by_id.status_code, listed.status_code) == statuses, (by_id.text, listed.text)
+        if by_id.status_code == 200:
+            assert (by_id.json()["found"], by_id.json()["task"]) == (False, None)
+        for answer in (by_id, listed):
+            assert "schema_checks_failing" not in answer.text and "Waiting in" not in answer.text
 
 
 @pytest.mark.asyncio

@@ -279,7 +279,6 @@ OPINIONS = {
             "reason": {"code": "in_scope", "title": "In the guide's scope"},
             "guide_revision": 3,
             "prompt_version": 1,
-            "earlier_guide": False,
             # No field of an opinion holds the proposal's text or a model's sentence. One
             # that did would stay off the terminal.
             "value": "the text of refund-window",
@@ -289,38 +288,117 @@ OPINIONS = {
             "memory_key": "lunch-order",
             "verdict": {"code": "does_not_fit", "title": "Does not fit the guide"},
             "reason": {"code": "not_durable", "title": "Not a durable fact"},
-            "guide_revision": 2,
+            "guide_revision": 3,
             "prompt_version": 1,
-            "earlier_guide": True,
         },
     ],
+    "withheld": [],
     "unavailable": "",
 }
+ASSIST_HEAD = [
+    "curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z",
+    "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
+    "counted proposals 3, flagged 2",
+    "model: over_cap; the curator's share of the namespace's daily cost cap is spent; "
+    "2 calls, $0.0013",
+    REPORT[0],
+]
+SERVED = [
+    "opinions: 2",
+    "  Fits the guide (In the guide's scope): refund-window",
+    "  Does not fit the guide (Not a durable fact): lunch-order",
+]
 
 
 def test_an_assist_pass_prints_its_model_line_and_one_line_per_opinion(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when the report leaves out how the model work ended or what it cost, when
-    an opinion is printed without its reason or its key, or when an opinion made on an
-    earlier guide reads like one made on the current guide."""
+    an opinion is printed without its reason or its key, or when a namespace with
+    nothing withheld prints a line about it."""
     _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **ASSIST, "opinions": OPINIONS}))
     code, out, _ = _status(capsys, prog="python -m loom")
     assert code == 0
+    assert out.splitlines() == [*ASSIST_HEAD, *SERVED, *REPORT[1:]]
+    assert "the text of" not in out
+
+
+def _entry(key: str, reason: str, title: str = "") -> dict[str, str]:
+    """A withheld entry as `curator.status` lists it; a server that sends no title for
+    a code sends ""."""
+    return {"memory_id": f"id-of-{key}", "memory_key": key, "reason": reason, "title": title}
+
+
+def test_status_prints_the_withheld_count_and_lines(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a withheld opinion has no line, which reads as a proposal no model was
+    asked about, when the count is the cut list's length, or when a line carries a
+    verdict."""
+    withheld = [
+        _entry("standup-time", "proposal_changed", "Text changed since opinion"),
+        _entry("pager-rota", "evidence_changed", "Guide changed since opinion"),
+        # A code this build has no words for is printed as the server sent it.
+        _entry("on-call", "prompt_changed"),
+    ]
+    answer = {
+        **ANSWER,
+        **ASSIST,
+        "proposals": {**ANSWER["proposals"], "with_opinion": 2, "opinion_withheld": 5},
+        "opinions": {**OPINIONS, "withheld": withheld},
+    }
+    _wired(monkeypatch, tmp_path, _Wire(answer))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    lines = [
+        "  Text changed since opinion: standup-time",
+        "  Guide changed since opinion: pager-rota",
+        "  prompt_changed: on-call",
+    ]
     assert out.splitlines() == [
-        "curator: ok, mode assist; the next pass is due 2027-01-16T07:59:00.000Z",
-        "last pass: cur-1799999940, started 2027-01-15T07:59:00.000Z, completed (ok), 1500 ms; "
-        "counted proposals 3, flagged 2",
-        "model: over_cap; the curator's share of the namespace's daily cost cap is spent; "
-        "2 calls, $0.0013",
-        REPORT[0],
-        "opinions: 2",
-        "  Fits the guide (In the guide's scope): refund-window",
-        "  Does not fit the guide (Not a durable fact): lunch-order"
-        "  (on an earlier revision of the guide)",
+        *ASSIST_HEAD,
+        *SERVED,
+        "needs a new opinion: 5, 3 listed",
+        *lines,
         *REPORT[1:],
     ]
-    assert "the text of" not in out
+
+    # Every entry is listed: the count stands alone. With no served verdict the
+    # withheld lines are the section.
+    answer["proposals"] = {**ANSWER["proposals"], "opinion_withheld": 3}
+    answer["opinions"] = {"items": [], "withheld": withheld, "unavailable": ""}
+    _, out, _ = _status(capsys, prog="python -m loom")
+    assert out.splitlines() == [*ASSIST_HEAD, "needs a new opinion: 3", *lines, *REPORT[1:]]
+
+    # An answer without the count: the entries listed are counted.
+    answer["proposals"] = ANSWER["proposals"]
+    _, out, _ = _status(capsys, prog="python -m loom")
+    assert out.splitlines() == [*ASSIST_HEAD, "needs a new opinion: 3", *lines, *REPORT[1:]]
+
+
+def test_an_older_replicas_earlier_guide_item_prints_as_withheld(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server one release behind serves an opinion given under an earlier revision of
+    the guide in `items`, marked `earlier_guide`, with no `withheld` list and no count.
+    Fails when its verdict is printed: it answers a guide the namespace no longer has."""
+    first, second = OPINIONS["items"]
+    older = {
+        "items": [{**first, "earlier_guide": False}, {**second, "earlier_guide": True}],
+        "unavailable": "",
+    }
+    _wired(monkeypatch, tmp_path, _Wire({**ANSWER, **ASSIST, "opinions": older}))
+    code, out, _ = _status(capsys, prog="python -m loom")
+    assert code == 0
+    assert out.splitlines() == [
+        *ASSIST_HEAD,
+        "opinions: 1",
+        SERVED[1],
+        "needs a new opinion: 1",
+        "  Guide changed since opinion: lunch-order",
+        *REPORT[1:],
+    ]
+    assert "Does not fit" not in out
 
 
 @pytest.mark.parametrize(
@@ -562,6 +640,35 @@ def test_a_section_that_was_not_computed_says_why_and_the_rest_is_printed(
     ]
 
 
+def test_the_citing_cut_is_printed_under_the_stale_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a `stale` section that lists no fact for its cited document prints
+    as a whole list, when the line is not directly under the section's, or when a
+    finding prints without the server's title."""
+    gone = _item("returns-window", "source_gone", "Source document gone", ref="document:kb/returns")
+    changed = _item("sla", "source_changed", "Source document changed", ref="document:kb/sla")
+    wire = _wired(monkeypatch, tmp_path, _Wire({}))
+    for said in ("too_large", "unavailable"):
+        wire.reply = {"stale": {"items": [changed], "unavailable": "", "citing_unavailable": said}}
+        code, out, _ = _status(capsys)
+        assert code == 0 and out.split("\n")[:3] == [
+            "stale: 1",
+            f"  facts that cite a document: not computed ({said})",
+            "  Source document changed: sla (document:kb/sla)  fix with memory.update_by_id",
+        ]
+    # Judged, or from a server that sends no such field: the findings follow the count.
+    for section in ({"citing_unavailable": ""}, {}):
+        wire.reply = {"stale": {"items": [gone, changed], "unavailable": "", **section}}
+        code, out, _ = _status(capsys)
+        assert code == 0 and out.split("\n")[:3] == [
+            "stale: 2",
+            "  Source document gone: returns-window (document:kb/returns)  fix with memory.update_by_id",
+            "  Source document changed: sla (document:kb/sla)  fix with memory.update_by_id",
+        ]
+        assert "not computed" not in out
+
+
 def test_a_section_the_answer_leaves_out_has_no_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -720,8 +827,13 @@ def _write(op: str, role: str, complete: bool) -> dict[str, Any]:
 
 
 SERVED_OFTEN = (
-    "Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it"
+    "Served on 3 or more of the last 7 days, or to 3 or more readers in them; "
+    "a pin stamps the fact with the person who pins it"
 )
+BREADTH_UNREAD = {
+    "code": "breadth_unread",
+    "title": "Facts read by many readers are not listed: the read record could not be counted",
+}
 PRIMER = {
     "guide_tokens": 240,
     "guide_budget_tokens": 200,
@@ -740,6 +852,8 @@ PINS: dict[str, Any] = {
                 "served_often",
                 SERVED_OFTEN,
                 count=5,
+                readers=4,
+                sessions=9,
                 apply=_write("memory.pin", "writer", False),
             )
         ],
@@ -775,7 +889,8 @@ def test_status_prints_the_primer_and_one_line_per_pin_and_unpin_finding(
     assert code == 0 and out.split("\n")[len(REPORT) - 1 :] == [
         "primer: guide 240 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget",
         "pin: 1",
-        f"  {SERVED_OFTEN} (5): deploy-checklist  fix with memory.pin",
+        f"  {SERVED_OFTEN} (served on 5 of 7 days to 4 readers in 9 sessions): "
+        "deploy-checklist  fix with memory.pin",
         "unpin: 2",
         "  Pinned, with no use labelled in 30 days: old-banner  fix with memory.unpin",
         "  Among the least used pins while the pinned facts are over budget (1): "
@@ -786,6 +901,71 @@ def test_status_prints_the_primer_and_one_line_per_pin_and_unpin_finding(
     for section in ("pin", "unpin"):
         for item in PINS[section]["items"]:
             assert item["value"] not in out and item["memory_id"] not in out
+
+
+def _pin_lines(
+    wire: _Wire, capsys: pytest.CaptureFixture[str], *items: dict[str, Any], **section: Any
+) -> list[str]:
+    """What the command prints for a `pin` section of `items`: its line, then theirs."""
+    wire.reply = {"pin": {"items": list(items), "unavailable": "", **section}}
+    code, out, _ = _status(capsys)
+    assert code == 0
+    # The last line says where the writes' arguments are; none follows an empty list.
+    return out.split("\n")[: 1 + len(items)]
+
+
+def _candidate(key: str, **counts: Any) -> dict[str, Any]:
+    return _item(
+        key, "served_often", SERVED_OFTEN, apply=_write("memory.pin", "writer", False), **counts
+    )
+
+
+def test_a_pin_candidate_prints_days_readers_and_sessions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a candidate's line prints a bare number, a reader count the answer
+    did not make, a session count of 0, or a plural for one reader or one session."""
+    wire = _wired(monkeypatch, tmp_path, _Wire({}))
+    # A server one release behind sends no `readers` key at all.
+    older = _candidate("from-an-older-server", count=4)
+    assert "readers" not in older and "sessions" not in older
+    lines = _pin_lines(
+        wire,
+        capsys,
+        _candidate("both", count=5, readers=4, sessions=9),
+        _candidate("no-session", count=1, readers=4, sessions=0),
+        _candidate("not-counted", count=5, readers=None, sessions=None),
+        _candidate("one-of-each", count=0, readers=1, sessions=1),
+        older,
+    )
+    said = [line.split("(", 1)[1].split(")", 1)[0] for line in lines[1:]]
+    assert lines[0] == "pin: 5"
+    assert said == [
+        "served on 5 of 7 days to 4 readers in 9 sessions",
+        "served on 1 of 7 days to 4 readers",
+        "served on 5 of 7 days",
+        "served on 0 of 7 days to 1 reader in 1 session",
+        "served on 4 of 7 days",
+    ]
+    assert lines[1] == (
+        f"  {SERVED_OFTEN} (served on 5 of 7 days to 4 readers in 9 sessions): "
+        "both  fix with memory.pin"
+    )
+
+
+def test_the_pin_line_says_when_breadth_was_not_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a section that leaves out the facts read by many readers prints a
+    bare count, which reads as every candidate."""
+    wire = _wired(monkeypatch, tmp_path, _Wire({}))
+    items = [_candidate(key, count=3, readers=None, sessions=None) for key in ("a", "b")]
+    assert _pin_lines(wire, capsys, *items, partial=BREADTH_UNREAD)[0] == (
+        "pin: 2 (Facts read by many readers are not listed: the read record could not be counted)"
+    )
+    # A whole section, and one from a server that sends no `partial`, print the count.
+    assert _pin_lines(wire, capsys, *items, partial=None)[0] == "pin: 2"
+    assert _pin_lines(wire, capsys, *items)[0] == "pin: 2"
 
 
 def test_a_primer_within_its_budgets_and_pin_sections_not_computed(

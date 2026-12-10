@@ -81,7 +81,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -187,11 +187,11 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
       # Node runs the TypeScript SDK's credentials beside the Python SDK's
       # (test_sdk_ts_credentials_compat.py).
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -282,7 +282,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -344,7 +344,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -394,7 +394,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -438,7 +438,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -480,7 +480,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -504,7 +504,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -557,8 +557,8 @@ jobs:
           # The PrometheusRule's schema: the CRD catalog at a pinned commit.
           crd='https://raw.githubusercontent.com/datreeio/CRDs-catalog/c86448cbf1a840ca62d119259864863897c8748a/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
-          # The Cloud overlay layers on the EKS one.
-          for overlays in values-eks.yaml values-kind.yaml "values-eks.yaml values-clickhouse-cloud.yaml"; do
+          # The Cloud overlay layers on the EKS one; the cell overlay on both, or on the EKS one alone.
+          for overlays in values-eks.yaml values-kind.yaml "values-eks.yaml values-clickhouse-cloud.yaml" "values-eks.yaml values-clickhouse-cloud.yaml values-cell.yaml" "values-eks.yaml values-cell.yaml"; do
             args=(--set secrets.jwtSecret="$secret")
             for overlay in $overlays; do args+=(-f "$chart/$overlay"); done
             helm lint --strict "$chart" "${args[@]}"
@@ -609,6 +609,105 @@ jobs:
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=169.254.169.254/32
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=0
+          # An existing claim needs its name.
+          refused "cache.volume existingClaim needs cache.existingClaim" --set cache.volume=existingClaim
+          # A workers existing claim needs no claim size: the template it replaces is not rendered.
+          render() { helm template loom "$chart" -f "$chart/values-kind.yaml" --set secrets.jwtSecret="$secret" "$@"; }
+          count() { grep -c -e "$1" <<<"$2" || true; }
+          render --set workers.enabled=true --set workers.claim.size= --set workers.claim.existingClaim=ci-workers >/dev/null || { echo "a workers existing claim still requires claim.size"; exit 1; }
+          # A ReadWriteOnce claim serves one pod: the server's three replicas, an autoscaled
+          # server, two workers pods and one claim for both roles are each refused.
+          claim=(--set cache.volume=existingClaim --set cache.existingClaim=ci)
+          refused "a ReadWriteOnce claim is held by one pod" "${claim[@]}"
+          # An existing claim needs autoscaling off: the HPA owns the count and every
+          # revision records the live replica count, which no bound caps, so any bound
+          # can run more than one pod on the claim.
+          refused "autoscaling must stay off with an existing claim" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true
+          refused "autoscaling must stay off with an existing claim" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true --set autoscaling.maxReplicas=1 --set autoscaling.minReplicas=1
+          refused "autoscaling must stay off with an existing claim" "${claim[@]}" --set replicaCount=1 --set autoscaling.enabled=true --set autoscaling.maxReplicas=1 --set autoscaling.minReplicas=3
+          refused "a ReadWriteOnce claim is held by one pod" --set workers.enabled=true --set workers.replicaCount=2 --set workers.claim.existingClaim=ci
+          refused "would mount the same claim" "${claim[@]}" --set replicaCount=1 --set workers.enabled=true --set workers.claim.existingClaim=ci
+          # The same name arriving as an int on one side and a string on the other is still one
+          # claim, and the refusal must name it rather than fail on the comparison.
+          refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=123 --set replicaCount=1 --set workers.enabled=true --set-string workers.claim.existingClaim=123
+          # What an existing claim renders, read off the output: the named claim and the
+          # Recreate strategy on the web Deployment that mounts it, and nothing on one that does
+          # not. The workers keep a claim per pod unless the claim is theirs, and then the
+          # template leaves the StatefulSet and the pod mounts the name.
+          out=$(render --set replicaCount=1 "${claim[@]}" --show-only templates/deployment.yaml)
+          [ "$(count 'claimName: "ci"' "$out")" = 1 ] && [ "$(count 'type: Recreate' "$out")" = 1 ] || { echo "the web Deployment does not render its claim with Recreate"; exit 1; }
+          out=$(render --show-only templates/deployment.yaml)
+          [ "$(count 'claimName:' "$out")" = 0 ] && [ "$(count 'type: Recreate' "$out")" = 0 ] || { echo "a default render mounts a claim"; exit 1; }
+          out=$(render --set workers.enabled=true --show-only templates/workers.yaml)
+          [ "$(count 'volumeClaimTemplates:' "$out")" = 1 ] && [ "$(count 'claimName:' "$out")" = 0 ] || { echo "the default workers render does not keep a claim per pod"; exit 1; }
+          out=$(render --set workers.enabled=true --set workers.claim.existingClaim=ci-workers --show-only templates/workers.yaml)
+          [ "$(count 'volumeClaimTemplates:' "$out")" = 0 ] && [ "$(count 'claimName: "ci-workers"' "$out")" = 1 ] && [ "$(count 'podManagementPolicy: Parallel' "$out")" = 1 ] || { echo "a workers existing claim does not replace the claim template"; exit 1; }
+          both=(--set replicaCount=1 "${claim[@]}" --set workers.enabled=true --set workers.claim.existingClaim=ci-workers)
+          server=$(render "${both[@]}" --show-only templates/deployment.yaml)
+          workers=$(render "${both[@]}" --show-only templates/workers.yaml)
+          [ "$(count 'claimName: "ci"' "$server")" = 1 ] && [ "$(count 'claimName:' "$server")" = 1 ] && [ "$(count 'type: Recreate' "$server")" = 1 ] && [ "$(count 'claimName: "ci-workers"' "$workers")" = 1 ] && [ "$(count 'claimName:' "$workers")" = 1 ] || { echo "each role does not mount only its own claim"; exit 1; }
+          # One replica is the property the claim needs; Recreate alone does not say it, and a
+          # two-digit count would slip past a [2-9] match.
+          out=$(render "${both[@]}" --show-only templates/deployment.yaml)
+          [ "$(count '^  replicas: ' "$out")" = "$(count '^  replicas: 1$' "$out")" ] || { echo "an accepted render puts more than one replica on a claim"; exit 1; }
+          # No HPA targets the workers pods, so their claim renders with the server autoscaled:
+          # one HPA, the claim on the workers pod, none on the server.
+          ws=(--set replicaCount=1 --set autoscaling.enabled=true --set workers.enabled=true --set workers.claim.existingClaim=ci-workers)
+          out=$(render "${ws[@]}")
+          server=$(render "${ws[@]}" --show-only templates/deployment.yaml)
+          workers=$(render "${ws[@]}" --show-only templates/workers.yaml)
+          [ "$(count 'kind: HorizontalPodAutoscaler' "$out")" = 1 ] && [ "$(count 'claimName:' "$server")" = 0 ] && [ "$(count 'claimName: "ci-workers"' "$workers")" = 1 ] || { echo "a workers claim does not render with the server autoscaled"; exit 1; }
+          # A numeric server claim and a string workers claim are two different names, not a
+          # type error: both are valid claim names on their own.
+          out=$(render --set replicaCount=1 --set cache.volume=existingClaim --set cache.existingClaim=123 --set workers.enabled=true --set-string workers.claim.existingClaim=worker-cache)
+          [ "$(count 'claimName: "123"' "$out")" = 1 ] && [ "$(count 'claimName: "worker-cache"' "$out")" = 1 ] || { echo "a numeric claim and a string claim do not render together"; exit 1; }
+          # The other way round: a string server claim beside a numeric workers claim.
+          out=$(render --set replicaCount=1 --set cache.volume=existingClaim --set-string cache.existingClaim=srv --set workers.enabled=true --set workers.claim.existingClaim=456)
+          [ "$(count 'claimName: "srv"' "$out")" = 1 ] && [ "$(count 'claimName: "456"' "$out")" = 1 ] || { echo "a string claim and a numeric claim do not render together"; exit 1; }
+          # A numeric claim name must render as a quoted string: unquoted `claimName: 123`
+          # is YAML-parsed as an int and Kubernetes rejects the Deployment's string field.
+          out=$(render --set replicaCount=1 --set cache.volume=existingClaim --set cache.existingClaim=123 --show-only templates/deployment.yaml)
+          [ "$(count 'claimName: "123"' "$out")" = 1 ] || { echo "a numeric claim name does not render as a quoted string"; exit 1; }
+          # A claim name is read in its string form: `--set cache.existingClaim=0` arrives as an
+          # int, so testing the value itself refuses a name Kubernetes accepts as "0".
+          for zero in --set --set-string; do
+            if ! out=$(render --set replicaCount=1 --set cache.volume=existingClaim $zero cache.existingClaim=0 --show-only templates/deployment.yaml 2>&1); then
+              echo "$zero cache.existingClaim=0 does not render: $out"; exit 1
+            fi
+            [ "$(count 'claimName: "0"' "$out")" = 1 ] && [ "$(count 'type: Recreate' "$out")" = 1 ] || { echo "$zero cache.existingClaim=0 does not mount claim \"0\""; exit 1; }
+          done
+          # An empty name is what "needs cache.existingClaim" means, set to "" or left unset,
+          # and a blank one is no more a name than an empty one.
+          refused "cache.volume existingClaim needs cache.existingClaim" --set replicaCount=1 --set cache.volume=existingClaim --set-string cache.existingClaim=
+          refused "cache.volume existingClaim needs cache.existingClaim" --set replicaCount=1 --set cache.volume=existingClaim --set-string "cache.existingClaim= "
+          # The workers' name is read the same way: a numeric name mounts the claim instead of
+          # leaving the claim template in place, which keeps a claim per pod and mounts nothing named.
+          if ! out=$(render --set workers.enabled=true --set workers.claim.existingClaim=0 --show-only templates/workers.yaml 2>&1); then
+            echo "a numeric workers claim does not render: $out"; exit 1
+          fi
+          [ "$(count 'volumeClaimTemplates:' "$out")" = 0 ] && [ "$(count 'claimName: "0"' "$out")" = 1 ] || { echo "a numeric workers claim does not mount the claim"; exit 1; }
+          # One claim named 0 on one side and "0" on the other is still one claim.
+          refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=0 --set replicaCount=1 --set workers.enabled=true --set workers.claim.existingClaim=0
+          refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=0 --set replicaCount=1 --set workers.enabled=true --set-string workers.claim.existingClaim=0
+          # A zero-named claim takes the same autoscaling refusal as any other claim.
+          refused "autoscaling must stay off with an existing claim" --set cache.volume=existingClaim --set cache.existingClaim=0 --set replicaCount=1 --set autoscaling.enabled=true
+          # Both mounts read the name through loom.claimName, which trims it, so the guard
+          # compares that form. The raw values can differ by surrounding whitespace while
+          # both roles render one claim name: that must be refused, and the refusal must
+          # name the trimmed name rather than the padded value.
+          padded="cache.existingClaim ci: the server and the workers would mount the same claim"
+          refused "$padded" --set cache.volume=existingClaim --set "cache.existingClaim= ci" --set replicaCount=1 --set workers.enabled=true --set-string workers.claim.existingClaim=ci
+          # Whitespace on both sides is still one claim once trimmed.
+          refused "$padded" --set cache.volume=existingClaim --set "cache.existingClaim= ci" --set replicaCount=1 --set workers.enabled=true --set-string "workers.claim.existingClaim=ci "
+          # A numeric name padded on one side is the same name in its string form too.
+          refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=123 --set replicaCount=1 --set workers.enabled=true --set-string "workers.claim.existingClaim= 123"
+          # Different names still render, each role mounting its own trimmed name.
+          if ! out=$(render --set cache.volume=existingClaim --set "cache.existingClaim= ci" --set replicaCount=1 --set workers.enabled=true --set-string "workers.claim.existingClaim=ci-workers " 2>&1); then
+            echo "two differently named claims do not render: $out"; exit 1
+          fi
+          [ "$(count 'claimName: "ci"' "$out")" = 1 ] && [ "$(count 'claimName: "ci-workers"' "$out")" = 1 ] || { echo "two differently named claims do not render as two claims"; exit 1; }
+          [ "$(count 'claimName: " ci"' "$out")" = 0 ] && [ "$(count 'claimName: "ci-workers "' "$out")" = 0 ] || { echo "a claim mounts its name with surrounding whitespace"; exit 1; }
+          echo "an existing claim renders as expected"
       - name: install PyYAML for the render gates
         run: |
           python3 -m pip install --quiet --user --require-hashes --only-binary=:all: -r scripts/gates/requirements.txt
@@ -618,6 +717,9 @@ jobs:
       # No Loom pod reaches the instance metadata service, with the policy on or off.
       - name: metadata egress
         run: python3 scripts/gates/helm_metadata_egress.py
+      # The workers StatefulSet: a claim per pod, a publish without a surge, the web cache unchanged.
+      - name: workers
+        run: python3 -m scripts.gates.helm_workers
       # Native assistant enablement adds no workload, store or network access.
       - name: assistant isolation
         run: python3 scripts/gates/helm_assistant_isolation.py
@@ -629,6 +731,21 @@ jobs:
         run: python3 -m scripts.gates.helm_tls
       - name: private cell probe
         run: python3 -m scripts.gates.helm_cell_probe
+      # The cell overlay: git mirrors cloned on the workers pods only, and settings the build has.
+      - name: cell values
+        run: python3 -m scripts.gates.helm_cell_values
+      # The web pods switch every compiler tier off; the chart's list matches COMPILER_TIER_SWITCHES.
+      - name: compiler tiers off the web pods
+        run: python3 -m scripts.gates.helm_compiler_tiers
+      - name: install promtool v3.5.0
+        run: |
+          curl -sSfL -o /tmp/prometheus.tgz https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz
+          echo "e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a  /tmp/prometheus.tgz" | sha256sum -c -
+          tar -xzf /tmp/prometheus.tgz -C /tmp prometheus-3.5.0.linux-amd64/promtool
+          sudo install /tmp/prometheus-3.5.0.linux-amd64/promtool /usr/local/bin/promtool
+      # The server-fault SLO expression monitoring.md states, run as a recording rule.
+      - name: server-fault SLO rule tests
+        run: python3 -m scripts.gates.server_fault_promtool
 
   agent-plugins:
     needs: validate-ref
@@ -639,7 +756,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -678,7 +795,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -709,7 +826,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -738,7 +855,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -768,8 +885,8 @@ jobs:
   # Each part is its own runner and ClickHouse. The numbered parts each run their
   # share of tests/integration (LOOM_TEST_SHARD, whole files: tests/_shards.py)
   # against an auth-off server; the isolation gates part runs the provider staging
-  # tests, the tenant-isolation gates against an auth-on server, and the
-  # analyzer corpus.
+  # tests, the tenant-isolation gates against an auth-on server, the usage meter's
+  # cases against a server enforcing the history policy, and the analyzer corpus.
   integration:
     name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || format('part {0} of 6', matrix.part) }}
     needs: [validate-ref, clickhouse]
@@ -835,7 +952,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -853,7 +970,7 @@ jobs:
       - name: Apply migrations
         id: migrate
         run: python -m server.core.schema.migrate
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: matrix.part == '1'
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -950,6 +1067,7 @@ jobs:
           pytest tests/integration -q --durations=20
           --ignore=tests/integration/test_mirror_checked_search_http.py
           --ignore=tests/integration/test_mirror_checked_list_http.py
+          --ignore=tests/integration/test_usage_meter_requests.py
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
@@ -1056,6 +1174,7 @@ jobs:
           tests/integration/test_run_begin_claims.py
           tests/integration/test_run_retract_credit.py
           tests/integration/test_mcp_session_run_scope.py
+          tests/integration/test_read_receipts_narrowed_token.py
           tests/integration/test_projection_failures_restricted.py
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py
@@ -1070,6 +1189,30 @@ jobs:
           tests/integration/test_copy_rules_stored.py
           tests/integration/test_copy_rule_erasure.py
           tests/integration/test_copy_rule_unattended.py
+          tests/integration/test_copy_rule_runs_worker.py
+      # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
+      # against a server that enforces the history policy (`policy_mode` is read at boot).
+      - name: Boot control plane with the history policy enforced
+        id: policy_on
+        if: matrix.part == 'isolation' && !cancelled() && steps.migrate.outcome == 'success'
+        env:
+          LOOM_POLICY_MODE: enforce
+          LOOM_INSTANCE_LABEL: "ci:integration-policy"
+        run: |
+          LOOM_WEB_WORKERS=3 PORT=7779 nohup sh scripts/serve.sh > server-policy.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fsS http://localhost:7779/v1/health && exit 0
+            sleep 1
+          done
+          echo "policy-enforcing control plane never became healthy"
+          tail -100 server-policy.log
+          exit 1
+      - name: pytest usage meter (history policy enforced)
+        if: matrix.part == 'isolation' && !cancelled() && steps.policy_on.outcome == 'success'
+        env:
+          LOOM_BASE_URL: http://localhost:7779
+          LOOM_POLICY_MODE: enforce
+        run: pytest -q tests/integration/test_usage_meter_requests.py
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would
@@ -1085,6 +1228,7 @@ jobs:
           path: |
             server.log
             server-auth.log
+            server-policy.log
             extractor.log
 
   # The seconds per test file of both suites, which the next split balances by when
@@ -1105,7 +1249,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -1183,6 +1327,14 @@ jobs:
       # Stock Postgres with one synchronous standby (dev/ci_start_postgres.sh).
       LOOM_STORAGE_AUTHORITY: postgres
       LOOM_PG_DSN: postgres://loom:loomdev@localhost:5432/loom
+      # The smallest pool and session caps boot accepts, so a request path that holds both
+      # pooled connections while it waits for a third (a nested hold) waits out the 5 s and
+      # fails its test. Reads that only queue side by side pass: the long wait keeps the
+      # other tests' requests from being refused.
+      LOOM_PG_POOL_MAX_SIZE: "2"
+      LOOM_PG_DEDICATED_MAX_SESSIONS: "1"
+      LOOM_PG_DEDICATED_LONG_MAX_SESSIONS: "1"
+      LOOM_PG_ACQUIRE_WAIT_MS: "5000"
       # The cells router's directory: a database of its own on the same server.
       LOOM_ROUTER_PG_DSN: postgres://loom:loomdev@localhost:5432/loom_router
       # An org's own Postgres with pg_clickhouse, reading the SQL surface
@@ -1197,7 +1349,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -1206,6 +1358,9 @@ jobs:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: |
           uv sync --locked --python "${PYTHON_PATH}" --extra dev --extra code
+          # The worker package, beside the server: tests/integration/test_worker_disconnect.py
+          # serves the worker's revoke route over its credential store.
+          uv pip install --python "$PWD/.venv/bin/python" --no-deps ./source_worker
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Start ClickHouse (loom config + lemmagen dictionary)
         run: bash dev/ci_start_clickhouse.sh
@@ -1213,6 +1368,25 @@ jobs:
         env:
           LOOM_PG_IMAGE: postgres:${{ matrix.postgres }}
         run: bash dev/ci_start_postgres.sh
+      # psql, pg_dump and pg_restore of the server's major, first on PATH, for the
+      # backup drill's Postgres stages (tests/integration/test_backup_drill_pg.py).
+      - name: Install the Postgres client of the server's major
+        if: ${{ matrix.profile == 'storage' }}
+        env:
+          PG_MAJOR: ${{ matrix.postgres }}
+        run: |
+          set -euo pipefail
+          keys=/usr/share/postgresql-common/pgdg
+          sudo install -d "$keys"
+          # The PGDG signing key, fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, pinned by hash.
+          sudo curl -fsSL -o "$keys/apt.postgresql.org.asc" https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  $keys/apt.postgresql.org.asc" | sha256sum -c -
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $codename-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends "postgresql-client-$PG_MAJOR"
+          echo "/usr/lib/postgresql/$PG_MAJOR/bin" >> "$GITHUB_PATH"
       - name: Create the router directory's database
         run: docker exec loom-pg psql -U loom -d loom -qc "CREATE DATABASE loom_router"
       - name: Start Postgres with pg_clickhouse
@@ -1245,9 +1419,12 @@ jobs:
         run: >-
           pytest -q
           tests/integration/test_pg_authority.py
+          tests/integration/test_pg_connection_budget.py
           tests/integration/test_mcp_worker_pg_fence.py
           tests/integration/test_mcp_worker_pg_erasure.py
           tests/integration/test_mcp_worker_pg_member_page.py
+          tests/integration/test_worker_authorize_routes.py
+          tests/integration/test_worker_disconnect.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_knowledge_pg_heads.py
@@ -1287,9 +1464,13 @@ jobs:
           tests/integration/test_memory_expiry.py
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
+          tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
+          tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
+          tests/integration/test_consolidation_run_ids.py
+          tests/integration/test_memory_id_liveness.py
           tests/integration/test_bulk_conflicts.py
           tests/integration/test_blacklist.py
           tests/integration/test_idempotency.py
@@ -1301,9 +1482,12 @@ jobs:
           tests/integration/test_router_directory_pg.py
           tests/integration/test_pg_online_index.py
           tests/integration/test_pg_newest_key_ids.py
+          tests/integration/test_pg_file_rows.py
           tests/integration/test_pg_delivery_barrier.py
           tests/integration/test_pg_owned_cleanup.py
           tests/integration/test_cell_unset_gate_pg.py
+          tests/integration/test_upgrade_vacuum_check_pg.py
+          tests/integration/test_backup_drill_pg.py
           tests/integration/test_cell_prepare.py
           tests/integration/test_cell_prepared_bot_native.py
           tests/integration/test_cell_bot_bootstrap_native.py
@@ -1327,6 +1511,7 @@ jobs:
           tests/integration/test_cell_control_fence.py
           tests/integration/test_directory_control_cleanup.py
           tests/integration/test_cell_org_triggers_pg.py
+          tests/integration/test_org_registry_pg.py
           tests/integration/test_source_access_store.py
           tests/integration/test_source_document_store.py
           tests/integration/test_worker_copy_withhold.py
@@ -1491,7 +1676,8 @@ jobs:
       # authority never held, and the isolation part's other files (run claims, the
       # extraction queue, projection failures) hold no Postgres row: they run on the
       # ClickHouse job. Of the copy rule runs, one test reads its proposal back through
-      # the Postgres read paths; the others read ClickHouse rows and run on that job.
+      # the Postgres read paths and one looks a `served_to` rule's receipts up by the
+      # authority's heads; the others read ClickHouse rows and run on that job.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -1514,6 +1700,9 @@ jobs:
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_pg_authority.py
           tests/integration/test_copy_rule_unattended.py::test_a_requested_run_proposes_under_the_postgres_authority
+          tests/integration/test_copy_rule_runs_worker.py::test_a_scheduled_pass_proposes_under_the_postgres_authority
+          tests/integration/test_copy_rule_runs_worker.py::test_a_pass_stopped_between_a_rules_writes_and_its_run_record_copies_nothing_twice
+          tests/integration/test_copy_rule_preview.py::test_a_rule_with_served_to_runs_under_the_postgres_authority
           -k "not test_a_duplicate_never_resolves_to_a_canonical_outside_the_scope
           and not test_a_superseded_hit_never_names_a_successor_outside_the_scope"
       # Last in the storage profile: `loom reconcile` acts on the whole database,
@@ -1543,7 +1732,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # The gate builds each build's dashboard bundle.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -1551,7 +1740,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -1665,7 +1854,7 @@ jobs:
         id: python
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: false
@@ -1680,7 +1869,7 @@ jobs:
       # request or response shape must regenerate them in the same PR.
       - name: generated ops.ts is current
         run: python scripts/codegen/sdk_ts_gen.py --check
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -1711,7 +1900,7 @@ jobs:
       - name: SDK API documentation with locked tooling
         working-directory: sdk/typescript
         run: npm run docs
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22.13.0"
           package-manager-cache: false
@@ -1756,7 +1945,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
       - name: Adapter tests and mypy --strict
@@ -1792,7 +1981,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
       - name: Build wheel + sdist
@@ -1828,7 +2017,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
       - name: Build the SDK and extension distributions

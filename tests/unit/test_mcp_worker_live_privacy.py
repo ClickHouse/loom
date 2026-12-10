@@ -1,5 +1,6 @@
 """Live document telemetry retains request accounting without the payload."""
 
+import json
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -218,7 +219,7 @@ async def test_live_refuses_unbounded_ignored_argument_names_in_both_transports(
     arguments = {"extra-" + "x" * 8192: True}
     monkeypatch.setattr(http, "_emit_event", Mock())
     monkeypatch.setattr(mcp_call, "_emit_refused", Mock())
-    request = Mock(json=AsyncMock(return_value=arguments))
+    request = Mock(body=AsyncMock(return_value=json.dumps(arguments).encode()))
     with pytest.raises(HTTPException) as refused:
         await http._read_body(knowledge_source_live, request, "r", None)
     assert refused.value.status_code == 422
@@ -407,7 +408,10 @@ def _live_entry(request_id: int, tool: str) -> dict:
     params = (
         {"name": "loom_knowledge_source_live", "arguments": arguments}
         if tool == "direct"
-        else {"name": "loom_op", "arguments": {"op": "knowledge.source.live", **arguments}}
+        else {
+            "name": "loom_op",
+            "arguments": {"op": "knowledge.source.live", "arguments": arguments},
+        }
     )
     return {"jsonrpc": "2.0", "id": request_id, "method": "tools/call", "params": params}
 

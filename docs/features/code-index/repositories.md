@@ -42,8 +42,10 @@ A repository added here gets none of the worker variables
 `LOOM_CODE_TIER_ENV_PASSTHROUGH` names: only the operator's `LOOM_CODE_REPOS_JSON`
 entries do, so a private registry token is never read by a repository an org member chose.
 
-Any signed-in member of an org can add a repository and becomes its first maintainer:
-a sign-in carries the `writer` role, which `code.repo.add` asks of the token itself.
+Any signed-in member of an org can add a repository and becomes its first maintainer
+(through a [delegated token](../../guides/tokens-and-grants.md#delegated-tokens), the
+account that created it does): a sign-in carries the `writer` role, which
+`code.repo.add` asks of the token itself.
 With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a platform admin can (see
 the rules below).
 The remote can be `owner/name` (GitHub shorthand), an HTTPS URL, or an SSH/scp-style
@@ -98,7 +100,9 @@ admins on every transport.
 Rules:
 
 - An org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) active self-service
-  entries, branches included (`REPO_QUOTA`). A branch already indexed, under any
+  entries, branches included, or the limit a platform admin set for it with
+  `/v1/admin/tenant_quota.set` (unit `code_repos`; [org quotas](../../architecture/org-quotas.md)).
+  An add past it answers 409 `REPO_QUOTA`. A branch already indexed, under any
   namespace, or whose namespace holds data or grants you do not administer, is refused
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
@@ -223,6 +227,15 @@ never starts an operator-configured entry; one without a `git_head` watermark is
 until `loom code backfill` runs. Every setting is in the
 [configuration reference](../../reference/configuration.md#code).
 
+An entry's `indexer` key says who builds its index: `local` (the default) or `external`.
+An `external` entry is not cloned, fetched or indexed by this deployment's workers, and
+no replica keeps a mirror of it: another Loom instance builds its index. No operation of
+this build takes an index from another instance, so such an entry has no index.
+`code.repos` and `code.index_status` report the entry's `indexer`. A value that is
+neither skips the entry: the server logs the reason once and counts the entry in
+`loom.code.repos_config_errors`. What such an entry refuses is in the
+[runbook](../../operations/code-index-operations.md#an-entry-indexed-by-another-loom-instance).
+
 ## Who can read
 
 Code namespaces follow the usual grant rules
@@ -257,7 +270,8 @@ row.
 
 An entry's directory row is written by `loom code init`, the first ingest pass that finds
 its mirror cloned, `code.repo.add` and `code.repo.add_branch`, and by `code.repo.set_access`
-on a branch added here that has none. A repository registered `open` keeps that rule when
+on a branch added here that has none. An entry whose `indexer` is `external` has no
+mirror: an ingest pass writes its row. A repository registered `open` keeps that rule when
 its entry later restricts it, until `code.repo.set_access` sets `approval`. A row first
 registered as a memory namespace stays one until an admin of it calls `namespace.register`
 with `kind: "code"`.
@@ -280,7 +294,7 @@ and survives restarts. `code.refresh` (writer) and the admin ops always need a g
 
 | Symptom                                                  | Cause and fix                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A configured entry never indexes                         | no `git_head` watermark: run `loom code init` and `loom code backfill`; or the namespace was added from the page (removed since or not), and the log says the entry is skipped: list it under another namespace                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| A configured entry never indexes                         | no `git_head` watermark: run `loom code init` and `loom code backfill`; or the namespace was added from the page (removed since or not), and the log says the entry is skipped: list it under another namespace; or its `indexer` is `external`, and this deployment does not index it                                                                                                                                                                                                                                                                                                                                                                                                |
 | Adding a repository answers `SANDBOX_UNAVAILABLE`        | this deployment cannot run the sandbox: list the repository in `LOOM_CODE_REPOS_JSON` instead (unless `LOOM_CODE_SANDBOX_REQUIRED` is set, which skips those too), or see the [sandbox requirements](../../operations/code-index-operations.md#repository-job-sandbox)                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Adding a repository answers `AUTH_INSUFFICIENT`          | the message names `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY`: only platform admins add repositories and branches on this deployment, with a token of their own that is not scoped to namespaces                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | A self-service card stays at `error`                     | read `stage_detail` in `code.repos`; a failed clone retries next pass (timeout `LOOM_CODE_BOOTSTRAP_CLONE_TIMEOUT_S`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |

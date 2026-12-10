@@ -147,7 +147,7 @@ class NamespaceRegisterInput(BaseModel):
     consolidation_enabled: bool | None = None  # background memory.consolidate
     # 0.0 inherits the global cap.
     daily_cost_cap_usd: float | None = Field(default=None, ge=0.0)
-    # Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default.
+    # Separate daily cap for each named user_id, USD; 0 inherits the server default.
     daily_user_cost_cap_usd: float | None = Field(default=None, ge=0.0)
     # Existing task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = Field(default=None, max_length=128)
@@ -245,6 +245,11 @@ class NamespaceRegisterOutput(BaseModel):
     updated_at: datetime
     # The visibility stored by this write (`private` for a restricted namespace).
     visibility: VisibilityStr = "private"
+    # When a change of `retention_days` reaches the rows written before it, as an
+    # estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering
+    # deletes them after their restamp and the TTL merge it schedules. Null when the
+    # call changes no retention or the estimate could not be read.
+    retention_applies_by: datetime | None = None
 
 
 class NamespaceListInput(BaseModel):
@@ -252,8 +257,10 @@ class NamespaceListInput(BaseModel):
     # True lists active namespaces only; false includes soft-deleted ones.
     active_only: bool = True
     tags: list[str] = Field(default_factory=list)  # ANY-match filter
-    # At most this many rows, in namespace-name order; 1 to 2,000.
+    # Rows per page, in namespace-name order; 1 to 2,000.
     limit: int = Field(default=200, ge=1, le=2000)
+    # Resume after the previous page with the same filters; unset for the first page.
+    cursor: str | None = None
 
 
 class _NamespaceEntry(BaseModel):
@@ -283,6 +290,10 @@ class _NamespaceEntry(BaseModel):
 class NamespaceListOutput(BaseModel):
     # The org's registry rows matching the filters, in namespace-name order.
     rows: list[_NamespaceEntry]
+    # Pass as `cursor` for the next page; None when this page is the last.
+    next_cursor: str | None = None
+    # True when more rows follow this page (`next_cursor` is set).
+    truncated: bool = False
 
 
 class NamespaceGetInput(BaseModel):
@@ -312,9 +323,10 @@ class NamespaceGetOutput(BaseModel):
     coverage_sweep: bool | None = None
     # True when background `memory.consolidate` runs on this namespace.
     consolidation_enabled: bool | None = None
-    # Upstream spend cap per rolling 24 hours, in USD; 0 inherits the global cap.
+    # Upstream spend cap over the current hour and the 24 before it, in USD; 0 inherits
+    # the global cap.
     daily_cost_cap_usd: float | None = None
-    # Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default.
+    # Separate daily cap for each named user_id, USD; 0 inherits the server default.
     daily_user_cost_cap_usd: float | None = None
     # Task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = None
@@ -325,6 +337,9 @@ class NamespaceGetOutput(BaseModel):
     # Rows older than this many days are deleted, except memory, document and chunk rows
     # under the Postgres authority; 0 inherits the global retention.
     retention_days: int | None = None
+    # Effective conversation TTL in days: namespace `retention_days` when non-zero,
+    # otherwise deployment `retention_conversations_days` (0 = forever).
+    effective_retention_conversations_days: int | None = None
     # Rows older than this many days move to the warm tier; 0 inherits the global tiering.
     warm_days: int | None = None
     # `private` (members only) or `public` (readable org-wide, listed by `namespace.browse`).
@@ -397,7 +412,8 @@ class NamespaceBrowseInput(BaseModel):
     # At most this many rows, most members first.
     limit: int = Field(default=50, ge=1, le=500)
     # `closed` rows (bench/scratch) are omitted unless asked for, and then listed only
-    # where the caller holds a grant or request, or to a flat admin.
+    # where the caller, or a delegated token's creator, holds a grant or request, or to a
+    # flat admin.
     include_closed: bool = False
     # Only these kinds (`memory`, `code`, `bench`), e.g. ["code"] for the Code view; empty
     # lists every kind.
@@ -412,9 +428,10 @@ class _BrowseEntry(BaseModel):
     member_count: int
     requires_approval: bool = False
     created_at: datetime
-    # The resolved join policy (open | approval | closed), the
-    # caller's standing on the row (none | pending | member), and for a code
-    # namespace the repository and branch it indexes.
+    # The resolved join policy (open | approval | closed), the caller's standing on the row
+    # (none | pending | member) and its active role there, and for a code namespace the
+    # repository and branch it indexes. A delegated token's standing is its own grant or
+    # request, and its role the one its gate admits it at.
     join_policy: str = "approval"
     visibility: str = "public"
     my_status: Literal["none", "pending", "member"] = "none"
@@ -422,8 +439,8 @@ class _BrowseEntry(BaseModel):
     repo: str = ""
     branch: str = ""
     # The current revision of the namespace's guide (the `expected_revision` of its next
-    # `namespace.guide_set`) and its one-line summary, for a public row or one the caller
-    # belongs to; 0 and "" when it never had a guide, and "" when the guide was cleared.
+    # `namespace.guide_set`) and its one-line summary, for a public row or one listed with
+    # a `my_role`; 0 and "" when it never had a guide, and "" when the guide was cleared.
     guide_revision: int = 0
     guide_summary: str = ""
 
@@ -540,6 +557,11 @@ class _MineEntry(BaseModel):
     # role shown is the creator's. Restricted namespaces are never inherited
     # and never appear this way.
     inherited: bool = False
+    # True when the caller took the namespace up, so a session's context pack reads its
+    # guide and pinned memories; False when the caller reaches it and did not. None where
+    # nothing is judged: the kind is not `memory`, the status is not `active`, or the
+    # take-up state could not be read.
+    in_sessions: bool | None = None
 
 
 class NamespaceListMineOutput(BaseModel):

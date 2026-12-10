@@ -282,8 +282,11 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             "review": 0,
             "proposal": 0,
         }
-        # A viewer is told which kind its role does not list, with no count of it.
-        assert [(n["kind"], n["cause"]) for n in totals["not_listed"]] == [("skill_draft", "role")]
+        # A viewer is told which kinds its role does not list, with no count of them.
+        assert [(n["kind"], n["cause"]) for n in totals["not_listed"]] == [
+            ("report", "role"),
+            ("skill_draft", "role"),
+        ]
 
         # Two kinds in one call are refused before the handler.
         res = await worklist(kinds=["conflict", "proposal"])
@@ -297,7 +300,8 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
         assert [i["kind"] for i in out["items"]] == ["conflict"] * 5
         # The kinds that are not memory rows are counted and, unnamed, list no entry.
         assert out["entries"] == []
-        assert kinds["definition_dispute"]["total"] == 0 and "skill_draft" not in kinds
+        assert kinds["definition_dispute"]["total"] == 0
+        assert not {"report", "skill_draft"} & set(kinds)
         assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (10, True)
         assert (kinds["proposal"]["total"], kinds["proposal"]["truncated"]) == (0, False)
         # No read was served: the order is the oldest write first.

@@ -15,6 +15,10 @@ import pytest_asyncio
 
 from tests.integration._resources import ch_client_from_env, ch_target, unique_org
 
+pytestmark = pytest.mark.lite_differs(
+    "creates ClickHouse users or settings profiles; chDB runs every statement as its one user"
+)
+
 # The nine keys of one group: the statement returns nothing else, the raw text included.
 _GROUP_KEYS = {
     "query_hash",
@@ -539,8 +543,8 @@ async def _worker_turns(org: str, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     selection, turn = worker.repo.active_after, worker._source
     turned: list[str] = []
 
-    async def own_org(after: str, limit: int) -> list[dict[str, Any]]:
-        return [row for row in await selection(after, 1000) if row["org"] == org]
+    async def own_org(after: str, limit: int, refused: Any = ()) -> list[dict[str, Any]]:
+        return [row for row in await selection(after, 1000, refused) if row["org"] == org]
 
     async def recorded(source: dict[str, Any], deadline: float) -> int:
         turned.append(str(source["name"]))

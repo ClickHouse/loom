@@ -14,6 +14,7 @@ import pytest
 
 from server.core import pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory
 
 NUL = "a\x00b"
@@ -142,6 +143,47 @@ async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) 
     assert await pg_memory.chunk_heads("o", []) == {}
 
 
+_DUP_ROWS = [
+    RowKey("n", "a", "u", "s", "k2"),
+    RowKey("n", "a", "u", "s2", "k1"),
+    RowKey("n", "a", "v", "s", "k1"),
+    RowKey("n", "a", "u", "s", "k2"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scope, narrowed",
+    [
+        (WHOLE_NAMESPACE, ""),
+        (OWN_USER, " AND user_id = $7"),
+        (OWN_SESSION, " AND user_id = $7 AND session_id = $8"),
+    ],
+)
+async def test_duplicate_status_reads_each_row_once_on_its_exact_key(
+    fake: _PG, scope: ReadFilters, narrowed: str
+) -> None:
+    fake.rows = [
+        {**dict(zip(RowKey._fields, _DUP_ROWS[0], strict=True)), "row_status": "duplicate"},
+        {**dict(zip(RowKey._fields, _DUP_ROWS[1], strict=True)), "row_status": "active"},
+    ]
+    found = await pg_memory.duplicate_status("o", _DUP_ROWS, scope=scope)
+    assert [(f.memory_key, f.status) for f in found] == [("k2", "duplicate"), ("k1", "active")]
+    sql, args = fake.only()
+    assert list(zip(*args[:6], strict=True)) == [("o", *r) for r in sorted(set(_DUP_ROWS))]
+    assert pg_memory._EXACT_KEYS in sql
+    assert sql.endswith("WHERE c.row->>'tombstoned_at' IS NULL" + narrowed)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_status_sends_nothing_for_rows_it_cannot_hold(fake: _PG) -> None:
+    rows = [RowKey("n", "a", "u", "s", ""), RowKey("n", NUL, "u", "s", "k")]
+    assert await pg_memory.duplicate_status("o", rows, scope=OWN_USER) == []
+    assert await pg_memory.duplicate_status(NUL, [_DUP_ROWS[0]], scope=OWN_USER) == []
+    assert await pg_memory.duplicate_status("o", [], scope=WHOLE_NAMESPACE) == []
+    assert fake.calls == []
+
+
 @pytest.mark.asyncio
 async def test_parked_heads_page_by_namespace_and_seq(fake: _PG) -> None:
     mid = uuid.uuid4()
@@ -188,14 +230,19 @@ async def test_head_by_key_of_one_identity(fake: _PG) -> None:
 @pytest.mark.asyncio
 async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> None:
     fake.rows = [{"scope": "n", "generation": 4}]
-    assert await pg_memory.unsearchable_through("o", ["n", NUL]) == {"n": 4}
+    seen = await pg_memory.barrier("o", ["n", NUL], pg_memory.SEARCHED, 0.0)
+    assert seen == pg_memory.Barrier({"n": 4}, False)
     sql, args = fake.only()
     assert args[2] == ["n"] and "g.scope = ANY($3::text[])" in sql
+    assert "namespace_write_stamps" not in sql  # no window, no stamps
     fake.calls.clear()
-    await pg_memory.unsearchable_through("o", None)
+    await pg_memory.barrier("o", None, pg_memory.SEARCHED, 0.0)
     sql, args = fake.only()
     assert len(args) == 2 and "ANY(" not in sql
-    assert await pg_memory.unsearchable_through(NUL, None) == {}
+    assert await pg_memory.barrier(NUL, None, pg_memory.SEARCHED, 20.0) == pg_memory.Barrier(
+        {}, False
+    )
+    assert len(fake.calls) == 1  # Postgres holds no such org: nothing sent
 
 
 @pytest.mark.asyncio
@@ -266,9 +313,71 @@ async def test_the_namespaces_of_an_id_are_read_only_for_a_real_id(fake: _PG) ->
     assert await pg_memory.namespaces_of_id("o", "not-a-uuid") == []
     assert await pg_memory.namespaces_of_id(NUL, str(uuid.uuid4())) == []
     assert fake.calls == []
-    fake.rows = [{"namespace": "n1"}, {"namespace": "n2"}]
-    assert await pg_memory.namespaces_of_id("o", str(uuid.uuid4())) == ["n1", "n2"]
-    fake.only()
+    mid = uuid.uuid4()
+    fake.rows = [
+        _id_head("n2", mid),
+        _id_head("n1", mid),
+        _id_head("n1", mid),  # a second key of n1
+        _id_head("n3", mid, deleted_at="2026-02-03T04:05:06"),
+        _id_head("n4", mid, head_status="rejected", redacted=True),
+    ]
+    assert await pg_memory.namespaces_of_id("o", str(mid)) == ["n1", "n2", "n4"]
+    sql, args = fake.only()
+    assert args == ("o", [mid])
+    assert "FROM loom.memory_current WHERE org = $1 AND memory_id = ANY($2::uuid[])" in sql
+
+
+def _id_head(namespace: str, memory_id: uuid.UUID, **over: Any) -> dict[str, Any]:
+    """One row of the head statement of `pg_memory.live_heads`."""
+    row = {
+        "namespace": namespace,
+        "memory_id": memory_id,
+        "deleted_at": None,
+        "head_status": "active",
+        "redacted": False,
+    }
+    return {**row, **over}
+
+
+@pytest.mark.asyncio
+async def test_live_heads_reads_only_real_ids_and_storable_names(fake: _PG) -> None:
+    """An id that is no UUID is dropped before the statement; an org or a namespace
+    Postgres cannot store, and no id at all, answer nothing with no statement. The
+    tombstone time is the ISO text the row holds, to the second."""
+    from server.memory.store import LIVE_HEADS_IDS_MAX, IdHead
+
+    a, b = sorted([uuid.uuid4(), uuid.uuid4()])
+    assert await pg_memory.live_heads("o", []) == []
+    assert await pg_memory.live_heads("o", ["not-a-uuid"]) == []
+    assert await pg_memory.live_heads(NUL, [str(a)]) == []
+    assert await pg_memory.live_heads("o", [str(a)], [NUL]) == []
+    assert await pg_memory.live_heads("o", [str(a)], []) == []  # no namespace, not every one
+    with pytest.raises(ValueError, match="at most 1000 ids"):
+        await pg_memory.live_heads("o", [str(a)] * (LIVE_HEADS_IDS_MAX + 1))
+    assert fake.calls == []
+
+    fake.rows = [
+        _id_head("n", a, deleted_at="2026-02-03T04:05:06"),
+        _id_head("n", b, head_status="rejected", redacted=True),
+    ]
+    heads = await pg_memory.live_heads("o", [str(b), "not-a-uuid", str(a).upper(), str(a)])
+    assert heads == [
+        IdHead("n", str(a), datetime(2026, 2, 3, 4, 5, 6), "active", False),
+        IdHead("n", str(b), None, "rejected", True),
+    ]
+    sql, args = fake.only()
+    assert args == ("o", [a, b])
+    assert "namespace = ANY" not in sql
+    assert sql.endswith("ORDER BY namespace, memory_id")
+    assert "row->>'tombstoned_at' AS deleted_at" in sql
+    assert "coalesce(row->>'status', 'active') AS head_status" in sql
+    assert "row->>'redacted_at' IS NOT NULL AS redacted" in sql
+
+    fake.calls.clear()
+    await pg_memory.live_heads("o", [str(a)], ["n2", NUL, "n1", "n1"])
+    sql, args = fake.only()
+    assert args == ("o", [a], ["n1", "n2"])
+    assert "AND namespace = ANY($3::text[]) ORDER BY namespace, memory_id" in sql
 
 
 @pytest.mark.asyncio
@@ -434,3 +543,28 @@ async def test_each_head_read_serves_the_counter_row(fake: _PG, read: Any, pick:
     assert (head["evidence_count"], head["recall_count"], head["last_recalled_at"]) == (2, 5, late)
     # The fake answers any statement, so pin the join as well as the overlay.
     assert any("loom.memory_usage_counters" in sql for sql, _ in fake.calls)
+
+
+async def test_heads_at_values_reads_the_named_values(fake: _PG) -> None:
+    """A graph fence's head read: the (id, hash) pairs in one plain statement, narrowed to
+    the one key when given, with only the fields a fence tests; text Postgres cannot store
+    reads no head and sends nothing."""
+    mid = str(uuid.uuid4())
+    fake.rows = [{"memory_id": uuid.UUID(mid), "content_sha256": "h", "head": {"status": "active"}}]
+    key = ("a", "u", "s", "k")
+    (head,) = await pg_memory.heads_at_values("o", "n", [(mid, "h")], key=key)
+    assert (head["memory_id"], head["content_sha256"], head["status"]) == (mid, "h", "active")
+    assert head["sensitivity"] == "" and head["entities"] == []  # stored sparse: defaults
+    assert set(head) == {*pg_memory._FENCE_FIELDS, "memory_id", "content_sha256"}
+    sql, args = fake.only()
+    assert "memory_current" in sql
+    assert args == ("o", "n", [uuid.UUID(mid)], ["h"], *key)
+    fake.calls.clear()
+    await pg_memory.heads_at_values("o", "n", [(mid, "h")])
+    sql, args = fake.only()
+    assert "c.agent" not in sql and len(args) == 4
+    fake.calls.clear()
+    assert await pg_memory.heads_at_values(NUL, "n", [(mid, "h")]) == []
+    assert await pg_memory.heads_at_values("o", "n", [(mid, "h")], key=("a", NUL, "s", "k")) == []
+    assert await pg_memory.heads_at_values("o", "n", []) == []
+    assert fake.calls == []

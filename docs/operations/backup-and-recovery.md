@@ -137,18 +137,44 @@ python dev/restore_loom.py --in-dir ./backups/<date> --database loom_restore --d
 python dev/restore_loom.py --in-dir ./backups/<date> --database loom_restore --skip-idempotency
 python dev/restore_loom.py --in-dir ./backups/<date> --into-live \
   --tables memory,memory_versions,memory_code_link_queue   # one end of a view needs the other
-./scripts/ops/backup_drill.sh [--full-restore]   # round-trip check into a scratch database
+./scripts/ops/backup_drill.sh [--full-restore] [--postgres]   # round trip into scratch databases
 ```
 
-`scripts/ops/backup_drill.sh` dumps the live database to a temporary directory and
-checks the manifest against a row-count snapshot. With `--full-restore` it restores into
-a scratch database `<db>_drill`, compares every table's row count, and drops the scratch
-database on exit. A table that collapses rows of one key (`ReplacingMergeTree`,
-`AggregatingMergeTree`, ...) may merge in the scratch database right after its attach;
-fewer rows there is a warning once a merge has run, and a failure otherwise. It only reads the live database. Run the drill on a schedule.
+`scripts/ops/backup_drill.sh`, which needs bash 5 or later and `jq`, dumps the live
+database to a temporary directory and checks the manifest against a row-count snapshot.
+With `--full-restore` it restores into a scratch database `<db>_drill`, compares every
+table's row count, and drops the scratch database on exit. A table that collapses rows of
+one key (`ReplacingMergeTree`, `AggregatingMergeTree`, ...) may merge in the scratch
+database right after its attach; fewer rows there is a warning once a merge has run, and
+a failure otherwise. It only reads the live database. Run the drill on a schedule.
 
 The dump is per table, not a snapshot across tables. Use it to move data between
 clusters, not for disaster recovery.
+
+With `--postgres` the drill also times a dump and restore of a cell's Postgres. It runs
+against a restored copy or point-in-time clone of that Postgres named by
+`LOOM_PG_DRILL_DSN`, never the serving database: a dump holds a lock on every table and one
+snapshot until it ends, which fails a rollout's migrations and holds back vacuum. In one
+repeatable-read snapshot it counts every table of schema `loom`, dumps that snapshot with
+`pg_dump --schema=loom`, restores it with the cell's tenancy marker into `<dbname>_drill` on
+the copy's server (the logical restore of [restoring one store](#restoring-one-store)),
+compares every count and drops the scratch database on exit. It refuses a
+`LOOM_PG_DRILL_DSN` with the host, port and database of `LOOM_PG_DSN` (of any of its hosts),
+and a database another session is connected to. Its role needs `CREATEDB`, the privileges of
+`pg_read_all_stats` (`GRANT pg_read_all_stats TO <role>`, or `pg_monitor`), without which
+other roles' sessions are hidden from it, and read access to schema `loom`, its sequences
+included, which `pg_dump` reads:
+
+```sql
+GRANT USAGE ON SCHEMA loom TO <role>;
+GRANT SELECT ON ALL TABLES IN SCHEMA loom TO <role>;
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA loom TO <role>;
+```
+
+`psql`, `pg_dump` and `pg_restore` at least as new as the server must be on `PATH`;
+`PG_JOBS` sets their parallel jobs (default 4). The ClickHouse dump is removed before
+`pg_dump` starts, so the temporary directory (`TMPDIR`) needs room for the larger of the
+two dumps, not both. The drill ends with one line per stage giving its time.
 
 ## Connected-account authority after a restore
 
@@ -216,11 +242,18 @@ erasure removed the memory from, so a snapshot from before an erasure restored
 elsewhere brings the erased memories back: re-run the same erasure (its scope) after
 such a restore.
 
-`namespace.rollback` and `memory.history` read `loom.memory_versions`, the append-only
-mirror of every insert into `loom.memory` (merges drop superseded versions from
-`loom.memory` itself). Rollback:
+`namespace.rollback` and `memory.history` read `loom.memory_versions`, the mirror of
+every insert into `loom.memory` (merges drop superseded versions from `loom.memory`
+itself). The mirror keeps every version unless a
+[memory retention window](../features/memory/retention-and-erasure.md#configured-retention)
+is in force, which removes a key's versions one window after the key's first write.
+Rollback:
 
-- refuses an `as_of` older than the namespace's history or in the future;
+- refuses an `as_of` older than the namespace's retained history or in the future;
+- refuses an `as_of` before the start of the retention window in force, and names the
+  earliest instant it accepts;
+- leaves a key the retention window has passed
+  ([the plan under a window](../features/memory/history-and-provenance.md#rolling-a-namespace-back-namespacerollback));
 - skips hard-deleted keys (`skipped_no_head`);
 - leaves the embedding worker to re-embed the reinstated heads.
 
@@ -243,7 +276,13 @@ and a deployment has two stores to back up: Postgres and ClickHouse.
 | ClickHouse | search documents and vectors, the chunks of knowledge documents and of long memory values, history past what Postgres keeps, analytics, traces, audit rows | the time since its last backup, for what only it holds; memory revisions and knowledge documents Postgres holds are published again, but not their chunks nor their datasets' rows: `loom reconcile` names each knowledge source to re-chunk, or past 20 its namespace (`loom rechunk`), and each source to ingest again, and a long memory value is searchable by its excerpt until it is set again | the methods above                                              |
 
 The recovery time of a restore is the store's own restore time plus `loom reconcile`,
-which runs again what the restored store lost of the other's record.
+which runs again what the restored store lost of the other's record. For Postgres, the
+store's restore time is what the chosen restore takes on the cell's size: the drill's
+`postgres restore:` line on a copy of the cell for a logical restore, and the service's
+time from the request until the new instance accepts connections for a managed
+point-in-time restore. The total adds every step of
+[restoring one store](#restoring-one-store), `loom migrate`, `loom cell restore` and
+`loom reconcile` included.
 
 ### Restoring one store
 
@@ -287,13 +326,17 @@ existing schema ends by enabling every trigger as an origin trigger, which leave
 
 On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 
-1. Stop it: `kubectl scale deploy/loom --replicas=0`, and `deploy/loom-workers` too with
-   `workers.enabled`; suspend the analytics export, if it is on:
-   `kubectl patch cronjob loom-analytics-export -p '{"spec":{"suspend":true}}'`.
+1. Stop it: `kubectl scale deploy/loom --replicas=0`, and with `workers.enabled`
+   `kubectl scale statefulset/loom-workers --replicas=0`, which deletes the workers' claims
+   (they clone their mirrors again after the restore); suspend the analytics export, if it
+   is on: `kubectl patch cronjob loom-analytics-export -p '{"spec":{"suspend":true}}'`.
 2. A managed service restores into a new service: point the release at it with
    `helm upgrade ... --set replicaCount=0 --set workers.replicaCount=0 --set autoscaling.enabled=false`
    (and the new `clickhouse.host` or `postgres.host`), so no pod starts. The point is the
-   start time the service lists for the backup, or the Postgres recovery target.
+   start time the service lists for the backup, or the Postgres recovery target. On a
+   release that clears payloads, this upgrade and step 3's also carry
+   `--set-string env.LOOM_PG_PAYLOAD_CLEAR_ENABLED=false`
+   ([stopping the clearing](#the-postgres-journal-and-a-clickhouse-restore)).
 3. The Job below runs the release's image. Once a clearing pass has run and the release is
    on a build without `010_revision_delivered_at.sql`, first
    `helm upgrade ... --set image.tag=<a build that carries it>` (or `image.digest`, which
@@ -346,7 +389,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 
 4. Start it again: `helm upgrade` with the release's values file, carrying step 2's new host
    and step 3's `image.tag` or `image.digest` if step 3 set one, and without step 2's three
-   `--set` overrides, and resume the analytics export. Run each `loom rechunk` the reconcile
+   `--set` overrides or the clearing switch's `--set-string` (unless rule 43 keeps the
+   switch off), and resume the analytics export. Run each `loom rechunk` the reconcile
    printed with `kubectl exec deploy/loom -- loom rechunk ...`, and upload and ingest again
    each source it names under "to ingest again". For a cell step 3 closed, reopen it with
    `loom cell limit --cell <cell> --open`, after attach for a cell that is still attaching
@@ -382,15 +426,20 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   and an insert's bound, the margin a write drawn before the point may still commit
   after it) and every Postgres head ClickHouse holds at an older version; then runs the
   erasures, skipping their Postgres steps (they hold, and running them again would
-  delete what the user wrote after the erasure); publishes the held deliveries; then
-  runs again every redaction Postgres records after the point, which scrubs what
-  ClickHouse restored and the cached answers and precedents quoting it;
+  delete what the user wrote after the erasure); publishes the held deliveries, each
+  audit row's window first queued for the audit verifier to verify again, since a
+  republished row keeps the time of its first commit
+  ([verifier](../features/observability/audit.md#the-verifier-worker)); then runs again
+  every redaction Postgres records after the point, which scrubs what ClickHouse
+  restored and the cached answers and precedents quoting it;
 - after a Postgres restore: runs the erasures' Postgres steps and the replay answers'
   on the restored copy, and every redaction ClickHouse records after the point; a
   redacted version that is the copy's live head again (the write that replaced it was
   lost) is scrubbed in place. What was written after the point is lost, as with any
-  point-in-time restore; ClickHouse still holds copies of it, which search does not
-  serve once Postgres has no matching head.
+  point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
+  key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
+  can show the lost rewrite
+  ([storage authority](../architecture/storage-authority.md#erasure)).
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an
@@ -450,7 +499,9 @@ in the restored `memory_versions`; their content survives only while their paylo
 (`row`) is still in the journal. With `LOOM_PG_PAYLOAD_CLEAR_ENABLED`, the
 `pg_payload_clear` worker clears the payloads of the versions every usable backup holds
 ([payload clearing](../architecture/storage-authority.md#payload-clearing)). Leave it off
-when ClickHouse is not backed up: the journal then keeps every payload.
+when ClickHouse is not backed up, or keeps only its newest backup (ClickHouse Cloud's
+default): when that backup fails, no backup holds the cleared versions. The journal then
+keeps every payload.
 
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse
 backup starts. The pass clears a version only once it was delivered to ClickHouse more
@@ -521,6 +572,28 @@ On the [zero-downtime pair](./deployment.md#zero-downtime-pair):
    `LOOM_PG_PAYLOAD_CLEAR_ENABLED=false`. The web containers run no workers, and with the
    previous colour's workers container gone, `--rollback` keeps the current workers.
 4. If that leaves no workers container, fix the cause and run step 2 again.
+
+On the Helm chart, where the settings file turns the switch on
+([payload clearing on a cell](clickhouse-cloud.md#payload-clearing-on-a-cell)), the
+environment ranks above it:
+
+1. Run `helm upgrade` with the release's values files and
+   `--set-string env.LOOM_PG_PAYLOAD_CLEAR_ENABLED=false`.
+2. Wait for `kubectl rollout status deploy/loom` and, with `workers.enabled`,
+   `kubectl rollout status statefulset/loom-workers`.
+3. Confirm that every pod of the release shows the variable `false`, hook Jobs and the
+   analytics export included (`loom-test-health` runs no Loom process):
+
+   ```bash
+   kubectl get pods -l app.kubernetes.io/instance=loom -o json | jq -r '.items[]
+     | .metadata.name + " " + ([.spec.containers[].env[]?
+       | select(.name == "LOOM_PG_PAYLOAD_CLEAR_ENABLED") | .value] | join(","))'
+   ```
+
+Every later `helm upgrade` of [restoring one store](#restoring-one-store) carries the same
+`--set-string` until the one that starts the deployment again: an upgrade renders the env
+from the values it is given, so one without it, and without `--reuse-values`, brings back
+the settings file's `pg_payload_clear_enabled: true` for any pod or hook Job it starts.
 
 A restore that skips these steps can lose the content of the versions committed between
 the backup and the restore; their metadata stays in the journal.

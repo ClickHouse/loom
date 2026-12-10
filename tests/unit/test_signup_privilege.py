@@ -193,6 +193,7 @@ def test_only_an_unrevoked_grant_reserves_a_name() -> None:
         ddl("task_inboxes"),
         ddl("task_poster_policies"),
         ddl("tasks"),
+        ddl("org_admins"),
     ]
 
     asyncio.run(ss.refuse_empowered(_Local(setup), "dev", "carol"))
@@ -230,6 +231,7 @@ def test_a_task_inbox_row_naming_a_subject_reserves_its_name() -> None:
         "INSERT INTO loom.task_poster_policies (org, inbox, poster, kind, mode, version,"
         " is_deleted) VALUES ('dev', 'ops', 'Ned', '*', 'auto', 1, 1)",
         ddl("tasks"),
+        ddl("org_admins"),
         "INSERT INTO loom.tasks (org, inbox, task_id, from_subject, version, is_deleted)"
         " VALUES ('dev', 'gone', generateUUIDv4(), 'Max', 1, 1)",
     ]

@@ -1,9 +1,10 @@
 # The sites tests/unit/test_degraded_unnoted.py scans in the code, memory, knowledge and
-# tracker apps and the LLM clients that name nothing in `degraded`, each with why it need
-# not: broad handlers (`path::function::ordinal`), timeout handlers
-# (`path::function::timeout::ordinal`), refusal handlers (`path::function::refused::ordinal`)
-# and gather branches (`path::function::gather::ordinal`). The test lists the dirs and
-# the categories. The list only shrinks: a site that serves a smaller answer notes it.
+# tracker apps, the vector index engine and the LLM clients that name nothing in `degraded`,
+# each with why it need not: broad handlers (`path::function::ordinal`), timeout handlers
+# (`path::function::timeout::ordinal`), refusal handlers
+# (`path::function::refused::ordinal`) and gather branches
+# (`path::function::gather::ordinal`). The test lists the dirs and the categories. The list
+# only shrinks: a site that serves a smaller answer notes it.
 
 server/code/app/answers.py::_memory_context_cacheable::1                               cache_fallback
 server/code/app/answers_cache.py::_check_stored::1                                     write
@@ -72,12 +73,13 @@ server/code/app/index/pr_overlay.py::_state_generation::1                       
 server/code/app/index/registry.py::ensure_registered::1                                write
 server/code/app/index/retire.py::refresh_code_views::1                                 write
 server/code/app/index/review_brief_build.py::_denylist::1                              settings  # the repository config, read in process: the default refuses fewer files
-server/code/app/index/review_brief_build.py::build_for_merge::3                        write
+server/code/app/index/review_brief_build.py::build_for_merge::1                        write
 server/code/app/index/review_brief_build.py::build_for_open::2                         write
 server/code/app/index/risk_fit.py::refit_namespace::1                                  write  # the weekly refit
 server/code/app/index/sandbox.py::_kill_group::timeout::1                              logged_only_nonanswer  # reaping a killed job: its pipes are closed on our side and it is awaited
 server/code/app/index/scip_delta.py::_declaration_line_test::1                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
 server/code/app/index/scip_delta.py::_declaration_line_test::2                         logged_only_nonanswer  # the SCIP apply's edge filter, a worker pass
+server/code/app/index/scip_delta.py::_gone_at::1                                       logged_only_nonanswer  # the SCIP apply's stale marks, a worker pass: a failed read keeps every mark
 server/code/app/index/scip_delta.py::_indexable_prefixes::1                            logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/tier_health.py::forget::1                                        write  # dropping a tier-health record of a tier the entry no longer runs
@@ -97,8 +99,8 @@ server/code/app/prose_candidates.py::discover_candidates::1                     
 server/code/app/prose_candidates.py::discover_candidates::timeout::1                   logged_only_nonanswer  # the CLI's dry-run decision preview; its status reads deferred
 server/code/app/repo_admin.py::_inherit_tracker_links::1                               write
 server/code/app/repos.py::_code_repo_rows::1                                           full_answer_fallback
+server/code/app/review_brief.py::_mark_found_nothing::1                                write  # the marker of a rebuild that found nothing; _stale_served notes stale_brief_served after it, marked or not
 server/code/app/review_brief.py::_payload_for::1                                       cache_fallback
-server/code/app/review_brief.py::_rebuild::2                                           write  # the marker of a rebuild that failed; _stale_served notes stale_brief_served after it, marked or not
 server/code/app/risk.py::RiskPrefetch._run::1                                          full_answer_fallback
 server/code/app/risk.py::RiskPrefetch.start::1                                         full_answer_fallback
 server/code/app/search/definitions.py::_literal_leg::timeout::1                        answer  # the bound names nothing, as the leg's design says; the run counts it (`literal_read_cut`) and no cache keeps what it built (`degradations.unkeepable`)
@@ -119,6 +121,10 @@ server/code/app/spans.py::span_attrs::1                                         
 server/code/app/symbol/symbol.py::_read_edit_targets::1                                answer  # the batch fails with the read's own error, raised once the example-read group has closed, so the group neither wraps it nor raises it in place of a cancel
 server/code/app/unit_risk.py::read_rows::1                                             cache_fallback
 server/code/app/watches.py::notify_once::1                                             logged_only_nonanswer
+server/core/vectors/index/build.py::_count_build::1                                    telemetry  # the restart counter; a failed count never fails a build
+server/core/vectors/index/build.py::run_once::1                                        logged_only_nonanswer  # the index build worker's pass; one namespace's failure is counted and its index gets no stamp
+server/core/vectors/index/state.py::_state::1                                          write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
+server/core/vectors/index/state.py::verified_states::1                                 noted_by_caller  # the state a search reads before it trusts an index: unreadable means the scan answers in full, and `vector_index_read.record` names the namespace `unverified`
 server/knowledge/app/chunk_writes.py::reset_after_erasure::1                           write  # the index reset or partition drop after an erased write; the write's own answer stands and the erasure step resets too
 server/knowledge/app/connected_accounts.py::_revoke::timeout::1                        write  # the provider revoke after local inactivation; the disconnect is already durable
 server/knowledge/app/connected_accounts.py::token_for::2                               write  # cleanup of the refresh reservation inside a handler that re-raises the failure
@@ -132,6 +138,9 @@ server/knowledge/app/gaps.py::erasure_since::1                                  
 server/knowledge/app/gaps.py::record_miss::1                                           telemetry  # a knowledge-gap miss is telemetry; the search answer is whole
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
 server/knowledge/app/lexical_leg.py::_count::1                                         telemetry  # the tie-group counter of a ranked lexical page; the page is whole
+server/knowledge/app/mcp_worker_authorize.py::finish::1                                fail_closed  # a refusing worker or a store that cannot be read links no account: `unavailable`, as a refused standing answers
+server/knowledge/app/mcp_worker_authorize.py::start::1                                 fail_closed  # a store that cannot be read starts no authorization: `unavailable`, as a refused caller answers
+server/knowledge/app/mcp_worker_credentials.py::revoke_at_worker::timeout::1           answer  # a worker that has not confirmed in time is `pending`, the word the disconnect answers
 server/knowledge/app/mcp_worker_enrollment_flow.py::_spend::1                          write  # spending a failed enrollment's challenge; the enrollment's own error is raised either way
 server/knowledge/app/move.py::_forget_tables::1                                        write  # the moved document's tables left behind; a later delete of the source settles them
 server/knowledge/app/move.py::handle_knowledge_move.one::1                             write  # knowledge.move raises the first failure once every source has answered
@@ -185,14 +194,11 @@ server/knowledge/app/source_worker_turns.py::_release::1                        
 server/knowledge/app/source_worker_turns.py::_retire_revoked::1                        write  # a revoked turn's own retirement of the source's copies; the entry is queued and the answer's retired counts what went
 server/knowledge/app/source_worker_turns.py::handle_knowledge_source_worker_put::refused::2  answer  # put answers status over_budget: nothing was written and the status says so
 server/knowledge/app/sources.py::_Caller.owner::1                                      fail_closed  # an unverifiable caller owns nothing, as one that owns nothing
-server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, as for a reader without the role
+server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, owner or listing state, as for a reader without the role
 server/knowledge/app/sources.py::_source_access::1                                     fail_closed  # unverifiable crawl selectors stay private, as for a non-operator
 server/knowledge/app/sources.py::_source_access::2                                     fail_closed  # unverifiable personal-source details stay private, as for another owner
 server/knowledge/app/sources_queue.py::queued::timeout::1                              write  # the wait for a namespace's sources lease ran out: sources_lease refuses the write as OVERLOADED, nothing smaller is served
-server/knowledge/app/vector_index_build.py::run_once::1                                logged_only_nonanswer  # the index build worker's pass; one namespace's failure is counted and its index gets no stamp
 server/knowledge/app/vector_index_read.py::page::1                                     noted_by_caller  # a failed read of a vector index: the scan answers in full, and `vector_index_read.record` names the namespace `failed`
-server/knowledge/app/vector_index_state.py::_state::1                                  write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
-server/knowledge/app/vector_index_state.py::verified_states::1                         noted_by_caller  # the state a search reads before it trusts an index: unreadable means the scan answers in full, and `vector_index_read.record` names the namespace `unverified`
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
 server/knowledge/app/writes.py::_drop_own_chunks::1                                    write  # cleanup of an erased write's chunks; the write's own error answers
 server/knowledge/app/writes.py::_drop_own_chunks::2                                    write  # retiring a failed write's unpublished chunks; the write's own error answers
@@ -240,7 +246,6 @@ server/memory/app/bulk_rows.py::_bulk_contextualize::1                          
 server/memory/app/bulk_rows.py::_with_attribute_tags::1                                write
 server/memory/app/bulk_rows.py::_with_sensitivity_tag::1                               write
 server/memory/app/bulk_set.py::_audit_bulk_write::1                                    write
-server/memory/app/bulk_set.py::_batched_peers::1                                       cache_fallback
 server/memory/app/bulk_set.py::_bulk_audit::1                                          write
 server/memory/app/bulk_set.py::_bulk_follow_row_supersessions::1                       write
 server/memory/app/bulk_set.py::_bulk_intra_batch_pairs::1                              write
@@ -251,8 +256,8 @@ server/memory/app/bulk_set.py::_bulk_resolve_entities::1                        
 server/memory/app/bulk_set.py::_bulk_run_projections._projection._run::1               write
 server/memory/app/bulk_set.py::_bulk_settle_verdicts::1                                write
 server/memory/app/bulk_set.py::_bulk_settle_verdicts::2                                write
+server/memory/app/bulk_set.py::_bulk_verdicts::1                                       cache_fallback
 server/memory/app/bulk_set.py::_close_overtaken_edges::1                               write
-server/memory/app/bulk_set.py::_namespace_policy::1                                    cache_fallback
 server/memory/app/bulk_set.py::_record_evidence::1                                     write
 server/memory/app/bulk_set.py::_type_floor::1                                          cache_fallback
 server/memory/app/capacity.py::_count::1                                               telemetry
@@ -279,7 +284,6 @@ server/memory/app/conflicts.py::_substitution_verdict::1                        
 server/memory/app/conflicts.py::apply_refines::1                                       write
 server/memory/app/conflicts.py::apply_refines::2                                       write
 server/memory/app/conflicts.py::auto_reinforce_peer::1                                 write
-server/memory/app/conflicts.py::candidate_rows_many::gather::1                         cache_fallback
 server/memory/app/conflicts.py::prefetch_write_config::1                               cache_fallback
 server/memory/app/conflicts.py::same_key_mark::1                                       write
 server/memory/app/consolidate.py::_ask_merge::1                                        write
@@ -290,6 +294,7 @@ server/memory/app/consolidate.py::_record_consolidation_run::1                  
 server/memory/app/consolidate.py::_retire_merged::1                                    write
 server/memory/app/context_pack.py::_value_text::1                                      full_answer_fallback
 server/memory/app/copy_rule_unattended.py::_made::1                                    answer  # the run is recorded and answered with the outcome failed
+server/memory/app/copy_rule_unattended.py::run_unattended::timeout::1                  answer  # the second attempt is given up, and the run is recorded and answered with the first attempt's outcome failed
 server/memory/app/copy_rules.py::_propose::1                                           write
 server/memory/app/coverage_sweep_gate.py::_load::1                                     settings
 server/memory/app/curation.py::quotes_a_redacted_key::1                                cache_fallback
@@ -426,17 +431,19 @@ server/memory/app/restore.py::_restore_landed::1                                
 server/memory/app/restore.py::handle_memory_restore::1                                 write
 server/memory/app/retrieval/retry.py::_call_retrying_empty_block::1                    full_answer_fallback
 server/memory/app/run_retention.py::apply::1                                           write
+server/memory/app/scan_ceiling.py::refresh::1                                          logged_only_nonanswer  # the deferred count beside a write
 server/memory/app/search/anchor_pool.py::_stamp_row_owner::1                           full_answer_fallback
 server/memory/app/search/assemble.py::_assemble_final_hits::4                          full_answer_fallback
 server/memory/app/search/assemble.py::_assemble_final_hits::5                          telemetry
-server/memory/app/search/embed.py::_bounded_query_embed::timeout::1                    full_answer_fallback  # a timed-out attempt is retried; the last one raises EMBED_TIMEOUT
+server/memory/app/search/embed.py::_bounded_embed::timeout::1                          full_answer_fallback  # a timed-out attempt is retried; the last one raises EMBED_TIMEOUT
 server/memory/app/search/embed.py::_embed_text_and_window::1                           telemetry
 server/memory/app/search/evidence.py::_apply_min_similarity_floor::1                   full_answer_fallback
-server/memory/app/search/key_match.py::_run_key_match_pool._rows_for_ns::1             full_answer_fallback
+server/memory/app/search/key_match.py::_key_match_rows._rows_for_ns::1                 full_answer_fallback
 server/memory/app/search/output.py::_serve_parked_page::1                              telemetry
 server/memory/app/search/payload.py::_fill_hit_tags::2                                 full_answer_fallback
 server/memory/app/search/request.py::apply_explain_default::1                          full_answer_fallback
 server/memory/app/search/scoring.py::asserted_component::1                             full_answer_fallback
+server/memory/app/search/taken_up.py::_guarded::1                                      noted_by_caller  # finish names each namespace whose read failed or was cut
 server/memory/app/search/telemetry.py::_build_query_node_row::1                        write
 server/memory/app/search/telemetry.py::_build_trace_row::1                             telemetry
 server/memory/app/search/telemetry.py::_ledger_run_label::1                            telemetry
@@ -480,7 +487,7 @@ server/memory/app/triple_projections.py::_write_stated_relations::2             
 server/memory/app/triple_projections.py::reconcile_row_facts::1                        write
 server/memory/app/value_updates.py::link_value_updates._one::1                         write
 server/memory/app/value_updates.py::link_value_updates::1                              write
-server/memory/app/value_updates.py::link_value_updates::gather::1                      cache_fallback
+server/memory/app/vector_index_build.py::run_once::1                                   logged_only_nonanswer  # the memory vector index worker's selection: the failure is noted on the pass and counted, and the build of the indexes chosen before still runs
 server/memory/app/verify.py::_mirror_verified_to_embeddings::1                         write
 server/memory/app/webhooks.py::handle_webhook_register::timeout::1                     write  # a host unresolved within the ack bound is refused: ValidationError raised below
 server/tracker/app/binding.py::bindings::1                                             settings  # a malformed bindings setting binds nothing, logged once at error

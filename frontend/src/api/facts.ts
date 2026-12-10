@@ -2,7 +2,7 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { post } from "../api";
-import type { RequestOpts } from "../api";
+import type { Coverage, RequestOpts } from "../api";
 
 // ---------------------------------------------------------------------------
 // Entity graph (facts.traverse, facts.related, facts.path, facts.list) — the Graph explorer.
@@ -37,6 +37,8 @@ export interface TraverseResponse {
   truncated?: boolean;
   // Entities the hub policy held back from expanding.
   hubs?: string[];
+  // Set when `as_of` was sent: the graph is today's, filtered by that date.
+  coverage?: Coverage | null;
 }
 
 export async function traverseFacts(
@@ -115,6 +117,8 @@ export interface PathResponse {
   edges: PathEdge[];
   hops: number;
   truncated: boolean;
+  // Set when `as_of` was sent: the graph is today's, filtered by that date.
+  coverage?: Coverage | null;
 }
 
 export async function pathFacts(

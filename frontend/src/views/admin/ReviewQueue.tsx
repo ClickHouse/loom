@@ -19,6 +19,7 @@ import {
   auditInstant,
   restoreMemory,
   getMemoryById,
+  isSingleUser,
   autoResolveReasonText,
   type MemoryById,
   type AutoResolvedRow,
@@ -65,6 +66,8 @@ import { PageContainer } from "../../layout/PageContainer";
 const StewardshipPanel = lazy(() => import("./Stewardship").then((m) => ({ default: m.StewardshipPanel })));
 // The Skills tab's code loads the same way, with the Skills page's client it lists through.
 const SkillDraftsPanel = lazy(() => import("./SkillDrafts").then((m) => ({ default: m.SkillDraftsPanel })));
+// The Schema checks tab's code loads the same way, with the list's client.
+const SchemaChecksPanel = lazy(() => import("./SchemaChecks").then((m) => ({ default: m.SchemaChecksPanel })));
 // The Reports tab's code loads the same way, with its client and the report dialog.
 const ReportsPanel = lazy(() => import("./Reports").then((m) => ({ default: m.ReportsPanel })));
 // The Corrections tab's code loads the same way, with its client and the correction's view.
@@ -87,6 +90,9 @@ const CorrectionsPanel = lazy(() => import("./Corrections").then((m) => ({ defau
  *                  other role sees what it needs)
  *   - Stewardship: who answers for each shared memory, and what keeps a steward from acting
  *                  (a viewer's read; an admin assigns)
+ *   - Schema checks: every schema check attached in the namespace, by state, each opened
+ *                  on its document or its memory (a viewer's read; an admin detaches a
+ *                  check whose target is gone)
  *   - Reports:     the problem reports filed about the namespace's knowledge, each opened
  *                  read only (a viewer's read: an admin lists every report, anyone else
  *                  the reports they filed)
@@ -108,6 +114,7 @@ type QueueTab =
   | "duplicates"
   | "definitions"
   | "stewardship"
+  | "schema_checks"
   | "reports"
   | "curator"
   | "corrections";
@@ -122,6 +129,7 @@ const QUEUE_TABS: Record<QueueTab, string> = {
   duplicates: "Duplicates",
   definitions: "Definitions",
   stewardship: "Stewardship",
+  schema_checks: "Schema checks",
   reports: "Reports",
   curator: "Curator",
   corrections: "Corrections",
@@ -258,6 +266,7 @@ export function ReviewQueue() {
     duplicates: true,
     definitions: true,
     stewardship: true,
+    schema_checks: true,
     reports: true,
     curator: true,
     corrections: true,
@@ -273,6 +282,7 @@ export function ReviewQueue() {
     duplicates: false,
     definitions: false,
     stewardship: false,
+    schema_checks: false,
     reports: false,
     curator: false,
     corrections: false,
@@ -310,6 +320,8 @@ export function ReviewQueue() {
         picks.current += 1;
         setTab("conflicts");
         setViewParam("tab", null);
+        // The Schema checks tab's filter goes with its tab.
+        setViewParam("check_state", null);
         setAutoOpened(false);
       }
       listLearnings({ org: identity.org, namespace: identity.namespace }, "pending", LEARNINGS_READ, { signal })
@@ -389,6 +401,8 @@ export function ReviewQueue() {
           if (t !== "corrections") setViewParam("correction", null);
           // The name the differing definitions are filtered to belongs to Definitions.
           if (t !== "definitions") setViewParam("term", null);
+          // The states the checks are filtered to belong to Schema checks.
+          if (t !== "schema_checks") setViewParam("check_state", null);
         }}
       >
         <Tabs.TriggersList className="mb-5" aria-label="Review queue">
@@ -424,6 +438,9 @@ export function ReviewQueue() {
           </TabTrigger>
           <TabTrigger value="stewardship" icon="user">
             {QUEUE_TABS.stewardship}
+          </TabTrigger>
+          <TabTrigger value="schema_checks" icon="database">
+            {QUEUE_TABS.schema_checks}
           </TabTrigger>
           <TabTrigger value="reports" icon="flag">
             {QUEUE_TABS.reports}
@@ -506,6 +523,14 @@ export function ReviewQueue() {
               it needs. It reads each time the tab opens. */}
           <Suspense fallback={<TableSkeleton label="Loading stewardship" />}>
             <StewardshipPanel key={scopeKey} />
+          </Suspense>
+        </Tabs.Content>
+        <Tabs.Content value="schema_checks">
+          {/* Keyed by namespace: another namespace's checks are a new panel. Shown to every
+              role: the panel reads for a role that reaches the list, and tells any other what
+              it needs. It reads each time the tab opens. */}
+          <Suspense fallback={<TableSkeleton label="Loading schema checks" />}>
+            <SchemaChecksPanel key={scopeKey} />
           </Suspense>
         </Tabs.Content>
         <Tabs.Content value="reports">
@@ -1074,9 +1099,11 @@ function LearningsPanel({
   const [opened, setOpened] = useState<string | null>(() => urlParam("candidate"));
   const draftIds = status === "pending" ? (rows ?? []).filter(isCuratorDraft).map((r) => r.candidate_id) : [];
   const draftKey = draftIds.join(",");
-  // Accept stays in view for a caller who is no person, with the server's reason.
-  const personReason =
-    !whoami?.authenticated || !whoami.subject || whoami.is_service_account !== false ? DRAFT_NEEDS_PERSON : null;
+  // Accept stays in view for a caller who is no person, with the server's reason. The single
+  // user of a server only this machine reaches is the person, with no token.
+  const isPerson =
+    whoami?.authenticated === false ? isSingleUser() : !!whoami?.subject && whoami.is_service_account === false;
+  const personReason = isPerson ? null : DRAFT_NEEDS_PERSON;
   // A reload after a decision keeps the list on screen, marked busy; another namespace or
   // status is another list, so it starts from the skeleton.
   const [refreshing, setRefreshing] = useState(false);

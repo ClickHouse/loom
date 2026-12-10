@@ -1,8 +1,8 @@
 """Source worker setup: for a collection administrator, the operator's provisioned
 profiles and the collection's approval of one; for a collection member, the approved
 profiles with their own account on each, linking that account, and linking it to a
-team worker source; for a collection writer, previewing and registering a worker source
-on that account."""
+team worker source, and disconnecting it; for a collection writer, previewing and
+registering a worker source on that account."""
 
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -133,6 +133,18 @@ class WorkerAccountChoice(BaseModel):
         description="Whether the collection approves team reads that the operator still allows."
     )
     enrollment_configured: bool = Field(description="Whether the worker can enroll accounts.")
+    authorization: Literal["person", "operator"] = Field(
+        description=(
+            "Who creates an account on this profile: `person`, by connecting it in a browser;"
+            " `operator`, by provisioning a connection to enroll."
+        )
+    )
+    connect_url: str | None = Field(
+        default=None,
+        description=(
+            "Where a person connects their account for a `person` profile; none otherwise."
+        ),
+    )
     account_linked: bool = Field(
         description="Whether the caller has a linked account on this profile here."
     )
@@ -291,6 +303,49 @@ class WorkerUnlinkOutput(BaseModel):
     )
 
 
+class WorkerDisconnectInput(BaseModel):
+    """Disconnect the caller's own worker accounts on one profile of a collection.
+
+    Loom stops reading through them at once; the worker then deletes a token the caller
+    authorized. No stored copy is deleted."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection the accounts are linked in.")
+    worker_id: UUID = Field(description="Worker of the profile, as the accounts list names it.")
+    profile_digest: _ProfileDigest = Field(description="Digest of the profile.")
+
+
+class WorkerDisconnectOutput(BaseModel):
+    status: Literal["ok", "denied", "overloaded", "unavailable"] = Field(
+        description=(
+            "`ok`: Loom reads through none of the caller's accounts on the profile;"
+            " `denied`: the caller cannot disconnect here; `overloaded`: a writer holds an"
+            " account row, so retry; `unavailable`: no source workers are provisioned."
+        )
+    )
+    accounts: int = Field(
+        default=0,
+        description="The caller's accounts found on the profile here, active or not.",
+    )
+    credential: Literal["deleted", "kept", "pending", "none"] = Field(
+        default="none",
+        description=(
+            "`deleted`: the worker deleted the stored token; `kept`: the credential is one"
+            " an operator wrote, which stays with them; `pending`: the worker has not"
+            " confirmed every account, so call again; `none`: no account was found."
+        ),
+    )
+    copies: Literal["kept", "none"] = Field(
+        default="none",
+        description=(
+            "`kept`: an active source reads through one of the accounts, and its stored"
+            " copies are kept until the source is retired; `none` otherwise."
+        ),
+    )
+
+
 class WorkerSourceSetup(BaseModel):
     """A worker source to set up on the caller's own linked worker account."""
 
@@ -327,6 +382,13 @@ class WorkerSourceSetup(BaseModel):
         max_length=MAX_SETUP_RESOURCES,
         description="The exact resources the source reads, in order: 1 to 240 distinct ids.",
     )
+    replaces: UUID | None = Field(
+        default=None,
+        description="The ID of the caller's own source of this name whose selection this"
+        " replaces (`worker.source_id` on its list entry); every other field must be the"
+        " source's own, and the source keeps its ID and the copies of the resources that"
+        " stay.",
+    )
 
     @model_validator(mode="after")
     def _check_selection(self) -> Self:
@@ -350,8 +412,9 @@ WorkerRegisterStatus = Literal["ok", "denied", "name_taken", "stale", "overloade
 class WorkerPreviewOutput(BaseModel):
     status: WorkerPreviewStatus = Field(
         description=(
-            "`ok` carries the preview; `denied`: the caller cannot register it here or the"
-            " account cannot read every resource; `name_taken`: a source holds the name;"
+            "`ok` carries the preview; `denied`: the caller cannot register it here, the"
+            " account cannot read every resource, or `replaces` names no source of the"
+            " caller's with these fields; `name_taken`: a source holds the name;"
             " `overloaded` (another selection check on the worker runs in this process, or the"
             " worker is at capacity) and `timeout` may be retried; `unavailable`: the"
             " deployment, approval, mode or team access cannot serve it now."
@@ -374,6 +437,25 @@ class WorkerPreviewOutput(BaseModel):
     expires_at: int | None = Field(
         default=None, description="Unix seconds when the evidence expires; register before."
     )
+    adds: int | None = Field(
+        default=None, description="With `replaces`: resources the new selection adds."
+    )
+    removes: int | None = Field(
+        default=None, description="With `replaces`: resources the new selection drops."
+    )
+    keeps: int | None = Field(
+        default=None, description="With `replaces`: resources both selections hold."
+    )
+    team_links_end: bool | None = Field(
+        default=None,
+        description="With `replaces`: whether each member who linked the source must link"
+        " it again, which a team source's replacement asks.",
+    )
+    retiring: int | None = Field(
+        default=None,
+        description="With `replaces`: stored copies the new selection does not hold, which"
+        " the source's next turn removes.",
+    )
 
 
 class WorkerRegisterInput(WorkerSourceSetup):
@@ -390,11 +472,23 @@ class WorkerRegisterInput(WorkerSourceSetup):
 class WorkerRegisterOutput(BaseModel):
     status: WorkerRegisterStatus = Field(
         description=(
-            "`ok` carries the new source; `stale`: the preview no longer holds or its evidence"
-            " expired, so preview again; `name_taken`: a source holds the name; `overloaded`:"
+            "`ok` carries the source; `stale`: the preview no longer holds, its evidence"
+            " expired or the source changed since, so preview again; `name_taken`: a source"
+            " holds the name; `overloaded`:"
             " another change to the collection's sources is running, or a writer holds the"
             " account or approval row, so retry; `denied` and `unavailable` as for the preview."
         )
     )
-    source_id: UUID | None = Field(default=None, description="The new source's ID on `ok`.")
-    name: str | None = Field(default=None, description="The new source's name on `ok`.")
+    source_id: UUID | None = Field(
+        default=None, description="The source's ID on `ok`: the held one for a replacement."
+    )
+    name: str | None = Field(default=None, description="The source's name on `ok`.")
+    copies: str | None = Field(
+        default=None,
+        description="With `replaces`, what the change does to the stored copies: `retiring`"
+        " (the next turn removes `retiring` of them), `kept` or `none` (nothing is stored).",
+    )
+    retiring: int | None = Field(
+        default=None,
+        description="With `replaces`: stored copies the new selection does not hold.",
+    )

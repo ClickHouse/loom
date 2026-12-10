@@ -5,14 +5,19 @@ namespaces have gone idle.
 
 from __future__ import annotations
 
+from clickhouse_connect.driver.exceptions import DatabaseError
+
+from server.core import ch_names
+from server.core.cell_ch import LOG_TABLES, databases
+from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.census import BenchGcCandidate, UnregisteredNamespace
 
 # Every (org, namespace) holding a live memory row and no loom.namespaces row of any
 # version: a FINAL scan of every tenant's memory, run by hand from `loom namespaces-adopt`.
-# The invariants census in server/observability/otel_probes.py must count the same names
-# (tests/integration/test_state_census_one_pass.py).
+# Over a full rotation, the invariants census in server/observability/otel_probes.py must
+# count the same names (tests/integration/test_state_census_one_pass.py).
 UNREGISTERED_LIVE_SQL = """
 SELECT m.org AS org, m.namespace AS namespace, count() AS live_rows,
        max(m.created_at) AS last_write
@@ -129,6 +134,59 @@ async def in_use(
     row = await ch.query_one(
         f"SELECT 1 AS in_use FROM ({' UNION ALL '.join(branches)}) LIMIT 1",
         params={"org": org, "ns": namespace},
+    )
+    return row is not None
+
+
+# With no router, the tables whose rows say an org is taken: every MergeTree or KeeperMap
+# table of Loom's databases with an `org` column, a refreshable view's exchange table left
+# out. Less `LOG_TABLES`, it is the set the first cell attach scans
+# (server/cli/cell_scan.py). A provider transition's copies are left out too: its cleanup
+# drops several copies of each rebuilt table one after another, so the one retry in
+# `org_in_use` could meet another drop. They hold only rows copied from a listed table.
+_ORG_TABLES_SQL = """
+SELECT database, name FROM system.tables
+WHERE database IN {dbs:Array(String)}
+  AND (endsWith(engine, 'MergeTree') OR engine = 'KeeperMap')
+  AND NOT startsWith(name, '.')
+  AND NOT startsWith(name, {copy:String})
+  AND (database, name) IN (
+      SELECT database, table FROM system.columns
+      WHERE database IN {dbs:Array(String)} AND name = 'org')
+"""
+
+
+async def org_in_use(org: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether `org` holds any row, live or not, in a table `_ORG_TABLES_SQL` lists but the
+    log tables: an org with no router exists only as the claim its tokens carry, so its
+    rows are what say it is taken. Two statements: the listing, then one probe whose
+    branches each stop at one row; both again once if a listed table is gone by the probe."""
+    ch = ch or _default_client()
+    try:
+        return await _org_probe(org, ch)
+    except DatabaseError as e:
+        # A table dropped between the listing and the probe, such as a table rebuild's
+        # twin, which holds only copies of a listed table's rows. An operator rebuild run
+        # drops one twin, so one retry covers it. List again.
+        if error_code(e) != UNKNOWN_TABLE_CODE:
+            raise
+        return await _org_probe(org, ch)
+
+
+async def _org_probe(org: str, ch: _CHClient) -> bool:
+    listed = await ch.query_all(
+        _ORG_TABLES_SQL, {"dbs": databases(), "copy": ch_names.PROVIDER_COPY_PREFIX}
+    )
+    names = [f"{ch_names.logical(r['database'])}.{r['name']}" for r in listed]
+    # The table names come from system.tables, never from a request.
+    branches = [
+        f"(SELECT 1 FROM {t} WHERE org = {{org:String}} LIMIT 1)"
+        for t in names
+        if t not in LOG_TABLES
+    ]
+    row = await ch.query_one(
+        f"SELECT 1 AS in_use FROM ({' UNION ALL '.join(branches)}) LIMIT 1",
+        params={"org": org},
     )
     return row is not None
 

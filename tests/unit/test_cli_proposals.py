@@ -11,7 +11,11 @@ good lines, when a line is cut inside a key, when `show` prints the listed hash 
 place of the hash of the full read, when the listing prints a hash for a row the
 server lists none for, and when the advice, one of its reasons, a contradicted row or the
 state of the suite's checks is missing from `list` or `show`, misplaced, derived by the
-command or printed with a control character unescaped.
+command or printed with a control character unescaped, and when the counts of a
+proposal's citations, a cited document or the server's note is missing, misplaced, or
+printed for a proposal whose answer carries no check. They fail too when a listing that
+goes on does not name its cursor, when `--all` stops before the queue ends or reads a page
+twice, and when an answer that ignored the cursor is printed or exits 0.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ from pydantic import ValidationError
 from server.cli.login import SDK_COMMANDS
 from server.memory.api.models_crud import MemoryGetByIdInput, MemoryGetByIdOutput
 from server.memory.api.models_proposals import (
+    CitedDocument,
     MemoryProposal,
     MemoryProposalDecideInput,
     MemoryProposalDecideOutput,
@@ -39,6 +44,7 @@ from server.memory.api.models_proposals import (
     MemoryProposalsOutput,
     ProposalAdviceReason,
     ProposalChecks,
+    ProposalCitationCheck,
 )
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
@@ -66,7 +72,10 @@ class _Server:
     by id from `rows`, and decides every key sent with a hash except those in
     `undecided`, which map to the code and reason it answers. Each body is kept and
     read through the operation's input model, and each answer is its output model's. A
-    decision the input model refuses is answered 422 with the model's errors."""
+    decision the input model refuses is answered 422 with the model's errors. A listing
+    that leaves proposals answers a cursor, `after-<n>`, and reads on from it. After
+    `current` listings a replica a release behind answers: it does not know `cursor`, so
+    it names a cursor sent in `ignored_args`, lists its first page and answers none."""
 
     def __init__(
         self,
@@ -74,7 +83,9 @@ class _Server:
         rows: dict[str, dict[str, Any]] | None = None,
         undecided: dict[str, tuple[str, str]] | None = None,
         refusal: dict[str, Any] | None = None,
+        current: int | None = None,
     ) -> None:
+        self.current = current
         self.pending = pending or []
         self.rows = rows or {}
         self.undecided = undecided or {}
@@ -94,10 +105,17 @@ class _Server:
             asked = MemoryProposalsInput.model_validate(body)
             keys = asked.memory_keys
             listed = [p for p in self.pending if not keys or p["memory_key"] in keys]
+            behind = self.current is not None and len(self.sent(op)) > self.current
+            if asked.cursor and not behind:
+                listed = listed[int(asked.cursor.removeprefix("after-")) :]
+            read = len(self.pending) - len(listed) + asked.limit
             answer = MemoryProposalsOutput(
-                proposals=[MemoryProposal(**p) for p in listed[: asked.limit]], total=len(listed)
+                proposals=[MemoryProposal(**p) for p in listed[: asked.limit]],
+                total=len(listed),
+                next_cursor=f"after-{read}" if len(listed) > asked.limit and not behind else "",
             )
-            return httpx.Response(200, json=answer.model_dump(mode="json"))
+            ignored = {"ignored_args": ["cursor"]} if behind and "cursor" in body else {}
+            return httpx.Response(200, json=answer.model_dump(mode="json") | ignored)
         if op == "memory.get_by_id":
             read = MemoryGetByIdInput.model_validate(body)
             row = MemoryGetByIdOutput(**self.rows.get(read.memory_id, {"found": False}))
@@ -150,6 +168,7 @@ def _read(key: str) -> dict[str, Any]:
     """A proposal's row as `memory.get_by_id` serves it whole."""
     return {
         "found": True,
+        "namespace": "team",
         "memory_key": key,
         "value": "Deploys run on Tuesday mornings before ten",
         "content_sha256": READ,
@@ -371,9 +390,9 @@ def test_list_prints_no_hash_for_a_sensitive_row(
     code, out, err = _run(capsys, "list")
     assert (code, err) == (0, "")
     assert out.split("\n") == [
-        f"deploy_window  process:release-bot      3d  2 pass, 1 fail  -  -  {LISTED}",
-        # The line of a row with no listed hash ends at its checks.
-        "pager_secret   human:alice@example.com  4h  0 pass, 0 fail  -  -",
+        f"deploy_window  process:release-bot      3d  2 pass, 1 fail  -  -  -  -  {LISTED}",
+        # The line of a row with no listed hash ends at its source column.
+        "pager_secret   human:alice@example.com  4h  0 pass, 0 fail  -  -  -  -",
         "2 pending",
         "",
     ]
@@ -394,14 +413,163 @@ def test_list_prints_no_hash_for_a_sensitive_row(
     assert (filtered["memory_keys"], filtered["order"]) == (["pager_secret", "absent"], "oldest")
     assert limited["limit"] == 1 and "order" not in limited
     code, out, _ = _run(capsys, "list", "--limit", "1")
-    assert out.split("\n")[-2] == "1 of 2 pending"
+    assert out.split("\n")[-3] == "1 of 2 pending"
+
+
+_MORE = "More: --cursor {} lists the next page, --all lists every page."
+
+
+def _queue(n: int) -> list[dict[str, Any]]:
+    return [_proposal(f"key_{i:04d}") for i in range(n)]
+
+
+def _keys(out: str) -> list[str]:
+    """The key of each proposal line of a printed listing."""
+    return [line.split()[0] for line in out.split("\n") if line.startswith("key_")]
+
+
+def test_list_prints_the_cursor_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a listing that goes on does not end with the line that names its
+    cursor, when a listing that ends prints one, when `--cursor` is not sent as the
+    operation's field, or when `--json` drops `next_cursor`."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    server = _wired(monkeypatch, tmp_path, _Server(pending=_queue(5)))
+    code, out, err = _run(capsys, "list", "--limit", "2")
+    assert (code, err) == (0, "")
+    assert _keys(out) == ["key_0000", "key_0001"]
+    assert out.split("\n")[-3:] == ["2 of 5 pending", _MORE.format("after-2"), ""]
+    # The default listing sends no cursor: a server that does not know the field is
+    # never told of one.
+    assert "cursor" not in server.sent("memory.proposals")[0]
+
+    code, out, _ = _run(capsys, "list", "--limit", "2", "--cursor", "after-2", "--order", "newest")
+    assert _keys(out) == ["key_0002", "key_0003"]
+    assert out.split("\n")[-3:] == ["2 of 3 pending", _MORE.format("after-4"), ""]
+    sent = server.sent("memory.proposals")[-1]
+    assert (sent["limit"], sent["cursor"], sent["order"]) == (2, "after-2", "newest")
+    # The last page ends at its count.
+    code, out, _ = _run(capsys, "list", "--limit", "2", "--cursor", "after-4")
+    assert out.split("\n")[-3:] == [out.split("\n")[0], "1 pending", ""]
+    assert "More:" not in out
+    code, out, _ = _run(capsys, "list", "--limit", "2", "--json")
+    assert json.loads(out)["next_cursor"] == "after-2"
+
+
+def test_list_all_pages_until_no_cursor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--all` stops while an answer still carries a cursor, sends a cursor
+    twice, prints a listing a page, or does not start from the `--cursor` given."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    server = _wired(monkeypatch, tmp_path, _Server(pending=_queue(7)))
+    code, out, err = _run(capsys, "list", "--all", "--limit", "3")
+    assert (code, err) == (0, "")
+    assert _keys(out) == [f"key_{i:04d}" for i in range(7)]
+    # One listing: one count, the whole queue's, and no cursor line.
+    assert out.split("\n")[-2:] == ["7 pending", ""] and out.count("pending") == 1
+    assert [body.get("cursor") for body in server.sent("memory.proposals")] == [
+        None,
+        "after-3",
+        "after-6",
+    ]
+
+    server.calls.clear()
+    code, out, _ = _run(capsys, "list", "--all", "--limit", "3", "--cursor", "after-3")
+    assert _keys(out) == [f"key_{i:04d}" for i in range(3, 7)]
+    assert out.split("\n")[-2] == "4 pending"
+    assert [body["cursor"] for body in server.sent("memory.proposals")] == ["after-3", "after-6"]
+
+    # An empty queue is one call and the empty listing.
+    server.pending = []
+    server.calls.clear()
+    assert _run(capsys, "list", "--all") == (0, "No pending proposals.\n", "")
+    assert len(server.calls) == 1
+
+
+def test_all_with_json_prints_one_answer_a_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--all --json` prints anything but each page's answer on its own line,
+    in the order read."""
+    _wired(monkeypatch, tmp_path, _Server(pending=_queue(5)))
+    code, out, err = _run(capsys, "list", "--all", "--limit", "2", "--json")
+    assert (code, err) == (0, "")
+    pages = [json.loads(line) for line in out.split("\n") if line]
+    assert out.count("\n") == 3 and len(pages) == 3
+    assert [[p["memory_key"] for p in page["proposals"]] for page in pages] == [
+        ["key_0000", "key_0001"],
+        ["key_0002", "key_0003"],
+        ["key_0004"],
+    ]
+    assert [page["next_cursor"] for page in pages] == ["after-2", "after-4", ""]
+
+
+def test_limit_is_the_page_size_under_all(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--all` sends another page size than `--limit`, or without `--limit`
+    another than 500, the operation's largest page."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    server = _wired(monkeypatch, tmp_path, _Server(pending=_queue(501)))
+    code, out, _ = _run(capsys, "list", "--all")
+    assert code == 0 and out.split("\n")[-2] == "501 pending"
+    assert [body["limit"] for body in server.sent("memory.proposals")] == [500, 500]
+    [limit] = MemoryProposalsInput.model_fields["limit"].metadata[1:]
+    assert limit.le == cli_proposals._ALL_PAGE
+
+    server.calls.clear()
+    _run(capsys, "list", "--all", "--limit", "200")
+    assert [body["limit"] for body in server.sent("memory.proposals")] == [200, 200, 200]
+    # Without `--all` the command sends no limit of its own.
+    server.calls.clear()
+    _run(capsys, "list")
+    assert "limit" not in server.sent("memory.proposals")[0]
+
+
+def test_an_older_replica_stops_the_paging_with_a_notice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an answer that names the cursor in `ignored_args`, a first page read
+    again, is printed or counted, when the paging goes on after it, or when the command
+    exits 0 for a list that is cut."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    notice = "loom proposals list: a server a release behind ignored the cursor; the list is cut"
+    # Two pages from this build, then a replica a release behind answers the third call.
+    server = _wired(monkeypatch, tmp_path, _Server(pending=_queue(7), current=2))
+    code, out, err = _run(capsys, "list", "--all", "--limit", "2")
+    assert code == 1
+    assert err == f"{notice} after 4 proposals\n"
+    # The four proposals read before it, each once, and no count of a whole queue.
+    assert _keys(out) == [f"key_{i:04d}" for i in range(4)] and "pending" not in out
+    assert len(server.sent("memory.proposals")) == 3
+
+    server.current = 1
+    server.calls.clear()
+    code, out, err = _run(capsys, "list", "--all", "--limit", "2", "--json")
+    assert (code, err) == (1, f"{notice} after 2 proposals\n")
+    [page] = [json.loads(line) for line in out.split("\n") if line]
+    assert [p["memory_key"] for p in page["proposals"]] == ["key_0000", "key_0001"]
+
+    # One page asked by its cursor: nothing is printed.
+    server.current = 0
+    for more in ((), ("--json",)):
+        assert _run(capsys, "list", "--cursor", "after-2", *more) == (
+            1,
+            "",
+            f"{notice} after 0 proposals\n",
+        )
+    # That replica's first page, asked with no cursor, is a listing like any other.
+    code, out, err = _run(capsys, "list", "--limit", "2")
+    assert (code, err) == (0, "") and out.split("\n")[-2] == "2 of 7 pending"
 
 
 def test_list_json_carries_the_citation_check(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when `--json` drops the citation check the operation answered, or the
-    printed listing changes for a proposal that carries one."""
+    printed listing lacks its counts."""
     monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
     check = {
         "checked": True,
@@ -428,8 +596,10 @@ def test_list_json_carries_the_citation_check(
     assert listed == {"returns_window": check, "deploy_window": None}
     code, out, _ = _run(capsys, "list")
     assert out.split("\n")[:2] == [
-        f"returns_window  process:release-bot  3d  0 pass, 0 fail  -  -  {LISTED}",
-        f"deploy_window   process:release-bot  3d  0 pass, 0 fail  -  -  {LISTED}",
+        "returns_window  process:release-bot  3d  0 pass, 0 fail  -  "
+        f"1 found, 1 not_in_cited_revision  -  -  {LISTED}",
+        "deploy_window   process:release-bot  3d  0 pass, 0 fail  -  "
+        f"-                                 -  -  {LISTED}",
     ]
 
 
@@ -484,6 +654,132 @@ def test_show_prints_the_whole_value_and_the_hash_of_that_read(
     assert json.loads(out.partition("\n\n")[2]) == {"day": "Tuesday", "until": None}
 
 
+def test_show_lists_the_other_keys_and_the_total(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` prints no same-text line after the source line, leaves a key
+    out, prints a total the listed keys already show, or drops the total when the
+    server counted more keys than it listed."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    five = [f"refund_window_{i}" for i in range(1, 6)]
+    pending = [
+        _proposal(
+            "pair",
+            source=_source("manual", "not_recorded", source_class="asserted"),
+            same_text_keys=["refund_window", "refunds/window\n  advice          accept"],
+            same_text_total=2,
+        ),
+        _proposal("many", same_text_keys=five, same_text_total=7),
+    ]
+    rows = {f"id-of-{p['memory_key']}": _read(p["memory_key"]) for p in pending}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    _, out, _ = _run(capsys, "show", "pair")
+    assert _head(out)[3:6] == [
+        "  source          not recorded; class asserted",
+        # A key is printed on one line, whatever it holds.
+        "  same text       also proposed under refund_window, "
+        "refunds/window\\n  advice          accept",
+        "  graded runs     0 pass, 0 fail",
+    ]
+    _, out, _ = _run(capsys, "show", "many")
+    assert _head(out)[3] == f"  same text       also proposed under {', '.join(five)} (7 keys)"
+
+
+def test_show_prints_no_same_text_line_without_the_field(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` prints a same-text line for an answer without the field, as a
+    server a release behind sends, or for a row no other key shares its text with."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    older = _proposal("older_server")
+    del older["same_text_keys"], older["same_text_total"]
+    pending = [older, _proposal("alone", same_text_keys=[], same_text_total=0)]
+    rows = {f"id-of-{p['memory_key']}": _read(p["memory_key"]) for p in pending}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    for key in ("older_server", "alone"):
+        _, out, _ = _run(capsys, "show", key)
+        assert "same text" not in out
+        assert _head(out)[3] == "  graded runs     0 pass, 0 fail"
+
+
+def _source(kind: str, state: str, *refs: str, source_class: str = "extracted") -> dict[str, Any]:
+    return {"source_class": source_class, "kind": kind, "refs": list(refs), "state": state}
+
+
+def test_show_prints_the_source_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` prints no source line under the time proposed, a reference
+    the server did not send, another word than the server's state, a class for a row
+    with none, or a line for an answer with no `source`."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    sources = {
+        "from_chat": _source("conversation", "readable", "thr-standup"),
+        "from_two": _source("contrast", "readable", "s-bad", "s-good", source_class="derived"),
+        "gone": _source("run", "unavailable"),
+        "nothing_kept": _source("observed", "none", source_class=""),
+        "unread": _source("learning", ""),
+        "typed": _source("manual", "not_recorded", source_class="asserted"),
+        "typed_bare": _source("manual", "not_recorded", source_class=""),
+        # A reference is printed on one line, whatever it holds.
+        "forged": _source("document", "readable", "docs/a.md\n  advice          accept"),
+    }
+    pending = [_proposal(key, source=source) for key, source in sources.items()]
+    pending.append(_proposal("older_server"))
+    rows = {f"id-of-{p['memory_key']}": _read(p["memory_key"]) for p in pending}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    printed = {}
+    for key in [*sources, "older_server"]:
+        _, out, _ = _run(capsys, "show", key)
+        head = _head(out)
+        assert head[2] == "  proposed        2027-01-12 09:00:00.000 (3d ago)"
+        printed[key] = head[3]
+    assert printed == {
+        "from_chat": "  source          conversation thr-standup (readable); class extracted",
+        "from_two": "  source          contrast s-bad, s-good (readable); class derived",
+        "gone": "  source          run (unavailable); class extracted",
+        "nothing_kept": "  source          observed (none)",
+        "unread": "  source          learning (not checked); class extracted",
+        "typed": "  source          not recorded; class asserted",
+        "typed_bare": "  source          not recorded",
+        "forged": "  source          document docs/a.md\\n  advice          accept (readable)"
+        "; class extracted",
+        # No `source` in the answer: the next line is the graded runs.
+        "older_server": "  graded runs     0 pass, 0 fail",
+    }
+
+
+def test_list_marks_an_unavailable_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the listing does not mark a proposal whose source cannot be read
+    between the checks and the hash, or marks any other state or a row with no
+    `source`."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    pending = [
+        _proposal("gone", source=_source("conversation", "unavailable")),
+        _proposal("kept", source=_source("conversation", "readable", "thr-1")),
+        _proposal("unread", source=_source("run", "")),
+        _proposal("typed", source=_source("manual", "not_recorded")),
+        _proposal("older_server"),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(pending=pending))
+    code, out, err = _run(capsys, "list")
+    assert (code, err) == (0, "")
+    lines = out.split("\n")[:5]
+    assert [line.split()[0] for line in lines] == [
+        "gone",
+        "kept",
+        "unread",
+        "typed",
+        "older_server",
+    ]
+    assert [line.split("  ")[-1] for line in lines] == [LISTED] * 5
+    marks = [line.removesuffix(LISTED).rstrip().rsplit("  ", 1)[-1] for line in lines]
+    assert marks == ["unavailable", "-", "-", "-", "-"]
+    assert lines[0].endswith(f"-  -  unavailable  {LISTED}")
+
+
 def test_list_prints_the_advice_and_the_suite_state(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -497,11 +793,12 @@ def test_list_prints_the_advice_and_the_suite_state(
     _wired(monkeypatch, tmp_path, _Server(pending=pending))
     code, out, err = _run(capsys, "list")
     assert (code, err) == (0, "")
-    # The two columns stand between the graded runs and the hash, which stays last.
+    # The advice and the suite state stand between the graded runs and the hash, which
+    # stays last; between them the citations column is a dash for a row that cites nothing.
     assert out.split("\n") == [
-        f"deploy_window  process:release-bot  3d  2 pass, 0 fail  accept  satisfied  {LISTED}",
-        f"standup_time   process:release-bot  3d  0 pass, 3 fail  reject  failed     {LISTED}",
-        f"pager_rota     process:release-bot  3d  2 pass, 0 fail  -       -          {LISTED}",
+        f"deploy_window  process:release-bot  3d  2 pass, 0 fail  accept  -  satisfied  -  {LISTED}",
+        f"standup_time   process:release-bot  3d  0 pass, 3 fail  reject  -  failed     -  {LISTED}",
+        f"pager_rota     process:release-bot  3d  2 pass, 0 fail  -       -  -          -  {LISTED}",
         "3 pending",
         "",
     ]
@@ -593,7 +890,7 @@ def test_a_row_with_no_checks_prints_a_dash(
     _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
     _, out, _ = _run(capsys, "list")
     assert out.split("\n")[0] == (
-        f"deploy_window  process:release-bot  3d  0 pass, 0 fail  accept  -  {LISTED}"
+        f"deploy_window  process:release-bot  3d  0 pass, 0 fail  accept  -  -  -  {LISTED}"
     )
     _, out, _ = _run(capsys, "show", "deploy_window")
     assert _head(out)[4:] == [
@@ -606,7 +903,7 @@ def test_a_row_with_no_checks_prints_a_dash(
 
 def test_an_answer_without_the_fields_prints_dashes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
-    # A row as a server that answers none of the four fields lists it.
+    # A row as a server that answers none of the five fields lists it.
     row = {
         "memory_key": "deploy_window",
         "memory_id": "id-of-deploy_window",
@@ -619,7 +916,7 @@ def test_an_answer_without_the_fields_prints_dashes(monkeypatch: pytest.MonkeyPa
     listing = cli_proposals.render_list({"proposals": [row], "total": 1})
     # Five graded passes and `ready` advise nothing: the command derives no advice.
     assert listing.split("\n") == [
-        f"deploy_window  process:release-bot  3d  5 pass, 0 fail  -  -  {LISTED}",
+        f"deploy_window  process:release-bot  3d  5 pass, 0 fail  -  -  -  -  {LISTED}",
         "1 pending",
     ]
     shown = cli_proposals.render_show(row, _read("deploy_window"))
@@ -673,7 +970,207 @@ def test_a_title_with_a_control_character_is_printed_escaped(
     # An advice and a state this build has no word for are printed as sent, on one line.
     later = {"memory_key": "k", "advice": "wait\n", "checks": {"state": "queued\x1b[2J"}}
     [line, _] = cli_proposals.render_list({"proposals": [later], "total": 1}).split("\n")
-    assert line.split("  ")[-2:] == ["wait\\n", "queued\\x1b[2J"]
+    assert line.split("  ")[-4:] == ["wait\\n", "-", "queued\\x1b[2J", "-"]
+
+
+def _citations(**more: Any) -> dict[str, Any]:
+    """A checked proposal: two quotes found, one not found when the proposal was written,
+    one whose document changed since; the caller's check read both cited documents."""
+    fields: dict[str, Any] = {
+        "checked": True,
+        "verdict_counts": {"found": 2, "not_in_cited_revision": 1, "unchecked": 1},
+        "reason_counts": {"superseded": 1},
+        "note": "`found` means the words are in the cited text.",
+        "documents": [
+            CitedDocument(
+                namespace="team", key="handbook/returns.md", revision=3, verdict="found", missed=1
+            ),
+            CitedDocument(
+                namespace="team",
+                key="handbook/refunds.md",
+                revision=2,
+                verdict="unchecked",
+                reason="superseded",
+            ),
+        ],
+        **more,
+    }
+    return ProposalCitationCheck(**fields).model_dump()
+
+
+def test_the_counts_follow_the_advice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the list line lacks a count the answer carries, prints a verdict at 0,
+    or prints the counts before the advice."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    found = _citations(
+        verdict_counts={"found": 3, "not_in_cited_revision": 0, "unchecked": 0}, reason_counts={}
+    )
+    pending = [
+        _proposal("returns_window", advice="accept", citation_check=_citations()),
+        _proposal("refund_days", advice="reject", citation_check=found),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(pending=pending))
+    code, out, err = _run(capsys, "list")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[:2] == [
+        "returns_window  process:release-bot  3d  0 pass, 0 fail  accept  "
+        f"2 found, 1 not_in_cited_revision, 1 unchecked  -  -  {LISTED}",
+        "refund_days     process:release-bot  3d  0 pass, 0 fail  reject  "
+        f"3 found                                        -  -  {LISTED}",
+    ]
+
+
+def test_show_prints_each_cited_document_and_the_note(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` lacks the counts, a reason's count, a cited document, the quotes
+    of a document that were not found at the write, the namespace of a document held by
+    another namespace or the server's note, prints them above the advice, or lists the
+    proposal without its key, whose counts would then be the page's."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    pending = [
+        _proposal(
+            "returns_window",
+            advice="accept",
+            advice_reasons=_reasons("Meets the evidence thresholds"),
+            conflict_with=["mem-7f3a"],
+            citation_check=_citations(),
+        )
+    ]
+    rows = {"id-of-returns_window": _read("returns_window")}
+    server = _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    code, out, err = _run(capsys, "show", "returns_window")
+    assert (code, err) == (0, "")
+    assert _head(out)[4:] == [
+        "  advice          accept",
+        "    Meets the evidence thresholds",
+        "  citations       2 found, 1 not_in_cited_revision, 1 unchecked (superseded 1)",
+        "    handbook/returns.md @3  found, 1 not_in_cited_revision",
+        "    handbook/refunds.md @2  unchecked (superseded)",
+        "  note            `found` means the words are in the cited text.",
+        "  contradicts     1 row: mem-7f3a",
+        "    read one with: loom call memory.get_by_id memory_id=mem-7f3a",
+        "  checks          -",
+        f"  content_sha256  {READ}",
+    ]
+    assert server.sent("memory.proposals")[0]["memory_keys"] == ["returns_window"]
+    # Each reason that occurred is printed with its count, in the server's order.
+    both = _citations(
+        verdict_counts={"found": 0, "not_in_cited_revision": 1, "unchecked": 2},
+        reason_counts={"partial_word": 1, "superseded": 1, "unreadable": 1},
+        documents=[],
+        note="",
+    )
+    shown = cli_proposals.render_show(_proposal("k", citation_check=both), _read("k"))
+    assert _head(shown)[4:7] == [
+        "  advice          -",
+        "  citations       1 not_in_cited_revision, 2 unchecked "
+        "(partial_word 1, superseded 1, unreadable 1)",
+        "  checks          -",
+    ]
+    # A document held by another namespace than the proposal's is printed with it.
+    elsewhere = _citations(
+        verdict_counts={"found": 1, "not_in_cited_revision": 0, "unchecked": 0},
+        reason_counts={},
+        documents=[
+            CitedDocument(namespace="handbook", key="returns.md", revision=3, verdict="found")
+        ],
+        note="",
+    )
+    shown = cli_proposals.render_show(_proposal("k", citation_check=elsewhere), _read("k"))
+    assert _head(shown)[5:7] == [
+        "  citations       1 found",
+        "    returns.md @3 in namespace handbook  found",
+    ]
+
+
+def test_a_proposal_without_citations_prints_a_dash_and_no_citation_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a proposal that cites nothing, or one listed by a server that answers
+    no `citation_check`, prints a count or a citations line."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    pending = [_proposal("deploy_window")]
+    assert pending[0]["citation_check"] is None
+    rows = {"id-of-deploy_window": _read("deploy_window")}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    _, out, _ = _run(capsys, "list")
+    line = f"deploy_window  process:release-bot  3d  0 pass, 0 fail  -  -  -  -  {LISTED}"
+    assert out.split("\n")[0] == line
+    _, out, _ = _run(capsys, "show", "deploy_window")
+    assert "citations" not in out and "note" not in out
+    # A row as a server that answers no such field lists it.
+    absent = {k: v for k, v in pending[0].items() if k != "citation_check"}
+    assert cli_proposals.render_list({"proposals": [absent], "total": 1}).split("\n")[0] == line
+    assert "citations" not in cli_proposals.render_show(absent, _read("deploy_window"))
+
+
+def test_a_proposal_not_checked_on_the_page_says_so(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a proposal whose citations no check read prints a count, a zero or a
+    dash, or `show` drops the reason the server gave."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    unchecked = ProposalCitationCheck(checked=False, reason="over_budget").model_dump()
+    pending = [_proposal("returns_window", citation_check=unchecked)]
+    rows = {"id-of-returns_window": _read("returns_window")}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    _, out, _ = _run(capsys, "list")
+    assert out.split("\n")[0] == (
+        f"returns_window  process:release-bot  3d  0 pass, 0 fail  -  not checked  -  -  {LISTED}"
+    )
+    _, out, _ = _run(capsys, "show", "returns_window")
+    assert _head(out)[4:] == [
+        "  advice          -",
+        "  citations       not checked (over_budget)",
+        "  checks          -",
+        f"  content_sha256  {READ}",
+    ]
+    # A check that ran and counted nothing is not a row of zeros.
+    empty = _citations(
+        verdict_counts={"found": 0, "not_in_cited_revision": 0, "unchecked": 0},
+        reason_counts={},
+        documents=[],
+    )
+    listing = cli_proposals.render_list(
+        {"proposals": [_proposal("k", citation_check=empty)], "total": 1}
+    )
+    assert listing.split("\n")[0].split("  ")[-4] == "not checked"
+
+
+def test_a_document_key_with_a_control_character_is_printed_escaped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a cited document's key, its revision, a verdict, a reason or the note
+    reaches the terminal with a control character, or starts a line of its own."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    check = {
+        "checked": True,
+        "verdict_counts": {"found": 1, "later\n": 1},
+        "reason_counts": {"superseded\x1b[2J": 1},
+        "note": "The match is exact.\n  checks  forged",
+        "documents": [
+            {
+                "key": "handbook/a.md\n  advice  accept",
+                "revision": "3\r",
+                "verdict": "unchecked\x07",
+                "reason": "superseded\x1b[2J",
+            }
+        ],
+    }
+    row = {**_proposal("deploy_window"), "citation_check": check}
+    shown = cli_proposals.render_show(row, _read("deploy_window"))
+    assert _head(shown)[4:] == [
+        "  advice          -",
+        # A verdict this build has no word for is not among the three it counts.
+        "  citations       1 found (superseded\\x1b[2J 1)",
+        "    handbook/a.md\\n  advice  accept @3\\r  unchecked\\x07 (superseded\\x1b[2J)",
+        "  note            The match is exact.\\n  checks  forged",
+        "  checks          -",
+        f"  content_sha256  {READ}",
+    ]
 
 
 def test_a_key_with_no_pending_proposal_exits_1(

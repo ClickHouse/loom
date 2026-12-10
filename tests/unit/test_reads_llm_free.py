@@ -340,6 +340,12 @@ async def test_a_read_embeds_its_query_once(search_env, monkeypatch) -> None:
     query = "how many siblings do I have"
     await _run(search_env, query=query)
     assert len(set(embedded)) > 1  # off the setting: the query and its phrases
+    # A pack's read is LLM-free without the setting: it embeds no phrase.
+    embedded.clear()
+    await handle_context_pack(
+        ContextPackInput(org="o", namespace="ns", agent="a", query=query, mode="task")
+    )
+    assert embedded and not [t for t in embedded if t.startswith("has a ")]
     for name, call in (
         ("memory.search", lambda: _run(search_env, query=query)),
         (
@@ -408,7 +414,12 @@ def test_a_marked_code_search_has_its_own_memo_entry(monkeypatch) -> None:
 
     def key() -> str:
         return search_memo.key_for(
-            search, embedding_model="m", rerank="", token_budget=1000, recent_dirs=[]
+            search,
+            embedding_model="m",
+            rerank="",
+            token_budget=1000,
+            recent_dirs=[],
+            thresholds=(0.3, 0.2, 0.6),
         )
 
     unmarked = key()
@@ -464,7 +475,7 @@ async def test_both_transports_record_search_quality_inside_the_reads_mark(monke
             rl_ns="ns",
             rl_org="o",
         )
-        mcp_outcome._record_success_telemetry(mcp_call, object(), 1)  # never raises
+        mcp_outcome._record_success_telemetry(mcp_call, object())  # never raises
         assert marks == [on, on]
 
 

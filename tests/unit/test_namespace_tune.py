@@ -104,10 +104,13 @@ class World:
         self.by_hand: set[str] = set()
         # Every spelling on any number of rows; None: the same as `tags`.
         self.spellings: list[tuple[str, int]] | None = None
+        # Each read made, by name, in order.
+        self.reads: list[str] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def reader(name: str, value: Any) -> Any:
             async def read(*a: Any, **k: Any) -> Any:
+                self.reads.append(name)
                 if name in self.fail:
                     raise RuntimeError(f"{name} failed")
                 return value() if callable(value) else value
@@ -150,7 +153,11 @@ class World:
                 )
             if self.admin:
                 return CallerPolicy(self.policy, "", "")
-            return CallerPolicy(None, "only an org admin reads the operator extraction policy", "")
+            return CallerPolicy(
+                None,
+                "only the org's admin or an admin of the namespace reads the extraction rules",
+                "",
+            )
 
         monkeypatch.setattr(tune.extraction_policy, "for_caller", for_caller)
         monkeypatch.setattr(
@@ -211,6 +218,7 @@ class World:
         )
 
         async def revisions_for(org: str, ns: str, samples: Any, *, scope: Any) -> Any:
+            self.reads.append("cited")
             return {
                 tuple(s[c] for c in tune.IDENTITY): {
                     **_evidence(s["memory_key"]).model_dump(),
@@ -272,7 +280,8 @@ async def test_a_writer_gets_per_request_instructions(world: World) -> None:
     assert p.affected_agents == ["bot"] and p.affected_agents_total == 1
     assert p.effect == "future" and p.apply.args_complete is False
     assert "turns off the recovery passes" in p.limits
-    assert out.extraction_policy is None and "org admin" in out.extraction_policy_unavailable
+    assert out.extraction_policy is None
+    assert "an admin of the namespace" in out.extraction_policy_unavailable
 
 
 @pytest.mark.asyncio
@@ -350,9 +359,77 @@ async def test_no_guide_drafts_one_and_its_guard_is_revision_zero(world: World) 
     assert p.current == "" and p.current_revision == 0
     assert p.apply.args["expected_revision"] == 0 and p.apply.args["content"] == p.proposed
     assert p.refs == ["namespace.guide_get", "expected_revision"] and _prose_names(p) == []
-    assert "- `billing/…`: 9 memories" in p.proposed and "- `sre/…`: 6 memories" in p.proposed
+    assert "- `billing/…`\n- `sre/…`\n" in p.proposed
     # A prefix under the threshold or not a plain name is left out.
     assert "tmp/" not in p.proposed and "bad prefix" not in p.proposed
+
+
+@pytest.mark.asyncio
+async def test_a_guide_drafts_text_holds_no_row_count_and_lists_entries_by_name(
+    world: World,
+) -> None:
+    """A draft whose text carried counts, or listed its entries by count, would take
+    another id at every write to the namespace."""
+    world.prefixes = [("sre", 60), ("billing", 9), ("ops", 7)]
+    world.tags = [("urgent", 40), ("billing", 12)]
+    out = await tune.handle_namespace_tune(_inp())
+    (p,) = _by_target(out, "namespace.guide")
+    assert p.proposed == (
+        "# ns\n\n## Key layout\n\n- `billing/…`\n- `ops/…`\n- `sre/…`\n\n"
+        "## Tags\n\n- `billing`\n- `urgent`\n"
+    )
+    # The counts are the rationale's last clause, and the evidence still sums them.
+    assert p.rationale.endswith(
+        "Live memories under each today: `billing/` 9, `ops/` 7, `sre/` 60. "
+        "Live memories with each tag today: `billing` 12, `urgent` 40."
+    )
+    assert p.evidence.supporting_count == 76
+
+    # Ten more rows under a listed prefix and a listed tag: the same text, the same id.
+    world.prefixes = [("sre", 60), ("billing", 19), ("ops", 7)]
+    world.tags = [("urgent", 40), ("billing", 22)]
+    (again,) = _by_target(await tune.handle_namespace_tune(_inp()), "namespace.guide")
+    assert (again.id, again.proposed) == (p.id, p.proposed)
+    assert "`billing/` 19" in again.rationale
+
+    # The entries are picked by count before they are sorted: past the cap the least
+    # used is the one left out, whatever its name.
+    world.prefixes = [(f"p{n:02d}", 100 - n) for n in range(tune.MAX_GUIDE_ENTRIES)]
+    world.prefixes.append(("a-least-used", 5))
+    (capped,) = _by_target(await tune.handle_namespace_tune(_inp()), "namespace.guide")
+    assert "a-least-used" not in capped.proposed and "`p00/…`" in capped.proposed
+
+    # A prefix entering the listed set does change the id.
+    world.prefixes = [("sre", 60), ("billing", 9), ("ops", 7), ("new", 6)]
+    (moved,) = _by_target(await tune.handle_namespace_tune(_inp()), "namespace.guide")
+    assert moved.id != p.id
+
+    # A guide that leaves prefixes out gets them the same way, with the tags not listed.
+    world.guide = _guide(found=True, revision=4, content="# ns\n\nKeys: `new/<id>`.")
+    (added,) = _by_target(await tune.handle_namespace_tune(_inp()), "namespace.guide")
+    assert added.proposed.endswith("## Key layout\n\n- `billing/…`\n- `ops/…`\n- `sre/…`\n")
+    assert added.rationale.endswith(
+        "Live memories under each today: `billing/` 9, `ops/` 7, `sre/` 60."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_guide_is_not_drafted_from_scratch_when_the_tags_could_not_be_read(
+    world: World,
+) -> None:
+    """A guide drafted without its tags would be another text, under another id, than
+    the one drafted once the tags are read."""
+    world.fail = {"tags"}
+    out = await tune.handle_namespace_tune(_inp())
+    assert not _by_target(out, "namespace.guide") and "tags: RuntimeError" in out.skipped
+    # The guide itself was read.
+    assert out.guide_revision == 0
+
+    # A guide that exists lists no tag, so its draft does not wait for them.
+    world.guide = _guide(found=True, revision=4, content="# ns\n\nKeys: `billing/<id>`.")
+    out = await tune.handle_namespace_tune(_inp())
+    (p,) = _by_target(out, "namespace.guide")
+    assert "`sre/…`" in p.proposed
 
 
 @pytest.mark.asyncio

@@ -754,36 +754,41 @@ async def delete_group_members_by_namespace(
     )
 
 
-async def delete_chunk_vector_state_by_namespace(
-    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+async def delete_index_state_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    table: str = "loom.chunk_vector_state",
+    ch: _CHClient | None = None,
 ) -> int:
-    """The state of the namespace's document vector index: its method, its reset
-    requests and its build row (names, a method word, counters and a cursor that is a
-    copy of a `loom.chunks` key). A lightweight delete: the rows leave every read at
-    once, so no process reads the method of an erased namespace after the step."""
+    """The state of the namespace's vector index in `table` (the document index's, or
+    `loom.memory_vector_state`): its method, its reset and purge requests, its size and
+    its build row (names, a method word, counters and a cursor that is a copy of a
+    source key). A lightweight delete: the rows leave every read at once, so no process
+    reads the method of an erased namespace after the step."""
     ch = ch or _default_client()
     one = isinstance(namespace, str)
     where = "org = {org:String} AND " + (NS_EQ if one else NS_IN)
     params = {"org": org, "ns": namespace if one else namespaces_of(namespace)}
-    row = await ch.query_one(
-        f"SELECT count() AS n FROM loom.chunk_vector_state WHERE {where}", params=params
-    )
+    row = await ch.query_one(f"SELECT count() AS n FROM {table} WHERE {where}", params=params)
     n = int(row["n"]) if row else 0
     if n:
-        await erasure_mutations.run_lightweight_delete(
-            "loom.chunk_vector_state", where=where, params=params, ch=ch
-        )
+        await erasure_mutations.run_lightweight_delete(table, where=where, params=params, ch=ch)
     return n
 
 
-async def delete_chunk_vector_build_row(
-    org: str, namespace: str, *, ch: _CHClient | None = None
+async def delete_index_build_row(
+    org: str,
+    namespace: str,
+    *,
+    table: str = "loom.chunk_vector_state",
+    ch: _CHClient | None = None,
 ) -> None:
-    """The namespace's `build` row alone (a status word, counters and a cursor that is a
-    copy of a `loom.chunks` key). The slot is in the predicate, so a `method` or a
-    `reset` row written while the delete runs stays."""
+    """The namespace's `build` row alone in `table` (a status word, counters and a
+    cursor that is a copy of a source key). The slot is in the predicate, so a `method`
+    or a `reset` row written while the delete runs stays."""
     await erasure_mutations.run_lightweight_delete(
-        "loom.chunk_vector_state",
+        table,
         where="org = {org:String} AND namespace = {ns:String} AND slot = 'build'",
         params={"org": org, "ns": namespace},
         ch=ch,

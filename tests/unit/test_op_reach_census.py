@@ -284,6 +284,16 @@ def test_an_opened_report_is_acted_on_so_its_writes_give_no_reason_to_be_off_the
         assert name not in NOT_IN_DASHBOARD, name
 
 
+def test_the_tune_card_calls_tune_apply_so_it_gives_no_reason_to_be_off_the_dashboard():
+    """The tune card's "Apply selected" dialog posts `namespace.tune_apply`
+    (frontend/src/api/assistant.ts). Fails when the op still names a reason for having no
+    dashboard control, or when the card no longer calls it."""
+    from server.operations.dashboard import NOT_IN_DASHBOARD
+
+    assert "dashboard" in op_reach("namespace.tune_apply")
+    assert "namespace.tune_apply" not in NOT_IN_DASHBOARD
+
+
 # ------------------------------------------------------------------ the exposed verbs
 
 

@@ -588,7 +588,8 @@ class MemoryImportCuratedRow(BaseModel):
     bytes_written: int
     # "written" | "merged" | "duplicate" | "rejected_pinned" | "skipped" |
     # "rejected_checks_required" (a required regression suite holds the section's text;
-    # `rejection_reason` names the suite and the hash to record results under).
+    # `rejection_reason` names the suite and the hash to record results under) |
+    # "rejected_quota" (a new key past the org's memories limit; revisions still go in).
     verdict: str
     rejection_reason: str = ""
     pinned_blocker_id: str | None = None

@@ -156,6 +156,12 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   no namespace filter and would drain those tests' rows. A worker whose pass takes one item
   of a queue every tenant shares, such as `knowledge_ingest`, is exercised by running the
   test's own item as a pass runs one (`ingest_run.take_and_run`).
+- `tests/integration/test_write_statement_shapes.py` compares the ClickHouse statements
+  of the memory and knowledge writes it lists (`WRITES`), and of the reads it sends with
+  no time field (`READS`), with the files under `tests/snapshots/write_statement_shapes/`:
+  after a change to one of those statements, run `make write-shapes` against a server
+  from the changed tree under the ClickHouse storage authority, and commit the rewritten
+  files with the change.
 - `tests/integration/test_document_object_store_live.py` also needs an S3-compatible store
   in `LOOM_TEST_S3_ENDPOINT` (CI runs a local one, see `.github/workflows/ci.yml`) and
   skips without it.
@@ -186,6 +192,18 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   fixtures that redact derive their timeout from them (`tests/integration/_publisher_wait.py`);
   the tests that redact through an SDK keep the SDK's own timeout for the call.
   Against a ClickHouse-authority server all but the tests that use the API alone skip.
+  Two tests read the six reports of a namespace (`namespace.audit`, `namespace.validate`,
+  `namespace.worklist`, `namespace.inventory`, `namespace.tune`, `curator.status`) across
+  an authority failover. The session cut
+  (`test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_and_recover`)
+  is in this file and runs under both profiles of CI's Postgres job: it ends every
+  client session of the test database but its own, so it needs a database no other test
+  run uses at the same time. The lost revisions
+  (`test_no_report_names_a_revision_the_authority_lost_before_or_after_the_reconcile`
+  and the test of the reads beside it) are in `tests/integration/test_restore_reconcile.py`,
+  because they run `loom reconcile`, which acts on the whole deployment: CI runs that
+  file alone, in file order (`pytest -p no:randomly`), as the last step of the storage
+  profile.
 - `tests/integration/test_pg_clickhouse_live_ch.py` reads the
   [SQL surface](../reference/sql-surface.md) from a Postgres with `pg_clickhouse`: start
   one with `dev/ci_start_pg_clickhouse.sh` (host network, port 5433, so a Linux Docker host:
@@ -221,9 +239,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   by the seconds `tests/shard_weights.json` records for each, and a file it does not list
   by its count of test functions times the recorded seconds per test function, or one
   second each when nothing is recorded for the suite (`tests/_shards.py`). The committed
-  weights list unit files only, so the integration parts are dealt by test count. CI
-  splits the suite into six parts, each on its own stack, beside the isolation gates
-  part; a failure in part k reproduces with `LOOM_TEST_SHARD=k/6 make test-integration`.
+  weights list unit and integration files, so a file added since the last refresh is the
+  one dealt by its test count. CI splits the suite into six parts, each on its own stack,
+  beside the isolation gates part; a failure in part k reproduces with
+  `LOOM_TEST_SHARD=k/6 make test-integration`.
 - **Weights.** Each unit part and each numbered integration part uploads its JUnit
   report, also when a test failed. The `shard-weights` job merges the reports into
   `tests/shard_weights.json` (`python -m tests._shards <junit xml>...`) and uploads the
@@ -243,6 +262,49 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   registry row for a source worker names its org to the `worker_source_org` fixture, which
   deletes those rows when the test ends: `loom reconcile` refuses a deployment that holds
   one, and the restore drills run before the purge.
+
+### Against Loom Lite
+
+`make test-integration-lite` runs the suite against [Loom Lite](../architecture/loom-lite.md)
+from source, with the chdb-core release Lite pins installed (`server.core.chdb.MIN_CHDB_CORE`;
+a build of it before it is on PyPI). `ARGS` replaces the pytest arguments:
+
+```bash
+make test-integration-lite
+make test-integration-lite ARGS="tests/integration/test_memory_get.py -q"
+```
+
+chDB lets one process open a data directory, so the test process cannot open the Lite
+server's store beside it. `tests/integration/_lite_server.py` runs, in one process, the
+Lite app (`LOOM_STORAGE=chdb`, uvicorn on `127.0.0.1`) and a ClickHouse HTTP endpoint
+over the same engine, and points the tests' `LOOM_CH_*` at that endpoint. The tests'
+own reads, purges and in-process handlers then reach Lite's store with no fixture
+changed; requests to the server go through Lite's own chDB transport. The endpoint:
+
+- listens on `127.0.0.1` alone and takes one login, the random password the run made;
+  another user, a role or a bearer token is refused with `AUTHENTICATION_FAILED`, as Lite
+  refuses a statement sent with another user's login;
+- runs each request on a fresh connection to the engine and drops the settings Lite's chDB
+  client drops (sessions, query ids, compression flags), so it does no better than Lite;
+- loads external data as temporary tables, as `server.core.chdb.AsyncChdbClient` does;
+- starts each connection with a server's `session_timezone = 'UTC'` and
+  `mutations_sync = 0`, and keeps the statements that stand in for the request's
+  settings and external data out of `system.query_log`.
+
+The run starts the reference extractor, gives both processes the integration job's
+environment (fake providers, `LOOM_BACKGROUND_WORKERS=off`, the assistant off, sign-up
+off) and sets `LOOM_IT_LITE=1` in pytest's. Under it a test marked `lite_differs(reason)`
+skips with that reason: it needs what Lite does not have by design (an analyst or reader
+ClickHouse user, `EXECUTE AS`, a second writer process killed mid-insert, replicas, an
+asynchronous insert queue). Postgres-authority tests skip without `LOOM_PG_DSN`, as on a
+server. While the installed chdb-core reports a zero `serverUUID()`, the harness passes
+that one preflight check in its own process and the session-protection proof reads no
+latch there. A second Loom process on the store gets no such pass, and its proof refuses:
+the run then also sets `LOOM_IT_LITE_ZERO_SERVER_UUID=1`, and a test marked
+`lite_zero_server_uuid`, one that starts such a process, skips. `--keep` (`python -m
+tests.integration._lite_server --keep ...`) keeps the directory with `server.log`,
+`extractor.log` and the data. The `lite` workflow runs it as `pytest integration on Lite`
+on a manual dispatch only; it is not a required check.
 
 ## Concurrent write regressions
 
@@ -408,28 +470,28 @@ failure on one merge commit is never hidden by the next. Every action is pinned 
 commit SHA (its version in a comment), and the workflow grants its jobs read-only
 repository access (`permissions: contents: read`).
 
-| Job                    | Runs                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `clickhouse`           | resolves the ClickHouse release `dev/clickhouse_release.sh` names, so `unit`, `schema-check` and `integration` test the same one                                                                                                                                                                                                                                                                                            |
-| `lint`                 | `ruff check`, `ruff format --check`, the `--check` of `sdk_py_gen.py`, `sdk_py_client_gen.py`, `sdk_py_admin_gen.py`, `agent_plugin_sync.py`, `standalone_skills.py`, `served_skills.py`, `settings_reference.py`, `settings_schema.py`, `docs_reference.py` and `op_reach_census.py`, `mypy --strict` on the SDK, the mypy ratchet, the function-length and secret gates                                                   |
-| `unit`                 | `pytest tests/unit` in six parts (`LOOM_TEST_SHARD`), each on its own runner, in random order on every core with coverage                                                                                                                                                                                                                                                                                                   |
-| `unit-coverage`        | the parts' coverage combined (floor 40%) and the per-module floors, then `pytest bench` and the generic integration sample (`integrations/generic/test.sh`)                                                                                                                                                                                                                                                                 |
-| `sandbox`              | the hostile repository-job sandbox suite under real bubblewrap, where a skip fails (`LOOM_TEST_REQUIRE_SANDBOX=1`)                                                                                                                                                                                                                                                                                                          |
-| `schema-check`         | a fresh ClickHouse (`dev/ci_start_clickhouse.sh`), every migration, the strict dry run, `make schema-check`                                                                                                                                                                                                                                                                                                                 |
-| `ts-typecheck`         | the dashboard build (`tsc -b` + Vite) and its bundle budget (`npm run budget`)                                                                                                                                                                                                                                                                                                                                              |
-| `format`               | Biome, Prettier, Taplo and shfmt checks at pinned versions, and Biome's accessibility lint on `frontend/src`                                                                                                                                                                                                                                                                                                                |
-| `helm`                 | `helm lint --strict` and kubeconform on every overlay, kubeconform on `deploy/okf-sync/cronjob.yaml`, the values the chart must refuse, and `scripts/gates/helm_extractor_isolation.py`, `helm_metadata_egress.py` and `helm_assistant_isolation.py`                                                                                                                                                                        |
-| `agent-plugins`        | `node --test` for the plugin hooks and the grep shim, the Cursor hook sample (`integrations/cursor/test.sh`), a parse check of every hook, library and `bin/` helper script of both plugins and the shim, and a check that the grep shim's entry points are executable                                                                                                                                                      |
-| `frontend-vitest`      | vitest (unit, component, axe), in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                 |
-| `frontend-e2e`         | Playwright, in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                    |
-| `integration`          | parts, each with its own ClickHouse, migrations, reference extractor and booted server (fake providers, workers off): the numbered parts split `pytest tests/integration` (`LOOM_TEST_SHARD`), the isolation gates part the provider staging tests, the auth-on gates (a second server, with the assistant on its offline provider) and `pytest tests/analyzer`                                                             |
-| `shard-weights`        | after the `unit` and `integration` parts, also when one failed, and not in a cancelled run: merges their JUnit reports into `tests/shard_weights.json` and uploads it as the `shard-weights` artifact, the seconds per test file of both suites, to commit when the parts drift apart                                                                                                                                       |
-| `integration-postgres` | separate storage and authenticated-isolation profiles on Postgres 16 and 18 with a synchronous standby and `LOOM_STORAGE_AUTHORITY=postgres`. Storage covers memory, knowledge, idempotency, erasure, restored ids and durability, followed by whole-database restore drills. Isolation covers the auth-on gates. Each profile uses its own stores and keeps the one-hour job limit ([Postgres](../operations/postgres.md)) |
-| `mixed-version`        | `scripts/gates/mixed_version.py`: builds N-1 and N side by side on one ClickHouse, N-1 being `HEAD~1`: on a pull request the first parent of its merge commit, the branch it targets as the merge was made, and on a push the previous commit                                                                                                                                                                               |
-| `sdk-typescript`       | `sdk_ts_gen.py --check`, `npm run check` (lint, types, version, README examples, tests), `npm run check:dist`, then `npm run test:dist` and the Anthropic 1.11 band on Node 22.13.0                                                                                                                                                                                                                                         |
-| `sdk-rust`             | dependency resolution with Rust-version fallback, `cargo fmt --check`, `cargo test --locked` (response, HTTP contract and documentation tests), `cargo clippy --locked --all-targets -- -D warnings`, `cargo doc --locked --no-deps` with warnings refused, `cargo package --locked` and packaged license verification; Rust 1.85.1 and stable                                                                              |
-| `sdk-python-adapters`  | `make test-sdk-adapters`: for each adapter whose framework is an SDK extra, in a venv of its own with that framework, outside `uv.lock`, its tests and `mypy --strict` on its module and on the adapters that need no extra (`__init__.py`, `langgraph.py`, `strands.py`); on Python 3.12, and on 3.11 with every direct requirement (the SDK's own, the extra's, pytest) at its lower bound                                |
-| `sdk-python-package`   | builds the SDK wheel with uv, installs it into a clean venv and runs `scripts/gates/sdk_wheel_smoke.py`, on Python 3.11, 3.12 and 3.14, plus 3.11 and 3.14 with every declared dependency at its lower bound                                                                                                                                                                                                                |
+| Job                    | Runs                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `clickhouse`           | resolves the ClickHouse release `dev/clickhouse_release.sh` names, so `unit`, `schema-check` and `integration` test the same one                                                                                                                                                                                                                                                                                                 |
+| `lint`                 | `ruff check`, `ruff format --check`, the `--check` of `sdk_py_gen.py`, `sdk_py_client_gen.py`, `sdk_py_admin_gen.py`, `agent_plugin_sync.py`, `standalone_skills.py`, `served_skills.py`, `settings_reference.py`, `settings_schema.py`, `docs_reference.py` and `op_reach_census.py`, `mypy --strict` on the SDK, the mypy ratchet, the function-length and secret gates                                                        |
+| `unit`                 | `pytest tests/unit` in six parts (`LOOM_TEST_SHARD`), each on its own runner, in random order on every core with coverage                                                                                                                                                                                                                                                                                                        |
+| `unit-coverage`        | the parts' coverage combined (floor 40%) and the per-module floors, then `pytest bench` and the generic integration sample (`integrations/generic/test.sh`)                                                                                                                                                                                                                                                                      |
+| `sandbox`              | the hostile repository-job sandbox suite under real bubblewrap, where a skip fails (`LOOM_TEST_REQUIRE_SANDBOX=1`)                                                                                                                                                                                                                                                                                                               |
+| `schema-check`         | a fresh ClickHouse (`dev/ci_start_clickhouse.sh`), every migration, the strict dry run, `make schema-check`                                                                                                                                                                                                                                                                                                                      |
+| `ts-typecheck`         | the dashboard build (`tsc -b` + Vite) and its bundle budget (`npm run budget`)                                                                                                                                                                                                                                                                                                                                                   |
+| `format`               | Biome, Prettier, Taplo and shfmt checks at pinned versions, and Biome's accessibility lint on `frontend/src`                                                                                                                                                                                                                                                                                                                     |
+| `helm`                 | `helm lint --strict` and kubeconform on every overlay, kubeconform on `deploy/okf-sync/cronjob.yaml`, the values the chart must refuse, and `scripts/gates/helm_extractor_isolation.py`, `helm_metadata_egress.py` and `helm_assistant_isolation.py`                                                                                                                                                                             |
+| `agent-plugins`        | `node --test` for the plugin hooks and the grep shim, the Cursor hook sample (`integrations/cursor/test.sh`), a parse check of every hook, library and `bin/` helper script of both plugins and the shim, and a check that the grep shim's entry points are executable                                                                                                                                                           |
+| `frontend-vitest`      | vitest (unit, component, axe), in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                      |
+| `frontend-e2e`         | Playwright, in parts on separate runners                                                                                                                                                                                                                                                                                                                                                                                         |
+| `integration`          | parts, each with its own ClickHouse, migrations, reference extractor and booted server (fake providers, workers off): the numbered parts split `pytest tests/integration` (`LOOM_TEST_SHARD`), the isolation gates part the provider staging tests, the auth-on gates (a second server, with the assistant on its offline provider), the usage meter's cases (a third, enforcing the history policy) and `pytest tests/analyzer` |
+| `shard-weights`        | after the `unit` and `integration` parts, also when one failed, and not in a cancelled run: merges their JUnit reports into `tests/shard_weights.json` and uploads it as the `shard-weights` artifact, the seconds per test file of both suites, to commit when the parts drift apart                                                                                                                                            |
+| `integration-postgres` | separate storage and authenticated-isolation profiles on Postgres 16 and 18 with a synchronous standby and `LOOM_STORAGE_AUTHORITY=postgres`. Storage covers memory, knowledge, idempotency, erasure, restored ids and durability, followed by whole-database restore drills. Isolation covers the auth-on gates. Each profile uses its own stores and keeps the one-hour job limit ([Postgres](../operations/postgres.md))      |
+| `mixed-version`        | `scripts/gates/mixed_version.py`: builds N-1 and N side by side on one ClickHouse, N-1 being `HEAD~1`: on a pull request the first parent of its merge commit, the branch it targets as the merge was made, and on a push the previous commit                                                                                                                                                                                    |
+| `sdk-typescript`       | `sdk_ts_gen.py --check`, `npm run check` (lint, types, version, README examples, tests), `npm run check:dist`, then `npm run test:dist` and the Anthropic 1.11 band on Node 22.13.0                                                                                                                                                                                                                                              |
+| `sdk-rust`             | dependency resolution with Rust-version fallback, `cargo fmt --check`, `cargo test --locked` (response, HTTP contract and documentation tests), `cargo clippy --locked --all-targets -- -D warnings`, `cargo doc --locked --no-deps` with warnings refused, `cargo package --locked` and packaged license verification; Rust 1.85.1 and stable                                                                                   |
+| `sdk-python-adapters`  | `make test-sdk-adapters`: for each adapter whose framework is an SDK extra, in a venv of its own with that framework, outside `uv.lock`, its tests and `mypy --strict` on its module and on the adapters that need no extra (`__init__.py`, `langgraph.py`, `strands.py`); on Python 3.12, and on 3.11 with every direct requirement (the SDK's own, the extra's, pytest) at its lower bound                                     |
+| `sdk-python-package`   | builds the SDK wheel with uv, installs it into a clean venv and runs `scripts/gates/sdk_wheel_smoke.py`, on Python 3.11, 3.12 and 3.14, plus 3.11 and 3.14 with every declared dependency at its lower bound                                                                                                                                                                                                                     |
 
 `.github/workflows/plugin-platforms.yml` runs when a change touches `integrations/`, a
 plugin marketplace, `.gitattributes` or the workflow itself: the plugin and grep-shim

@@ -66,7 +66,7 @@ BASELINE = {
     "server/code/workers/crossref.py": 1,
     "server/code/workers/embed_recovery.py": 1,
     "server/code/workers/graph_stats.py": 4,
-    "server/code/workers/pr_history.py": 6,
+    "server/code/workers/pr_history.py": 5,
     "server/code/workers/scip_apply.py": 1,
     "server/code/workers/summary.py": 3,
     "server/core/caller_regex.py": 1,

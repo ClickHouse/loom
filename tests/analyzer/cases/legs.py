@@ -186,7 +186,7 @@ async def _graph_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         org=ORG,
         namespace=NS,
         query_triples=[("user", "likes", "tea")],
-        expand_synonyms=c["triples"],
+        verb_sets=[["likes", "enjoy"]] if c["triples"] else None,
     )
     await fetch_derived_aggregate(
         ch,
@@ -316,6 +316,15 @@ async def _memory_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await M.list_history(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
     await M.find_related_by_entities(ident, "k1", ch=ch, scope=WHOLE_NAMESPACE)
+    # the head of each key that carries an id, and the consolidation run that names a
+    # deleted id as a source at its tombstone's second
+    from server.memory.store import consolidation_runs
+
+    one = "00000000-0000-0000-0000-000000000001"
+    await M.live_heads(ORG, [one], [NS], strong=c["as_of"], ch=ch)
+    await consolidation_runs.merged_into(
+        ORG, [(NS, one, datetime(2026, 1, 1))], strong=c["as_of"], ch=ch
+    )
 
 
 async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narrowed: bool) -> None:
@@ -391,6 +400,8 @@ async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await past_time.before_retained_history(ORG, NS, record_ns, scope=scope, ch=ch)
     await _past_time_search(ch, scope, record_ns, narrowed=c["narrowed"])
     await history.earliest_version_in_namespace(ORG, NS, scope=scope, ch=ch)
+    # the text of the first ranked shared copies the history serves
+    await past_time.shared_rows(ORG, NS, [("k1", 3), ("k2", 1)], 5, ch=ch)
     # the keys that changed in a window: the key that ends a page's span, the page to
     # the end of the scope and up to a key, its detail rows and the counts; narrowed,
     # with a retention window and without what a user erasure's fence drops, which the
@@ -515,12 +526,17 @@ async def _memory_finders(ch: RecordingCH, c: dict[str, Any]) -> None:
     await M.get_canonical_row(ORG, "00000000-0000-0000-0000-000000000001", ch=ch)
     await M.consolidated_dependents_of(ORG, NS, "k1", ch=ch)
     await M.live_source_keys(ORG, NS, ["k1"], ch=ch)
-    await M.earliest_version_in_namespace(ORG, NS, ch=ch)
+    # The user_id axis drives a rollback's two history reads with and without a retention
+    # window in force.
+    window = {"retention_days": 30, "now_s": 1_700_000_000} if c["user_id"] else {}
+    await M.earliest_version_in_namespace(ORG, NS, **window, ch=ch)
     await M.fetch_version_rows(ORG, NS, [("k1", 1)], ch=ch)
     await M.status_before(
         memory_head(org=ORG, namespace=NS, agent=AGENT, memory_key="k1", version=7), ch=ch
     )
-    await M.rollback_change_rows(ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, ch=ch)
+    await M.rollback_change_rows(
+        ORG, NS, 5, memory_keys=["k1"] if c["vector"] else None, **window, ch=ch
+    )
     await M.find_duplicate_clusters(ORG, NS, ch=ch)
     await M.find_orphan_duplicates(ORG, NS, ch=ch)
     # The served-duplicate truth read, the canonical read, the collapse worklist
@@ -572,7 +588,7 @@ async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
     the stubs it picked are one keyed read."""
     from server.memory import store as M
 
-    await M.find_embedding_stubs(batch_size=10, max_attempts=3, ch=ch)
+    await M.find_embedding_stubs(batch_size=10, max_attempts=3, ch=ch, exclude_orgs=frozenset())
     await M.stub_heads([(ORG, NS, AGENT, "-", "s1", "k1")], ch=ch)
 
 
@@ -675,36 +691,69 @@ async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
+    from server.memory.domain.repair_walk import KeySlice
+    from server.memory.store import key_slices
 
     org = ORG if c["filters"] else None
     ns = NS if c["filters"] else None
     since = 3600 if c["filters"] else None
     await M.find_embedding_stubs(
-        batch_size=10, max_attempts=3, org_filter=org, namespace_filter=ns, ch=ch
+        batch_size=10,
+        max_attempts=3,
+        org_filter=org,
+        namespace_filter=ns,
+        ch=ch,
+        exclude_orgs=frozenset(),
     )
     # whom a job's call over a session is for: its newest live version's writer
     await M.session_writers([(ORG, NS, AGENT, "-", "s1")], ch=ch)
-    # the orphan scan: the full anti-join on the identity, and the windowed one against
-    # the served slot's rows by content hash
+    # the orphan scan: the windowed one against the served slot's rows by content hash,
+    # and one slice of the walk on the identity
     await M.find_memories_without_embedding_rows(
         batch_size=10,
         embedding_model=MODEL,
+        since_seconds=3600,
         org_filter=org,
         namespace_filter=ns,
-        since_seconds=since,
         ch=ch,
     )
+    after = (NS, AGENT, "-", "-", "k1") if c["filters"] else None
+    key_slice = KeySlice(ORG, after, (NS, AGENT, "-", "-", "k9"))
+    await M.find_orphans_in_slice(batch_size=10, key_slice=key_slice, namespace_filter=ns, ch=ch)
+    # the walk's reads: the next org, the end of a slice, the agent's keys a step passed
+    # and the key a resumed walk goes on from
+    await key_slices.next_memory_org(ORG, org_filter=org, namespace_filter=ns, ch=ch)
+    await M.slice_end(ORG, after, rows=50_000, namespace_filter=ns, ch=ch)
+    await key_slices.agent_keys_through(ORG, after, (NS, AGENT, "-", "-", "k9"), ch=ch)
+    await key_slices.agent_key_at(ORG, NS, AGENT, 7, ch=ch)
     # memory.reindex's read, with and without the missing-model filter
     await M.find_memories_to_reindex(
         ORG, NS, embedding_model="m", force=not c["filters"], limit=10, ch=ch
     )
     await M.find_unentitied_keys(
-        batch_size=10, org_filter=org, namespace_filter=ns, since_seconds=since, ch=ch
+        batch_size=10,
+        org_filter=org,
+        namespace_filter=ns,
+        since_seconds=since,
+        ch=ch,
+        exclude_orgs=frozenset(),
+    )
+    await M.find_unentitied_keys(
+        batch_size=10,
+        key_slice=key_slice,
+        namespace_filter=ns,
+        ch=ch,
+        exclude_orgs=frozenset(),
     )
     await M.find_unentitied_memories(
-        batch_size=10, org_filter=org, namespace_filter=ns, since_seconds=since, ch=ch
+        batch_size=10,
+        org_filter=org,
+        namespace_filter=ns,
+        since_seconds=since,
+        ch=ch,
+        exclude_orgs=frozenset(),
     )
-    await M.find_expired_candidates(org_filter=org, namespace_filter=ns, ch=ch)
+    await M.find_expired_candidates(org_filter=org, namespace_filter=ns, ch=ch, refused=())
     await M.reconcile_embedding_status(ORG, NS, dry_run=not c["filters"], ch=ch)
     await M.heal_divergent_entities(ch=ch)
     # The entity extractor's batched write and its exact-key read

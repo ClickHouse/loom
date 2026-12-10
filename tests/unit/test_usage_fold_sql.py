@@ -1,5 +1,5 @@
-"""The usage fold's loom.memory statements on clickhouse-local: each memory takes its own
-counters, whichever namespace or org shares its id."""
+"""The usage fold's statements on clickhouse-local: the identity read, and passes that
+page through ties, resume across leaders and fold retractions into the reinforcement."""
 
 from __future__ import annotations
 
@@ -32,115 +32,15 @@ async def _memory(kept: KeptCH, *rows: tuple[str, str, str, str]) -> None:
     )
 
 
-def _target(org: str, namespace: str, key: str, memory_id: str, recall: int) -> Any:
-    return usage_fold._Target(
-        memory_id=memory_id,
-        org=org,
-        namespace=namespace,
-        agent="x",
-        user_id="-",
-        memory_key=key,
-        evidence=1 + recall,
-        recall=recall,
-        last_recalled=SEEN,
-        reinforcement=None,
-        last_activity=SEEN,
-    )
-
-
-async def _counters(kept: KeptCH) -> dict[tuple[str, str, str], tuple[int, int, Any]]:
+async def _reinforced(kept: KeptCH) -> dict[tuple[str, str, str], int]:
+    """The folded reinforcement_count of each (org, namespace, key)."""
     rows = await kept.query_all(
-        "SELECT org, namespace, memory_key, recall_count, evidence_count, last_recalled_at "
-        "FROM loom.memory FINAL"
+        "SELECT org, namespace, memory_key, reinforcement_count "
+        "FROM loom.memory_reinforcement FINAL"
     )
     return {
-        (r["org"], r["namespace"], r["memory_key"]): (
-            r["recall_count"],
-            r["evidence_count"],
-            r["last_recalled_at"],
-        )
-        for r in rows
+        (r["org"], r["namespace"], r["memory_key"]): int(r["reinforcement_count"]) for r in rows
     }
-
-
-@pytest.mark.parametrize("alter", [False, True], ids=["lightweight", "alter-update"])
-async def test_each_memory_takes_its_own_counters_whoever_shares_its_id(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alter: bool
-) -> None:
-    """One id in two namespaces, in two orgs, and under two keys of one namespace: each
-    (org, namespace, id) takes its own totals. (o1, a)'s copy of MID2 has no usage,
-    though its namespace and id are both in the statement, and is left alone."""
-    kept = KeptCH(tmp_path, ddl("memory"))
-    await _memory(
-        kept,
-        ("o1", "a", "ka", MID),
-        ("o1", "b", "kb", MID),
-        ("o1", "b", "kb2", MID),  # restored into itself under another key
-        ("o2", "a", "kc", MID),  # another org's copy, no usage here
-        ("o1", "b", "kd", MID2),
-        ("o2", "b", "ke", MID2),  # differs from kd by org alone
-        ("o1", "a", "kf", MID2),  # the unused copy
-    )
-    statements: list[str] = []
-    real = kept.execute
-
-    async def _execute(sql: str, params: Any = None, **kw: Any) -> None:
-        statements.append(sql)
-        await real(sql, params, **kw)
-
-    monkeypatch.setattr(kept, "execute", _execute)
-    if alter:
-        # The fallback a replica without lightweight updates takes: the same SET and WHERE.
-        async def _no_lightweight(sql: str, params: Any = None, **kw: Any) -> None:
-            if sql.startswith("UPDATE "):
-                raise RuntimeError("Code: 48. DB::Exception: lightweight UPDATE unsupported")
-            # each clickhouse-local call is its own process: wait for the mutation here
-            await _execute(sql.replace("mutations_sync = 0", "mutations_sync = 2"), params, **kw)
-
-        monkeypatch.setattr(kept, "execute", _no_lightweight)
-    await usage_fold._fold_memory_rows(
-        kept,
-        [
-            _target("o1", "a", "ka", MID, 2),
-            _target("o1", "b", "kb", MID, 7),
-            _target("o1", "b", "kb2", MID, 7),
-            _target("o1", "b", "kd", MID2, 1),
-            _target("o2", "b", "ke", MID2, 4),
-        ],
-        500,
-    )
-    seen = SEEN.replace(tzinfo=None)
-    assert await _counters(kept) == {
-        ("o1", "a", "ka"): (2, 3, seen),
-        ("o1", "b", "kb"): (7, 8, seen),
-        ("o1", "b", "kb2"): (7, 8, seen),
-        ("o2", "a", "kc"): (0, 1, None),
-        ("o1", "b", "kd"): (1, 2, seen),
-        ("o2", "b", "ke"): (4, 5, seen),
-        ("o1", "a", "kf"): (0, 1, None),
-    }
-    assert any(sql.startswith("ALTER ") for sql in statements) is alter
-
-
-async def test_a_cold_start_resumes_at_the_namespace_still_behind(tmp_path: Path) -> None:
-    """The watermark compares each (org, namespace, id)'s totals with its own row: a,
-    folded in full and bumped last, is not behind; b is, so the pass resumes just
-    before b's bump. Summed across both, the id read as behind at a's later bump."""
-    kept = KeptCH(tmp_path, ddl("memory"), ddl("memory_usage_totals"))
-    await _memory(kept, ("o", "a", "ka", MID), ("o", "b", "kb", MID))
-    await kept.execute(
-        "ALTER TABLE loom.memory UPDATE recall_count = 5 WHERE namespace = 'a' "
-        "SETTINGS mutations_sync = 2"
-    )
-    await kept.execute(
-        "INSERT INTO loom.memory_usage_totals (memory_id, org, namespace, evidence_count, "
-        "recall_count, used_count, harm_count, last_recalled_at, bumped_at) VALUES "
-        f"('{MID}', 'o', 'a', 0, 5, 0, 0, '2026-01-01 00:00:00', '2026-01-03 00:00:00'), "
-        f"('{MID}', 'o', 'b', 0, 3, 0, 0, '2026-01-01 00:00:00', '2026-01-02 00:00:00')"
-    )
-    hwm = datetime(2026, 2, 1, tzinfo=UTC)
-    got = await usage_fold._derive_watermark(kept, hwm)
-    assert got == datetime(2026, 1, 1, 23, 59, 59, tzinfo=UTC)
 
 
 async def test_the_identity_read_returns_only_the_memories_of_the_batch(tmp_path: Path) -> None:
@@ -217,48 +117,13 @@ async def test_late_same_second_totals_are_folded_on_the_next_pass(fold_db: Kept
     await _memory(kept, ("o", "a", "k", MID))
     await _usage(kept, recall=1, evidence=1)
     await usage_fold.run_pass(ch=kept)
-    assert (await _counters(kept))[("o", "a", "k")][:2] == (1, 2)
+    assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 1 + 1
 
     await _usage(kept, recall=2, evidence=3)  # Same bumped_at, a later visible part.
     await usage_fold.run_pass(ch=kept)
-    assert (await _counters(kept))[("o", "a", "k")] == (3, 5, SEEN.replace(tzinfo=None))
+    assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 3 + 4
     await usage_fold.run_pass(ch=kept)  # Absolute targets never double-count.
-    assert (await _counters(kept))[("o", "a", "k")][:2] == (3, 5)
-
-
-@pytest.mark.parametrize("preserve_counts", [False, True], ids=["all-counters", "last-recall-only"])
-async def test_a_stale_winning_version_is_repaired_without_new_usage(
-    fold_db: KeptCH, preserve_counts: bool
-) -> None:
-    from datetime import timedelta
-
-    kept = fold_db
-    await _memory(kept, ("o", "a", "k", MID), ("o", "a", "later", MID2))
-    [stale] = await kept.query_all("SELECT * FROM loom.memory FINAL WHERE memory_key = 'k'")
-    await _usage(kept, recall=3, evidence=2)
-    await _usage(kept, mid=MID2, recall=1, at=SEEN + timedelta(hours=1))
-    await usage_fold.run_pass(ch=kept)
-    assert (await _counters(kept))[("o", "a", "k")][:2] == (3, 3)
-
-    stale["version"] += 1
-    if preserve_counts:
-        stale.update(recall_count=3, evidence_count=3)
-    await kept.insert("loom.memory", [stale])
-    expected_counts = (3, 3) if preserve_counts else (0, 1)
-    assert (await _counters(kept))[("o", "a", "k")] == (*expected_counts, None)
-    await usage_fold.run_pass(ch=kept)
-    # A key predicate can move into PREWHERE and hide unapplied patch columns.
-    [actual] = [
-        row
-        for row in await kept.query_all("SELECT * FROM loom.memory FINAL")
-        if row["memory_key"] == "k"
-    ]
-    assert actual == {
-        **stale,
-        "recall_count": 3,
-        "evidence_count": 3,
-        "last_recalled_at": SEEN.replace(tzinfo=None),
-    }
+    assert (await _reinforced(kept))[("o", "a", "k")] == 1 + 3 + 4
 
 
 @pytest.mark.parametrize("handover", [False, True], ids=["one-pass", "handover-between-batches"])
@@ -289,8 +154,8 @@ async def test_timestamp_ties_larger_than_the_cap_are_not_skipped(
             pass_context.clear()
     assert folded == 5
     assert batches == 3
-    assert cursor  # An explicit reset survives the supervisor's nonempty-cursor filter.
-    assert set((await _counters(kept)).values()) == {(1, 1, SEEN.replace(tzinfo=None))}
+    assert cursor
+    assert set((await _reinforced(kept)).values()) == {1 + 1}
 
 
 async def _supervised_fold(kept: KeptCH, cfg: Any = None) -> Any:
@@ -334,7 +199,7 @@ async def test_completed_scan_persists_its_reset_before_same_second_repairs(
         await _usage(kept, mid=mids[0], recall=1)
         usage_fold.reset_watermark()  # A restarted supervisor reads the stored reset.
         await _supervised_fold(kept)
-        assert (await _counters(kept))[("o", "a", mids[0])][:2] == (2, 1)
+        assert (await _reinforced(kept))[("o", "a", mids[0])] == 1 + 2
     finally:
         status_store.reset_for_tests()
 
@@ -359,41 +224,7 @@ async def test_long_identity_ties_resume_through_the_bounded_status_cursor(
         for _ in range(3):
             usage_fold.reset_watermark()
             await _supervised_fold(kept, cfg)
-        assert set((await _counters(kept)).values()) == {(1, 1, SEEN.replace(tzinfo=None))}
-    finally:
-        status_store.reset_for_tests()
-
-
-@pytest.mark.parametrize("counter", ["recall", "evidence"])
-async def test_saturated_counters_do_not_keep_rewinding_a_time_limited_scan(
-    fold_db: KeptCH, counter: str
-) -> None:
-    from datetime import timedelta
-
-    from server.workers import status_store
-
-    kept = fold_db
-    kept.create(ddl("worker_status"))
-    mids = [f"6b47c9b7-0000-0000-0000-{i:012d}" for i in range(1, 4)]
-    await _memory(kept, *(("o", "a", mid, mid) for mid in mids))
-    for i, mid in enumerate(mids):
-        await _usage(
-            kept,
-            mid=mid,
-            recall=2**32 if i == 0 and counter == "recall" else 1,
-            evidence=2**32 if i == 0 and counter == "evidence" else 0,
-            at=SEEN + timedelta(hours=i),
-        )
-    cfg = usage_fold.UsageFoldConfig(max_memories_per_pass=1, pass_time_budget_seconds=0)
-    status_store.reset_for_tests(client=kept)
-    try:
-        for _ in range(3):
-            usage_fold.reset_watermark()
-            await _supervised_fold(kept, cfg)
-        counters = await _counters(kept)
-        expected = (2**32 - 1, 1) if counter == "recall" else (1, 2**32 - 1)
-        assert counters[("o", "a", mids[0])][:2] == expected
-        assert counters[("o", "a", mids[-1])][:2] == (1, 1)
+        assert set((await _reinforced(kept)).values()) == {1 + 1}
     finally:
         status_store.reset_for_tests()
 

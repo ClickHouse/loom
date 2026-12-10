@@ -39,13 +39,19 @@ async def wait_published(org: str, namespace: str, *, documents: bool) -> None:
     from server.memory.app.search import pg_validation
 
     owed = pg_memory.SEARCHED if documents else pg_memory.MEMORY_ROW
-    await pg_validation.admit(org, [namespace], owed=owed)
+    await pg_validation.admit(org, [namespace], owed=owed, stamps=False)
 
 
-async def earliest_version(org: str, namespace: str, *, ch: Any) -> int:
-    """Oldest version stamp the history holds for the namespace; 0 when none."""
+async def earliest_version(
+    org: str, namespace: str, *, retention_days: int | None, now: datetime, ch: Any
+) -> int:
+    """Oldest version stamp the history retains for the namespace; 0 when none.
+    `retention_days` and `now` are those of `change_rows`: a version past the window is
+    not read."""
     with _history_reads():
-        return await store.earliest_version_in_namespace(org, namespace, ch=ch)
+        return await store.earliest_version_in_namespace(
+            org, namespace, retention_days=retention_days, now_s=int(now.timestamp()), ch=ch
+        )
 
 
 def _history_reads() -> contextlib.AbstractContextManager[None]:
@@ -62,12 +68,25 @@ async def change_rows(
     *,
     memory_keys: list[str] | None,
     limit: int,
+    retention_days: int | None,
+    now: datetime,
     ch: Any,
 ) -> list[dict[str, Any]]:
-    """Keys whose head differs from their head as of `version_at` (up to `limit + 1`)."""
+    """Keys whose head differs from their head as of `version_at` (up to `limit + 1`).
+    `retention_days` is the window in force (`app.past_time.window_days`) and `now` the
+    instant the handler tested `as_of` against it: a version past the window at `now` is
+    not read, and a live key whose history it removed is not one of the keys, since the
+    plan would read it as written after `version_at` and remove it."""
     with _history_reads():
         return await store.rollback_change_rows(
-            org, namespace, version_at, memory_keys=memory_keys, limit=limit, ch=ch
+            org,
+            namespace,
+            version_at,
+            memory_keys=memory_keys,
+            limit=limit,
+            retention_days=retention_days,
+            now_s=int(now.timestamp()),
+            ch=ch,
         )
 
 

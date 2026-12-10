@@ -2,8 +2,9 @@
 
 The operator's LOOM_CODE_REPOS_JSON keeps working; these write the same entry as a row of
 loom.code_repos, register the directory row (kind code, the join rule chosen, visibility
-private), make the caller the first maintainer, and leave the ingest worker to clone and
-build the first index a slice per pass (code/app/index/bootstrap.py).
+private), make the caller (a delegated token: the account that created it) the first
+maintainer, and leave the ingest worker to clone and build the first index a slice per
+pass (code/app/index/bootstrap.py).
 
 Refusals are sentences a person can act on, never a 500: bad names, a Git remote that
 will not answer with the credential given, a branch that does not exist, a namespace already
@@ -37,12 +38,14 @@ from server.code.app.index.bootstrap import awaits_first_index, restrict_entry
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
+from server.core import org_quota
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     GrantBusyError,
     LoomServerError,
+    RepoQuotaError,
     ValidationError,
     caller_text,
 )
@@ -314,7 +317,7 @@ async def handle_code_repo_remote_branches(input: Any) -> Any:
             and b["name"] not in taken
         ],
         indexed=indexed,
-        cap=int(settings.code_self_service_max_repos) - await reg.active_count(input.org),
+        cap=org_quota.limit(input.org, org_quota.CODE_REPOS) - await reg.active_count(input.org),
         total=len(ordered),
         matched=len(matching),
         truncated=len(matching) > len(shown),
@@ -367,7 +370,7 @@ async def _add_extra_branches(
         if not reg.valid_branch(branch):
             skipped.append({"branch": branch, "reason": "not a branch name git accepts"})
             continue
-        if await reg.active_count(input.org) >= settings.code_self_service_max_repos:
+        if not await _repo_room(input.org):
             skipped.append({"branch": branch, "reason": "the org's repository quota is reached"})
             continue
         # The remote first: what is indexed here is told only to a caller who reads it.
@@ -424,6 +427,17 @@ async def _add_extra_branches(
     return also, skipped
 
 
+async def _repo_room(org: str) -> bool:
+    """Whether the org holds fewer repository indexes than its limit: its own
+    (`/v1/admin/tenant_quota.set`, unit `code_repos`), else `code_self_service_max_repos`."""
+    return await reg.active_count(org) < org_quota.limit(org, org_quota.CODE_REPOS)
+
+
+async def _require_repo_room(org: str) -> None:
+    if not await _repo_room(org):
+        raise RepoQuotaError(org_quota.limit(org, org_quota.CODE_REPOS))
+
+
 async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -437,12 +451,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         raise ValidationError(str(e), code="BAD_REPO") from None
     _require_reachable(git_remote)
     # Before any remote job: a full org spends none.
-    if await reg.active_count(input.org) >= settings.code_self_service_max_repos:
-        raise ValidationError(
-            f"this org already holds {settings.code_self_service_max_repos} repository indexes; "
-            "retire one or ask the operator to raise the limit",
-            code="REPO_QUOTA",
-        )
+    await _require_repo_room(input.org)
     token, proxy_identity = input.access_token, input.git_proxy_identity
     branch = input.branch.strip()
     if not branch:
@@ -482,6 +491,9 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             f"the namespace {namespace} that {repo} @ {branch} would get is taken in this org",
             code="REPO_EXISTS",
         )
+    # Again after the remote calls, the last step before the register: another add of
+    # the org may have taken the room meanwhile.
+    await _require_repo_room(input.org)
     out = await _register(
         org=input.org,
         namespace=namespace,
@@ -604,7 +616,6 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     require_code_intel()
     _require_self_service()
     _require_platform_admin()
-    await _require_sandbox()
     _require_same_org(input.org)
     from server.code.domain.index.repos import repo_for_namespace
     from server.code.store.index import CodeRepo
@@ -613,6 +624,15 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
     src: Any = repo_for_namespace(input.org, input.namespace)
     if src is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    # Before the sandbox is asked for: with it or without, no branch of this entry is
+    # fetched here.
+    if code_repos.externally_indexed(src):
+        raise ValidationError(
+            f"{input.namespace} {code_repos.INDEXED_ELSEWHERE}: this deployment cannot "
+            "fetch a branch of it",
+            code="INDEXED_ELSEWHERE",
+        )
+    await _require_sandbox()
     # The branch inherits the entry's git proxy identity: as for naming one in an add.
     _require_git_proxy_admin(
         src.git_proxy_identity,
@@ -661,11 +681,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
             f"the namespace {namespace} that {src.repo} @ {branch} would get is taken in this org",
             code="REPO_EXISTS",
         )
-    if await reg.active_count(input.org) >= settings.code_self_service_max_repos:
-        raise ValidationError(
-            f"this org already holds {settings.code_self_service_max_repos} repository indexes",
-            code="REPO_QUOTA",
-        )
+    await _require_repo_room(input.org)
     try:
         head = await reg.remote_has_branch(
             src.repo,
@@ -676,6 +692,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         )
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
+    await _require_repo_room(input.org)  # again, after the remote call
     out = await _register(
         org=input.org,
         namespace=namespace,
@@ -879,7 +896,7 @@ async def handle_code_repo_set_access(input: Any) -> Any:
                     "updated_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
                 }
             )
-            with authz.identity_write():
+            with authz.identity_write(cfg.org):
                 await ch.insert("loom.namespaces", [new_row])
             directory_updated = True
         await reg.upsert_access(

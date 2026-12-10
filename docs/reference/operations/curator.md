@@ -19,8 +19,8 @@ Report what in a namespace needs a person and what its sessions start with.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sections` | `list[Literal['proposals', 'flagged', 'stale', 'primer', 'pin', 'unpin', 'opinions', 'budget', 'stewardship', 'drafts']]` | *(computed)* | The sections to compute: `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship`, `drafts`; empty (the default) computes all of them. |
-| `limit` | `int` | `20` | Findings returned per section, 1 to 50 (default 20). |
-| `memory_ids` | `list[str]` | *(computed)* | The proposals whose opinions the `opinions` section returns, at most 100: every one of them that has an opinion, whatever `limit` is. |
+| `limit` | `int` | `20` | Findings returned per section, 1 to 50 (default 20); the `opinions` section returns that many opinions and that many withheld entries. |
+| `memory_ids` | `list[str]` | *(computed)* | The proposals whose opinions the `opinions` section returns, at most 100: every one of them that has an opinion or a withheld one, whatever `limit` is. |
 | `candidate_ids` | `list[str]` | *(computed)* | The review candidates the `drafts` section lists, at most 100: those of them that are drafted answers waiting for review. |
 
 | Output field | Type | Meaning |
@@ -32,12 +32,12 @@ Report what in a namespace needs a person and what its sessions start with.
 | `setup` | `list[CuratorSetup]` | What the curator needs before it runs in the namespace, each with whether it is met and who can change it; empty from a build that does not state it. |
 | `proposals` | `CuratorProposals \| None` | The proposal queue in counts: how many wait, how long the oldest has waited, and how many were filed and decided in the last 7 days. |
 | `flagged` | `CuratorFindings \| None` | Accepted facts with a harm report, most reports first, then those that runs graded `fail` relied on, most failed runs first. |
-| `stale` | `CuratorFindings \| None` | Served facts with a stale code link, newest check first, then those tagged `source-changed`, newest write first. |
+| `stale` | `CuratorFindings \| None` | Served facts with a stale code link, newest check first, then those tagged `source-changed`, newest write first, then those whose cited document changed or is gone, newest write first. |
 | `primer` | `CuratorPrimer \| None` | The tokens the guide and the pinned facts spend of the startup context's budgets. |
-| `pin` | `CuratorFindings \| None` | Served facts that are not pinned and were served on at least 3 of the last 7 days, most days first. |
+| `pin` | `CuratorFindings \| None` | Served facts that are not pinned and were served on at least 3 of the last 7 days, or to at least 3 readers in them: most days first, then most readers. |
 | `unpin` | `CuratorFindings \| None` | Pinned facts with no `used` label in 30 days, then, while the other pins are over the budget, the least used of them first. |
-| `opinions` | `CuratorOpinions \| None` | What the deployment's model answered about each pending proposal, from the passes of a namespace in `assist` mode; empty in any other mode, without a guide and with no pending proposal. |
-| `budget` | `CuratorBudget \| None` | The namespace's daily cost cap and its spend of the last 24 hours, with the curator's share of each. |
+| `opinions` | `CuratorOpinions \| None` | What the model answered about each pending proposal of a namespace in `assist` mode, from its passes and requests for opinions, and its newest request; both lists are empty in any other mode, without a guide and with no pending proposal. |
+| `budget` | `CuratorBudget \| None` | The namespace's daily cost cap and its spend over the current hour and the 24 before it, with the curator's share of each. |
 | `stewardship` | `CuratorStewardship \| None` | The items under stewardship by state, the inbox of the namespace's weekly reminder and the newest reminder posted there. |
 | `drafts` | `CuratorDrafts \| None` | The curator's drafted answers that wait for review, each with the question it answers and whether its quotes still stand in the document it cites, with the passage around them. |
 

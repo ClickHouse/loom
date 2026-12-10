@@ -593,7 +593,7 @@ def test_a_census_naming_an_unprovisioned_cell_says_to_run_cell_automation(
 @pytest.mark.parametrize(
     ("cell", "message"),
     [
-        ("alpha", "Cell alpha is not serving and enforced: finish the first cell's attach"),
+        ("alpha", "Cell alpha is not serving and enforced: finish its attach"),
         ("Bad\nName", "stopped without complete confirmation"),
     ],
 )

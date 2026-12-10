@@ -146,17 +146,26 @@ def test_default_read_path_tables_are_written_synchronously(rel_path: str, table
 
 # (module, table, window). "switched": batched_insert_settings(), committed with the switch
 # off. The others are waited async inserts whether or not batching is on
-# (async_insert_settings): "request" takes the short window, "either" is written with
-# both (a request's flush and the timer's).
+# (async_insert_settings): "request" takes the short window, "background" the long one,
+# "either" is written with both (a request's flush and the timer's).
 BATCHED_TABLES = [
     ("server/observability/audit.py", "loom.audit_log", "switched"),
     ("server/observability/events.py", "loom.agent_events", "switched"),
     ("server/memory/store/webhooks.py", "loom.memory_webhook_outbox", "switched"),
     ("server/memory/store/refusals.py", "loom.memory_evidence", "switched"),
     ("server/memory/app/evidence.py", "loom.memory_belief_sources", "switched"),
+    ("server/identity/store/policy.py", "loom.policy_decisions", "switched"),
+    ("server/memory/store/session_briefs.py", "loom.session_briefs", "switched"),
+    ("server/memory/app/ops.py", "loom.operator_edges", "switched"),
+    ("server/memory/app/digest_chain.py", "loom.operator_edges", "switched"),
+    ("server/memory/app/trajectory_notes.py", "loom.operator_edges", "switched"),
     ("server/core/rmt_carry.py", "loom.carry_acks", "request"),
     ("server/auth/attempts.py", "loom.auth_attempts", "request"),
     ("server/memory/app/projection_failures.py", "loom.memory_projection_failures", "request"),
+    ("server/memory/app/projections.py", "loom.entity_edge_rows", "request"),
+    ("server/memory/app/projections.py", "loom.entity_triple_rows", "request"),
+    ("server/memory/store/read_receipts.py", "loom.read_receipts", "background"),
+    ("server/memory/store/served.py", "loom.memory_served_daily", "background"),
     ("server/memory/store/usage.py", "loom.memory_usage_events", "either"),
 ]
 
@@ -180,6 +189,9 @@ def test_tables_written_on_every_request_are_batched(
     elif window == "request":
         allowed = [async_insert_settings()]
         expected = "async_insert_settings()"
+    elif window == "background":
+        allowed = [async_insert_settings(background=True)]
+        expected = "async_insert_settings(background=True)"
     else:
         allowed = [async_insert_settings(), async_insert_settings(background=True)]
         expected = "async_insert_settings(background=...)"
@@ -291,25 +303,29 @@ COMMITTED_TABLES = [
     # A Quantized-coded vector: the codec refuses a row of another width (code 190).
     ("server", "loom.memory_chunks"),
     ("server", "loom.entity_vectors"),
-    # PARTITION BY org: a flush across too many orgs exceeds max_partitions_per_insert_block.
+    # PARTITION BY org (working_memory: org, namespace): a flush across too many partitions
+    # exceeds max_partitions_per_insert_block.
     ("server", "loom.entity_canonical_map"),
+    ("server", "loom.user_state"),
+    ("server", "loom.namespace_visits"),
+    ("server", "loom.working_memory"),
     # One worker writes it twice a pass, in sequence: batching would save no parts.
     ("server/memory/store/webhooks.py", "loom.memory_webhook_attempts"),
+    # Quotes memory content: a batch wait would widen the window in which a precedent
+    # lands after an erasure removed its sources.
+    ("server/memory/store/ask_precedents.py", "loom.memory_ask_precedents"),
 ]
 
 
 @pytest.mark.parametrize("rel_path,table", COMMITTED_TABLES)
-def test_tables_that_fail_a_whole_flush_stay_committed(rel_path: str, table: str) -> None:
-    """These tables stay committed. For most, a block-level error in a shared flush
-    fails every insert waiting on it, so one tenant's bad row or org count would fail
-    another tenant's write."""
+def test_listed_tables_stay_committed(rel_path: str, table: str) -> None:
+    """These tables stay committed; the comment above each entry says why."""
     settings_seen = _insert_settings(ROOT / rel_path, table)
     assert settings_seen, f"no insert of {table} in {rel_path}"
     for s in settings_seen:
         assert s == {"async_insert": 0, "wait_for_async_insert": 1}, (
-            f"{table} in {rel_path} is written with {s}. Keep it committed: a "
-            "block-level error in a shared flush fails every insert waiting on it, "
-            "including other tenants' inserts."
+            f"{table} in {rel_path} is written with {s}. Keep it committed; "
+            "the comment above its entry in COMMITTED_TABLES says why."
         )
 
 

@@ -89,6 +89,31 @@ def test_an_administrative_act_is_held_to_its_own_bar() -> None:
     assert verdict("memory.promote", client, server)["verdict"] == "pass"
     assert verdict("memory.promote", client, server)["bar"] == "administrative act"
     assert verdict("memory.update", client, server)["verdict"] == "fail"
+    assert verdict("knowledge.restore", client, server)["bar"] == "administrative act"
+
+
+def test_the_plan_restores_each_document_it_added_and_deleted() -> None:
+    # Fails when a restore is planned on a document that is live, when the deletes that
+    # prepare it are measured, or when a restore's body carries the document's text.
+    steps = {slot: calls for slot, _concurrency, calls in write_parity.plan(5000, 100)}
+    added = [call["source_uri"] for call in steps["knowledge.add/sequential"]]
+    slots = list(steps)
+    first = slots.index("knowledge.add/sequential")
+    assert slots[first : first + 3] == [
+        "knowledge.add/sequential",
+        "knowledge.delete",
+        "knowledge.restore/sequential",
+    ]
+    assert "knowledge.delete" in write_parity.UNMEASURED
+    for slot, op in (
+        ("knowledge.delete", "knowledge.delete"),
+        ("knowledge.restore/sequential", "knowledge.restore"),
+    ):
+        assert [(call["op"], call["source_uri"]) for call in steps[slot]] == [
+            (op, uri) for uri in added
+        ]
+        body = write_parity.request_body(steps[slot][0], {})
+        assert set(body) == {"org", "namespace", "source_uri"}
 
 
 def test_rig_invalid_when_noise_over_limit() -> None:
@@ -142,17 +167,109 @@ def test_an_op_the_base_does_not_serve_takes_no_bar() -> None:
 
 def test_the_plan_sends_the_new_op_last_on_keys_of_its_own() -> None:
     # Fails when adding memory.amend changes a call of the slots before it, or an amend
-    # names a key another call deleted or revised.
+    # names a key another call deleted or revised. Only the redactions follow it.
     steps = write_parity.plan(5000, 10)
     slots = [slot for slot, _c, _calls in steps]
-    assert slots[-2:] == ["memory.amend/sequential", "memory.amend/concurrent"]
-    assert slots[-3] == "knowledge.add/sequential"
-    amended = [c["n"] for _s, _c, calls in steps[-2:] for c in calls]
-    earlier = {c["n"] for _s, _c, calls in steps[:-2] for c in calls if "n" in c}
+    assert slots[-5:-3] == ["memory.amend/sequential", "memory.amend/concurrent"]
+    assert slots[-6] == "knowledge.restore/sequential"
+    amended = [c["n"] for _s, _c, calls in steps[-5:-3] for c in calls]
+    earlier = {c["n"] for _s, _c, calls in steps[:-5] for c in calls if "n" in c}
     assert len(amended) == len(set(amended)) == 200 and not earlier & set(amended)
-    body = write_parity.request_body(steps[-1][2][0], {})
+    body = write_parity.request_body(steps[-4][2][0], {})
     assert body["memory_key"] == f"k/{amended[100]}" and body["valid_from"] < body["valid_to"]
     assert steps == write_parity.plan(5000, 10), "the plan is not the same in every round"
+
+
+def test_the_plan_ends_with_the_redactions() -> None:
+    # Fails when a redaction names a key another call wrote, when a promoted version is
+    # redacted while it is still its key's head, or when the redactions change a call
+    # before them.
+    steps = write_parity.plan(5000, 10)
+    by_slot = {slot: calls for slot, _c, calls in steps}
+    assert [slot for slot, _c, _calls in steps[-3:]] == [
+        "memory.redact/sequential",
+        write_parity.REWRITE,
+        "memory.redact/promoted",
+    ]
+    assert [c for _s, c, _calls in steps[-3:]] == [1, 1, 1]
+    stored = [c["n"] for c in by_slot["memory.redact/sequential"]]
+    earlier = {c["n"] for _s, _c, calls in steps[:-3] for c in calls if "n" in c}
+    assert len(stored) == len(set(stored)) == 20 and not earlier & set(stored)
+    promoted = [c["n"] for c in by_slot["memory.promote/sequential"]]
+    rewritten = by_slot[write_parity.REWRITE]
+    assert [c["n"] for c in rewritten] == promoted[:10]
+    assert {c["op"] for c in rewritten} == {"memory.update"}
+    assert [c["n"] for c in by_slot["memory.redact/promoted"]] == promoted[:10]
+    # The whole plan sends the brief's counts.
+    whole = {slot: len(calls) for slot, _c, calls in write_parity.plan(250_000, 1)}
+    assert (whole["memory.redact/sequential"], whole["memory.redact/promoted"]) == (200, 100)
+    # A redaction names the memory and the version, the version as a string.
+    key = f"k/{stored[0]}"
+    body = write_parity.request_body(
+        by_slot["memory.redact/sequential"][0], {key: "id-1"}, {key: 1_796_819_007_320_121_708}
+    )
+    assert body == {
+        "org": write_parity.scale_load.SINGLE_ORG,
+        "memory_id": "id-1",
+        "version": "1796819007320121708",
+    }
+
+
+def _both(
+    redact: tuple[float, float], promoted: tuple[float, float], p99: float | None = None
+) -> dict[str, Any]:
+    """A round of the two redaction slots, each with its p50 and p95. The promoted
+    slot's 100 calls have that p50 and p95 and, when given, that p99."""
+    p50, p95 = promoted
+    slow = [p95] * 6 if p99 is None else [p95] * 4 + [p99] * 2
+    return {
+        "memory.redact/sequential": _round(*redact)[SLOT],
+        "memory.redact/promoted": {**_round(p50, p95)[SLOT], "ms": [p50] * 94 + slow},
+    }
+
+
+def test_a_redaction_of_a_promoted_version_is_held_to_the_budget() -> None:
+    # Fails when the promoted slot is held to a ratio bar or a noise limit, when a
+    # build B whose p99 is over the op's budget passes on a p50 and a p95 inside it, or
+    # when memory.redact of a version never promoted is held to the hot-path bar.
+    budget = float(write_parity.OP_BUDGETS_P99_MS["memory.redact"])
+    slot = "memory.redact/promoted"
+    quiet = _both((100.0, 120.0), (100.0, 120.0))
+    # The promoted slot is three times slower on B and noisy on A: neither fails it.
+    a = [quiet] * 11 + [_both((100.0, 120.0), (160.0, 200.0))]
+    b = [_both((120.0, 140.0), (300.0, 360.0), budget - 50)] * 6
+    report = compare(_Rounds(a, b))
+    part = report["comparison"]
+    assert report["noise"]["valid"] is True and report["exit_code"] == 0
+    assert list(part["verdicts"]) == ["memory.redact/sequential"] and slot not in part["ratios"]
+    assert part["verdicts"]["memory.redact/sequential"]["bar"] == "administrative act"
+    assert part["budgeted"][slot] == {
+        "budget_ms": budget,
+        "builds": {"A": {"p50": 100.0, "p95": 120.0}, "B": {"p50": 300.0, "p95": 360.0}},
+        "p99_ms": budget - 50,
+        "verdict": "pass",
+    }
+    lines = write_parity.verdict_lines(report, "clickhouse")
+    assert any(
+        line.startswith(f"comparison {slot} clickhouse: budget {budget:.0f} ms")
+        and f"build B p50 300.000 ms, p95 360.000 ms; build B p99 {budget - 50:.3f} ms: pass"
+        in line
+        for line in lines
+    )
+    # The budget is a p99: a p95 under it does not pass calls whose p99 is over it.
+    over = [_both((120.0, 140.0), (300.0, budget - 20), budget + 200)] * 6
+    report = compare(_Rounds([quiet] * 12, over))
+    assert report["comparison"]["budgeted"][slot]["p99_ms"] == budget + 200
+    assert report["comparison"]["budgeted"][slot]["verdict"] == "fail"
+    assert report["exit_code"] == 1
+    # The p99 is of build B's calls pooled over its rounds: one slow round in six is 2
+    # calls in 600, under the 1% a p99 leaves out, and four slow rounds are over it.
+    inside = _both((120.0, 140.0), (300.0, 360.0))
+    slow = _both((120.0, 140.0), (300.0, 360.0), budget + 200)
+    report = compare(_Rounds([quiet] * 12, [slow] + [inside] * 5))
+    assert report["comparison"]["budgeted"][slot]["verdict"] == "pass"
+    report = compare(_Rounds([quiet] * 12, [slow, slow, inside] * 2))
+    assert report["comparison"]["budgeted"][slot]["verdict"] == "fail"
 
 
 def _statement(shape: str, **settings: str) -> dict[str, Any]:
@@ -313,7 +430,8 @@ def test_the_plan_runs_under_each_authority(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Fails when a run measures one storage authority only, when `--authority` does not
-    # narrow it to the one named, or when a failed authority leaves the exit code 0.
+    # narrow it to the one named, when a failed authority leaves the exit code 0, or when
+    # the report does not name the settings `--server-env` gave both builds.
     asked: list[str] = []
 
     def measured(authority: str, *a: Any) -> dict[str, Any]:
@@ -332,10 +450,13 @@ def test_the_plan_runs_under_each_authority(
     assert sorted(report["authorities"]) == ["clickhouse", "postgres"]
     # The report names the image of each store its figures were measured on.
     assert (report["image"], report["pg_image"]) == (store.gate.CH_IMAGE, store.PG_IMAGE)
-    assert write_parity.main(["--out", str(out), "--authority", "clickhouse"]) == 0
+    assert report["server_env"] == {}
+    window = "--server-env=LOOM_RETENTION_MEMORY_DAYS=3650"
+    assert write_parity.main(["--out", str(out), "--authority", "clickhouse", window]) == 0
     assert asked[2:] == ["clickhouse"]
     report = json.loads(out.read_text())
     assert list(report["authorities"]) == ["clickhouse"] and "pg_image" not in report
+    assert report["server_env"] == {"LOOM_RETENTION_MEMORY_DAYS": "3650"}
 
 
 def test_a_failed_round_keeps_the_report_of_the_authority_before_it(
@@ -374,6 +495,64 @@ def test_a_build_server_runs_the_postgres_authority_on_the_run_database(tmp_path
     server.pg_dsn = "postgres://loom:loomdev@127.0.0.1:5/loom"
     env = server.env()
     assert (env["LOOM_STORAGE_AUTHORITY"], env["LOOM_PG_DSN"]) == ("postgres", server.pg_dsn)
+
+
+def test_server_env_reaches_every_round_of_both_builds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when `--server-env` reaches one build alone, is dropped after the first
+    # round, or loses to a value the rig sets itself.
+    started: list[tuple[str, dict[str, str]]] = []
+
+    class Ch:
+        port = 8123
+
+        def __init__(self, *a: Any) -> None: ...
+        def start(self) -> None: ...
+        def remove(self) -> None: ...
+        def client(self) -> None: ...
+
+    class Server(store.BuildServer):
+        url = "http://127.0.0.1:1"
+
+        def start(self) -> None:
+            started.append((self.name, self.env()))
+
+        def stop(self) -> None: ...
+
+    monkeypatch.setattr(store, "restore", lambda snapshot, data: None)
+    monkeypatch.setattr(store, "Clickhouse", Ch)
+    monkeypatch.setattr(store, "BuildServer", Server)
+    monkeypatch.setattr(write_parity.Rig, "_measure", lambda self, ch, url: {})
+    p = argparse.ArgumentParser()
+    p.add_argument("--server-env", action="append", default=[], type=write_parity.server_setting)
+    args = p.parse_args(
+        [
+            "--server-env=LOOM_RETENTION_MEMORY_DAYS=3650",
+            "--server-env=LOOM_AUTH_REQUIRED=true",
+        ]
+    )
+    args.keys, args.calls_divisor = store.KEYS, 100
+    rig = write_parity.Rig(tmp_path, {"A": tmp_path, "B": tmp_path}, {"B": tmp_path}, args)
+    for build in "ABBA":
+        rig.run_round(build, "B")
+    assert [name for name, _ in started] == ["a1", "b2", "b3", "a4"]
+    for _, env in started:
+        assert env["LOOM_RETENTION_MEMORY_DAYS"] == "3650"
+        assert env["LOOM_AUTH_REQUIRED"] == "true"
+    # Without the option a round's server carries no setting of the kind.
+    args.server_env = []
+    write_parity.Rig(tmp_path, {"A": tmp_path}, {"B": tmp_path}, args).run_round("A", "B")
+    assert "LOOM_RETENTION_MEMORY_DAYS" not in started[-1][1]
+
+
+@pytest.mark.parametrize("text", ["LOOM_X", "PATH=/tmp", "=1", "LOOM_=1"])
+def test_server_env_takes_only_a_loom_setting(text: str) -> None:
+    # Fails when the option changes a variable of the run's environment that is no
+    # setting, or takes a name with no value.
+    with pytest.raises(argparse.ArgumentTypeError):
+        write_parity.server_setting(text)
+    assert write_parity.server_setting("LOOM_A=b=c") == ("LOOM_A", "b=c")
 
 
 def test_a_round_database_is_a_copy_of_the_template(monkeypatch: pytest.MonkeyPatch) -> None:

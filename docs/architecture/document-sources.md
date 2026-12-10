@@ -54,9 +54,12 @@ owner, with the writer role, or the namespace's administrator writes it inactive
 credentials cleared, its stored registration kept and its copies queued for retirement,
 and answers `documents_pending` 0, as for any mirrored source. An assigned source has
 its own rule for who removes it and what the answer counts.
-`knowledge.source.check`, `update`, `rotate`, `push_configure`, `push_status` and
-`push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`, as `sync_now` refuses
-one that is not assigned to a worker subject. The refusal
+`knowledge.source.check`, `rotate`, `push_configure`, `push_status` and
+`push_confirm` refuse a worker source with `SOURCE_WORKER_OWNED`, and so does `update`
+for any change but `paused`, which pauses or resumes it. `sync_now` records a refresh
+request for a registration that keeps copies
+([pause, resume and refresh on request](mcp-source-worker-boundary.md#pause-resume-and-refresh-on-request))
+and for an assigned source. The refusal
 does not clear on retry, and `add` refuses the name of a removed one the same way,
 except a removed assignment's, which is free once its retirement entry is cleared.
 `knowledge.source.list` and `inspect` answer a worker source's `kind` as `mcp` whichever
@@ -460,8 +463,22 @@ counts (`over_cap`, `over_budget`), not a status: the source stays `ok`, and
 `sync.unconverted_reasons` carries them. `sync_now` on an assigned source records the
 request under the namespace's source lease; a turn clears the request it started with,
 when its listing completed or it failed, and leaves one made during the turn for the
-next. A paused source is not claimed and answers `sync_now` as a source that does not
-exist.
+next. A paused source is not claimed and refuses `sync_now` by name: `SOURCE_PAUSED`
+(409), with a message that names the resume.
+
+The subject that assigned the source pauses and resumes it with
+`knowledge.source.update` (`paused`), under the rule a re-sent assignment has: anyone
+else, a platform admin included, is answered `SOURCE_MANAGED_BY_REGISTRANT`, and a value
+the assignment already holds writes nothing. A pause needs the writer role. A resume
+restarts the worker subject's writes, so it needs namespace administration, the role
+`worker_assign` needs: the assigning subject without it is answered `AUTH_INSUFFICIENT`
+(403). Nothing verifies a paused source, so the copies it holds
+[expire](#copies-of-a-connection-nobody-verified): the pause answers `copies: expiring`
+with `copies_withheld_at` and `copies_delete_at`, the two times the source's list entry
+shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
+`inspect` answers the assignment's `ref`, `generation`,
+`profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
+`assignment`.
 
 The four ops have their own rate classes, apart from the knowledge buckets a reader
 draws from: `source.worker.poll` for `claim` and `stored` (20 burst, 2 per second per
@@ -544,7 +561,11 @@ a list and every answer ranked from the chunks leave the copy out. A read of one
 that holds nothing. `knowledge.dedup_list`, the documents `knowledge.inspect` names and
 the documents a draft of `namespace.tune` names leave it out. `knowledge.reads` counts the
 `knowledge.get` calls of the event log at any address, so it reports those at a withheld
-address as it reports those at an address that holds nothing. The rows are not changed,
+address as it reports those at an address that holds nothing. `namespace.worklist` lists
+an open report about a withheld copy with no address, as for a document the namespace no
+longer holds
+([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)).
+The rows are not changed,
 so the copies are served again once a turn ends without an error, with no upload and no
 embedding: by the next request on the process that took the worker's commit, and within
 30 s on every other.
@@ -576,6 +597,46 @@ A process reads a namespace's assigned sources and their `verified_at` at most o
 next request. A request that cannot read them, or whose namespaces not yet kept hold more
 than 10,000 assigned sources, leaves out every address under `source-doc:` in the
 namespaces it reads, and its `degraded` notes say `knowledge: copy_stamps_unread`.
+
+The [weekly reminder](stewardship.md#reminders) of a namespace that named a reminder inbox
+counts the sources whose copies are withheld and gives the earliest time a deletion is
+due (`sources_withheld` and `sources_delete_at` in the task's `waiting` map). One such
+source causes the week's task. The task names no source and no document.
+
+`knowledge.source.list` and `knowledge.source.inspect` say when each bound is reached and
+what is withheld now, in the `sync` block of an assigned source whose assignment decodes,
+paused or not and whatever its status:
+
+| Field                | Value                                                                                                                                                                                             |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `copies_withheld_at` | When the copies stop being served unless the worker verifies the connection first: the time the bounds count from plus the smaller bound, ISO UTC to the second. A time in the past has happened. |
+| `copies_delete_at`   | When the copies are deleted unless the worker verifies the connection first: the same time plus the copy age bound. Once it has passed, `copies_expired_at` says when the retirement was queued.  |
+| `copies_withheld`    | How many live copies of the source are withheld now, 0 when it holds none. `null` for a source that is not withheld, for one past its deletion time and for every other kind of source.           |
+
+In `copies_withheld`, and in the list's `copy_counts.withheld_sources`, a source is
+withheld while `copies_withheld_at` has passed and `copies_delete_at` has not. A source
+past its deletion time is told by `copies_expired_at`: counted as withheld, it would stay
+marked for as long as it exists, for copies that are gone. A withhold bound at or above
+the copy age bound gives two equal times, and no source is then withheld: its copies are
+served until they are deleted. The fields say what a person is shown and decide nothing
+about serving: a read leaves out the copies of a source past either time until a turn
+verifies it or the queue retires them.
+
+`copy_counts.withheld_sources` counts by time alone, so a withheld source that holds no
+copy counts, with `copies_withheld` 0. The numbers of one list come from one statement
+over the withheld sources' own key ranges, grouped by the source id each address names:
+what it reads follows the withheld sources, the granules their key ranges lie in, and
+does not grow with the copies a served source holds. A list with more than 500 withheld
+sources runs one such statement for each 500, and a list with none runs none; `inspect`
+counts its one source's key range. The number is of the copies the worker wrote: a
+member's document under the source's address prefix is withheld with them and is not in
+it.
+
+Both times are derived on each request from the registry row, the sync state and the two
+live settings, so a changed bound moves them on the next call and nothing is kept on a
+replica. The list reads the states itself, and a served read compares the stamps its
+process kept for up to 30 s: for that long after a worker verifies, the list can show a
+source as served while a search on another process still leaves its copies out.
 
 This is the one exception to the rule that Loom deletes only what its writer asked to
 delete ([invariants](memory-architecture.md#invariants)): nobody asked for this
@@ -705,7 +766,7 @@ reads carries them. A namespace's readers get their own namespace's numbers from
 `knowledge.source.list`: `copy_counts.silent_sources` (the assigned sources whose
 `sync.silent` is true) and `copy_counts.expired_sources_week` (those whose
 `sync.copies_expired_at` is within the last seven days), counted over the sources the
-list shows.
+list shows, beside `copy_counts.withheld_sources`.
 
 ### Many sources in one org
 
@@ -1197,6 +1258,9 @@ two deployment switches named below; `later_matches` follows from the items and 
 only to a caller who is shown them. The rule reads nothing a mirror holds. One
 function computes it (`access_rule` in `server/knowledge/domain/sources.py`), and the
 sync writer asks the same predicate (`owner_only`) when it stores a document's list.
+A source worker's registration takes its rule from its mode, reader policy and paused
+flag ([the registration's access rule](mcp-source-worker-boundary.md#the-registrations-access-rule)),
+and answers `later_matches` as `false` to every reader.
 
 The model has four parts: mirrored documents live in a companion namespace no grant
 opens; each document carries its permission list; every read through that namespace
@@ -1239,16 +1303,26 @@ same code for any cause. The exceptions are these:
      The stored argument map keeps only numeric statement/read/injection work fields.
      Result identifiers, document tags, argument digests and error prose are omitted.
 3. A connected source's per-item and per-file codes and `too_many_documents`, to its
-   owner, and its listing state, to its owner as a code, which
+   owner, and a source's listing state, as a code, which
    `knowledge.source.inspect` answers in `permission_evidence`: `fresh` (the read check
    holds a current listing for the source), `stale` (it holds none, so it admits nobody
    to the copies) or `unknown` (the state could not be read). `stale` is defined by its
    effect and is one code for any cause: no complete listing inside the stale bound, no
-   single live mirror, or the owner's connection not confirmed for the request.
+   single live mirror, the owner's connection not confirmed for the request, or a crawl
+   whose approval is not current or whose listing is of an earlier generation.
    `unknown` depends on no row of the mirror, since every failed read answers it alike.
    Without it a failed read would answer `stale`, which claims that a sync brings the
-   listing back, or `fresh`, which fails open. The code goes to the owner while their
-   standing on the source holds, and to no other reader.
+   listing back, or `fresh`, which fails open. The code has two readers. A connected
+   source's goes to its owner while their standing on the source holds, and to no other
+   reader, an administrator of the namespace included: it says whether that person's
+   account at the provider still lists the items, which is theirs to know. The state of
+   a source no person owns (one read with a shared credential, or by a crawl) whose
+   copies the provider's permissions decide goes to the administrators of its
+   namespace: it says whether the namespace's copies are current, and nothing about one
+   person's account at the provider. An administrator here is a caller whose admin
+   grant on the source's namespace is verified, on a deployment that requires sign-in
+   and on a request that can be marked; a grant that cannot be verified answers no
+   state, and a reader who is no administrator gets `""`.
 4. A platform admin's view of a mirror's sources (every mirrored source's status, the
    probe's sampled items and their codes, and the oldest listing start), its sync and
    spend, and its erasure counts, as codes and counts, through `loom doctor`,
@@ -1357,7 +1431,7 @@ the public fallback. No reranking provider receives the provisional pools.
   - every session whose request runs a mirror leg is flagged, and a prompt-recall
     `context.pack` runs one, so while a namespace lists an active mirrored source every
     Loom hook of a session over it stops after its first recall, reads included, and a
-    dashboard view of a flagged answer sends no `ui.vitals`
+    browser that has shown a flagged answer in the dashboard sends no `ui.vitals`
     ([the session rule](#the-session-rule)).
 
   The assistant front end's token record of a marked answer is a spend row under
@@ -1373,11 +1447,24 @@ the public fallback. No reranking provider receives the provisional pools.
   its stream's first event or its response's first field) is marked and flagged, since
   its answer is model text written from tool results and need not carry the field the
   tools answered. A mirror leg answers nothing to a client that does not declare it
-  honours the flag. Loom's plugins and CLI declare it, and so do the dashboard, which
-  shows the document, and the assistant, whose answer token declares the flag only when
-  its caller's request did: a caller that does not declare gets no mirrored text through
-  the assistant, and the assistant writes nothing from that turn into anything it
-  shares. An SDK declares it only when the app built on it opts in.
+  honours the flag. The declaration is a promise that text of a private source reaches
+  nothing the client sends later on its own, so each client declares only where that
+  holds:
+  - The `loom` commands of the server package declare when standard output is a terminal
+    and the command does not run as a workload agent (`LOOM_CLIENT_ID` with a workload
+    token): a person reads the output and the process ends with nothing left to send. A
+    host that sets `LOOM_SESSION_PROTECTION` decides instead: `v1` declares, with output
+    piped too, and any other non-empty value does not, at a terminal too. Without the
+    variable, piped or redirected output does not declare, whatever standard error and
+    standard input are. `ingest-transcript`, `memory-search`, `import-recall` and `okf`
+    send no declaration.
+  - The dashboard declares on every request. A browser profile that has shown a flagged
+    answer sends no `ui.vitals`, in any tab and for anyone who signs in, until its site
+    data is cleared.
+  - The SDKs and the plugins' hooks send no declaration.
+  - The assistant's answer token declares the flag only when its caller's request did: a
+    caller that does not declare gets no mirrored text through the assistant, and the
+    assistant writes nothing from that turn into anything it shares.
 - **The session rule** keeps a session that saw a mirrored answer from sending it on
   ([the session rule](#the-session-rule)).
 - **The sync and the workers write nothing outside the mirror.** The mirrored sync's
@@ -1390,7 +1477,10 @@ the public fallback. No reranking provider receives the provisional pools.
   Worker pass summaries exclude mirrored turns' completed-source counts, document
   figures and cut flags. A failed mirrored turn contributes only `SYNC_FAILED` and
   counts as failed in the pass's per-org tally of turns, for every cause, a refused
-  credential included; returned turn details remain private. `ops.incidents`'
+  credential included, but one: a worker copy's turn whose owner disconnected the worker
+  account is left out of the tally and of the errors
+  ([stored copies and refresh](mcp-source-worker-boundary.md#stored-copies-and-refresh));
+  returned turn details remain private. `ops.incidents`'
   `sources` counts no mirrored source. Mirrored per-file failures emit no log record,
   since the number of records would disclose a document figure.
   A sync turn enters its private diagnostic scope before taking its source lease or
@@ -1567,8 +1657,9 @@ inherited marker in the environment and read it, and keep the flag in the sessio
 state beside what they keep for resume and fork. A worker an orchestrator starts outside
 that process tree (through `tmux`, `ssh` or a job queue) inherits nothing; what its own
 session records is the orchestrating agent's choice, out of scope ([threat
-model](#threat-model)). The CLI's `ingest-transcript` refuses a transcript that carries
-the flag, or whose session's state records it.
+model](#threat-model)). The CLI's `ingest-transcript` posts stored session text and
+sends no declaration, at a terminal too, so it is refused wherever mirrored sources are
+on.
 
 The refusal: from the first time `LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` is set until
 it is off again and the mirror-erase command has run, every session-content op refuses a
@@ -1943,7 +2034,8 @@ timing exclusion. A listing that does not finish goes on from its cursor in the 
 pass, and until it completes the source's listing row keeps its older start, so a large
 source needs a stale bound longer than the time to list it all. `inspect` and `loom
 doctor` report each source's oldest listing start, a mirrored source's to a platform
-admin only (its connected owner reads the listing state as a code, exception 3). A
+admin only (a connected source's owner, and the administrators of the namespace of a
+source no person owns, read the listing state as a code, exception 3). A
 stopped sync hides every mirrored document once the stale bound passes.
 
 A crawl lists each eligible person's files with that person's access and publishes only
@@ -2079,18 +2171,28 @@ requests. That design has to answer what this page found:
   counts to nobody but a platform admin (exception 4), apart from what a checked leg
   lists to an admitted reader. A connected source's items and sync state go only to its
   verified owner; a namespace admin sees neither but can still check, sync and remove
-  it. Any other viewer sees a mirrored source's kind and, for a connected one, its owner
-  as "a connected account", not its items, `config` or `created_by`; its error text
+  it, and reads who connected it: `list` and `inspect` answer a connected source's
+  `owner_subject` to its owner and, on a deployment that requires sign-in, to an
+  administrator of its namespace. The name is a column of the registry row, derived
+  from no document, and is served on a marked request, so the request's stored
+  arguments stay masked. Any other viewer sees a mirrored source's kind and, for a
+  connected one, its owner as "a connected account", not its items, `config` or
+  `created_by`; its error text
   carries codes only, for every viewer. `list`, `inspect` and `add` answer `access_rule`,
-  the codes for who reads the source's copies. `inspect` answers a connected source's
-  owner its listing state in `permission_evidence` (exception 3), read from the plan the
-  request already prepared, after the titles; every other source and caller gets `""`,
-  which confirms nothing. `knowledge.source.worker_assign` assigns
+  the codes for who reads the source's copies. `inspect` answers the listing state in
+  `permission_evidence` (exception 3): a connected source's to its owner, and that of a
+  shared or crawl source whose rule is `source_permission_checked` to an administrator
+  of its namespace. It is read from the plan the request already prepared, after the
+  titles; every other source and caller gets `""`, which confirms nothing, and `list`
+  answers no state. `knowledge.source.worker_assign` assigns
   a source to a worker subject
   ([assigned sources](#a-source-a-worker-syncs-for-an-agent)), and `list` and `inspect`
   answer its `uri_prefix`, the start of its copies' addresses
-  ([a worker subject's turn](#a-worker-subjects-turn)). Python and TypeScript
-  SDKs are regenerated.
+  ([a worker subject's turn](#a-worker-subjects-turn)), and in its `sync` block
+  `copies_withheld_at`, `copies_delete_at` and `copies_withheld`; `list` answers
+  `copy_counts.withheld_sources`
+  ([copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)).
+  Python and TypeScript SDKs are regenerated.
 - **CLI.** `loom knowledge source add|update|list --namespace <ns> --link <url>...`
   (`--credential-file`, `--connected`), `loom knowledge source assign`,
   `loom connect gdrive|notion|linear`,
@@ -2114,7 +2216,12 @@ requests. That design has to answer what this page found:
   `knowledge.source.add` only, and each is authorized on the place it names. Settings → Connected
   accounts: connect, see, disconnect. The repository card keeps its own sources. A
   connected source's details word its listing state in a Permissions row, to its owner
-  alone; any other reader is told the owner sees it.
+  alone; any other reader is told the owner sees it. An administrator of the place
+  reads who connected such a source on its card and in its details, and the Permissions
+  row of a source no person owns. An assigned source whose copies are
+  withheld says so on its row, with how many, since when and when they are deleted; the
+  Library's Sources button carries a warning mark while a source of the place is
+  withheld, and `?sources=open` opens the section.
 - **Agents.** Every op reaches an agent through `loom_op`. The mentor reference gains a
   line: handed a store link and asked to bring it in, call `knowledge.source.update`
   with `links` on the caller's connected source for that store, or `add` one; with no
@@ -2613,6 +2720,11 @@ Each implementing pull request lists its own; these pin the model:
     - A connected source's listing state answered to its owner in standing and to no
       other reader, `unknown` and never `fresh` from a plan that was unread or failed,
       and read with no statement beyond the plan's.
+    - A connected source's owner named to that owner and to the administrators of its
+      namespace, and to no other reader, and the listing state of a source no person
+      owns answered to those administrators alone: neither to an administrator with
+      sign-in off, on a request that cannot be marked, or under a grant that cannot be
+      verified.
     - `knowledge.reads` after an admitted reader's `knowledge.get` of a mirrored address
       not naming it, nor a namespace document's address read in the same marked
       request.
@@ -2627,7 +2739,8 @@ Each implementing pull request lists its own; these pin the model:
       not captured into the parent session.
     - A `loom` CLI run through a shell and a prompt-recall injection carrying
       `mirrored: true` stopping every hook of the session.
-    - The CLI's `ingest-transcript` refusing a transcript that carries the flag.
+    - The CLI's `ingest-transcript` sending no declaration, at a terminal too, and refused
+      with nothing stored.
     - A dashboard view of an answer carrying `mirrored: true`, with or without an
       admitted item, sending no `ui.vitals`.
     - A forked or resumed session not captured after its parent saw the flag.

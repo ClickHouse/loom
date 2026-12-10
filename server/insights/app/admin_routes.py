@@ -55,6 +55,8 @@ from server.insights.app.admin_models import (
     SettingsHistoryOutput,
     SettingsListInput,
     SettingsListOutput,
+    TenantQuotaSetInput,
+    TenantQuotaSetOutput,
     TokenMintInput,
     TokenMintOutput,
     WorkersStatusOutput,
@@ -145,7 +147,10 @@ async def admin_schema_status() -> SchemaStatusOutput:
     from server.insights.domain.analysis import EVENT_VIEWS
 
     expected = live_objects(MIGRATIONS_DIR.glob("*.sql")) if MIGRATIONS_DIR.exists() else set()
-    expected.update(RUNNER_TABLES, EVENT_VIEWS)
+    expected.update(RUNNER_TABLES)
+    if settings.ch_users_per_statement():
+        # The analyst user's setup writes them, and only where it runs.
+        expected.update(EVENT_VIEWS)
 
     # Skip internal MV inner_id.* tables — repo helper filters them.
     present = set(await admin_repo.list_loom_tables())
@@ -696,6 +701,41 @@ async def admin_ratelimit_set(
     )
 
 
+@admin_router.post("/v1/admin/tenant_quota.set")
+async def admin_tenant_quota_set(
+    input: TenantQuotaSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> TenantQuotaSetOutput:
+    """Set or clear an org's own limit on what it holds (docs/architecture/org-quotas.md).
+
+    Body shapes:
+      {org, unit, limit}        — install: the org is held to `limit` in `unit`
+      {org, unit, clear: true}  — remove: the deployment's default applies again
+    """
+    from server.core import org_quota
+    from server.core import runtime_overrides as ro
+    from server.core.errors import PreconditionFailedError
+
+    set_query_tag("admin.tenant_quota_set")
+    await admit_org(info, input.org, "set a quota for")
+    if input.unit in org_quota.COUNTED_UNITS and not org_quota.counted():
+        raise PreconditionFailedError(
+            f"the {input.unit} limit is not enforced under the Postgres authority yet; "
+            "nothing was stored",
+            reason="quota_not_enforced",
+        )
+    key = (input.org, input.unit)
+    previous = org_quota.own_limit(*key)
+    if input.limit is None:  # clear: true
+        await ro.clear(ro.TENANT_QUOTA, key)
+        org_quota.clear_limit(*key)
+    else:
+        await ro.put(ro.TENANT_QUOTA, key, {"limit": input.limit})
+        org_quota.set_limit(*key, input.limit)
+    return TenantQuotaSetOutput(
+        ok=True, org=input.org, unit=input.unit, limit=input.limit, previous=previous
+    )
+
+
 @admin_router.post("/v1/admin/settings.list")
 async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
     """Every setting with its value in force in this process, its default, where
@@ -718,6 +758,7 @@ async def admin_settings_set(
     remove it ({name, clear: true}); with `expected`, only while that is the value
     in force. Every process applies it within `runtime_overrides_refresh_seconds`;
     this one at once."""
+    from server.auth.single_user import single_user_subject
     from server.core.settings_overrides import NOT_GIVEN
     from server.insights.app import settings_changes
 
@@ -728,7 +769,7 @@ async def admin_settings_set(
         input.value,
         clear=input.clear,
         expected=input.expected if "expected" in input.model_fields_set else NOT_GIVEN,
-        actor=info.subject if info is not None else "dev-admin",
+        actor=info.subject if info is not None else (single_user_subject() or "dev-admin"),
     )
     return SettingSetOutput(ok=True, setting=SettingRow(**row) if row else None)
 
@@ -1211,9 +1252,11 @@ async def admin_namespace_adopt(
     orphaned restricted namespace is an operator's to repair."""
     # Redundant with the router-level dependency; kept because this handler
     # also needs the verified subject as the audit actor.
+    from server.auth.single_user import single_user_subject
+
     info = await require_org_admin(request)
     await admit_org(info, input.org, "adopt a namespace in")
-    actor = info.subject if info is not None else "dev-admin"
+    actor = info.subject if info is not None else (single_user_subject() or "dev-admin")
 
     from server.auth.sharing import is_collection
     from server.identity.app.grants import adopt_namespace

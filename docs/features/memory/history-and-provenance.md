@@ -27,7 +27,7 @@ and `dispute` for the underlying facts. The first applicable rule selects the st
 | ---------------------------------------------------------------------------------------------------- | ---------------------- |
 | Diagnostic-only lifecycle, including a quarantined procedure                                         | `inspect_only`         |
 | Visible unresolved dispute                                                                           | `clarify_dispute`      |
-| Changed or missing source, or changed, unresolved or missing code                                    | `recheck_source`       |
+| Changed or missing source, a source that is not syncing, or changed, unresolved or missing code      | `recheck_source`       |
 | Pending review or an attestation covering different content                                          | `obtain_review`        |
 | Unavailable required evidence, or a candidate procedure                                              | `validate_lead`        |
 | Eligible current content with a matching human attestation and applicable freshness checks satisfied | `follow_if_applicable` |
@@ -38,6 +38,26 @@ a successful read showing no verifier gives `none`. Freshness measures the sourc
 or code the claim describes. A fresh link alone leaves an unreviewed claim a lead.
 A reported conflict calls for investigation. When dispute evidence is unavailable,
 `dispute` is `unknown`. Optional unknown dispute coverage appears in the reasons.
+
+A document hit's lifecycle and review are not read. Its `freshness.source` says whether
+the document's source is syncing, from the sync state `knowledge.search` reads for the
+hit's [`synced_from`](../knowledge.md#searching):
+
+| Document hit                                                                                            | `freshness.source`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A writer's own document (`asserted`)                                                                    | `not_applicable`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| A copy an assigned source's worker uploaded                                                             | `not_syncing` when the source waits for a person (`needs_reconnect`, `blocked`, `revoked`), its last turn failed, or no turn verified it for more than a day. `unchanged` when its last turn ended `ok` or `importing` and verified it within the day. `unknown` when no verified turn was read, or its status is one the build does not know. A source that lists its container whole once per full interval (`selection: listed`, `changed_since: false`) reads `not_syncing` from a day after its last verified turn until its next turn ends without an error: at the default full interval of one day, from when that turn is due until it ends. |
+| A copy an MCP worker source keeps                                                                       | `unchanged` when a turn read that resource's text and the copy matched it within the day, `not_syncing` when that is more than a day old, `unknown` when the state records no such read. The source's status is not read. A `snapshot` source reads a resource's text once, and again only on a refresh request, so its copy reads `not_syncing` from a day after that read.                                                                                                                                                                                                                                                                          |
+| Any other imported document, a document of class `derived` or `external`, or one with no recorded class | `unknown`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| A copy whose sync state could not be read                                                               | `unknown`; the search answers and `degraded` lists `knowledge: synced_at_unread`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+
+`not_syncing` gives `next_step: recheck_source` with the reason `source_recheck_needed`:
+the copy may be behind its source. `unchanged` adds the reason `source_unchanged` and
+leaves the step to the hit's other facts. `knowledge.search` and the knowledge section
+of `search.query` serve the value. The knowledge items of `context.pack` and the
+knowledge entries of `memory.stack` read no sync state: a copy reads `unknown` there and
+a writer's own document `not_applicable`. The value is derived on each read and stored
+nowhere.
 
 A `memory.search` hit that is a definition says whether another live definition of its
 namespace holds one of its names with different text. The hit must be a whole
@@ -230,6 +250,10 @@ its `content` with `namespace.guide_set` and the current revision as `expected_r
 makes both pairs of calls from a memory's and a guide's **History**
 ([the pages](../dashboard.md#the-pages)).
 
+Typed records keep a version history too. `memory.record.query` with `known_as_of` returns
+the records a schema held at a record time, and with `as_of` the record that applied at a
+world time ([typed records and definitions](past-time-reads.md#typed-records-and-definitions)).
+
 ## What changed between two times: `memory.changes`
 
 `memory.changes` lists the keys of a namespace whose newest version at `until` differs
@@ -321,12 +345,29 @@ on every row from the token and the operation. The `source_class` values are in
 
 `memory.provenance` returns both, plus:
 
-- `source_trace` and a `source_kind` derived from it (`conversation`, `extracted`,
-  `observed`, `consolidated`, `app`, `manual`, `other`);
+- `source_trace` and a `source_kind` derived from it, with a `source_label` in words;
 - the `source_resource_id` the writer cited;
 - the conversation `thread_id` and `thread_exists` (false when the namespace does not
-  record transcripts, or the transcript is gone);
+  record transcripts, when the transcript is gone, and when the caller's read scope does
+  not read it: a token narrowed to one user or one session reads none);
 - the authored links (`memory.link`) touching the row.
+
+The first rule that matches the trace names the kind. The `source` of a listed
+[proposal](writing.md#proposals) names its `kind` by the same rules.
+
+| `source_trace`                                            | `source_kind`  |
+| --------------------------------------------------------- | -------------- |
+| empty                                                     | `manual`       |
+| `conversation:<thread>`                                   | `conversation` |
+| `learning:<candidate>`                                    | `learning`     |
+| `run:<run>`                                               | `run`          |
+| `contrast:<session><<session>`                            | `contrast`     |
+| `curated_doc://<address>#<heading>`                       | `document`     |
+| `extract:...`, `pipeline:set_from_messages`               | `extracted`    |
+| `observe...`                                              | `observed`     |
+| `consolidate...`, `memory.consolidate`, `profile.fold...` | `consolidated` |
+| any other `<scheme>://...`                                | `app`          |
+| anything else                                             | `other`        |
 
 Search hits carry `source_class` and `verified`, which the optional trust term
 (`LOOM_MEMORY_SEARCH_TRUST_WEIGHT`) reads.
@@ -413,7 +454,10 @@ with who verified each and when
 - `revoke=true` clears it. Re-verifying an unchanged row by the same actor is a no-op
   (`changed=false`).
 - The `human:` prefix comes from the token, so an agent cannot mark its own write human.
-  The body's `actor` is read only in dev mode without auth.
+  The body's `actor` is read only in dev mode without auth. On a single-user server only
+  this machine reaches, the one `human:` actor is `human:you`, named or by default, and
+  it is accepted only from the HTTP op transport on this machine, never over MCP
+  ([the one user](../../architecture/security.md#the-one-user)).
 - Snapshots and restores carry the attestation columns; a restore never strips
   `verified_by`.
 
@@ -485,9 +529,10 @@ key that lands while the purge runs can copy the record being deleted, as the su
 row it leaves behind. A repeat of the redaction deletes that copy.
 
 A copy that a later promotion of its key replaced, and that `loom.shared` has since merged
-away, is no longer found: its search row, which `FINAL` no longer serves, stays until a
-later purge of the key, and cached answers under a key other than the redacted one stay
-until they expire.
+away, is found in `loom.shared_versions`, the history of shared copies, and scrubbed
+there, so a search at a past record time does not return it. A copy written before that
+table existed and merged away since is in neither table and is not found. Cached answers
+under a key other than the redacted one stay until they expire.
 
 A copy whose value is `"[REDACTED]"` counts as one an earlier redact scrubbed, so a memory
 that holds that text itself and was promoted loses its search rows to the next redact of its
@@ -509,7 +554,24 @@ versions, so it can be undone the same way.
 - The `embedding_worker` re-embeds reinstated heads.
 - The instant is inclusive to the microsecond: a rollback to the recorded time of a
   version keeps that version.
-- An `as_of` older than the namespace's history, or in the future, is refused.
+- An `as_of` older than the namespace's retained history, or in the future, is refused.
+  So is one before the start of the
+  [retention window](./retention-and-erasure.md#configured-retention) in force: no
+  version from before it is retained, and the refusal names the earliest instant
+  accepted. Both answers are the same before and after a merge removes the versions
+  past the window.
+- A key older than the retention window in force has no retained version: the plan reads
+  none of its versions, whether or not a merge has removed them, and leaves the key as it
+  is. A window that was lengthened or cleared no longer covers the keys whose history it
+  removed: the plan lists such a key under `remove`, so read the dry run first.
+- The plan tests the window on the `created_at` a row carries, which is not always the
+  time the row reached the namespace. A row that `namespace.restore` or an import wrote
+  keeps the `created_at` of its source, and a head that a rollback reinstated from an
+  earlier life of its key keeps that life's. Once such a `created_at` is older than the
+  window, the plan leaves the key when the history retains no version of it at or before
+  `as_of`, even when it reached the namespace after `as_of`; with a retained version, the
+  plan reinstates that version over a head written after `as_of`, and leaves a head
+  written at or before it. The dry run shows what the plan holds.
 - Where a [regression suite is required](../regression-suites.md#require-passing-results),
   the dry run lists in `held` the reinstated keys the suite holds, up to 50 in the plan's
   order, each with its suite, revision, state and the `content_sha256` to record results
@@ -548,7 +610,7 @@ under its own model.
 
 `namespace.restore(target_namespace, payload)` writes the payload back as version rows.
 It is idempotent on `snapshot_id` (a rerun answers `restored=false`). It restores into a
-fresh namespace (the caller becomes admin; refused for a name with no row that already
+fresh namespace (the caller, or a delegated token's creator, becomes admin; refused for a name with no row that already
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
 

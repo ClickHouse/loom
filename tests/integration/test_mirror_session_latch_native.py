@@ -19,7 +19,10 @@ from server.knowledge.store import mirror_latch
 from server.settings import settings
 from tests.integration._redact import redact
 
-pytestmark = pytest.mark.usefixtures("ch_target_required")
+pytestmark = [
+    pytest.mark.usefixtures("ch_target_required"),
+    pytest.mark.lite_zero_server_uuid,
+]
 
 
 @pytest.mark.parametrize("mode", ["proof", "missing"])

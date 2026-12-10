@@ -188,6 +188,9 @@ MISSES = [
 
 
 class _FakeRepo:
+    async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
+        return set(getattr(self, "marks", set()))
+
     def __init__(
         self,
         defs: list[dict[str, Any]],
@@ -360,6 +363,11 @@ def test_exact_only_when_every_seed_file_is_compiler_indexed():
     covered = [ONE[0], {**ONE[1], "path": "src/Foo.cpp", "start_line": 10}]
     out = _run(_FakeRepo(covered, misses=[]), name="DB::Foo::bar")
     assert out.uses["epistemic"] == "exact" and out.uses["count"] == 3
+    # a file the compiler tier skipped, anywhere in the namespace, may hold a caller
+    repo = _FakeRepo(covered, misses=[])
+    repo.marks = {"src/Skipped.cpp"}
+    out = _run(repo, name="DB::Foo::bar")
+    assert out.uses["epistemic"] == "lower_bound" and out.uses["count"] == 3
 
 
 def test_a_hub_floor_counts_a_site_both_tiers_saw_once():
