@@ -356,7 +356,9 @@ DENIED = (
     "docker rm -f loom-blue",
     "docker stop loom-workers",
 )
-ASKED = (
+# Public or paid commands the settings pre-approve: none prompts. When an agent asks
+# first is AGENTS.md's rule ("Decide within the goal"), not a permission rule.
+PREAPPROVED = (
     "gh pr create --base main --title t --body-file b.md",
     "gh pr merge 57 --squash",
     "gh pr comment 57 --body x",
@@ -399,7 +401,7 @@ NOT_DENIED = (
     "bash redeploy.sh --status",
     "sh redeploy.sh --status",
 )
-# Reads of files whose execution asks first: each would stop a background reviewer on a prompt.
+# Reads of the bench harnesses: an ask rule matching one would stop a background reviewer.
 NOT_ASKED = (
     "git show abc:bench/locomo_qa.py",
     "git diff origin/main...HEAD -- bench/longmemeval.py",
@@ -411,8 +413,9 @@ def test_settings_deny_shared_and_production_commands() -> None:
     perms = json.loads((ROOT / ".claude" / "settings.json").read_text())["permissions"]
     for command in DENIED:
         assert any(_matches(r, command) for r in perms["deny"]), command
-    for command in ASKED:  # an ask rule wins over an allow rule
-        assert any(_matches(r, command) for r in perms["ask"]), command
+    for command in PREAPPROVED:  # an ask rule would win over the allow rule
+        assert any(_matches(r, command, strip_env=False) for r in perms["allow"]), command
+        assert not any(_matches(r, command) for r in perms["ask"]), command
     for command in NOT_DENIED:
         assert not any(_matches(r, command) for r in perms["deny"]), command
     for command in NOT_ASKED:
