@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
-from server.auth import local_orgs, login, org_claims, revocation, self_signup
+from server.auth import jit, local_orgs, login, org_claims, revocation, self_signup
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.auth.passwords import hash_password_off_loop
 from server.core import ch_names, org_admins
@@ -253,3 +253,29 @@ async def test_a_live_org_admin_row_with_no_account_refuses_its_name_to_a_sign_u
     await self_signup.refuse_empowered(ch, org, "dave")
     await org_admins.revoke(org, "carol")
     await self_signup.refuse_empowered(ch, org, "carol")
+
+
+async def test_jit_and_an_idp_redeem_walk_past_a_live_admin_row_with_no_account(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A redeem whose account write and revoke both failed leaves an admin row with no
+    account: JIT gives the email the next name, as a writer, and a reissued claim's IdP
+    redeem makes that account the org admin."""
+    org = unique_org("stray")
+    email = f"ann-{uuid.uuid4().hex[:8]}@example.test"
+    base = jit.account_name(email)
+    monkeypatch.setattr(settings, "oidc_jit_provision", True)
+    monkeypatch.setattr(settings, "oidc_jit_org", org)
+    monkeypatch.setattr(settings, "oidc_jit_email_domains", "")
+    await org_admins.grant(org, base)
+    identity = await jit.jit_provision_for_email(email)
+    assert identity is not None and identity[:2] == (f"{base}-2", org)
+    assert identity[3] == ["writer"]
+    made = await _created(org)
+    pending = {"org": org, "claim": made.owner_claim, "claim_email": ""}
+    page = await org_claims.finish_oidc(pending, email, "")
+    assert page.status_code == 200, page.body
+    assert await org_admins.is_admin(org, f"{base}-2")
+    assert await jit._registry_row(org, base) is None  # bound: no account was made
+    roles = (await login._with_restricted_grants((f"{base}-2", org, [], ["writer"])))[3]
+    assert roles == ["org_admin"]

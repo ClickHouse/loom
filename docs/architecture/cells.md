@@ -1703,26 +1703,34 @@ created before owner claims: a platform admin issues one with
   lives in ClickHouse and the admin row in Postgres, so the two are not one transaction: the
   admin row goes first, and if the account then fails the redeem revokes the row again and
   answers 503 saying the claim is spent. A reissued claim's redeem under the same name
-  writes both, which an account written first would have refused as a taken name. Sign-up
-  refuses a name with a live admin row, as it refuses a granted one. A router that cannot be
-  reached spends nothing. A directory restore that rewound a redeem is carried back from the
-  cell's newer row before anything is written for the org (above).
+  writes both, which an account written first would have refused as a taken name. No new
+  account takes a name with a live admin row: sign-up refuses it, as it refuses a granted
+  one, and JIT sign-in passes to the next name. So a row left live by a revoke that failed
+  too makes nobody an org admin; the redeem writes `auth.org_owner_ungrant_failed` naming
+  it, for `org.update(remove_org_admin=<subject>)`. A router that cannot be reached spends
+  nothing. A directory restore that rewound a redeem is carried back from the cell's newer
+  row before anything is written for the org (above).
 - **The owner's identity** comes through the deployment's one sign-in method. Under
   `oauth_login_provider='oidc'` the redeem starts a platform IdP sign-in with the claim
-  sealed in its round trip, and at the callback refuses an email that already reaches an
-  account, spending nothing: sign-in by a verified email lands in exactly one org of the
-  cell and fails closed across two ([SCIM and sign-in across
-  cells](#scim-and-sign-in-across-cells)). So the owner redeems with an email that has not
-  signed in to the platform yet. Otherwise the callback makes an SSO account (no password)
-  in the org, named as JIT names one, and the owner's later sign-ins resolve to it; a
-  sign-up's own claim needs the email it was made for. The name is the email's, so an
-  account of it in the org, active or not, refuses the redeem and spends nothing. Under
+  sealed in its round trip, and at the callback reads the accounts the email reaches, as of
+  every write that landed. When they are exactly one active SSO-only account in the claim's
+  org naming the email, the account the email's SSO sign-in resolves to, the redeem spends
+  the claim and makes that account an org admin, writing no account; one whose subject is
+  revoked or refused by SCIM is refused, spending nothing. An email that reaches anything
+  else (an account in another org, a linked password account, two owners) is refused,
+  spending nothing: sign-in by a verified email lands in exactly one org of the cell and
+  fails closed across two ([SCIM and sign-in across cells](#scim-and-sign-in-across-cells)).
+  An email that reaches no account gets an SSO account (no password) in the org, under the
+  name JIT would give it, and the owner's later sign-ins resolve to it. The redeem makes
+  none where JIT would make none, beside an active password account of the email or a
+  revoked account of it, and answers 503, spending nothing, when a JIT sign-in of the email lands meanwhile, so
+  the retry binds that account. A sign-up's own claim needs the email it was made for. Under
   `'password'` the owner chooses an account name (its subject and first namespace, under
   self-signup's rules) and a password, and signs in at the org's cell host from then on;
-  under `'oidc'` a password redeem answers 404 `PASSWORD_LOGIN_SSO`. Either
-  way the redeem checks that the name is free, and for a password account that no other
-  password account of the org has its email, under the name, account and email claims a
-  sign-up holds, so a sign-up of the same name cannot pass the same checks meanwhile.
+  under `'oidc'` a password redeem answers 404 `PASSWORD_LOGIN_SSO`. Either way the redeem
+  checks that the name is free, and for a password account that no other password account of
+  the org has its email, under the name, account and email claims a sign-up holds, so a
+  sign-up of the same name cannot pass the same checks meanwhile.
 - **The role.** Sign-in reads the token org's `loom.org_admins` row for the subject: a live
   row gives `org_admin` in place of `writer`, and a platform admin keeps `platform_admin`. A
   refresh keeps `org_admin` only while the row is live. A password sign-in's token never

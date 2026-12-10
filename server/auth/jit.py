@@ -180,19 +180,7 @@ async def _provision_jit(org: str, ident: str, base: str) -> login.Identity | No
     # (self-signup never verified the address), so it is not theirs here.
     if any(a["active"] and a["sso"] for a in accounts):
         return await _resolve_as_written(ident)  # their account, whatever its name
-    # Nor is it someone else's to sit beside: a password sign-in with the email
-    # still finds that account, and a revocation of the address reaches both
-    # (`aliases.spellings`). The address is freed by releasing that account
-    # (`loom claim-release`).
-    if any(a["active"] for a in accounts):
-        log.info("oidc jit: a password account names %r in %s; not provisioning", ident, org)
-        return None
-    # Any account naming the email counts, a password one too: its owner may
-    # be the person offboarded. A squatter's is released (`loom claim-release`
-    # clears its email), not revoked, to free the address.
-    if await _any_revoked(accounts):
-        # Offboarded: a fresh name would be a new subject past the revoke.
-        log.info("oidc jit: an account of %r in %s is revoked; not provisioning", ident, org)
+    if await _refuses_new_account(org, ident, accounts):
         return None
     found, name = await _free_name(org, ident, base)
     if found is _Name.THEIRS:
@@ -226,20 +214,53 @@ async def _provision_jit(org: str, ident: str, base: str) -> login.Identity | No
     return await _resolve_as_written(ident)
 
 
+async def _refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any]]) -> bool:
+    """Whether `ident` gets no new SSO account in `org` beside `accounts`, the
+    registry rows naming it there, none of them an active SSO account."""
+    # A password account is someone else's to sit beside: a password sign-in
+    # with the email still finds that account, and a revocation of the address
+    # reaches both (`aliases.spellings`). The address is freed by releasing
+    # that account (`loom claim-release`).
+    if any(a["active"] for a in accounts):
+        log.info("oidc jit: a password account names %r in %s; not provisioning", ident, org)
+        return True
+    # Any account naming the email counts, a password one too: its owner may
+    # be the person offboarded. A squatter's is released (`loom claim-release`
+    # clears its email), not revoked, to free the address.
+    if await _any_revoked(accounts):
+        # Offboarded: a fresh name would be a new subject past the revoke.
+        log.info("oidc jit: an account of %r in %s is revoked; not provisioning", ident, org)
+        return True
+    return False
+
+
 async def _free_name(org: str, ident: str, base: str) -> tuple[_Name, str]:
     """The first name free for a new account: `base`, `base-2` and on, then
     random suffixes, so taking every predictable name cannot lock the person
     out. A taken name is never rebuilt: that would hand back its data and an
-    admin grant."""
+    admin grant. Nor is a name holding a live org admin row taken: its account
+    would sign in as that org's admin."""
     predictable = [base, *(f"{base}-{n}" for n in range(2, _JIT_SUFFIX_TRIES + 2))]
     random_names = (f"{base}-{secrets.token_hex(4)}" for _ in range(_JIT_RANDOM_TRIES))
     for ns in itertools.chain(predictable, random_names):
         row = await _registry_row(org, ns)
         if row is None:
-            return _Name.FREE, ns
-        if row["active"] and row["sso"] and row["contact_email"] == ident:
+            if not await _admin_row_live(org, ns):
+                return _Name.FREE, ns
+        elif row["active"] and row["sso"] and row["contact_email"] == ident:
             return _Name.THEIRS, ns
     return _Name.NONE_FREE, ""
+
+
+async def _admin_row_live(org: str, namespace: str) -> bool:
+    """Whether a live org admin row names `namespace`, read as of every write
+    that landed. A redeem whose account write failed can leave one with no
+    account (`org_claims._ungrant`)."""
+    from server.core import org_admins
+    from server.core.ch import own_write_reads
+
+    with own_write_reads():
+        return await org_admins.is_admin(org, namespace)
 
 
 async def _any_revoked(accounts: list[dict[str, Any]]) -> bool:

@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT))
 
 from server.auth import jit, login, oauth, oidc, revocation, self_signup, sso_links  # noqa: E402
 from server.auth.jwt import verify_token  # noqa: E402
+from server.core import org_admins  # noqa: E402
 from server.core.secrets_at_rest import unseal  # noqa: E402
 from server.settings import settings  # noqa: E402
 
@@ -387,6 +388,7 @@ async def test_jit_provisions_when_enabled(monkeypatch) -> None:
         return []
 
     monkeypatch.setattr(jit, "_accounts_naming", no_accounts)
+    monkeypatch.setattr(org_admins, "is_admin", _no_admin_rows)
 
     out = await jit.jit_provision_for_email("Bob@Acme.com")
     assert out == ("u-bob-xxxx", "acme", ["u-bob-xxxx"], ["writer"])
@@ -413,7 +415,12 @@ def _jit_on(monkeypatch) -> dict[str, Any]:
     monkeypatch.setattr(self_signup, "provision_account", fake_provision)
     monkeypatch.setattr(login, "resolve_identity_for_email", fake_resolve)
     monkeypatch.setattr(jit, "_accounts_naming", no_accounts)
+    monkeypatch.setattr(org_admins, "is_admin", _no_admin_rows)
     return provisioned
+
+
+async def _no_admin_rows(org: str, subject: str) -> bool:
+    return False
 
 
 @pytest.mark.parametrize(
