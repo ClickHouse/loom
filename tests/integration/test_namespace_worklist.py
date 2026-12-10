@@ -1694,21 +1694,25 @@ def test_reports_filed_and_resolved_during_the_read_never_fail_it(
     the kind is not listed, or on an entry in a final state or of a report never filed."""
     filings, readers = 50, 20
     tenant = lone_tenant
-    # The reads draw from the `default` buckets and the report writes from the
-    # `knowledge.add` buckets, of the namespace and of its org: the operator's override
-    # raises each on this namespace, which no other test holds, and on its org, which
-    # is this tenant's alone. A host that answers faster than the org's `knowledge.add`
-    # bucket refills would empty it before the fifty are filed.
+    # The reads draw from the namespace's `default` bucket and the report writes from
+    # its `knowledge.add` bucket: the operator's override raises both on this namespace,
+    # which no other test holds. A report write also draws from the org's `knowledge.add`
+    # bucket, which a host that answers faster than it refills would empty before the
+    # fifty are filed: the override raises that one bucket on the org, which is this
+    # tenant's alone.
     platform = mint_test_token(org="*", roles=["platform_admin"], subject="worklist-operator")
-    for scope in ({"namespace": tenant.ns}, {"org": tenant.org}):
-        for op_class in ("default", "knowledge.add"):
-            raised = httpx.post(
-                f"{control_plane_url}/v1/admin/ratelimit.set",
-                json={**scope, "op_class": op_class, "capacity": 2000, "rate": 200},
-                headers={"Authorization": f"Bearer {platform}"},
-                timeout=30.0,
-            )
-            assert raised.status_code == 200, raised.text
+    for scope, op_class in (
+        ({"namespace": tenant.ns}, "default"),
+        ({"namespace": tenant.ns}, "knowledge.add"),
+        ({"org": tenant.org}, "knowledge.add"),
+    ):
+        raised = httpx.post(
+            f"{control_plane_url}/v1/admin/ratelimit.set",
+            json={**scope, "op_class": op_class, "capacity": 2000, "rate": 200},
+            headers={"Authorization": f"Bearer {platform}"},
+            timeout=30.0,
+        )
+        assert raised.status_code == 200, raised.text
     overrides_adopted_sync()
     dismissed = threading.Event()
 
