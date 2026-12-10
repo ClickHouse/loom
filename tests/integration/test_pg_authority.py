@@ -6252,6 +6252,87 @@ async def test_a_redacted_head_is_not_served_until_a_new_value_is_written(
     assert "k" in [h["memory_key"] for h in found["results"]]
 
 
+async def test_a_duplicate_is_hidden_by_its_postgres_head_without_a_clickhouse_status_read(
+    call: Any,
+    pg_conn: Any,
+    org: str,
+    ch_client: Any,
+    control_plane_url: str,
+    mint_test_token: Any,
+) -> None:
+    """A moved key's old row is a `duplicate` of the destination, its search document
+    stamped `active` as older writes left it, and the destination has no search document of
+    its own, so only the old row can bring it into the pool. A search, namespace-wide or
+    under a token narrowed to the row's user, seats the destination in the old row's slot,
+    reads the status from the Postgres head, and sends ClickHouse no status read of
+    `loom.memory`."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    old = "the greenhouse waters alpine strawberries facing the south wall"
+    ident = {"namespace": ns, "agent": "a", "user_id": "alice"}
+    assert (await call("memory.set", _set(ns, "old", old, user_id="alice"))).status_code == 200
+    moved = await call(
+        "memory.move",
+        {**ident, "from_key": "old", "to_key": "new", "value": "kept in the facilities binder"},
+    )
+    assert moved.status_code == 200, moved.text
+    head = await pg_conn.fetchrow(
+        "SELECT row->>'status' AS status FROM loom.memory_current "
+        "WHERE org = $1 AND namespace = $2 AND memory_key = 'old'",
+        org,
+        ns,
+    )
+    assert head["status"] == "duplicate"
+    await _published(pg_conn, org)
+    restamp = {"org": org, "ns": ns}
+    ch_client.command(
+        "INSERT INTO loom.memory_embeddings "
+        "SELECT * REPLACE ('active' AS status, version + 1 AS version) FROM ("
+        "  SELECT * FROM loom.memory_embeddings FINAL WHERE org = {org:String} "
+        "  AND namespace = {ns:String} AND memory_key = 'old' AND tombstoned_at IS NULL)",
+        parameters=restamp,
+    )
+    ch_client.command(
+        "DELETE FROM loom.memory_embeddings WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND memory_key = 'new'",
+        parameters=restamp,
+    )
+    mirror = ch_client.query(
+        "SELECT toString(status) FROM loom.memory_embeddings FINAL WHERE org = {org:String} "
+        "AND namespace = {ns:String} AND memory_key = 'old' AND tombstoned_at IS NULL",
+        parameters=restamp,
+        settings=_SEQUENTIAL,
+    ).result_rows
+    assert mirror == [("active",)]
+
+    own_user = mint_test_token(
+        org=org, namespaces=["*"], roles=["writer"], read_scope="own_user", read_user_id="alice"
+    )
+    query = {"namespace": ns, "agent": "a", "query": old, "auto_touch": False}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:
+        narrowed = await c.post(
+            "/v1/memory.search",
+            json={"org": org, **query},
+            headers={"Authorization": f"Bearer {own_user}"},
+        )
+    for r in (await call("memory.search", query), narrowed):
+        assert r.status_code == 200, r.text
+        body = r.json()
+        served = [(h["memory_key"], h.get("resolved_from")) for h in body["results"]]
+        assert served == [("new", "old")], body
+        assert not any("duplicates_unhidden" in d for d in body.get("degraded") or []), body
+        ch_client.command("SYSTEM FLUSH LOGS query_log")
+        statements = [
+            str(q)
+            for (q,) in ch_client.query(
+                "SELECT query FROM system.query_log WHERE type = 'QueryFinish' "
+                "AND event_date >= yesterday() AND position(log_comment, {rid:String}) > 0",
+                parameters={"rid": r.headers["X-Request-Id"]},
+            ).result_rows
+        ]
+        assert statements, "the request's statements are tagged with its id"
+        assert not [s for s in statements if "AS row_status" in s], statements
+
+
 async def test_a_redaction_waits_for_a_commit_holding_its_namespace(
     call: Any, pg_conn: Any, org: str, holding: Holding
 ) -> None:

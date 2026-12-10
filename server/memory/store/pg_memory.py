@@ -35,6 +35,7 @@ from server.core.errors import (
 )
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
+from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit
 from server.memory.domain.memory_types import is_embedded, is_namespace_definition
@@ -44,7 +45,8 @@ from server.memory.domain.redaction_lineage import (
     is_content_hash,
     later_copies,
 )
-from server.memory.store import suite_gate
+from server.memory.domain.search_types import RowKey
+from server.memory.store import dedup, suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
     LIVE_HEADS_IDS_MAX,
@@ -2470,6 +2472,43 @@ async def live_versions(
         )
         for r in rows
     }
+
+
+async def duplicate_status(
+    org: str, rows: Sequence[RowKey], *, scope: ReadFilters
+) -> list[dedup.DuplicateStatus]:
+    """The status, and the canonical a duplicate names, of the live head of each row a
+    search pooled: what the search's duplicate step hides by. An expired head answers too,
+    as `dedup.status_by_rows` does. A row outside `scope` is not read, so another user's row
+    never names a canonical for this read; the scope is checked here rather than in SQL,
+    since the join's two sides both have `user_id` and `session_id`."""
+    if pg.unstorable(org):
+        return []
+    wanted = sorted(
+        {
+            r
+            for r in rows
+            if r.memory_key
+            and not pg.unstorable(r)
+            and row_in_read_scope(scope, r.user_id, r.session_id)
+        }
+    )
+    if not wanted:
+        return []
+    found = await pg.fetch(
+        "SELECT h.namespace, h.agent, h.user_id, h.session_id, h.memory_key, "
+        "coalesce(c.row->>'status', 'active') AS row_status, "
+        "coalesce(c.row->>'duplicate_of', '') AS canonical_id "
+        "FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[]) "
+        "AS h(namespace, agent, user_id, session_id, memory_key) "
+        "JOIN loom.memory_current c ON c.org = $1 AND c.namespace = h.namespace "
+        "AND c.agent = h.agent AND c.user_id = h.user_id AND c.session_id = h.session_id "
+        "AND c.memory_key = h.memory_key"
+        + _live_sql(include_tombstoned=False, include_expired=True),
+        org,
+        *[[r[k] for r in wanted] for k in range(5)],
+    )
+    return [dedup.DuplicateStatus.from_row(r) for r in found]
 
 
 async def fold_usage(

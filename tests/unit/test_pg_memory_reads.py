@@ -14,6 +14,7 @@ import pytest
 
 from server.core import pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory
 
 NUL = "a\x00b"
@@ -140,6 +141,62 @@ async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) 
     # Search serves only unexpired heads it may show; the check of a writer reads them all.
     assert ("rejected" in sql) is servable
     assert await pg_memory.chunk_heads("o", []) == {}
+
+
+_DUP_ROWS = [
+    RowKey("n", "a", "u", "s", "k2"),
+    RowKey("n", "a", "u", "s2", "k1"),
+    RowKey("n", "a", "v", "s", "k1"),
+    RowKey("n", "a", "u", "s", "k2"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scope, bound",
+    [
+        (WHOLE_NAMESPACE, _DUP_ROWS[:3]),
+        (OWN_USER, _DUP_ROWS[:2]),
+        (OWN_SESSION, _DUP_ROWS[:1]),
+    ],
+)
+async def test_duplicate_status_reads_each_scoped_row_once_on_its_full_key(
+    fake: _PG, scope: ReadFilters, bound: list[RowKey]
+) -> None:
+    fake.rows = [
+        {**dict(zip(RowKey._fields, _DUP_ROWS[0], strict=True)), "row_status": "duplicate"},
+        {
+            **dict(zip(RowKey._fields, _DUP_ROWS[1], strict=True)),
+            "row_status": "active",
+            "canonical_id": None,
+        },
+    ]
+    found = await pg_memory.duplicate_status("o", _DUP_ROWS, scope=scope)
+    assert [(f.memory_key, f.status, f.canonical_id) for f in found] == [
+        ("k2", "duplicate", ""),
+        ("k1", "active", ""),
+    ]
+    sql, args = fake.only()
+    assert args[0] == "o"
+    assert list(zip(*args[1:], strict=True)) == [tuple(r) for r in bound]
+    joined = sql.split(" AS h(")[1].split(")", 1)[1]  # past the unnest's own column list
+    for col in RowKey._fields:
+        assert f"c.{col} = h.{col}" in joined
+        assert not re.search(rf"(?<![.\w]){col}\b", joined), col
+    assert "c.org = $1" in joined
+    assert "tombstoned_at' IS NULL" in sql and "expires_at" not in sql
+
+
+@pytest.mark.asyncio
+async def test_duplicate_status_sends_nothing_for_rows_it_cannot_hold(fake: _PG) -> None:
+    rows = [
+        RowKey("n", "a", "u", "s", ""),
+        RowKey("n", NUL, "u", "s", "k"),
+        RowKey("n", "a", "v", "s", "k"),
+    ]
+    assert await pg_memory.duplicate_status("o", rows, scope=OWN_USER) == []
+    assert await pg_memory.duplicate_status("o", [], scope=WHOLE_NAMESPACE) == []
+    assert fake.calls == []
 
 
 @pytest.mark.asyncio
