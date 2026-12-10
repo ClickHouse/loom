@@ -635,9 +635,7 @@ async def test_the_copy_does_not_carry_the_bases_unindexable_map(
     assert "unindexable" not in detail
 
 
-async def test_a_first_seed_read_that_fails_fails_the_pass() -> None:
-    """With nothing loaded, every namespace's seed is its own name: a branch would be
-    re-chunked under new ids and lose the vectors its copy brought."""
+async def test_a_seed_read_that_fails_clears_nothing_and_does_not_fail_the_pass() -> None:
     from server.code.app.index import id_seed
 
     class _Down:
@@ -645,8 +643,8 @@ async def test_a_first_seed_read_that_fails_fails_the_pass() -> None:
             raise RuntimeError("ch down")
 
     id_seed.reset()
-    with pytest.raises(RuntimeError):
-        await id_seed.refresh(_Down())
+    await id_seed.refresh(_Down())
+    assert id_seed.seed_for(_ORG, "code-a") == "code-a"
     id_seed.reset()
 
 

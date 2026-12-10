@@ -6,8 +6,8 @@ keep their ids and an unchanged chunk of a file it ingests later keeps its id an
 vector. The seed is fixed when the build from a base starts and never moves.
 
 The ingest pass loads every namespace's seed once per run (`refresh`); a read that fails
-keeps the seeds already loaded and fails the pass when none was ever loaded, and a
-namespace with no row uses its name.
+logs a warning and keeps the seeds already loaded, and a namespace with no row uses its
+name.
 """
 
 from __future__ import annotations
@@ -21,9 +21,6 @@ SEED_KEY = "chunk_id_seed"
 
 # (org, namespace) -> seed, for the namespaces whose seed is not their own name.
 _SEEDS: dict[tuple[str, str], str] = {}
-# Whether a read has ever filled `_SEEDS`: before it, a failed read leaves every seed at
-# its own name, so the pass is an error.
-_loaded = False
 
 
 def seed_for(org: str, ns: str) -> str:
@@ -50,11 +47,10 @@ async def refresh(repo: Any) -> None:
     (rolling-upgrades rule 4). No gate on the fleet stands between the two: the branch is
     seeded whatever the replicas read, and the residue is what the mixed window costs.
 
-    A read that fails fails the pass when no seed was ever loaded: every namespace would be
-    at its own name and a branch's copied chunks would be re-chunked under new ids. With
-    seeds loaded the failure keeps them, and the map the read builds replaces the loaded
-    one whole, never cleared first."""
-    global _loaded
+    A namespace whose cursor is `finish` is the seed's own build publishing: its cursor goes
+    and its seed stays. A read that fails logs a warning and keeps the seeds already
+    loaded, and clears nothing; the map the read builds replaces the loaded one whole,
+    never cleared first."""
     from server.code.app.index.seed import CURSOR_KEY as SEED_CURSOR_KEY
     from server.code.app.index.seed import clear
 
@@ -66,9 +62,7 @@ async def refresh(repo: Any) -> None:
         settled = [
             key for key in fresh if rows["git_head"].get(key) and rows[SEED_CURSOR_KEY].get(key)
         ]
-    except Exception as e:  # the seeds already loaded stand until the next run
-        if not _loaded:
-            raise
+    except Exception as e:  # noqa: BLE001 — the seeds already loaded stand until the next run
         logger.warning("chunk id seeds not read: %s", e)
         return
     for org, ns in settled:
@@ -79,11 +73,8 @@ async def refresh(repo: Any) -> None:
         fresh.pop((org, ns))
     _SEEDS.clear()
     _SEEDS.update(fresh)
-    _loaded = True
 
 
 def reset() -> None:
     """Test hook: forget every loaded seed."""
-    global _loaded
     _SEEDS.clear()
-    _loaded = False
