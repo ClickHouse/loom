@@ -999,11 +999,9 @@ async def test_a_run_opened_in_an_mcp_session_is_not_an_ungraded_run(
 _LONG = 124  # digits after `run-`: a run id of 128 characters, the longest a run takes
 _NAMED = 100
 _ROWS_A_NAMESPACE = 2_000
-# Twice the named namespaces' run rows. The tally read 204,000 rows on a table this
-# test alone wrote to (the named namespaces' 200,000 run rows and the item's receipts
-# twice) and up to 276,000 beside the other tests of this file; a statement that looks
-# for the labels across the organization reads more than two million.
-_RUN_ROWS_READ_MAX = 2 * _NAMED * _ROWS_A_NAMESPACE
+_NAMED_RUN_ROWS = _NAMED * _ROWS_A_NAMESPACE
+_LABELS = 2_000  # the item's receipts, each under a run label of its own
+_GRANULE = 8_192  # index_granularity of loom.agent_runs and of loom.read_receipts
 
 
 async def _logged_run_reads(ch: Any, tag: str) -> list[dict[str, Any]]:
@@ -1011,7 +1009,7 @@ async def _logged_run_reads(ch: Any, tag: str) -> list[dict[str, Any]]:
     return list(
         await ch.query_all(
             """
-            SELECT query, read_rows
+            SELECT query, read_rows, ProfileEvents['SelectedParts'] AS parts
             FROM system.query_log
             WHERE type = 'QueryFinish' AND has(tables, 'loom.agent_runs')
               AND (log_comment = {tag:String} OR startsWith(log_comment, {tag_sp:String}))
@@ -1074,9 +1072,9 @@ async def test_two_thousand_runs_with_128_character_ids_are_read(
 async def test_run_rows_over_a_hundred_namespaces_stay_in_the_stated_rows(ch: Any) -> None:
     """100 named namespaces, whose names sort together, hold 2,000 run rows each, 20 of
     them under the item's labels; 1,000 namespaces the call does not name hold 2,000,000
-    more, under the same labels. Fails when a statement reads more than the named
-    namespaces' run rows: one that looks for the labels across the organization reads
-    the other two million."""
+    more, under the same labels. Fails when a statement reads more than the granules
+    that hold the named namespaces' run rows: one that looks for the labels across the
+    organization reads the other two million."""
     from server.core.ch import set_query_tag
     from server.memory.app import receipt_reads
     from server.tasks.store import runs as runs_store
@@ -1154,8 +1152,14 @@ async def test_run_rows_over_a_hundred_namespaces_stay_in_the_stated_rows(ch: An
     assert len(labels) == len(rows) == 100
     statements = await _logged_run_reads(ch, tag)
     assert len(statements) == 2, [s["query"][:80] for s in statements]
-    for statement in statements:
-        assert int(statement["read_rows"]) <= _RUN_ROWS_READ_MAX, statement
+    # The tally reads the named namespaces' run rows and the item's receipts twice; the
+    # read by id reads the run rows. A granule is read whole, so in each part a range
+    # of the key starts and ends in a granule that can hold other rows: the rows read
+    # move with the merges, by at most two granules for each part read.
+    stated = (_NAMED_RUN_ROWS + 2 * _LABELS, _NAMED_RUN_ROWS)
+    for statement, rows_stated in zip(statements, stated, strict=True):
+        edges = 2 * _GRANULE * int(statement["parts"])
+        assert int(statement["read_rows"]) <= rows_stated + edges, statement
 
 
 @pytest.mark.usefixtures("ch_target_required")

@@ -140,8 +140,9 @@ async def runs_by_id(
     """The rows that hold `run_ids` in `namespaces`: each with its `namespace`, `run_id`,
     `status`, `grade`, `grade_source`, `graded_at`, `duration_ms` and `names_key`, whether
     its `memories_used` names `key`. An id two namespaces hold has two rows, and one none
-    holds has none. The ids are bound a slice at a time, and each slice reads at most the
-    run rows of `namespaces`, so a cap refuses the read and says what narrows it."""
+    holds has none. The ids are bound a slice at a time, and each slice reads the granules
+    that hold the run rows of `namespaces`, so a cap refuses the read and says what
+    narrows it."""
     with caller_shaped(RUNS_NARROW):
         return await query_all_sliced(
             ch,

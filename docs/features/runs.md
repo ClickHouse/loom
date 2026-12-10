@@ -461,11 +461,13 @@ What the answer leaves unknown:
 - **Reads older than the receipts' lifetime** and reads that wrote no receipt
   ([what gets none](../architecture/read-receipts.md#what-gets-none)) are not counted.
 
-The read takes the item's range of the table's sort key inside the window, so its cost
-grows with the item's own receipts and not with the namespace's. It runs under the
+The reads of the record take the item's range of the table's sort key inside the window,
+so their cost grows with the item's own receipts and not with the namespace's. The read
+of the run rows grows with the run rows of the namespaces read. Each runs under the
 caller-shaped caps, as `run.reliance` does: an item read too often for one call answers
-422 and says to send a shorter window. A failed read fails the call; no answer carries a
-zero for a count that was not read.
+422 and says to send a shorter window, and run rows past a cap answer 422 and say to name
+fewer run namespaces or send a shorter window. A failed read fails the call; no answer
+carries a zero for a count that was not read.
 
 ## Taking back a run's credit
 

@@ -32,6 +32,7 @@ from server.tasks.domain.revision_outcomes import (
     listed_runs,
     revision_name,
     revision_statement,
+    rows_by_label,
     run_outcomes,
     window_of,
     written_at,
@@ -61,12 +62,12 @@ def _revision(
     entry: Entry,
     counts: RevisionCounts,
     tally: RunTally | None,
-    rows: Sequence[Mapping[str, Any]],
+    by_label: Mapping[str, Mapping[str, Any]],
 ) -> RunRevisionRunsRevision:
     """One entry of the answer: its reads from `counts`, its runs from `tally` (None
-    when no run read it) and its listed runs from `rows`, the run rows read by id."""
+    when no run read it) and its listed runs from `by_label`, the run rows read by id."""
     kind, revision = input.kind, entry.revision
-    listed = listed_runs(kind, input.namespace, tally.listed if tally else (), rows)
+    listed = listed_runs(kind, input.namespace, tally.listed if tally else (), by_label)
     written = written_at(kind, revision)
     written_text = _iso(written) if written else None
     first, last = _iso(counts.first_served), _iso(counts.last_served)
@@ -111,11 +112,11 @@ async def _runs_of(
     window: tuple[datetime, datetime],
     listed: Sequence[Entry],
     run_namespaces: Sequence[str],
-) -> tuple[dict[int, RunTally], list[dict[str, Any]]]:
+) -> tuple[dict[int, RunTally], dict[str, Mapping[str, Any]]]:
     """The run tally of each listed entry by its number, and the run rows of the labels
-    the tallies list. The tally counts every label in one statement, so `runs` and the
-    counts that sum to it are of one moment; the rows are read by id for the listed
-    labels alone."""
+    the tallies list, by label. The tally counts every label in one statement, so `runs`
+    and the counts that sum to it are of one moment; the rows are read by id for the
+    listed labels alone."""
     since, until = window
     tallies = {
         row.rev: row
@@ -134,7 +135,7 @@ async def _runs_of(
     }
     labels = sorted({label for row in tallies.values() for label in row.listed})
     rows = await runs_store.runs_by_id(ch, input.org, run_namespaces, labels, key=input.key)
-    return tallies, rows
+    return tallies, rows_by_label(rows)
 
 
 async def handle_run_revision_runs(input: RunRevisionRunsInput) -> RunRevisionRunsOutput:
@@ -191,9 +192,9 @@ async def handle_run_revision_runs(input: RunRevisionRunsInput) -> RunRevisionRu
             ),
         )
     tallies: dict[int, RunTally] = {}
-    rows: list[dict[str, Any]] = []
+    by_label: dict[str, Mapping[str, Any]] = {}
     if any(counts[n].runs for n, _ in kept):
-        tallies, rows = await _runs_of(ch, input, window, listed, run_namespaces)
+        tallies, by_label = await _runs_of(ch, input, window, listed, run_namespaces)
     present = [entry for _, entry in kept] + entries[len(listed) :]
     more = len(entries) > input.limit
     return RunRevisionRunsOutput(
@@ -202,7 +203,9 @@ async def handle_run_revision_runs(input: RunRevisionRunsInput) -> RunRevisionRu
         key=input.key,
         since=since_text,
         until=until_text,
-        revisions=[_revision(input, entry, counts[n], tallies.get(n), rows) for n, entry in kept],
+        revisions=[
+            _revision(input, entry, counts[n], tallies.get(n), by_label) for n, entry in kept
+        ],
         revisions_total=None if cut else len(present),
         truncated=cut or more,
         statement=answer_statement(

@@ -732,8 +732,8 @@ GROUP BY rev
 - **Two reads, no snapshot.** A receipt written between the two is counted by the
   second alone, so a revision's `receipts` can exceed the sum the first statement held,
   and a revision whose receipts expired or were erased between the two is left out of
-  the answer. Every count of one revision comes from one statement and agrees with the
-  others.
+  the answer. Every count of a revision's reads comes from the second statement and
+  agrees with the others; `runs` and the counts that sum to it come from the third.
 - **Both statements take the item's range of the key.** `(org, namespace, kind,
 item_key)` is the key's prefix and `ts` its last column, so the window is a range of the
   key and the month partition prunes by it. The cost grows with the item's receipts in
@@ -795,12 +795,15 @@ GROUP BY rev
   `run_namespaces` as a viewer's read (`readable_namespaces`) before any statement, and
   `{nss}` holds what the check returned. The statement names no other namespace, so a
   run stored elsewhere is one count, the same whether or not its row exists.
-- **The labels bound the run rows read.** `(org, namespace, run_id)` is the run
-  ledger's key, so the read takes the granules of the named namespaces that hold one of
-  the item's labels, and none of another namespace. For an item with 2,000 run labels
-  and 100 named namespaces of 2,000 run rows each, beside 2,000,000 run rows of other
-  namespaces under the same labels, the statement reads about 204,000 rows: the named
-  namespaces' run rows and the item's receipts twice
+- **The named namespaces bound the run rows read.** `(org, namespace, run_id)` is the
+  run ledger's key and the statement names no other namespace, so the read takes the
+  granules that hold the named namespaces' run rows. A granule is read whole, so in
+  each part the granules a range of the key starts and ends in can hold rows of other
+  namespaces. For an item with 2,000 run labels and 100 named namespaces of 2,000 run
+  rows each, beside 2,000,000 run rows of other namespaces under the same labels, the
+  statement reads 204,000 rows, the named namespaces' run rows and the item's receipts
+  twice, and at most two granules more for each part it reads, where a read of the
+  labels across the organization reads more than 2,200,000
   (`test_run_rows_over_a_hundred_namespaces_stay_in_the_stated_rows`). The read grows
   with the run rows of the namespaces named, so it runs under the caller-shaped
   ceilings and a refusal asks for fewer run namespaces or a shorter window.
@@ -811,10 +814,11 @@ GROUP BY rev
   the time of that read is left out of the list.
 - **No hash and no reader in the answer.** The statements group on the hash and count
   readers; the answer carries versions and counts.
-- **A failed read fails the op**, and both statements run under the caller-shaped
+- **A failed read fails the op**, and every statement runs under the caller-shaped
   ceilings: an item read more often than they allow in the window answers 422, which
-  says to send a shorter window. The op is refused to a narrowed token, since its
-  counts cover reads other users made.
+  says to send a shorter window, and run rows past them answer 422, which says to name
+  fewer run namespaces or send a shorter window. The op is refused to a narrowed token,
+  since its counts cover reads other users made.
 
 ## Cost
 

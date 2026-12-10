@@ -12,11 +12,11 @@ from server.knowledge.api.models_knowledge import NamedNamespaces
 
 class RunRevisionRunsInput(BaseModel):
     """The revisions of one memory, document or skill that reads were served in a window,
-    with the reads and readers of each and the runs that read it: how many can be read,
-    their grades and whether they reported relying on the item.
+    with the reads and readers of each and the runs that read it, by grade and by reliance.
 
-    Read from the read record alone: an item that was never served and one that does
-    not exist answer alike."""
+    The revisions come from the read record alone: an item that was never served and one
+    that does not exist answer alike. The runs come from the run rows of `namespace` and
+    of `run_namespaces`."""
 
     org: str
     # The namespace that holds the item.

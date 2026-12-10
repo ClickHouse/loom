@@ -209,7 +209,7 @@ Cancel the usage credit of one run, or of the caller's labels over at most 30 da
 
 ## `run.revision_runs`
 
-The revisions of one memory, document or skill that reads were served in a window, with the reads and readers of each and the runs that read it: how many can be read, their grades and whether they…
+The revisions of one memory, document or skill that reads were served in a window, with the reads and readers of each and the runs that read it, by grade and by reliance.
 
 `POST /v1/run.revision_runs` · MCP `loom_run_revision_runs` · role `viewer` · read · not listed under the MCP `all` toolset
 

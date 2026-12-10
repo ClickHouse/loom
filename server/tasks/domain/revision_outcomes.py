@@ -222,20 +222,26 @@ class ListedRun(NamedTuple):
     reported: bool | None
 
 
-def listed_runs(
-    kind: str, namespace: str, labels: Sequence[str], rows: Iterable[Mapping[str, Any]]
-) -> list[ListedRun]:
-    """The run rows of `labels`, in their order, from `rows` (the run rows read by id,
-    each with `names_key`). A label that no longer has exactly one row, erased or opened
-    in a second namespace since it was counted, is left out."""
+def rows_by_label(rows: Iterable[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    """The run rows read by id, by label, for the labels exactly one row holds. A label
+    whose row was erased, or that a second namespace opened, since it was counted has no
+    entry."""
     held: dict[str, list[Mapping[str, Any]]] = {}
     for row in rows:
         held.setdefault(str(row["run_id"]), []).append(row)
+    return {label: found[0] for label, found in held.items() if len(found) == 1}
+
+
+def listed_runs(
+    kind: str, namespace: str, labels: Sequence[str], by_label: Mapping[str, Mapping[str, Any]]
+) -> list[ListedRun]:
+    """The run rows of `labels`, in their order, from `by_label` (`rows_by_label` of the
+    run rows read by id, each with `names_key`). A label with no entry is left out."""
     listed = []
     for label in labels:
-        if len(held.get(label, ())) != 1:
+        row = by_label.get(label)
+        if row is None:
             continue
-        row = held[label][0]
         stored = str(row["namespace"])
         in_item_namespace = kind == MEMORY and stored == namespace
         listed.append(

@@ -674,11 +674,14 @@ def test_a_listed_run_reads_from_its_one_row_or_is_left_out() -> None:
         row("run-twice", HOME),
     ]
     labels = ("run-home", "run-erased", "run-twice", "run-b")
+    by_label = ro.rows_by_label(rows)
 
-    listed = ro.listed_runs(MEMORY, TEAM, labels, rows)
+    assert sorted(by_label) == ["run-b", "run-home"]
+    listed = ro.listed_runs(MEMORY, TEAM, labels, by_label)
 
     assert listed == [
         ro.ListedRun(HOME, "run-home", "completed", "pass", "", None, 0, None),
         ro.ListedRun(TEAM, "run-b", "completed", "fail", "ci", graded, 40, True),
     ]
-    assert [run.reported for run in ro.listed_runs(DOCUMENT, TEAM, labels, rows)] == [None, None]
+    reported = [run.reported for run in ro.listed_runs(DOCUMENT, TEAM, labels, by_label)]
+    assert reported == [None, None]
