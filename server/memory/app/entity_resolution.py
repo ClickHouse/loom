@@ -208,15 +208,16 @@ class PreparedCandidates(list[PreparedCandidate]):
 
     def candidate_with_key(self, kind: str, key: str) -> str | None:
         """The candidate of this kind with this identity key, the shortest (the
-        plain `x.py` over `a/x.py` or `x.py:9`), the first in sort order on a tie; the
-        index is built on the first identifier-shaped mention."""
+        plain `src/x.py` over `/src/x.py`, `a/src/x.py` or `src/x.py:9`), the first in
+        sort order on a tie; the index is built on the first identifier-shaped mention."""
         if self._identities is None:
             self._identities = {}
             for canon, _compact, _l, _cl in self:
                 if found := identifier_kind(canon):
-                    held = self._identities.get(at := (found, identifier_key(canon)))
+                    identity = (found, identifier_key(canon))
+                    held = self._identities.get(identity)
                     if held is None or len(canon) < len(held):
-                        self._identities[at] = canon
+                        self._identities[identity] = canon
         return self._identities.get((kind, key))
 
 
@@ -407,15 +408,23 @@ def _redirected(
     return replace(decision, canonical_text=new_canonical)
 
 
+def _decoration(text: str) -> int:
+    """How many characters a spelling has beyond its identifier key, a URL's scheme
+    aside: 2 for `a/src/x.py` and `src/x.py:9`, 1 for `/src/x.py` and `src/`, 0 for
+    `src/x.py` and for either scheme of a URL."""
+    plain = identifier_key(text).removeprefix("http://")
+    return len(text.removeprefix("https://").removeprefix("http://")) - len(plain)
+
+
 def _decorates(mention: str, canonical: str) -> bool:
-    """Whether the mention spells the canonical's file no shorter (`src/x.py:469` or
-    `a/src/x.py` for `src/x.py`; `x.py:9` for `a/x.py`): evidence never renames a node onto
-    it. A URL's two schemes are left to the evidence."""
-    return (
-        len(mention) >= len(canonical)
-        and identifier_kind(mention) == "file"
-        and identifier_key(mention) == identifier_key(canonical)
-    )
+    """Whether the mention spells the canonical's identifier with some decoration, and
+    no less than the canonical's (`src/x.py:469` or `a/src/x.py` for `src/x.py`,
+    `src/x.py:9` for `a/src/x.py`, `src/` for `src`): evidence never renames a node onto
+    it. Between a URL's two schemes the evidence decides."""
+    if identifier_key(mention) != identifier_key(canonical):
+        return False
+    extra = _decoration(mention)
+    return extra > 0 and extra >= _decoration(canonical)
 
 
 async def resolve_entities_for_write(
