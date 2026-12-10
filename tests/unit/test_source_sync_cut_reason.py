@@ -250,8 +250,8 @@ def test_a_mining_leg_with_too_little_read_time_names_the_time_bound(
 
 
 def test_the_request_workers_pass_names_the_time_bound(setup: Any) -> None:
-    """Fails when the request worker's pass, which has a time bound alone, is cut without
-    its word."""
+    """Fails when the request worker's pass, whose own loop stops on the clock alone, is
+    cut there without its word."""
     setup.world.sources = []
     for name in ("a", "b"):
         setup.ask(name)

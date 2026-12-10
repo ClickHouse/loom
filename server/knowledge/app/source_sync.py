@@ -307,7 +307,7 @@ class TurnResult:
     skipped: int = 0
     error: str = ""
     # Why the turn stopped short (the pass bound, an incomplete listing, a lost item),
-    # each once; they lead the error text, so the dashboard tells a cut turn from a note.
+    # each once; they lead the error text.
     marks: list[TurnMark] = field(default_factory=list)
     # Which of the pass's bounds stopped the turn (CUT_DOCUMENTS or CUT_TIME), the first
     # one it met; '' when none did.
