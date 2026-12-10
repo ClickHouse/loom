@@ -332,14 +332,23 @@ async def _coverage_note(repo: CodeRepo, org: str, ns: str) -> tuple[str, str]:
     note = ""
     try:
         from server.code.app.index_status import _counts_max_age_s, coverage_fields
-        from server.code.store.index import state_fingerprint
+        from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+        from server.code.domain.index.state import shipment_unfinished
+        from server.code.store.index import counts_fingerprint, state_fingerprint
+        from server.core.ch import sequential_reads
 
-        state = await repo.all_state(org, ns)
+        shipped = externally_indexed(repo_for_namespace(org, ns))
+        with sequential_reads() if shipped else contextlib.nullcontext():
+            state = await repo.all_state(org, ns)
         counts = await repo.table_counts(
             org,
             ns,
-            fingerprint=state_fingerprint(state),
+            # a shipped entry's key holds its shipment marks; one half applied keeps nothing
+            fingerprint=counts_fingerprint(state, shipped=True)
+            if shipped
+            else state_fingerprint(state),
             max_age_s=_counts_max_age_s(state),
+            keep=not shipment_unfinished(state, external=shipped),
         )
         note = coverage_note_text(float(coverage_fields(counts)["embedding_coverage"]))
     except Exception as e:  # noqa: BLE001 — the note is advisory

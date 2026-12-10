@@ -844,6 +844,85 @@ async def test_the_coverage_counts_move_with_a_shipment_of_the_head_s_own_commit
         index_status._coverage_cache.clear()
 
 
+async def test_the_search_coverage_note_keys_a_shipped_entry_s_counts_by_its_marks() -> None:
+    """The note a `code.search` answer carries reads the table counts. For an entry
+    another Loom instance indexes their key holds the shipment marks, its state is read
+    sequentially consistent, and while a shipment is half applied nothing counted is
+    kept or published. A namespace indexed here keeps the key it had."""
+    from server.code.app import common
+    from server.code.store.index import counts_fingerprint, state_fingerprint
+    from server.core.ch import sequential_reads_active
+
+    state: dict[str, Any] = {
+        "git_head": {"value": HEAD},
+        "index_shipment": {"value": "batch-1"},
+        "index_shipment_unfinished": {"value": "batch-2"},
+    }
+    asked: list[dict[str, Any]] = []
+
+    class Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            asked.append({"sequential": sequential_reads_active()})
+            return state
+
+        async def table_counts(self, org: str, ns: str, **kw: Any) -> dict[str, int]:
+            asked[-1].update(kw)
+            return {"code_chunks": 2, "code_chunks_embedded": 2, "code_chunks_embeddable": 2}
+
+    await common._coverage_note(Repo(), ORG, NS)  # type: ignore[arg-type]
+    await common._coverage_note(Repo(), ORG, "code-here")  # type: ignore[arg-type]
+    shipped, here = asked
+    assert shipped["sequential"] and not shipped["keep"]
+    assert shipped["fingerprint"] == counts_fingerprint(state, shipped=True)
+    assert shipped["fingerprint"].endswith("|batch-1|batch-2")
+    assert not here["sequential"] and here["keep"]
+    assert here["fingerprint"] == state_fingerprint(state)
+
+
+async def test_the_stats_command_keys_a_shipped_entry_s_counts_by_its_marks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`loom code stats` prints the table counts. For an entry another Loom instance
+    indexes it asks them under the key with the shipment marks, and keeps and publishes
+    nothing while a shipment is half applied; a namespace indexed here asks under the key
+    it had."""
+    import argparse
+
+    from server.cli import code_maintenance
+    from server.code.store import index as code_store
+    from server.code.store.index import counts_fingerprint
+
+    state: dict[str, Any] = {
+        "git_head": {"value": HEAD, "updated_at": None},
+        "index_shipment": {"value": "batch-1", "updated_at": None},
+        "index_shipment_unfinished": {"value": "batch-2", "updated_at": None},
+    }
+    asked: list[dict[str, Any]] = []
+    namespace = {"ns": NS}
+
+    class Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            return state
+
+        async def table_counts(self, org: str, ns: str, **kw: Any) -> dict[str, int]:
+            asked.append(kw)
+            return {"code_files": 1}
+
+    async def connected(*args: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(code_maintenance, "connect_declared", connected)
+    monkeypatch.setattr(code_maintenance, "_identity", lambda args: (ORG, namespace["ns"]))
+    monkeypatch.setattr(code_store, "CodeRepo", Repo)
+    assert await code_maintenance._stats(argparse.Namespace()) == 0
+    namespace["ns"] = "code-here"
+    assert await code_maintenance._stats(argparse.Namespace()) == 0
+    shipped, here = asked
+    assert shipped == {"fingerprint": counts_fingerprint(state, shipped=True), "keep": False}
+    assert here == {"fingerprint": counts_fingerprint(state), "keep": True}
+    assert "code_files" in capsys.readouterr().out
+
+
 async def test_a_mirror_command_refuses_an_externally_indexed_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
