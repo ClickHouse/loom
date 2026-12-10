@@ -34,6 +34,7 @@ from server.cli.ops import (
     _cmd_lexical_stats_rebuild,
     _cmd_rechunk,
 )
+from server.cli.org_usage import add_parser as _add_org_usage_parser
 from server.cli.reports import (
     _add_audit_namespace_parser,
     _add_deploy_delta_parser,
@@ -320,6 +321,7 @@ _SUBCOMMAND_BUILDERS: tuple[Any, ...] = (
     _add_namespace_hygiene_parsers,
     _add_reconcile_parser,
     _add_authority_parser,
+    _add_org_usage_parser,
     _add_router_parser,
     _add_cell_parser,
     *_TRACKER_REGISTRARS,

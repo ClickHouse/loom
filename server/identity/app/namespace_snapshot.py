@@ -189,7 +189,7 @@ async def _restore_payload(
         if key not in last or int(r["version"]) > int(last[key]["version"]):
             last[key] = r
     live = sum(1 for r in last.values() if r.get("tombstoned_at") is None)
-    org_quota.check(input.org, org_quota.MEMORIES, live)
+    await org_quota.refuse(input.org, org_quota.MEMORIES, live, read=True)
     # Last: a refused restore leaves the target's namespace row, its grants and its
     # memory as they were, and writes no audit row, so the same snapshot restores later.
     await memory_snapshot.refuse_held(rows, ch=get_client())

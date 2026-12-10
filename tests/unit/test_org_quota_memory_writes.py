@@ -2,8 +2,9 @@
 anything is embedded or written, a revision or a delete is not, and a delete makes room.
 A move without a redirect retires as many live heads as it adds, and a merge at least as
 many, so an org over its limit may still make them (the merges are tested in
-test_memory_consolidate_handler.py and test_consolidate_apply_handler.py). The Postgres
-authority enforces none yet: test_org_quota.py."""
+test_memory_consolidate_handler.py and test_consolidate_apply_handler.py). Under the
+Postgres authority the commit checks (test_org_usage_counts.py); memory.set refuses early
+only an org this process saw at its limit."""
 
 from __future__ import annotations
 
@@ -72,6 +73,30 @@ async def test_a_new_key_past_the_limit_is_refused_before_it_is_embedded(
     await _set("q/fact/a", "one, revised")
     head = store.head(memory_key="q/fact/a", agent="a")
     assert head is not None and "revised" in head["value"]
+
+
+@pytest.mark.asyncio
+async def test_under_postgres_a_hinted_org_is_refused_before_it_is_embedded(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reads: list[str] = []
+
+    async def _read(org: str, unit: str) -> int | None:
+        reads.append(org)
+        return 2
+
+    monkeypatch.setattr(org_quota, "measure_mode", lambda: False)  # the Postgres checks
+    monkeypatch.setattr(org_quota, "counted_usage", _read)
+    await _set("q/fact/a", "one")  # no hint: nothing read, the commit checks
+    assert reads == [] and _CountingEmbedder.calls > 0
+    org_quota.hold("o", org_quota.MEMORIES)  # a commit of this process was refused
+    rows, embeds = len(store.versions), _CountingEmbedder.calls
+    with pytest.raises(QuotaExceededError) as e:
+        await _set("q/fact/c", "three")
+    assert e.value.extra["usage"] == 2 and reads == ["o"]
+    assert (len(store.versions), _CountingEmbedder.calls) == (rows, embeds)
+    await _set("q/fact/a", "one, revised")  # a revision reads nothing
+    assert reads == ["o"]
 
 
 @pytest.mark.asyncio
