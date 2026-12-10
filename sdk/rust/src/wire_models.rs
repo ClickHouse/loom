@@ -22767,6 +22767,8 @@ pub struct CuratorProposals {
     pub over_scan_cap: bool,
     #[serde(default = "default_curator_proposals_with_opinion")]
     pub with_opinion: Integer,
+    #[serde(default = "default_curator_proposals_opinion_withheld")]
+    pub opinion_withheld: Integer,
     #[serde(default = "default_curator_proposals_unavailable")]
     pub unavailable: String,
 }
@@ -22848,8 +22850,15 @@ pub struct CuratorOpinion {
     pub reason: CuratorCode,
     pub guide_revision: Integer,
     pub prompt_version: Integer,
-    #[serde(default = "default_curator_opinion_earlier_guide")]
-    pub earlier_guide: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorWithheldOpinion {
+    pub memory_id: String,
+    pub memory_key: String,
+    pub reason: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22857,6 +22866,8 @@ pub struct CuratorOpinion {
 pub struct CuratorOpinions {
     #[serde(default = "default_curator_opinions_items")]
     pub items: Vec<CuratorOpinion>,
+    #[serde(default = "default_curator_opinions_withheld")]
+    pub withheld: Vec<CuratorWithheldOpinion>,
     #[serde(default = "default_curator_opinions_unavailable")]
     pub unavailable: String,
 }
@@ -79125,6 +79136,9 @@ fn default_curator_proposals_over_scan_cap() -> bool {
 fn default_curator_proposals_with_opinion() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_curator_proposals_opinion_withheld() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_curator_proposals_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -79170,10 +79184,10 @@ fn default_curator_status_output_pin() -> Option<CuratorFindings> {
 fn default_curator_status_output_unpin() -> Option<CuratorFindings> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_curator_opinion_earlier_guide() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
 fn default_curator_opinions_items() -> Vec<CuratorOpinion> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_curator_opinions_withheld() -> Vec<CuratorWithheldOpinion> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_curator_opinions_unavailable() -> String {

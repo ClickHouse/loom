@@ -3015,7 +3015,22 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_search_scope_bounds.py` checks N's side, and the mixed-version
      gate does not check this rule.
 
-163. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+163. **A withheld opinion in `curator.status`** (no migration): N serves a verdict only
+     for a proposal's content now at the guide's revision now, lists every other pending
+     proposal that has a stored opinion under `opinions.withheld` with `proposal_changed`
+     or `evidence_changed`, counts them in `proposals.opinion_withheld`, and answers no
+     `earlier_guide`. N-1 serves an opinion given under an earlier revision of the guide
+     in `items` with `earlier_guide: true`, and answers neither `withheld` nor
+     `opinion_withheld`. N's dashboard and `loom curator status` read such an item as
+     withheld with `evidence_changed`, show no verdict for it, and read a missing
+     `withheld` as an empty list. N-1's dashboard and command, answered by N, show the
+     verdicts N serves and no line for a withheld one. The pass rows are unchanged, and
+     each build reads the other's. No gate holds the rollout and a rollback needs
+     nothing. `frontend/src/views/admin/Proposals.test.tsx` and
+     `tests/unit/test_cli_curator.py` check how N reads N-1's answer; the mixed-version
+     gate does not check this rule.
+
+164. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
      `169_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
@@ -3075,7 +3090,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the reference (rule 145; skipped where the base build has no report table);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 163);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 164);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

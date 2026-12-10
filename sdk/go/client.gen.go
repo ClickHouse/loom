@@ -1040,6 +1040,9 @@ type CuratorStatusOutput = wire.CuratorStatusOutput
 // CuratorStewardship is a model used by Loom operations.
 type CuratorStewardship = wire.CuratorStewardship
 
+// CuratorWithheldOpinion is a model used by Loom operations.
+type CuratorWithheldOpinion = wire.CuratorWithheldOpinion
+
 // DatasetClarificationOut is a model used by Loom operations.
 type DatasetClarificationOut = wire.DatasetClarificationOut
 

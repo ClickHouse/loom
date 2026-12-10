@@ -97,8 +97,34 @@ export interface CuratorOpinion {
   memory_id: string;
   verdict: CuratorCode;
   reason: CuratorCode;
-  /** The guide has a later revision than the one the model read. */
+  /** Sent only by a server one release behind, for an opinion given under an earlier
+   *  revision of the guide: `opinionsByProposal` reads such an item as withheld. */
   earlier_guide?: boolean;
+}
+
+/** A pending proposal whose stored opinion is not served. `title` is the server's words
+ *  for `reason`: `proposal_changed` or `evidence_changed`. */
+export interface CuratorWithheldOpinion {
+  memory_id: string;
+  reason: string;
+  title: string;
+}
+
+/** What the report says about one proposal's opinion: the verdict served, or why none is. */
+export type OpinionOnProposal = { served: CuratorOpinion } | { withheld: CuratorWithheldOpinion };
+
+/** The `opinions` section by proposal id: the served verdict or the withheld entry. A
+ *  proposal with neither has no key. An item marked `earlier_guide` reads as withheld for
+ *  `evidence_changed`, and an answer with no `withheld` list as one that withholds nothing
+ *  else. */
+export function opinionsByProposal(answer: CuratorStatus): Map<string, OpinionOnProposal> {
+  const out = new Map<string, OpinionOnProposal>();
+  for (const withheld of answer.opinions?.withheld ?? []) out.set(withheld.memory_id, { withheld });
+  for (const o of answer.opinions?.items ?? []) {
+    const withheld = { memory_id: o.memory_id, reason: "evidence_changed", title: "Guide changed since opinion" };
+    out.set(o.memory_id, o.earlier_guide ? { withheld } : { served: o });
+  }
+  return out;
 }
 
 /** The newest weekly reminder posted to the namespace's reminder inbox. */
@@ -188,7 +214,7 @@ export interface CuratorStatus {
   primer?: CuratorPrimer | null;
   pin?: CuratorFindings | null;
   unpin?: CuratorFindings | null;
-  opinions?: { items: CuratorOpinion[]; unavailable?: string } | null;
+  opinions?: { items: CuratorOpinion[]; withheld?: CuratorWithheldOpinion[]; unavailable?: string } | null;
   budget?: CuratorBudget | null;
   stewardship?: CuratorStewardship | null;
   drafts?: CuratorDrafts | null;

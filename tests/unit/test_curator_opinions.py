@@ -20,10 +20,11 @@ from typing import Any
 import pytest
 from loom import cli_curator
 
+from server.core.ch import sequential_reads_active
 from server.core.errors import ModelCallRefused
 from server.identity.api.models import NamespaceRegisterInput
 from server.llm import customer
-from server.memory.api.models_curator import CuratorStatusInput
+from server.memory.api.models_curator import CuratorOpinion, CuratorStatusInput
 from server.memory.app import curator_gates, curator_status
 from server.memory.app import curator_opinions as opinions
 from server.memory.domain import curator as codes
@@ -842,12 +843,9 @@ async def _status(**body: Any) -> Any:
     )
 
 
-@pytest.mark.asyncio
-async def test_status_serves_the_opinions_on_the_current_content(
-    assist: _Assist, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An opinion on text the proposal no longer holds would be read as an opinion on
-    what the reviewer is about to accept."""
+def _serving(assist: _Assist, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`curator.status` over the assist world: the queue's counts and the revisions of
+    the findings are answered here, and the deployment's switch is on."""
 
     async def proposals(org: str, ns: str) -> Any:
         return curator_status.CuratorProposals(pending=len(assist.proposals))
@@ -862,6 +860,37 @@ async def test_status_serves_the_opinions_on_the_current_content(
     # the worker world's.
     monkeypatch.setattr(settings, "curator_enabled", True)
     monkeypatch.setattr(curator_status, "time", assist.world.clock)
+
+
+def _withheld(n: int, reason: str) -> dict[str, str]:
+    """The entry `curator.status` lists for proposal `n` withheld for `reason`."""
+    return {
+        "memory_id": _id(n),
+        "memory_key": f"deploy/fact-{n}",
+        "reason": reason,
+        "title": prompts.WITHHELD_TITLES[reason],
+    }
+
+
+def _lists(out: Any) -> tuple[list[str], list[dict[str, str]]]:
+    """The ids of the served verdicts and the withheld entries of a status answer."""
+    return (
+        [o.memory_id for o in out.opinions.items],
+        [w.model_dump() for w in out.opinions.withheld],
+    )
+
+
+def _counts(out: Any) -> tuple[int, int]:
+    return out.proposals.with_opinion, out.proposals.opinion_withheld
+
+
+@pytest.mark.asyncio
+async def test_status_serves_the_opinions_on_the_current_content(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An opinion on text the proposal no longer holds would be read as an opinion on
+    what the reviewer is about to accept."""
+    _serving(assist, monkeypatch)
     assist.proposals = [_proposal(n) for n in (1, 2, 3)]
     assist.model.script = [
         FITS,
@@ -879,7 +908,6 @@ async def test_status_serves_the_opinions_on_the_current_content(
             "reason": {"code": reason, "title": prompts.REASON_TITLES[reason]},
             "guide_revision": 3,
             "prompt_version": prompts.PROMPT_VERSION,
-            "earlier_guide": False,
         }
         for n, verdict, reason in (
             (1, "fits", "in_scope"),
@@ -887,40 +915,36 @@ async def test_status_serves_the_opinions_on_the_current_content(
             (3, "unclear", "unclear"),
         )
     ]
-    assert (out.opinions.unavailable, out.proposals.with_opinion) == ("", 3)
+    assert (out.opinions.withheld, out.opinions.unavailable) == ([], "")
+    assert _counts(out) == (3, 0)
     assert (out.last_pass.model, out.last_pass.llm_calls, out.last_pass.spend_usd) == ("ok", 3, 0)
 
-    # Edited since: no opinion is served for it. A new revision of the guide: the
-    # opinions left say that they read an earlier one.
+    # Edited since: no verdict is served for it, and the answer says why.
     assist.proposals[1]["content_sha256"] = _sha(2, edit=1)
-    assist.guide = (4, GUIDE)
     out = await _status(sections=["opinions", "proposals"])
-    assert [(o.memory_id, o.earlier_guide) for o in out.opinions.items] == [
-        (_id(1), True),
-        (_id(3), True),
-    ]
-    assert out.proposals.with_opinion == 2
+    assert _lists(out) == ([_id(1), _id(3)], [_withheld(2, "proposal_changed")])
+    assert _counts(out) == (2, 1)
     # `memory_ids` narrows the list and not the count; `limit` cuts an unnamed list.
     named = await _status(sections=["opinions", "proposals"], memory_ids=[_id(3), _id(9)], limit=1)
     assert [o.memory_id for o in named.opinions.items] == [_id(3)]
-    assert named.proposals.with_opinion == 2
+    assert _counts(named) == (2, 1)
     cut = await _status(sections=["opinions"], limit=1)
     assert [o.memory_id for o in cut.opinions.items] == [_id(1)]
     # The count needs no `opinions` section, and a call for another section reads none.
-    assert (await _status(sections=["proposals"])).opinions is None
-    assert (await _status(sections=["proposals"])).proposals.with_opinion == 2
+    alone = await _status(sections=["proposals"])
+    assert (alone.opinions, _counts(alone)) == (None, (2, 1))
 
     # More pending proposals than one listing reads: a cut list would read as complete.
     monkeypatch.setattr(settings, "memory_proposals_scan_cap", 2)
     out = await _status(sections=["opinions", "proposals"])
-    assert (out.opinions.items, out.opinions.unavailable) == ([], "too_large")
-    assert out.proposals.with_opinion == 0
+    assert (_lists(out), out.opinions.unavailable) == (([], []), "too_large")
+    assert _counts(out) == (0, 0)
     monkeypatch.setattr(settings, "memory_proposals_scan_cap", 2000)
 
     # Without a guide, and in any other mode, no opinion is served and none is read.
     assist.guide = None
-    assert (await _status(sections=["opinions"])).opinions.items == []
-    assist.guide = (4, GUIDE)
+    assert _lists(await _status(sections=["opinions"])) == ([], [])
+    assist.guide = (3, GUIDE)
     assist.world.modes[NS] = "findings"
 
     async def unread(*_: Any, **__: Any) -> Any:
@@ -928,7 +952,210 @@ async def test_status_serves_the_opinions_on_the_current_content(
 
     monkeypatch.setattr(store, "opinion_rows", unread)
     out = await _status(sections=["opinions", "proposals"])
-    assert (out.opinions.items, out.proposals.with_opinion) == ([], 0)
+    assert (_lists(out), _counts(out)) == (([], []), (0, 0))
+
+
+@pytest.mark.asyncio
+async def test_an_opinion_on_other_content_is_withheld_as_proposal_changed(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the edited proposal is absent from `withheld`, which reads as a
+    proposal no model was asked about, or when it still carries a verdict."""
+    _serving(assist, monkeypatch)
+    assist.proposals = [_proposal(1), _proposal(2)]
+    await assist.tick()
+    assist.proposals[1]["content_sha256"] = _sha(2, edit=1)
+    out = await _status(sections=["opinions"])
+    assert _lists(out) == ([_id(1)], [_withheld(2, "proposal_changed")])
+    assert "verdict" not in out.opinions.withheld[0].model_dump()
+
+
+@pytest.mark.asyncio
+async def test_an_opinion_under_an_earlier_guide_is_withheld_as_evidence_changed(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an opinion that answers a guide the namespace no longer has is still
+    in `items`."""
+    _serving(assist, monkeypatch)
+    assist.proposals = [_proposal(1), _proposal(2)]
+    await assist.tick()
+    assist.guide = (4, GUIDE)
+    out = await _status(sections=["opinions"])
+    assert _lists(out) == (
+        [],
+        [_withheld(1, "evidence_changed"), _withheld(2, "evidence_changed")],
+    )
+
+
+@pytest.mark.asyncio
+async def test_both_changes_read_proposal_changed(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One entry has one reason, and the text is the nearer cause. An opinion on the
+    text the proposal holds now decides before an older one on other text."""
+    _serving(assist, monkeypatch)
+    assist.proposals = [_proposal(1), _proposal(2)]
+    await assist.tick()
+    # The second proposal is asked about again on its new text, under the same guide.
+    assist.proposals[1]["content_sha256"] = _sha(2, edit=1)
+    await assist.tick()
+    assist.proposals[0]["content_sha256"] = _sha(1, edit=1)
+    assist.guide = (4, GUIDE)
+    out = await _status(sections=["opinions"])
+    assert _lists(out) == (
+        [],
+        [_withheld(1, "proposal_changed"), _withheld(2, "evidence_changed")],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_withheld_opinion_serves_no_verdict(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a withheld entry carries what the model said, or when an opinion can
+    still be served with a mark that it read an earlier guide."""
+    _serving(assist, monkeypatch)
+    assist.proposals = [_proposal(1)]
+    await assist.tick()
+    assist.guide = (4, GUIDE)
+    (entry,) = (await _status(sections=["opinions"])).opinions.withheld
+    assert set(entry.model_dump()) == {"memory_id", "memory_key", "reason", "title"}
+    assert "earlier_guide" not in CuratorOpinion.model_fields
+
+
+@pytest.mark.asyncio
+async def test_with_opinion_counts_served_verdicts(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a withheld opinion is counted as one a reviewer can read, or when the
+    counts need the `opinions` section."""
+    _serving(assist, monkeypatch)
+    assist.proposals = [_proposal(n) for n in (1, 2, 3)]
+    await assist.tick()
+    assist.proposals[1]["content_sha256"] = _sha(2, edit=1)
+    assist.proposals[2]["content_sha256"] = _sha(3, edit=1)
+    assert _counts(await _status(sections=["opinions", "proposals"])) == (1, 2)
+    alone = await _status(sections=["proposals"])
+    assert (alone.opinions, _counts(alone)) == (None, (1, 2))
+
+
+@pytest.mark.asyncio
+async def test_withheld_obeys_limit_and_memory_ids(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `withheld` is cut by another rule than `items`: a page that names its
+    rows would miss an entry, and an unnamed call would list every one."""
+    _serving(assist, monkeypatch)
+    assist.proposals = [_proposal(n) for n in (1, 2, 3, 4)]
+    await assist.tick()
+    assist.guide = (4, GUIDE)
+    cut = await _status(sections=["opinions", "proposals"], limit=2)
+    assert _lists(cut)[1] == [_withheld(n, "evidence_changed") for n in (1, 2)]
+    named = await _status(
+        sections=["opinions", "proposals"], memory_ids=[_id(4), _id(3), _id(9)], limit=1
+    )
+    assert _lists(named)[1] == [_withheld(n, "evidence_changed") for n in (3, 4)]
+    # The count is taken before either cut.
+    assert (_counts(cut), _counts(named)) == ((0, 4), (0, 4))
+
+
+@pytest.mark.asyncio
+async def test_a_proposal_asked_again_is_served_and_no_longer_withheld(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an entry outlives the pass that asked again: the proposal would read
+    as waiting for an opinion it has."""
+    _serving(assist, monkeypatch)
+    assist.proposals = [_proposal(1), _proposal(2)]
+    await assist.tick()
+    assist.proposals[0]["content_sha256"] = _sha(1, edit=1)
+    assert _lists(await _status(sections=["opinions"]))[1] == [_withheld(1, "proposal_changed")]
+    await assist.tick()
+    assert _lists(await _status(sections=["opinions"])) == ([_id(1), _id(2)], [])
+
+    assist.guide = (4, GUIDE)
+    assert len((await _status(sections=["opinions"])).opinions.withheld) == 2
+    await assist.tick()
+    out = await _status(sections=["opinions", "proposals"])
+    assert (_lists(out), _counts(out)) == (([_id(1), _id(2)], []), (2, 0))
+    assert {o.guide_revision for o in out.opinions.items} == {4}
+
+
+@pytest.mark.asyncio
+async def test_an_unanswered_entry_withholds_nothing(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A proposal a pass took up without an answer has no opinion to withhold: listed,
+    it would read as one whose opinion stopped applying."""
+    _serving(assist, monkeypatch)
+    assist.proposals = [_proposal(1), _proposal(2)]
+    assist.model.script = ["I cannot answer that in JSON.", FITS]
+    row = await assist.tick()
+    assert [u["memory_id"] for u in row["metadata"]["unanswered"]] == [_id(1)]
+    assist.proposals[0]["content_sha256"] = _sha(1, edit=1)
+    assist.guide = (4, GUIDE)
+    out = await _status(sections=["opinions", "proposals"])
+    assert _lists(out) == ([], [_withheld(2, "evidence_changed")])
+    assert _counts(out) == (0, 1)
+
+
+@pytest.mark.asyncio
+async def test_too_large_answers_neither_list(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Past the scan cap a cut list of either kind would read as complete."""
+    _serving(assist, monkeypatch)
+    assist.proposals = [_proposal(n) for n in (1, 2, 3)]
+    await assist.tick()
+    assist.proposals[0]["content_sha256"] = _sha(1, edit=1)
+    monkeypatch.setattr(settings, "memory_proposals_scan_cap", 2)
+    out = await _status(sections=["opinions", "proposals"])
+    assert (_lists(out), out.opinions.unavailable) == (([], []), "too_large")
+    assert _counts(out) == (0, 0)
+
+
+def test_the_withheld_titles_fit() -> None:
+    """A title is drawn at the end of a row's Fact cell and on one terminal line: both
+    codes have one, within the bound every reason title of the proposal queue keeps."""
+    assert set(prompts.WITHHELD_TITLES) == {"proposal_changed", "evidence_changed"}
+    assert all(0 < len(title) <= 30 for title in prompts.WITHHELD_TITLES.values())
+
+
+@pytest.mark.asyncio
+async def test_a_guide_saved_during_the_status_read_never_serves_the_old_verdict(
+    assist: _Assist, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the verdict given under the earlier revision is served, when the
+    guide is not the last read, or when it is read outside a sequentially consistent
+    block: a guide saved during the read, or a moment ago on another replica, would be
+    compared at its earlier revision."""
+    assist.proposals = [_proposal(1)]
+    await assist.tick()
+    reads: list[tuple[str, bool]] = []
+    rows, passes, guide = store.opinion_rows, run.pass_rows, curator_gates.current_guide
+
+    async def opinion_rows(*a: Any, **kw: Any) -> Any:
+        reads.append(("proposals", sequential_reads_active()))
+        return await rows(*a, **kw)
+
+    async def pass_rows(*a: Any, **kw: Any) -> Any:
+        reads.append(("opinions", sequential_reads_active()))
+        found = await passes(*a, **kw)
+        # Saved while the stored opinions are read.
+        assist.guide = (4, GUIDE)
+        return found
+
+    async def current_guide(*a: Any, **kw: Any) -> Any:
+        reads.append(("guide", sequential_reads_active()))
+        return await guide(*a, **kw)
+
+    monkeypatch.setattr(store, "opinion_rows", opinion_rows)
+    monkeypatch.setattr(run, "pass_rows", pass_rows)
+    monkeypatch.setattr(curator_gates, "current_guide", current_guide)
+    served = await opinions.current_opinions(ORG, NS)
+    assert served.items == []
+    assert [w.model_dump() for w in served.withheld] == [_withheld(1, "evidence_changed")]
+    assert reads == [("proposals", False), ("opinions", False), ("guide", True)]
 
 
 def test_an_opinion_of_another_shape_reads_as_not_there() -> None:
