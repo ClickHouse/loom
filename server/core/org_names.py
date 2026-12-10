@@ -4,6 +4,7 @@ existed before the rule keeps its name and is recorded with `legacy_name`."""
 
 from __future__ import annotations
 
+import hashlib
 import re
 import string
 from collections.abc import Iterable
@@ -19,8 +20,8 @@ _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 DISPLAY_NAME_MAX_BYTES = 200  # not a setting: a label shown in lists, not a document
 
 # What made a directory row: org.create, the backfill of an org placed before the
-# directory, or the cell's configuration.
-OrgOrigin = Literal["admin", "backfill", "config"]
+# directory, the cell's configuration, or a verified self-service sign-up.
+OrgOrigin = Literal["admin", "backfill", "config", "self_service"]
 
 
 def reserved(extra: Iterable[str] = ()) -> frozenset[str]:
@@ -30,6 +31,17 @@ def reserved(extra: Iterable[str] = ()) -> frozenset[str]:
 
     configured = (n.strip() for n in settings.org_reserved_names.split(","))
     return BUILT_IN_RESERVED | {n for n in configured if n} | set(extra)
+
+
+def request_hash(name: str, display_name: str, origin: str, nonce: str = "") -> bytes:
+    """A create request's SHA-256 over its length-prefixed fields, so the same request,
+    however its fields were ordered on the wire, hashes the same. A sign-up's link nonce
+    is a fourth field; a platform admin's create has none."""
+    digest = hashlib.sha256()
+    for field in (name, display_name, origin, *([nonce] if nonce else [])):
+        raw = field.encode()
+        digest.update(len(raw).to_bytes(4, "big") + raw)
+    return digest.digest()
 
 
 def spelling_key(name: str) -> str:

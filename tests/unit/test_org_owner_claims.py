@@ -1,0 +1,1121 @@
+"""Owner claims and self-service org sign-up (docs/architecture/cells.md, "Owner claims" and
+"Self-service sign-up"): the claim org.create answers and its replay, the landing that
+writes nothing, the redeem that spends the claim at the router before any cell write, the
+identity each sign-in method gives the owner, the org_admin role at sign-in and refresh,
+and the sign-up's link, limits and mailbox key. The router's statements run against a real
+Postgres in tests/integration/test_org_directory_pg.py."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import hashlib
+import time
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from server.auth import attempts, login, org_claims, tenancy
+from server.auth.jwt import TokenError, mint_token, verify_token
+from server.core import cell, org_admins, org_names, pg
+from server.core.errors import (
+    NotFoundError,
+    OrgExistsError,
+    OrgRegistryUnavailableError,
+    OwnerClaimSpentError,
+    PreconditionFailedError,
+)
+from server.identity.api import ops_org
+from server.identity.api.models_org import OrgCreateInput, OrgListInput, OrgUpdateInput
+from server.identity.app import mail, org_signup
+from server.identity.app import orgs as handlers
+from server.operations.base import Role
+from server.settings import settings
+from tests.unit.claims_fake import memory_claims
+from tests.unit.principals import acting_as, principal
+from tests.unit.revocation_fakes import revocation_read
+
+ADMIN = principal(Role.PLATFORM_ADMIN)
+
+
+class _Directory:
+    """The router's org directory routes for the first cell, eu-1, on dicts, and the cell's
+    synced copy of each row."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.calls: list[str] = []
+        self.now = datetime.now(UTC)
+
+    def _answer(self, row: dict[str, Any]) -> dict[str, Any]:
+        out = dict(row)
+        for k in ("owner_claim_expires_at", "claimed_at"):
+            out[k] = row[k].isoformat() if row[k] else None
+        for k in ("request_hash", "owner_claim_sha256"):
+            out[k] = row[k].hex() if row[k] else None
+        return out
+
+    async def ask(self, org: str, what: str, method: str, path: str, **kw: Any) -> dict[str, Any]:
+        route = path.rsplit("/orgs", 1)[1]
+        self.calls.append(route)
+        body = kw.get("json") or {}
+        if route == "/create":
+            return self._create(body)
+        if route == "/get":
+            row = self.rows.get(kw["params"]["name"])
+            if row is None:
+                raise NotFoundError("no org")
+            return self._answer(row)
+        if route == "/update":
+            return self._update(body)
+        if route == "/claimed":
+            return self._claimed(body)
+        if route == "":
+            return {"orgs": [], "params": kw["params"]}
+        raise AssertionError(route)
+
+    def _create(self, body: dict[str, Any]) -> dict[str, Any]:
+        digest = org_names.request_hash(
+            body["name"], body["display_name"], body["origin"], body["nonce"]
+        )
+        row = self.rows.get(body["name"])
+        if row is not None:
+            if row["request_hash"] != digest:
+                raise OrgExistsError("exists", body["name"])
+            return self._answer(row)
+        self.rows[body["name"]] = row = {
+            "org": body["name"],
+            "state": "active",
+            "display_name": body["display_name"],
+            "legacy_name": False,
+            "origin": body["origin"],
+            "version": 1,
+            "cell": "eu-1",
+            "created_at": self.now.isoformat(),
+            "updated_at": self.now.isoformat(),
+            "request_hash": digest,
+            "owner_claim_sha256": bytes.fromhex(body["owner_claim_sha256"]),
+            "owner_claim_expires_at": self.now + timedelta(seconds=body["owner_claim_ttl_s"]),
+            "owner_claim_version": 1,
+            "claimed_at": None,
+        }
+        return self._answer(row)
+
+    def _update(self, body: dict[str, Any]) -> dict[str, Any]:
+        row = self.rows[body["name"]]
+        if row["version"] != body["version"]:
+            raise PreconditionFailedError("stale", reason="version")
+        if "owner_claim_sha256" in body:
+            assert body["owner_claim_version"] == row["owner_claim_version"] + 1
+            row["owner_claim_sha256"] = bytes.fromhex(body["owner_claim_sha256"])
+            row["owner_claim_version"] = body["owner_claim_version"]
+            row["owner_claim_expires_at"] = self.now + timedelta(hours=1)
+            row["claimed_at"] = None
+        if "display_name" in body:
+            row["display_name"] = body["display_name"]
+        row["version"] += 1
+        return self._answer(row)
+
+    def _claimed(self, body: dict[str, Any]) -> dict[str, Any]:
+        row = self.rows[body["org"]]
+        live = (
+            row["claimed_at"] is None
+            and row["owner_claim_version"] == body["owner_claim_version"]
+            and row["owner_claim_sha256"] == bytes.fromhex(body["owner_claim_sha256"])
+            and row["owner_claim_expires_at"] > datetime.now(UTC)
+        )
+        if not live:
+            raise OwnerClaimSpentError("spent, expired or reissued")
+        row.update(claimed_at=self.now, owner_claim_sha256=None, owner_claim_expires_at=None)
+        row["version"] += 1
+        return self._answer(row)
+
+    async def claimable(self, org: str) -> org_admins.Claimable | None:
+        """The cell's copy, as the sync worker applied it."""
+        row = self.rows.get(org)
+        if row is None:
+            return None
+        return org_admins.Claimable(
+            org=org,
+            display_name=row["display_name"],
+            origin=row["origin"],
+            claim_hash=row["owner_claim_sha256"],
+            expires_at=row["owner_claim_expires_at"],
+            claim_version=row["owner_claim_version"],
+            claimed_at=row["claimed_at"],
+            now=datetime.now(UTC),
+        )
+
+
+class _Cell:
+    """The cell's writes: org admin rows and provisioned accounts."""
+
+    def __init__(self) -> None:
+        self.admins: dict[tuple[str, str], bool] = {}
+        self.revoked_at: dict[tuple[str, str], datetime] = {}
+        self.accounts: list[dict[str, Any]] = []
+        self.fail_account = False
+
+    async def grant(self, org: str, subject: str) -> None:
+        self.admins[(org, subject)] = True
+        self.revoked_at.pop((org, subject), None)
+
+    async def revoke(self, org: str, subject: str) -> datetime | None:
+        if (org, subject) not in self.admins:
+            return None
+        self.admins[(org, subject)] = False
+        return self.revoked_at.setdefault((org, subject), datetime.now(UTC))
+
+    async def is_admin(self, org: str, subject: str) -> bool:
+        return self.admins.get((org, subject), False)
+
+    async def provision(self, **kw: Any) -> None:
+        if self.fail_account:
+            raise RuntimeError("ClickHouse is away")
+        self.accounts.append(kw)
+
+
+@pytest.fixture
+def directory(monkeypatch: pytest.MonkeyPatch) -> _Directory:
+    fake = _Directory()
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(settings, "public_base_url", "https://loom.example")
+    monkeypatch.setattr(settings, "jwt_secret", "s" * 40)
+    monkeypatch.setattr(cell, "is_first", lambda: True)
+    monkeypatch.setattr(tenancy, "ask_router", fake.ask)
+    monkeypatch.setattr(org_admins, "claimable", fake.claimable)
+
+    async def _held(org: str, principal: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tenancy, "ensure_held", _held)
+    return fake
+
+
+@pytest.fixture
+def cell_writes(monkeypatch: pytest.MonkeyPatch) -> _Cell:
+    from server.auth import self_signup
+    from server.observability import audit
+
+    fake = _Cell()
+    for name in ("grant", "revoke", "is_admin"):
+        monkeypatch.setattr(org_admins, name, getattr(fake, name))
+    monkeypatch.setattr(self_signup, "provision_account", fake.provision)
+
+    async def _emit(*_a: Any, **_k: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(audit, "emit", _emit)
+    return fake
+
+
+# -- the claim org.create answers -------------------------------------------------------------
+
+
+def test_org_create_and_update_keep_their_answers_out_of_every_diagnostic() -> None:
+    declared = {op.name: op for op in ops_org.OPERATIONS}
+    assert declared["org.create"].retains_no_payload
+    assert declared["org.update"].retains_no_payload
+
+
+async def test_a_create_answers_a_claim_and_its_replay_the_same_one(directory: _Directory) -> None:
+    with acting_as(ADMIN):
+        made = await handlers.handle_create(OrgCreateInput(name="acme", display_name="Acme"))
+        again = await handlers.handle_create(OrgCreateInput(name="acme", display_name="Acme"))
+    assert made.owner_claim and again.owner_claim == made.owner_claim
+    assert made.claim_url == "https://loom.example/org/claim"
+    # The directory holds only a hash of the claim, which covers no email.
+    row = directory.rows["acme"]
+    assert row["owner_claim_sha256"] == org_admins.stored_hash(made.owner_claim, "acme")
+    assert made.owner_claim not in str(row)
+
+
+async def test_a_replay_answers_no_claim_once_claimed_or_expired(directory: _Directory) -> None:
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        directory.rows["acme"]["owner_claim_expires_at"] = datetime.now(UTC) - timedelta(1)
+        assert (await handlers.handle_create(OrgCreateInput(name="acme"))).owner_claim == ""
+        directory.rows["acme"].update(
+            claimed_at=datetime.now(UTC), owner_claim_expires_at=datetime.now(UTC) + timedelta(1)
+        )
+        assert (await handlers.handle_create(OrgCreateInput(name="acme"))).owner_claim == ""
+
+
+async def test_a_replay_after_a_root_secret_rotation_reissues_the_claim(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with acting_as(ADMIN):
+        old = (await handlers.handle_create(OrgCreateInput(name="acme"))).owner_claim
+        monkeypatch.setattr(settings, "jwt_secret", "t" * 40)
+        new = await handlers.handle_create(OrgCreateInput(name="acme"))
+    assert new.owner_claim and new.owner_claim != old
+    assert new.owner_claim_version == 2
+    found = await directory.claimable("acme")
+    assert found is not None and found.admits(new.owner_claim)
+    assert not found.admits(old)
+
+
+async def test_a_sign_up_replay_never_reissues_nor_answers_a_reissued_claim(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def replay() -> tuple[dict[str, Any], str]:
+        return await org_claims.create(
+            "acme", "Acme", "self_service", "sign-up", email="ann@x.com", nonce="n1"
+        )
+
+    await replay()
+    # A rotated root secret: the replay answers no claim and leaves the row.
+    monkeypatch.setattr(settings, "jwt_secret", "t" * 40)
+    row, claim = await replay()
+    assert claim == "" and row["owner_claim_version"] == 1
+    # A platform admin's reissue binds no email; the link's replay neither answers nor
+    # replaces it.
+    _row, reissued = await org_claims.reissue("acme", row["version"], "admin")
+    row, claim = await replay()
+    assert claim == "" and row["owner_claim_version"] == 2
+    found = await directory.claimable("acme")
+    assert found is not None and not found.binds_email and found.admits(reissued)
+
+
+async def test_an_org_with_no_claim_gets_one_only_by_reissue(directory: _Directory) -> None:
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        # As an org created before owner claims: claim version 0, no hash.
+        directory.rows["acme"].update(
+            owner_claim_version=0, owner_claim_sha256=None, owner_claim_expires_at=None
+        )
+        assert (await handlers.handle_create(OrgCreateInput(name="acme"))).owner_claim == ""
+        version = directory.rows["acme"]["version"]
+        reissued = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=version, reissue_owner_claim=True)
+        )
+    assert reissued.owner_claim and reissued.owner_claim_version == 1
+    found = await directory.claimable("acme")
+    assert found is not None and found.admits(reissued.owner_claim)
+
+
+async def test_an_update_makes_exactly_one_change(directory: _Directory) -> None:
+    from server.core.errors import ValidationError
+
+    with acting_as(ADMIN), pytest.raises(ValidationError, match="one change"):
+        await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=1, display_name="A", reissue_owner_claim=True)
+        )
+
+
+async def test_unclaimed_before_is_sent_as_a_time_with_its_zone(directory: _Directory) -> None:
+    from server.core.errors import ValidationError
+
+    at = "2026-01-02T03:04:05+00:00"
+    with acting_as(ADMIN):
+        await handlers.handle_list(OrgListInput(unclaimed_before=at))
+        with pytest.raises(ValidationError):
+            await handlers.handle_list(OrgListInput(unclaimed_before="2026-01-02T03:04:05"))
+    assert directory.calls == [""]
+
+
+# -- the landing ------------------------------------------------------------------------------
+
+
+def _client() -> TestClient:
+    app = FastAPI()
+    org_claims.attach(app)
+    org_signup.attach(app)
+    return TestClient(app)
+
+
+@pytest.fixture
+def no_failed_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _blocked(self: Any, key: str) -> bool:
+        return False
+
+    async def _record(self: Any, key: str) -> None:
+        return None
+
+    monkeypatch.setattr(attempts.Attempts, "blocked", _blocked)
+    monkeypatch.setattr(attempts.Attempts, "record", _record)
+
+
+async def _made(directory: _Directory, **claim_for: str) -> str:
+    origin = "self_service" if claim_for else "admin"
+    _row, claim = await org_claims.create("acme", "Acme", origin, "actor", **claim_for)
+    return claim
+
+
+def test_the_landing_checks_the_claim_and_writes_nothing(
+    directory: _Directory, no_failed_counts: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claim = asyncio.run(_made(directory))
+
+    async def _no_write(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the landing writes nothing")
+
+    monkeypatch.setattr(pg, "execute", _no_write)
+    monkeypatch.setattr(pg, "fetchval", _no_write)
+    client = _client()
+    page = client.post("/org/claim", data={"org": "acme", "claim": claim})
+    assert page.status_code == 200 and "Acme" in page.text
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+    assert "set-cookie" not in page.headers
+    assert client.post("/org/claim", data={"org": "acme", "claim": "0" * 64}).status_code == 404
+    # A claim is posted, never put in a link.
+    assert client.get("/org/claim", params={"claim": claim}).status_code == 400
+    assert client.get("/org/claim").status_code == 200
+
+
+def test_a_self_service_claim_admits_only_the_email_it_was_made_for(
+    directory: _Directory, no_failed_counts: None
+) -> None:
+    claim = asyncio.run(_made(directory, email="Ann@x.com", nonce="n1"))
+    client = _client()
+    form = {"org": "acme", "claim": claim}
+    assert client.post("/org/claim", data={**form, "email": "ann@x.com"}).status_code == 200
+    assert client.post("/org/claim", data={**form, "email": "bob@x.com"}).status_code == 404
+
+
+def test_a_reissued_sign_up_claim_passes_the_landing_with_the_email_posted(
+    directory: _Directory, no_failed_counts: None
+) -> None:
+    asyncio.run(_made(directory, email="ann@x.com", nonce="n1"))
+    _row, reissued = asyncio.run(org_claims.reissue("acme", 1, "admin"))
+    # The sign-up page's own form posts the email beside the claim.
+    form = {"org": "acme", "claim": reissued, "email": "ann@x.com"}
+    page = _client().post("/org/claim", data=form)
+    assert page.status_code == 200 and 'name="email" value=""' in page.text
+
+
+async def test_a_claim_for_an_org_another_cell_holds_spends_nothing(
+    directory: _Directory, cell_writes: _Cell, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.core.errors import WrongCellError
+
+    claim = await _made(directory)
+    found = await directory.claimable("acme")
+
+    async def _elsewhere(org: str, principal: Any) -> None:
+        raise WrongCellError(org, cell="us-1")
+
+    monkeypatch.setattr(tenancy, "ensure_held", _elsewhere)
+    page = await org_claims._redeem(found, claim, "", "ann", "ann@x.com", "h")  # type: ignore[arg-type]
+    assert page.status_code == 409
+    assert "/claimed" not in directory.calls
+    assert cell_writes.admins == {} and cell_writes.accounts == []
+
+
+# -- the redeem -------------------------------------------------------------------------------
+
+
+def _password_form(claim: str, namespace: str = "ann") -> dict[str, str]:
+    return {
+        "org": "acme",
+        "claim": claim,
+        "namespace": namespace,
+        "password": "a long password 1",
+        "contact_email": "ann@x.com",
+    }
+
+
+class _Names:
+    """The accounts the redeem's checks read, and the sign-up claims held while they run."""
+
+    def __init__(self) -> None:
+        self.taken: set[tuple[str, str]] = set()
+        self.emails: set[tuple[str, str]] = set()
+        self.held: list[tuple[str, str, str]] = []
+        self.checked_under: list[list[tuple[str, str, str]]] = []
+
+    @contextlib.asynccontextmanager
+    async def claims(self, org: str, namespace: str, email: str) -> AsyncIterator[None]:
+        self.held.append((org, namespace, email))
+        try:
+            yield
+        finally:
+            self.held.remove((org, namespace, email))
+
+    async def exists(self, org: str, namespace: str) -> bool:
+        self.checked_under.append(list(self.held))
+        return (org, namespace) in self.taken
+
+    async def email_in_use(self, ch: Any, org: str, email: str) -> bool:
+        return (org, email) in self.emails
+
+
+@pytest.fixture
+def names(monkeypatch: pytest.MonkeyPatch) -> _Names:
+    from server.auth import self_signup
+
+    fake = _Names()
+
+    async def _free(*_a: Any, **_k: Any) -> Any:
+        return None
+
+    monkeypatch.setattr(self_signup, "refuse_empowered", _free)
+    monkeypatch.setattr(self_signup, "signup_claims", fake.claims)
+    monkeypatch.setattr(self_signup, "email_in_use", fake.email_in_use)
+    monkeypatch.setattr(org_claims, "_account_exists", fake.exists)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    return fake
+
+
+@pytest.fixture
+def password_redeem(monkeypatch: pytest.MonkeyPatch, names: _Names) -> None:
+    monkeypatch.setattr(settings, "oauth_login_provider", "password")
+
+    async def _hash(password: str) -> str:
+        return "argon2:" + hashlib.sha256(password.encode()).hexdigest()
+
+    monkeypatch.setattr("server.auth.passwords.hash_password_off_loop", _hash)
+
+
+def test_a_password_redeem_spends_the_claim_first_and_makes_an_org_admin(
+    directory: _Directory, cell_writes: _Cell, no_failed_counts: None, password_redeem: None
+) -> None:
+    claim = asyncio.run(_made(directory))
+    page = _client().post("/org/claim/redeem", data=_password_form(claim))
+    assert page.status_code == 200, page.text
+    assert directory.calls[-1] == "/claimed"
+    assert cell_writes.admins == {("acme", "ann"): True}
+    [account] = cell_writes.accounts
+    assert (account["org"], account["subject"], account["contact_email"]) == (
+        "acme",
+        "ann",
+        "ann@x.com",
+    )
+    assert account["password_hash"].startswith("argon2:")
+    # Spent: a second redeem is refused and writes nothing.
+    again = _client().post("/org/claim/redeem", data=_password_form(claim, "bob"))
+    assert again.status_code == 404
+    assert len(cell_writes.accounts) == 1 and ("acme", "bob") not in cell_writes.admins
+
+
+async def test_two_concurrent_redeems_of_one_claim_make_one_org_admin(
+    directory: _Directory, cell_writes: _Cell
+) -> None:
+    claim = await _made(directory)
+    found = await directory.claimable("acme")
+    assert found is not None
+    pages = await asyncio.gather(
+        org_claims._redeem(found, claim, "", "ann", "ann@x.com", "h"),
+        org_claims._redeem(found, claim, "", "bob", "bob@x.com", "h"),
+    )
+    assert sorted(p.status_code for p in pages) == [200, 409]
+    assert len([k for k, live in cell_writes.admins.items() if live]) == 1
+    assert len(cell_writes.accounts) == 1
+
+
+async def test_a_spent_claim_at_the_router_writes_nothing_on_the_cell(
+    directory: _Directory, cell_writes: _Cell
+) -> None:
+    claim = await _made(directory)
+    found = await directory.claimable("acme")
+    directory.rows["acme"]["owner_claim_version"] = 2  # reissued since the landing read
+    page = await org_claims._redeem(found, claim, "", "ann", "ann@x.com", "h")  # type: ignore[arg-type]
+    assert page.status_code == 409
+    assert cell_writes.admins == {} and cell_writes.accounts == []
+
+
+async def test_an_account_write_failing_after_the_spend_answers_503_naming_reissue(
+    directory: _Directory, cell_writes: _Cell
+) -> None:
+    claim = await _made(directory)
+    found = await directory.claimable("acme")
+    cell_writes.fail_account = True
+    page = await org_claims._redeem(found, claim, "", "ann", "ann@x.com", "h")  # type: ignore[arg-type]
+    assert page.status_code == 503 and b"reissue" in page.body
+    # No admin row is left live for a subject with no account.
+    assert cell_writes.accounts == [] and cell_writes.admins == {("acme", "ann"): False}
+    # The reissued claim's redeem under the same name makes the account.
+    version = directory.rows["acme"]["version"]
+    _row, again = await org_claims.reissue("acme", version, "actor")
+    cell_writes.fail_account = False
+    found = await directory.claimable("acme")
+    page = await org_claims._redeem(found, again, "", "ann", "ann@x.com", "h")  # type: ignore[arg-type]
+    assert page.status_code == 200 and cell_writes.accounts[0]["subject"] == "ann"
+    assert cell_writes.admins == {("acme", "ann"): True}
+
+
+def test_a_password_redeem_checks_the_name_and_email_under_the_sign_up_claims(
+    directory: _Directory,
+    cell_writes: _Cell,
+    no_failed_counts: None,
+    password_redeem: None,
+    names: _Names,
+) -> None:
+    claim = asyncio.run(_made(directory))
+    names.taken.add(("acme", "ann"))
+    page = _client().post("/org/claim/redeem", data=_password_form(claim))
+    assert page.status_code == 409 and "taken" in page.text
+    assert names.checked_under == [[("acme", "ann", "ann@x.com")]]
+    names.taken.clear()
+    names.emails.add(("acme", "ann@x.com"))
+    page = _client().post("/org/claim/redeem", data=_password_form(claim))
+    assert page.status_code == 409 and "email" in page.text
+    # Refused before the spend: the claim still works.
+    assert "/claimed" not in directory.calls and cell_writes.admins == {}
+
+
+def test_a_password_redeem_under_sso_answers_password_login_sso(
+    directory: _Directory,
+    cell_writes: _Cell,
+    no_failed_counts: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    claim = asyncio.run(_made(directory))
+    page = _client().post("/org/claim/redeem", data=_password_form(claim))
+    assert page.status_code == 404 and page.json()["detail"]["code"] == "PASSWORD_LOGIN_SSO"
+    assert "/claimed" not in directory.calls and cell_writes.accounts == []
+
+
+@pytest.fixture
+def identities(monkeypatch: pytest.MonkeyPatch, names: _Names) -> dict[str, Any]:
+    from server.auth import oidc, sso_links
+
+    known: dict[str, Any] = {}
+
+    async def _resolve(email: str) -> Any:
+        return known.get(email)
+
+    async def _reaching(email: str) -> list[Any]:
+        return []
+
+    async def _revoke(token: str) -> None:
+        return None
+
+    monkeypatch.setattr(login, "resolve_identity_for_email", _resolve)
+    monkeypatch.setattr(sso_links, "reaching", _reaching)
+    monkeypatch.setattr(oidc, "revoke", _revoke)
+    return known
+
+
+async def test_an_idp_redeem_refuses_an_email_with_an_account_and_spends_nothing(
+    directory: _Directory, cell_writes: _Cell, identities: dict[str, Any]
+) -> None:
+    claim = await _made(directory)
+    identities["admin@x.com"] = ("u-admin", "dev", ["u-admin"], ["platform_admin"])
+    pending = {"org": "acme", "claim": claim, "claim_email": ""}
+    page = await org_claims.finish_oidc(pending, "admin@x.com", "")
+    assert page.status_code == 409 and b"already has a Loom account" in page.body
+    assert "/claimed" not in directory.calls and cell_writes.accounts == []
+    # A new email gets one SSO account in the claimed org, and its org admin row.
+    page = await org_claims.finish_oidc(pending, "Owner@x.com", "")
+    assert page.status_code == 200
+    [account] = cell_writes.accounts
+    assert account["org"] == "acme" and account["contact_email"] == "owner@x.com"
+    assert account["password_hash"] == "" and account["subject"].startswith("u-owner-")
+    assert cell_writes.admins == {("acme", account["subject"]): True}
+
+
+async def test_an_idp_redeem_refuses_a_name_an_inactive_account_of_the_email_holds(
+    directory: _Directory, cell_writes: _Cell, identities: dict[str, Any], names: _Names
+) -> None:
+    from server.auth.jit import account_name
+
+    claim = await _made(directory)
+    # resolve_identity_for_email reads active accounts only; the name is the email's.
+    names.taken.add(("acme", account_name("owner@x.com")))
+    pending = {"org": "acme", "claim": claim, "claim_email": ""}
+    page = await org_claims.finish_oidc(pending, "Owner@x.com", "")
+    assert page.status_code == 409 and b"Nothing was spent" in page.body
+    assert "/claimed" not in directory.calls
+    assert cell_writes.admins == {} and cell_writes.accounts == []
+
+
+async def test_an_idp_redeem_of_a_self_service_claim_needs_its_email(
+    directory: _Directory, cell_writes: _Cell, identities: dict[str, Any]
+) -> None:
+    claim = await _made(directory, email="ann@x.com", nonce="n1")
+    pending = {"org": "acme", "claim": claim, "claim_email": "ann@x.com"}
+    page = await org_claims.finish_oidc(pending, "bob@x.com", "")
+    assert page.status_code == 403 and cell_writes.accounts == []
+    assert (await org_claims.finish_oidc(pending, "ANN@x.com", "")).status_code == 200
+
+
+# -- the role at sign-in and refresh ----------------------------------------------------------
+
+
+class _Revocations:
+    """loom.revoked_tokens as the subject revocation path writes and reads it."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        return revocation_read(self.rows, sql, params)
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], *_a: Any, **_k: Any) -> None:
+        assert table == "loom.revoked_tokens"
+        self.rows += [dict(r) for r in rows]
+
+
+@pytest.fixture
+def revocations(monkeypatch: pytest.MonkeyPatch) -> _Revocations:
+    store = _Revocations()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: store)
+    memory_claims(monkeypatch)  # the cutoff's lease
+    return store
+
+
+async def test_removing_an_org_admin_ends_the_tokens_its_role_was_signed_into(
+    directory: _Directory,
+    cell_writes: _Cell,
+    revocations: _Revocations,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cell, "gate_reason", lambda: "")  # the cell has read its rows
+    await cell_writes.grant("acme", "ann")
+    before = int(time.time()) - 60
+    signed_in = mint_token("ann", "acme", ["ann"], ["org_admin"], issued_at=before)
+    # Another org's account of the same name is another person's.
+    elsewhere = mint_token("ann", "globex", ["ann"], ["org_admin"], issued_at=before)
+    as_writer = mint_token("ann", "acme", ["ann"], ["writer"], issued_at=before)
+    agent = mint_token("agent-1", "acme", ["ann"], ["org_admin"], issued_at=before, creator="ann")
+    assert verify_token(signed_in).has_role(Role.ORG_ADMIN)
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, remove_org_admin="ann"))
+        # A repeat answers the same and moves the cutoff no later.
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, remove_org_admin="ann"))
+        with pytest.raises(NotFoundError):
+            await handlers.handle_update(
+                OrgUpdateInput(name="acme", version=1, remove_org_admin="bob")
+            )
+    for token in (signed_in, agent):
+        with pytest.raises(TokenError, match="org_admin role in its org was removed"):
+            verify_token(token)
+    assert verify_token(elsewhere).has_role(Role.ORG_ADMIN)
+    assert verify_token(as_writer).has_role(Role.WRITER)
+    later = mint_token("ann", "acme", ["ann"], ["org_admin"], issued_at=int(time.time()) + 10)
+    assert verify_token(later).has_role(Role.ORG_ADMIN)  # a token minted after the removal
+    assert len(revocations.rows) == 1
+
+
+async def test_an_org_admin_row_gives_org_admin_until_it_is_revoked(
+    directory: _Directory,
+    cell_writes: _Cell,
+    revocations: _Revocations,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _widen(subject: str, org: str, namespaces: list[str]) -> list[str]:
+        return namespaces
+
+    monkeypatch.setattr(login, "widen_with_restricted_grants", _widen)
+    await cell_writes.grant("acme", "ann")
+    signed_in = await login._with_restricted_grants(("ann", "acme", ["ann"], ["writer"]))
+    assert signed_in[3] == ["org_admin"]
+    # A platform admin keeps platform_admin.
+    kept = await login._with_restricted_grants(("ann", "acme", ["ann"], ["platform_admin"]))
+    assert kept[3] == ["platform_admin"]
+
+    class _CH:
+        async def query_one(self, *_a: Any, **_k: Any) -> dict[str, Any]:
+            return {"accounts": 1, "verified_email": ""}
+
+    monkeypatch.setattr(login, "get_client", lambda: _CH())
+    assert await login.refreshed_roles("ann", "acme", ["org_admin"]) == ["org_admin"]
+    first = await login._with_restricted_grants(("ann", "acme", ["ann"], ["writer"]))
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        await handlers.handle_update(OrgUpdateInput(name="acme", version=1, remove_org_admin="ann"))
+    assert first[3] == ["org_admin"]
+    assert await login.refreshed_roles("ann", "acme", ["org_admin"]) == ["writer"]
+    # A refresh never promotes.
+    await cell_writes.grant("acme", "ann")
+    assert await login.refreshed_roles("ann", "acme", ["writer"]) == ["writer"]
+
+
+async def test_a_reissued_claim_on_a_claimed_org_adds_a_second_org_admin(
+    directory: _Directory, cell_writes: _Cell
+) -> None:
+    claim = await _made(directory)
+    found = await directory.claimable("acme")
+    await org_claims._redeem(found, claim, "", "ann", "ann@x.com", "h")  # type: ignore[arg-type]
+    _row, again = await org_claims.reissue("acme", directory.rows["acme"]["version"], "actor")
+    found = await directory.claimable("acme")
+    await org_claims._redeem(found, again, "", "bob", "bob@x.com", "h")  # type: ignore[arg-type]
+    assert cell_writes.admins == {("acme", "ann"): True, ("acme", "bob"): True}
+
+
+async def test_a_reissue_for_an_org_on_another_cell_is_refused(directory: _Directory) -> None:
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        directory.rows["acme"]["cell"] = "eu-2"
+        with pytest.raises(PreconditionFailedError, match="eu-2"):
+            await handlers.handle_update(
+                OrgUpdateInput(name="acme", version=1, reissue_owner_claim=True)
+            )
+    assert directory.rows["acme"]["owner_claim_version"] == 1
+
+
+async def test_remove_org_admin_for_an_org_on_another_cell_names_that_cell(
+    directory: _Directory, cell_writes: _Cell
+) -> None:
+    with acting_as(ADMIN):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
+        directory.rows["acme"]["cell"] = "eu-2"
+        with pytest.raises(PreconditionFailedError, match="eu-2"):
+            await handlers.handle_update(
+                OrgUpdateInput(name="acme", version=1, remove_org_admin="ann")
+            )
+
+
+# -- self-service sign-up ---------------------------------------------------------------------
+
+
+def test_the_sign_up_settings_default_off_and_postgres_boot_needs_a_router(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert type(settings).model_fields["self_signup_new_org"].default is False
+    monkeypatch.setattr(settings, "self_signup_new_org", True)
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    assert "LOOM_SELF_SIGNUP_NEW_ORG" in cell.settings_problem()
+    # With no router under the ClickHouse authority the deployment keeps its own directory.
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    assert cell.settings_problem() == ""
+
+
+def test_an_sso_deployment_with_org_sign_up_on_passes_the_bind_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    monkeypatch.setattr(settings, "self_signup", "off")
+    monkeypatch.setattr(settings, "self_signup_new_org", True)
+    assert not settings.signup_open_without_trust_network()
+    monkeypatch.setattr(settings, "oauth_login_provider", "password")
+    monkeypatch.setattr(settings, "self_signup", "open")
+    monkeypatch.setattr(settings, "identity_provider", "")
+    assert settings.signup_open_without_trust_network()
+
+
+def test_the_mailbox_key_folds_tags_case_and_ignored_dots() -> None:
+    key = org_signup.mailbox_key
+    assert key("Ann+1@x.com") == key("ann+2@X.com") == "ann@x.com"
+    assert key("A.n.n+work@googlemail.com") == key("ann@gmail.com") == "ann@gmail.com"
+    assert key("a.nn@x.com") != key("ann@x.com")  # x.com does not ignore dots
+    # A fact about those providers, pinned.
+    assert org_signup.DOT_BLIND_DOMAINS == {"gmail.com": "gmail.com", "googlemail.com": "gmail.com"}
+
+
+def test_an_attempt_key_is_stored_only_as_an_hmac(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "jwt_secret", "s" * 40)
+    digest = attempts._digest("ann@x.com")
+    assert "ann" not in digest and digest != hashlib.sha256(b"ann@x.com").hexdigest()
+
+
+def test_the_request_hash_covers_name_display_name_origin_and_nonce_not_the_email() -> None:
+    one = org_names.request_hash("acme", "Acme", "self_service", "n1")
+    assert one != org_names.request_hash("acme", "Acme", "self_service", "n2")
+    # The admin create's hash is unchanged by the optional fourth field.
+    assert org_names.request_hash("acme", "Acme", "admin") == org_names.request_hash(
+        "acme", "Acme", "admin", ""
+    )
+
+
+class _Attempts:
+    """loom.auth_attempts on a list: every limit's counts, the windows ignored."""
+
+    def __init__(self) -> None:
+        self.rows: list[tuple[str, str]] = []
+
+    async def counts(self, gates: list[Any], *, released: bool) -> list[int]:
+        windows = {g.window_s for g, _ in gates}
+        if len(windows) != 1:
+            raise ValueError("limits counted together share one window")
+        return [self.rows.count((g.kind, attempts._digest(k))) for g, k in gates]
+
+    async def insert(self, kinds_keys: list[tuple[str, str]], _at: Any) -> None:
+        self.rows += [(kind, attempts._digest(key)) for kind, key in kinds_keys]
+
+    def of(self, kind: str) -> int:
+        return sum(1 for k, _ in self.rows if k == kind)
+
+
+@pytest.fixture
+def signup(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> tuple[_Attempts, list[str], list[int]]:
+    from server.observability import metrics
+
+    counted = _Attempts()
+    monkeypatch.setattr(attempts, "_counts", counted.counts)
+    monkeypatch.setattr(attempts, "_insert", counted.insert)
+    monkeypatch.setattr(attempts, "_at", lambda: None)
+    monkeypatch.setattr(attempts, "_known_over", attempts.TtlCache(1.0, name="t", maxsize=10))
+    monkeypatch.setattr(settings, "self_signup_new_org", True)
+    monkeypatch.setattr(settings, "self_signup", "off")
+    monkeypatch.setattr(settings, "oauth_login_provider", "password")
+    monkeypatch.setattr(settings, "smtp_url", "smtp://mail.example")
+    monkeypatch.setattr(settings, "mail_from", "loom@example.com")
+    sent: list[str] = []
+
+    async def _send(to: str, *, org: str, url: str) -> bool:
+        sent.append(url)
+        return True
+
+    monkeypatch.setattr(mail, "send_org_signup", _send)
+    created: list[int] = []
+    monkeypatch.setattr(metrics, "record_org_signup", lambda: created.append(1))
+    real_ask = directory.ask
+
+    async def _ask(org: str, what: str, method: str, path: str, **kw: Any) -> dict[str, Any]:
+        if path.endswith("/placement"):
+            return {"cell": "eu-1" if kw["params"]["org"] in directory.rows else None}
+        return await real_ask(org, what, method, path, **kw)
+
+    monkeypatch.setattr(tenancy, "ask_router", _ask)
+    return counted, sent, created
+
+
+def _token(url: str) -> str:
+    return parse_qs(urlsplit(url).query)["token"][0]
+
+
+def test_with_org_sign_up_off_its_routes_answer_404(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "self_signup_new_org", False)
+    client = _client()
+    body = {"org": "acme", "email": "ann@x.com"}
+    assert client.post("/v1/auth/org-signup", json=body).json()["detail"]["code"] == (
+        "ORG_SIGNUP_DISABLED"
+    )
+    assert client.get("/org/signup/verify?token=x").status_code == 404
+
+
+def test_without_mail_a_sign_up_answers_503(signup: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "smtp_url", "")
+    r = _client().post("/v1/auth/org-signup", json={"org": "acme", "email": "ann@x.com"})
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "MAIL_UNAVAILABLE"
+
+
+def test_a_verified_link_creates_the_org_once_and_its_replay_counts_nothing(
+    directory: _Directory, signup: Any
+) -> None:
+    counted, sent, created = signup
+    client = _client()
+    r = client.post("/v1/auth/org-signup", json={"org": "acme", "email": "Ann@x.com"})
+    assert r.status_code == 202 and directory.rows == {}  # nothing before the link's POST
+    assert "@x.com" not in unquote(sent[0])  # sealed: a URL log holds no email
+    token = _token(sent[0])
+    assert client.get("/org/signup/verify", params={"token": token}).status_code == 200
+    assert directory.rows == {}  # the GET writes nothing
+    first = client.post("/org/signup/verify", data={"token": token})
+    assert first.status_code == 200 and directory.rows["acme"]["origin"] == "self_service"
+    counts = list(counted.rows)
+    second = client.post("/org/signup/verify", data={"token": token})
+    claim = first.text.split("<code>")[1].split("</code>")[0]
+    # Only the POST that created the org shows the claim: a log reader's replay gets none.
+    assert second.status_code == 200 and claim not in second.text
+    assert counted.rows == counts and created == [1]
+    # No directory column holds the email or a hash of it.
+    row = directory.rows["acme"]
+    assert "ann" not in str(row).lower()
+    assert hashlib.sha256(b"ann@x.com").digest() not in row.values()
+    found = asyncio.run(directory.claimable("acme"))
+    assert found is not None and found.admits(claim, "ann@x.com")
+    # A platform admin's reissue survives a replay of the link.
+    asyncio.run(org_claims.reissue("acme", directory.rows["acme"]["version"], "admin"))
+    assert client.post("/org/signup/verify", data={"token": token}).status_code == 200
+    assert directory.rows["acme"]["owner_claim_version"] == 2
+
+
+def test_a_second_link_for_one_name_answers_org_exists(directory: _Directory, signup: Any) -> None:
+    _counted, sent, _created = signup
+    client = _client()
+    for email in ("ann@x.com", "bob@y.com"):
+        client.post("/v1/auth/org-signup", json={"org": "acme", "email": email})
+    assert client.post("/org/signup/verify", data={"token": _token(sent[0])}).status_code == 200
+    assert client.post("/org/signup/verify", data={"token": _token(sent[1])}).status_code == 409
+    # A name already placed is refused before any mail.
+    r = client.post("/v1/auth/org-signup", json={"org": "acme", "email": "cy@z.com"})
+    assert r.json()["detail"]["code"] == "ORG_EXISTS" and len(sent) == 2
+
+
+def test_the_sixth_org_for_one_mailbox_answers_429_and_leaves_the_link_usable(
+    directory: _Directory, signup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    counted, _sent, _created = signup
+    client = _client()
+    for n in range(5):
+        token = org_signup.link_token(f"org-{n}", f"org-{n}", f"ann+{n}@x.com")
+        assert client.post("/org/signup/verify", data={"token": token}).status_code == 200
+    token = org_signup.link_token("org-5", "org-5", "a.n.n+5@x.com".replace(".", "", 2))
+    assert client.post("/org/signup/verify", data={"token": token}).status_code == 429
+    assert "org-5" not in directory.rows
+    # Refused at the first count: nothing recorded under the daily limits for it.
+    assert counted.of("signup.org.identity") == 5
+    monkeypatch.setattr(settings, "self_signup_orgs_per_identity", 0)
+    assert client.post("/org/signup/verify", data={"token": token}).status_code == 200
+
+
+def test_the_domain_limit_skips_shared_mail_domains(
+    directory: _Directory, signup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "self_signup_orgs_per_domain", 2)
+    client = _client()
+    for n, domain in enumerate(["corp.com", "corp.com", "corp.com"]):
+        token = org_signup.link_token(f"c-{n}", f"c-{n}", f"p{n}@{domain}")
+        status = client.post("/org/signup/verify", data={"token": token}).status_code
+        assert status == (200 if n < 2 else 429)
+    for n in range(3):
+        token = org_signup.link_token(f"g-{n}", f"g-{n}", f"p{n}@gmail.com")
+        assert client.post("/org/signup/verify", data={"token": token}).status_code == 200
+
+
+def test_under_sso_a_verified_link_for_an_email_with_an_account_creates_no_org(
+    directory: _Directory, signup: Any, identities: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "oauth_login_provider", "oidc")
+    identities["ann@x.com"] = ("u-ann", "dev", ["u-ann"], ["writer"])
+    token = org_signup.link_token("acme", "acme", "ann@x.com")
+    page = _client().post("/org/signup/verify", data={"token": token})
+    assert page.status_code == 409 and directory.rows == {}
+
+
+def test_a_link_that_does_not_open_or_is_past_its_expiry_creates_nothing(
+    directory: _Directory, signup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = org_signup.link_token("acme", "acme", "ann@x.com")
+    middle = len(token) // 2
+    forged = token[:middle] + ("A" if token[middle] != "A" else "B") + token[middle + 1 :]
+    client = _client()
+    assert client.post("/org/signup/verify", data={"token": forged}).status_code == 400
+    monkeypatch.setattr(org_signup.time, "time", lambda: 10**12)
+    assert client.post("/org/signup/verify", data={"token": token}).status_code == 400
+    assert directory.rows == {}
+
+
+# -- the router's routes ------------------------------------------------------------------------
+
+
+def _routes() -> TestClient:
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+
+    from server.router.org_routes import OrgRoutes
+
+    # Each body here is refused before the cell's credential is read.
+    routes = OrgRoutes(None, lambda _cell: "")  # type: ignore[arg-type]
+    at = "/cells/v1/cells/{cell}/orgs"
+    return TestClient(
+        Starlette(
+            routes=[
+                Route(f"{at}/create", routes.create, methods=["POST"]),
+                Route(f"{at}/update", routes.update, methods=["POST"]),
+            ]
+        )
+    )
+
+
+def test_the_router_refuses_a_bad_nonce_and_names_a_bad_display_names_reason() -> None:
+    client = _routes()
+    body = {"name": "acme", "display_name": "Acme", "origin": "admin", "actor": "a"}
+    r = client.post("/cells/v1/cells/eu-1/orgs/create", json={**body, "nonce": "n" * 65})
+    assert r.status_code == 400 and "nonce" in r.json()["error"]
+    r = client.post("/cells/v1/cells/eu-1/orgs/create", json={**body, "nonce": None})
+    assert r.status_code == 400
+    update = {"name": "acme", "version": 1, "actor": "a", "display_name": 7}
+    r = client.post("/cells/v1/cells/eu-1/orgs/update", json=update)
+    assert r.status_code == 400 and "display_name is text" in r.json()["error"]
+
+
+def test_the_router_takes_a_carry_with_or_without_the_claim_columns() -> None:
+    from server.router import org_routes
+
+    before = {
+        "org": "acme",
+        "version": 3,
+        "display_name": "Acme",
+        "legacy_name": False,
+        "origin": "admin",
+    }
+    # A cell of the build before owner claims posts no claim column.
+    assert org_routes._carried(dict(before)) == before
+    claim = {
+        "owner_claim_sha256": None,
+        "owner_claim_expires_at": None,
+        "owner_claim_version": 1,
+        "claimed_at": datetime.now(UTC).isoformat(),
+    }
+    assert org_routes._carried({**before, **claim}) == {**before, **claim}
+    # Some claim columns but not all is malformed.
+    assert org_routes._carried({**before, "owner_claim_version": 1}) is None
+
+
+# -- with no router -------------------------------------------------------------------------
+
+
+async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ClickHouse-only default serves the org ops, the claim landing and the org sign-up
+    from its own directory (tests/integration/test_org_owner_claims_ch.py runs it on a real
+    ClickHouse) and never calls a router; a Postgres deployment with no router refuses."""
+    from server.auth import local_orgs
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    monkeypatch.setattr(settings, "jwt_secret", "s" * 40)
+
+    async def _no_router(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("no router to call")
+
+    monkeypatch.setattr(tenancy, "ask_router", _no_router)
+    created: list[tuple[str, str]] = []
+
+    async def _create(name: str, shown: str, origin: str, actor: str, **kw: Any) -> Any:
+        created.append((name, origin))
+        now = datetime.now(UTC)
+        return local_orgs.answer(
+            {
+                "org": name,
+                "display_name": shown,
+                "origin": origin,
+                "request_hash": "00",
+                "owner_claim_sha256": kw["claim_hash"].hex(),
+                "owner_claim_expires_at": now + timedelta(hours=1),
+                "owner_claim_version": 1,
+                "claimed_at": None,
+                "created_at": now,
+                "updated_at": now,
+                "version": 1,
+            }
+        )
+
+    monkeypatch.setattr(local_orgs, "create", _create)
+    with acting_as(ADMIN):
+        made = await handlers.handle_create(OrgCreateInput(name="acme"))
+    assert created == [("acme", "admin")] and made.owner_claim and made.cell == ""
+
+    async def _claimable(org: str) -> None:
+        return None
+
+    monkeypatch.setattr(local_orgs, "claimable", _claimable)
+    no_failed = attempts.Attempts.blocked
+
+    async def _never(self: Any, key: str) -> bool:
+        return False
+
+    async def _record(self: Any, key: str) -> None:
+        return None
+
+    monkeypatch.setattr(attempts.Attempts, "blocked", _never)
+    monkeypatch.setattr(attempts.Attempts, "record", _record)
+    landing = _client().post("/org/claim", data={"org": "acme", "claim": made.owner_claim})
+    assert landing.status_code == 404 and "does not match an org here" in landing.text
+    monkeypatch.setattr(attempts.Attempts, "blocked", no_failed)
+    monkeypatch.setattr(settings, "self_signup_new_org", True)
+    monkeypatch.setattr(settings, "smtp_url", "")
+    signup = _client().post("/v1/auth/org-signup", json={"org": "acme", "email": "a@x.com"})
+    assert signup.json()["detail"]["code"] == "MAIL_UNAVAILABLE"  # served, not 404
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    signup = _client().post("/v1/auth/org-signup", json={"org": "acme", "email": "a@x.com"})
+    assert signup.json()["detail"]["code"] == "ORG_SIGNUP_DISABLED"
+    with acting_as(ADMIN), pytest.raises(OrgRegistryUnavailableError):
+        await handlers.handle_create(OrgCreateInput(name="acme"))
