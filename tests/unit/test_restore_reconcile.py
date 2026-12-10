@@ -13,6 +13,7 @@ import pytest
 from server.cli import restore as cli_restore
 from server.erasure.app import replay
 from server.erasure.app.saga_steps import (
+    CH_AUTHORITY_STEPS,
     NAMESPACE_STEPS,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
@@ -85,11 +86,13 @@ def _registry_read(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
 @pytest.mark.parametrize(
     "scope_type, steps", [("user_id", USER_STEPS), ("namespace", NAMESPACE_STEPS)]
 )
-def test_a_clickhouse_restore_runs_every_step_but_the_postgres_ones(
+def test_a_clickhouse_restore_runs_every_step_but_each_authoritys_own(
     scope_type: str, steps: Any
 ) -> None:
     ran = _names(replay._replayed(scope_type, "clickhouse"))
-    assert ran == _names(steps) - PG_AUTHORITY_STEPS
+    assert ran == _names(steps) - PG_AUTHORITY_STEPS - CH_AUTHORITY_STEPS
+    # Reconcile runs only under Postgres, where no pre-copy exists to reach.
+    assert "authority_copy.forget" not in ran
     # No census: Postgres holds the user's later writes, which a census would count.
     assert "verify.residue" not in ran
 
@@ -848,7 +851,7 @@ def test_a_replay_skips_the_steps_the_restored_copy_shows_ran(
     from server.erasure.app.saga_steps import USER_STEPS
     from server.erasure.store import pg_ledger
 
-    ran = [n for n, _ in USER_STEPS if n not in PG_AUTHORITY_STEPS]
+    ran = [n for n, _ in USER_STEPS if n not in PG_AUTHORITY_STEPS | CH_AUTHORITY_STEPS]
     done = ran[:3]
     order, checkpoints, _ = _clickhouse_replay(monkeypatch, fail=False, done=done)
     assert checkpoints[0]["steps_completed"] == sorted(done)  # kept for a run again

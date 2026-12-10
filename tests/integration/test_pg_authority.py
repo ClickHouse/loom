@@ -3271,6 +3271,30 @@ async def test_a_write_built_before_an_erasure_never_brings_the_memory_back(
     )
 
 
+@pytest.mark.parametrize("scope_type", ["namespace", "user_id"])
+async def test_an_erasure_saga_skips_the_pre_copy_step(
+    call: Any, org: str, ch_client: Any, scope_type: str
+) -> None:
+    """Under the Postgres authority the copy is the authority: the saga leaves out the
+    step that reaches a `loom authority migrate` pre-copy and writes no checkpoint for it."""
+    ns, user = f"pg-{uuid.uuid4().hex[:8]}", f"u-{uuid.uuid4().hex[:6]}"
+    made = await call("memory.set", _set(ns, "k", "a fact to erase", user_id=user))
+    assert made.status_code == 200, made.text
+    scope = user if scope_type == "user_id" else ns
+    r = await call(
+        "erasure.request", {"scope_type": scope_type, "scope_value": scope, "requester": "t"}
+    )
+    assert r.status_code == 200 and r.json()["status"] == "completed", r.text
+    ((status, steps),) = ch_client.query(
+        "SELECT status, steps_completed FROM loom.erasure_requests FINAL "
+        "WHERE org = {o:String} AND id = {id:UUID}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "id": r.json()["erasure_id"]},
+    ).result_rows
+    assert status == "completed"
+    assert "pg_memory.delete" in steps and "authority_copy.forget" not in steps
+
+
 async def test_a_user_erasure_leaves_a_consolidated_row_another_namespace_built(
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
