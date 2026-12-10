@@ -5,6 +5,7 @@ import {
   DAILY_HOURS,
   EMPTY_FORM,
   FAILED_OUTCOME,
+  LIMITS,
   OUTCOME_WORDS,
   REVISE_ENDS_SCHEDULE,
   RULE_ID,
@@ -63,6 +64,7 @@ const ALL: CopyRuleConditions = {
   verified: true,
   updated_within_days: 30,
   agent: "planner",
+  served_to: { readers: 3, within_days: 14 },
 };
 
 const rule = (over: Partial<CopyRule> = {}): CopyRule => ({
@@ -89,10 +91,14 @@ describe("conditionsWords", () => {
     expect(conditionsWords({ pinned: true, updated_within_days: 30 })).toBe("pinned; updated in the last 30 days");
     expect(conditionsWords({ pinned: true, updated_within_days: 1 })).toBe("pinned; updated in the last day");
     expect(conditionsWords({ pinned: true, agent: "planner" })).toBe("pinned; from agent planner");
+    expect(conditionsWords({ pinned: true, served_to: { readers: 1, within_days: 1 } })).toBe(
+      "pinned; served to at least 1 reader in 1 day",
+    );
     // Every condition, in the order a rule states them, whatever the order of the keys.
     const together =
       "type decision; key starts with team/; has all of: a, b; has any of: c, d; pinned; " +
-      "verified by another person; updated in the last 30 days; from agent planner";
+      "verified by another person; updated in the last 30 days; from agent planner; " +
+      "served to at least 3 readers in 14 days";
     expect(conditionsWords(ALL)).toBe(together);
     expect(conditionsWords(Object.fromEntries(Object.entries(ALL).reverse()))).toBe(together);
     // No operation is rendered, and no condition by its field name (the ones that are not
@@ -115,7 +121,12 @@ describe("conditionsWords", () => {
     expect(conditionsWords({ tags_all: "a" })).toBeNull();
     expect(conditionsWords({ key_prefix: "" })).toBeNull();
     expect(conditionsWords({ pinned: true, updated_within_days: 0 })).toBeNull();
-    // A window or an agent alone selects nothing a rule may select.
+    // A served-to condition with a key this dashboard does not know, or without a number.
+    expect(conditionsWords({ pinned: true, served_to: { readers: 3, within_days: 30, consumer: "cli" } })).toBeNull();
+    expect(conditionsWords({ pinned: true, served_to: { readers: 3 } })).toBeNull();
+    expect(conditionsWords({ pinned: true, served_to: 3 })).toBeNull();
+    // A window, an agent or served-to alone selects nothing a rule may select.
+    expect(conditionsWords({ served_to: { readers: 3, within_days: 30 } })).toBeNull();
     expect(conditionsWords({ agent: "planner", updated_within_days: 30 })).toBeNull();
     expect(conditionsWords({})).toBeNull();
   });
@@ -152,6 +163,8 @@ describe("the rule form", () => {
         verified: false,
         days: "30",
         agent: " planner ",
+        servedReaders: "",
+        servedDays: "",
       }),
     ).toEqual({
       memory_type: "decision",
@@ -161,6 +174,21 @@ describe("the rule form", () => {
       updated_within_days: 30,
       agent: " planner ",
     });
+  });
+
+  // Fails if one number alone is sent as a condition, or if a stored condition does not
+  // come back to the two fields: a revise would save the rule without it.
+  it("served_to goes to the body and comes back to the form", () => {
+    const form = { ...EMPTY_FORM, pinned: true, servedReaders: " 3 ", servedDays: "30" };
+    const body = toConditions(form);
+    expect(body).toEqual({ pinned: true, served_to: { readers: 3, within_days: 30 } });
+    expect(formOf(body)).toEqual({ ...form, servedReaders: "3" });
+    expect(formOf({ pinned: true })).toEqual({ ...EMPTY_FORM, pinned: true });
+    // One number alone states no condition; the dialog refuses the save.
+    expect(toConditions({ ...EMPTY_FORM, pinned: true, servedReaders: "3" })).toEqual({ pinned: true });
+    expect(toConditions({ ...EMPTY_FORM, pinned: true, servedDays: "30" })).toEqual({ pinned: true });
+    expect(selects({ served_to: { readers: 3, within_days: 30 } })).toBe(false);
+    expect(LIMITS).toMatchObject({ readers: 20, servedDays: 90 });
   });
 
   it("needs one selecting condition: a window or an agent alone is none", () => {

@@ -3623,6 +3623,9 @@ type SearchTraceLogOutput = wire.SearchTraceLogOutput
 // SearchTraceLogRow is a model used by Loom operations.
 type SearchTraceLogRow = wire.SearchTraceLogRow
 
+// ServedTo is a model used by Loom operations.
+type ServedTo = wire.ServedTo
+
 // SessionBriefDeleteInput is the request to session.brief_delete.
 type SessionBriefDeleteInput = wire.SessionBriefDeleteInput
 

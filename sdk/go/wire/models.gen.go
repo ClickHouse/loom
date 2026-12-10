@@ -3834,14 +3834,15 @@ type CopyRule struct {
 
 // CopyRuleConditions is a model used by Loom operations.
 type CopyRuleConditions struct {
-	MemoryType        Optional[string] `json:"memory_type,omitempty"`
-	KeyPrefix         Optional[string] `json:"key_prefix,omitempty"`
-	TagsAll           *[]string        `json:"tags_all,omitempty"`
-	TagsAny           *[]string        `json:"tags_any,omitempty"`
-	Pinned            Optional[bool]   `json:"pinned,omitempty"`
-	Verified          Optional[bool]   `json:"verified,omitempty"`
-	UpdatedWithinDays Optional[int64]  `json:"updated_within_days,omitempty"`
-	Agent             Optional[string] `json:"agent,omitempty"`
+	MemoryType        Optional[string]   `json:"memory_type,omitempty"`
+	KeyPrefix         Optional[string]   `json:"key_prefix,omitempty"`
+	TagsAll           *[]string          `json:"tags_all,omitempty"`
+	TagsAny           *[]string          `json:"tags_any,omitempty"`
+	Pinned            Optional[bool]     `json:"pinned,omitempty"`
+	Verified          Optional[bool]     `json:"verified,omitempty"`
+	UpdatedWithinDays Optional[int64]    `json:"updated_within_days,omitempty"`
+	Agent             Optional[string]   `json:"agent,omitempty"`
+	ServedTo          Optional[ServedTo] `json:"served_to,omitempty"`
 }
 
 // CopyRuleLastRun is a model used by Loom operations.
@@ -14531,6 +14532,12 @@ type SearchTraceLogRow struct {
 	Operation      *string   `json:"operation,omitempty"`
 }
 
+// ServedTo is a model used by Loom operations.
+type ServedTo struct {
+	Readers    int64 `json:"readers"`
+	WithinDays int64 `json:"within_days"`
+}
+
 // SessionBriefDeleteInput is the request to session.brief_delete.
 type SessionBriefDeleteInput struct {
 	Org       string  `json:"org"`
@@ -16757,6 +16764,8 @@ type WorkerAccountChoice struct {
 	ApprovedModes        []WorkerMode     `json:"approved_modes"`
 	ApprovedTeamAccess   bool             `json:"approved_team_access"`
 	EnrollmentConfigured bool             `json:"enrollment_configured"`
+	Authorization        string           `json:"authorization"`
+	ConnectURL           Optional[string] `json:"connect_url,omitempty"`
 	AccountLinked        bool             `json:"account_linked"`
 	ConnectionID         Optional[string] `json:"connection_id,omitempty"`
 	ConnectionGeneration string           `json:"connection_generation"`

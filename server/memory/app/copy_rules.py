@@ -92,6 +92,8 @@ from server.memory.domain.copy_rules import (
     next_due,
     schedule_live,
     scoped_run_subject,
+    served_since,
+    served_to_enough,
     stored_conditions,
 )
 from server.memory.domain.delete_marks import copy_rule_trace
@@ -99,6 +101,7 @@ from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.trust import hash_is_set
 from server.memory.store import copy_rule_runs as run_repo
 from server.memory.store import copy_rules as repo
+from server.memory.store import receipt_reads
 from server.operations.base import Role
 from server.settings import settings
 
@@ -125,6 +128,21 @@ _BUSY = "another change to this namespace's copy rules is being saved; retry sho
 RUN_CLAIM_TTL_S = 120
 
 
+# The refusal of a rule that holds `served_to` while read receipts are off: its save,
+# its preview and its run. The dashboard places it on the field by these words.
+USAGE_UNAVAILABLE = (
+    "a served_to condition needs read receipts, which are turned off on this deployment"
+)
+
+
+def _refuse_without_receipts(conditions: CopyRuleConditions) -> None:
+    """Refuse `conditions` that hold `served_to` while read receipts are off, before a
+    save stores them or an evaluation reads a memory: with no receipt recorded the
+    condition would read as one nothing matches."""
+    if conditions.served_to is not None and not settings.read_receipts_enabled:
+        raise ValidationError(USAGE_UNAVAILABLE, reason="usage_unavailable")
+
+
 def _run_claim(org: str, namespace: str, rule_id: str) -> str:
     return "copy-rule-run:" + json.dumps([org, namespace, rule_id])
 
@@ -141,7 +159,9 @@ _RUN_SUBJECT: ContextVar[dict[str, Any] | None] = ContextVar("copy_rule_run_subj
 
 async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleSetOutput:
     """Store the rule, or replace the caller's own, with the schedule the save leaves
-    (`_schedule_left`). A refusal stores nothing."""
+    (`_schedule_left`). A refusal stores nothing. Conditions that hold `served_to` are
+    not stored while read receipts are off; a save that leaves a stored rule's
+    conditions as they are is not refused for them."""
     if input.from_namespace == input.namespace:
         raise ValidationError("a copy rule reads another namespace than the one it writes into")
     for name in (input.namespace, input.from_namespace):
@@ -177,12 +197,17 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
             if stored["from_namespace"] != input.from_namespace:
                 raise PreconditionFailedError("a rule keeps its source: delete it and save another")
             revised = stored["conditions"] != conditions
+            if revised:
+                # A pause, a resume or a schedule change stores no conditions and passes,
+                # so the owner can stop the recorded runs of a rule nothing can evaluate.
+                _refuse_without_receipts(input.conditions)
             revision, created_at = int(stored["revision"]) + int(revised), stored["created_at"]
             kept = _Schedule() if revised else _stored_schedule(stored)
             schedule = _schedule_left(input, kept, revised=revised, revision=revision, now=now)
             if not revised and bool(stored["enabled"]) == input.enabled and schedule == kept:
                 return MemoryCopyRuleSetOutput(rule=_view(stored), revised=False)
         else:
+            _refuse_without_receipts(input.conditions)
             if await repo.live_count(input.org, input.namespace) >= MAX_RULES:
                 raise PreconditionFailedError(
                     f"a namespace holds at most {MAX_RULES} copy rules: delete one first"
@@ -673,7 +698,10 @@ async def _evaluate(
 ) -> _Evaluation:
     """The one evaluation a preview and a run share, reading the source in `scope`. A
     run that would cover only a part of what the rule selects is refused before the
-    destination is read."""
+    destination is read. A rule that holds `served_to` is refused before any statement
+    while read receipts are off, and otherwise keeps the candidates whose current
+    content enough readers besides the writer were served (`_served`)."""
+    _refuse_without_receipts(conditions)
 
     def still(_: Any, head: Any) -> bool:
         return head.tombstoned_at is None and matches(conditions, head, now)
@@ -699,6 +727,7 @@ async def _evaluate(
                 "narrow its conditions",
                 reason="rule_too_wide",
             )
+        rows = await _served(org, source, conditions, rows, now=now, ch=ch)
         excluded = [source_exclusion(row, now=now) for row in rows]
         keys = [row.memory_key for row, why in zip(rows, excluded, strict=True) if why is None]
         held = await memory_repo.rows_at_keys(org, namespace, keys, ch=ch)
@@ -715,6 +744,33 @@ async def _evaluate(
     stopped = (0, []) if truncated else (mine["stopped"], mine["stopped_rows"])
     outcomes = _bounded(_outcomes(rows, excluded, held), MAX_PENDING - mine["pending"])
     return _Evaluation(rows, outcomes, truncated, mine["pending"], *stopped)
+
+
+async def _served(
+    org: str,
+    source: str,
+    conditions: CopyRuleConditions,
+    rows: list[Any],
+    *,
+    now: datetime,
+    ch: Any,
+) -> list[Any]:
+    """The candidates `rows` that meet the rule's `served_to`, in their order: one keyed
+    read of the source's receipts names the readers of each candidate's key and current
+    content hash, and a candidate whose readers besides its writer are too few is
+    dropped. A rule without the condition reads nothing and keeps every row."""
+    since = served_since(conditions, now)
+    if since is None:
+        return rows
+    pairs = sorted({(row.memory_key, row.content_sha256) for row in rows})
+    readers = await receipt_reads.readers_by_key(org, source, pairs, since=since, ch=ch)
+    return [
+        row
+        for row in rows
+        if served_to_enough(
+            conditions, row, readers.get((row.memory_key, row.content_sha256), frozenset())
+        )
+    ]
 
 
 def _bounded(outcomes: list[Outcome], room: int) -> list[Outcome]:

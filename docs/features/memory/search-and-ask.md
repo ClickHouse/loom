@@ -397,8 +397,9 @@ async with Agent(org="acme", namespace="support", agent="triage-bot") as agent:
 
 The SDK returns a `MemorySearchResult`: a list of `MemorySearchHit` with the envelope
 (`abstain`, `abstain_code`, `retrieval_risk`, `pending_extraction`, `degraded`, `next`)
-as attributes. Over HTTP it is `POST /v1/memory.search`; from a terminal,
-`loom memory-search --namespace support --query "deploy window"`.
+as attributes. Under `namespace_scope="taken_up"` the hits of the taken-up namespaces are
+in its `taken_up_results`, apart from the list. Over HTTP it is `POST /v1/memory.search`;
+from a terminal, `loom memory-search --namespace support --query "deploy window"`.
 
 ## `memory.search_trace`
 

@@ -50,6 +50,7 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 
 _HERE = Path(__file__).resolve().parent
 _VENDOR = _HERE / "vendor"
@@ -272,6 +273,45 @@ def _ts_descriptors(desc: str) -> list[tuple[str, str, str]]:
             else:
                 out.append((name, m.group("term") or "", ""))
     return out
+
+
+def _ts_symbol_file(symbol: str) -> str | None:
+    """The workspace file a scip-typescript symbol is defined in; None for locals,
+    externals and a symbol with no file."""
+    ctx = _TS
+    if ctx is None or symbol.startswith("local "):
+        return None
+    parts = symbol.split(" ", 4)
+    if len(parts) < 5 or parts[1] != "npm" or parts[2] not in ctx.pkg_dirs:
+        return None
+    segs: list[str] = []
+    for name, suffix, _disamb in _ts_descriptors(parts[4]):
+        if suffix != "/":
+            return None
+        segs.append(name)
+        if name.endswith(_TS_CODE_EXTS):
+            pkg_dir = ctx.pkg_dirs[parts[2]]
+            return f"{pkg_dir}/{'/'.join(segs)}" if pkg_dir else "/".join(segs)
+    return None
+
+
+def _ts_needs_failed_kind(doc: Any, failed: set[str], skipped: set[str]) -> bool:
+    """`doc` refers to a term defined in one of the `failed` files (their indexer
+    failed) or `skipped` ones (their document did not decode) whose kind the index
+    does not hold. A term's kind decides whether a reference is a `calls` edge, and
+    only its definition gives it (`_ts_prepass`)."""
+    if _TS is None:
+        return False
+    for occ in doc.occurrences:
+        symbol = occ.symbol
+        if occ.symbol_roles & 0x1 or not symbol.endswith(".") or symbol.endswith(")."):
+            continue
+        if symbol in _TS.def_kinds:
+            continue
+        file = _ts_symbol_file(symbol)
+        if file in failed or file in skipped:
+            return True
+    return False
 
 
 def _parse_ts_symbol(symbol: str) -> tuple[str, str, str] | None:
@@ -1520,10 +1560,19 @@ class DeltaStream:
         exclude_generated: bool = False,
         path_prefix: str = "",
         stop_on_failed_document: bool = False,
+        failed: list[str] | None = None,
     ) -> None:
         scip_pb2 = _ensure_scip_pb2()
         data = _read_index(index_path)
         self._skips = _Skips(stop_on_failed_document, whole=changed is None)
+        # files whose indexer run failed: in no index, their rows stay, marked stale.
+        # The delta's own are warned about and counted as skipped documents; the rest
+        # tell `_ts_needs_failed_kind` which definitions the index lacks.
+        self._failed = set(failed or ())
+        failure = RuntimeError("its indexer run failed")
+        for path in sorted(self._failed):
+            if changed is None or path in changed:
+                self._skips.add(path, failure, -1)
         self._changed = changed
         self._run = _prepare(
             data, scip_pb2, source_root, exclude_generated, path_prefix, self._skips
@@ -1548,6 +1597,14 @@ class DeltaStream:
     def _files(self, data, scip_pb2, changed: set[str] | None):
         for i, doc in _indexed_documents(data, scip_pb2, self._skips, changed, True):
             if changed is not None and doc.relative_path not in changed:
+                continue
+            if (self._failed or self._skips.paths) and _ts_needs_failed_kind(
+                doc, self._failed, self._skips.paths
+            ):
+                # Converted, it would lose the `calls` edges into the failed or skipped
+                # files that a complete index writes: its rows stay instead, marked stale.
+                failure = ValueError("refers to a definition in a file the index lacks")
+                self._skips.add(doc.relative_path, failure, i)
                 continue
             try:
                 entry = _convert_document(doc, self._run)
@@ -1599,6 +1656,7 @@ def convert(
     exclude_generated: bool = False,
     path_prefix: str = "",
     stop_on_failed_document: bool = False,
+    failed: list[str] | None = None,
 ) -> dict:
     """The whole delta as one dict (the command line streams it instead).
     `changed`: the relative paths to emit (None = every document).
@@ -1620,6 +1678,7 @@ def convert(
         exclude_generated=exclude_generated,
         path_prefix=path_prefix,
         stop_on_failed_document=stop_on_failed_document,
+        failed=failed,
     )
     files = list(stream.files)
     return {**stream.head, "files": files, **stream.tail()}
@@ -1789,6 +1848,11 @@ def main() -> int:
         "of skipping it with a warning",
     )
     ap.add_argument(
+        "--failed-files",
+        help="NUL-separated list of files whose indexer run failed (a TypeScript member, "
+        "say): listed as skipped, so the server keeps their rows and marks them stale",
+    )
+    ap.add_argument(
         "--source-root",
         default=None,
         help="checkout to read source lines from for factory constructor calls; "
@@ -1827,6 +1891,7 @@ def main() -> int:
         exclude_generated=bool(args.exclude_generated),
         path_prefix=prefix,
         stop_on_failed_document=bool(args.stop_on_failed_document),
+        failed=_path_list(args.failed_files),
     )
 
     if args.dry_run:
