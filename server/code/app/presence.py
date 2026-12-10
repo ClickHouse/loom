@@ -15,7 +15,9 @@ verdict:
   commit. Chunk coverage is a floor (code.verify's contract), so `absent`
   for grep is "no indexed chunk contains it".
 - `unknown`  — the namespace did not answer: past the deadline, an error,
-  no index watermark, or a `path_prefix` outside its indexed prefixes.
+  no index watermark, or a `path_prefix` outside its indexed prefixes; or it
+  answered while a shipped index was half applied to it (`shipment_unfinished`),
+  when its rows are of two commits and neither verdict holds at the indexed one.
   `reason` says which. An unknown is never folded into absent.
 
 The presence call writes no trace row of its own: each per-namespace call
@@ -38,6 +40,8 @@ from server.settings import settings
 
 MAX_NAMESPACES = 8
 VERDICTS = ("present", "absent", "unknown")
+# The block's reason while a shipped index is half applied (`common.index_as_of`).
+_SHIPMENT = "shipment_unfinished"
 
 # ns -> (single-op output or None, as_of block, wall ms, error or None)
 Answered = tuple[Any, dict[str, Any], int, BaseException | None]
@@ -253,6 +257,8 @@ def _symbol_row(ns: str, answered: Answered) -> dict[str, Any]:
         return _row(
             ns, "unknown", ms=ms, reason=f"error:{_error_code(err)}", as_of=as_of, definitions=0
         )
+    if as_of.get("stale_reason") == _SHIPMENT:
+        return _row(ns, "unknown", ms=ms, reason=_SHIPMENT, as_of=as_of, definitions=0)
     defs = list(getattr(out, "definitions", []) or [])
     if not defs:
         verdict, reason = _empty_verdict(as_of)
@@ -279,6 +285,8 @@ def _grep_row(ns: str, answered: Answered) -> dict[str, Any]:
         )
     if getattr(out, "not_covered", False):
         return _row(ns, "unknown", ms=ms, reason="not_covered", as_of=as_of, files_total=0)
+    if as_of.get("stale_reason") == _SHIPMENT:
+        return _row(ns, "unknown", ms=ms, reason=_SHIPMENT, as_of=as_of, files_total=0)
     total = int(getattr(out, "files_total", 0) or 0)
     files = list(getattr(out, "files", []) or [])
     if (total <= 0 or not files) and getattr(out, "partial", False):
