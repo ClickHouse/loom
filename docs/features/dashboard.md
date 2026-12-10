@@ -463,6 +463,8 @@ as a fetch. For an administrator of the namespace the tab adds **Who fetched**: 
 principal that read a revision, between which times, over MCP or over HTTP (the command,
 an SDK or a job), and under which consumer. That read is made for an administrator alone.
 The tab says "fetched" throughout: Loom does not know whether a session followed the text.
+Under the fetch counts, [Served revisions](#served-revisions) lists the runs that read each
+revision and their grades, from the read record.
 
 A skill that is stale carries a label, on its row of the list and beside its name on its
 page, with one line that says what the label means. **Long wait for review**: a draft has
@@ -886,6 +888,46 @@ page says what the namespace holds instead. A server that does not serve the cop
 operations, as a replica of the earlier build during a
 [rolling upgrade](../architecture/rolling-upgrades.md), shows one line saying copy rules
 are not available, with no action.
+
+### Served revisions
+
+**Served revisions** shows which revisions of one item reads were served, and the runs
+behind each. It is a section of the memory drawer (after **Evidence**; a definition opens
+in the same drawer), of a document's preview in the Library and of a skill's **Fetches**
+tab. It is folded until you open it, and reads `run.revision_runs` when it opens and when
+its window changes; it writes nothing. What each count means is on the
+[runs page](runs.md#what-an-items-revisions-were-served-to): the section prints the
+server's counts, flags and sentences and adds none of its own.
+
+- **The window** is 7, 30 or 90 days back from now, 30 when the section opens. An item
+  read too often for one request shows the server's refusal beside the control, which
+  stays so a shorter window can be chosen.
+- **A row is one revision**, the most recently served first: its versions, when a memory
+  revision was written, when it was first and last served, the runs that read it, their
+  grades (Pass, Fail, Ungraded), for a memory whether those runs reported relying on it
+  (Reported, Retrieved only, Unknown), and its readers. Under the row stand the server's
+  sentence for the revision and its flags. A document has no write time column, and a
+  skill's table has the versions, the runs and the grades only. The reads whose revision
+  was not recorded are one row, **Revision not recorded**, and a revision the record
+  holds without a version reads **No version recorded**.
+- **A row unfolds** to its readable runs: each run's id links to the run on the Runs
+  page, in the namespace that stores it, with its status, grade and duration. A revision
+  whose runs are all [stored where the read did not look](runs.md#runs-stored-where-the-call-did-not-read)
+  says so.
+- **Runs are read from the item's namespace and from the other namespaces you can read**,
+  at most 100 of them: your own first, then the rest by name. When you can read more, a
+  line says how many were not looked for. When the server refuses the read because of a
+  namespace it names, or because their run rows are more than one request reads, the
+  section reads the item's namespace alone and says how many namespaces it left out, with
+  the server's reason.
+- **Problem reports** show to an administrator of the namespace: how many open and closed
+  [reports name the revision](runs.md#problem-reports-on-a-revision), each as a link to
+  the report in the Review queue's Reports tab, and the reports the revision resolved.
+- **Harm labels are not in the table**: they are counted against the key, not a version.
+
+A read that has no record in the table may still have happened, and the section says so
+under it. A server that does not serve `run.revision_runs`, as a replica of the earlier
+build during a [rolling upgrade](../architecture/rolling-upgrades.md), shows no section.
 
 ### Ask AI
 
@@ -1757,7 +1799,9 @@ fact was served on, and the readers and sessions it was served to, as counts: "S
 were not counted, and when the readers of the namespace could not be counted the card
 says above its list that facts read by many readers are not listed. The key opens that fact in the drawer, where it is edited, pinned
 or unpinned; the tab itself writes nothing. Where more than one agent, user or session
-holds a fact under the key, the drawer opens the one the finding lists. A list holds at
+holds a fact under the key, the drawer opens the one the finding lists. Under each key of
+**Needs a second look**, **Served revisions** opens the same fact with its
+[Served revisions](#served-revisions) section unfolded. A list holds at
 most 20 findings and says so when it holds that many. The tab reads once each time it
 opens. A section the server could not compute says why, and a section with no finding
 says **Nothing to do**. Above the cards, **Scheduled pass** says
@@ -1879,6 +1923,9 @@ routes serve the dashboard; they are not an integration surface.
   answer flagged `mirrored: true` posts no row, in any tab and for anyone who signs in,
   until its site data is cleared: on a deployment with mirrored sources the figures come
   only from browsers that never showed such an answer.
+- `run.revision_runs`: the [Served revisions](#served-revisions) section reads it when it
+  is opened, with the viewer role on the item's namespace and on each other namespace
+  whose runs it names.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

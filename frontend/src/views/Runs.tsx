@@ -43,6 +43,7 @@ import { MenuTrigger } from "../components/ui/Menu";
 import { RowSkeleton, TableSkeleton } from "../components/Skeleton";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { displayAgent, listTime, parseChTime, relativeTime, truncate } from "../lib/format";
+import { fmtDuration } from "../lib/duration";
 import { errorLine } from "../lib/errorWords";
 import { useRowNav } from "../lib/useRowNav";
 import { PageContainer } from "../layout/PageContainer";
@@ -187,16 +188,6 @@ function ReplayFigure({ label, help, children }: { label: string; help?: string;
       <dd className="tabular-nums m-0">{children}</dd>
     </div>
   );
-}
-
-function fmtDuration(ms: number): string {
-  if (!ms || ms <= 0) return "—";
-  if (ms < 1000) return `${ms} ms`;
-  const s = Math.round(ms / 1000);
-  if (s < 90) return `${s}s`;
-  const m = Math.floor(s / 60);
-  if (m < 90) return `${m}m ${s % 60}s`;
-  return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
 function metaBool(m: Record<string, unknown> | undefined, k: string): boolean {

@@ -272,10 +272,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
         ),
-        "run.revision_runs": (
-            "read through the API, the command line and the SDKs; no dashboard page calls "
-            "it until the Served revisions section"
-        ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"
         ),

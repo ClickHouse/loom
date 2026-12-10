@@ -1,10 +1,13 @@
-import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, skillUsage, type SkillUsageResponse } from "../../api";
+import { ApiError, getRevisionRuns, skillUsage, type SkillUsageResponse } from "../../api";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { FetchesTab } from "./FetchesTab";
+// Loaded with the file: the tab imports the section when it draws, and a test's time
+// bound is not for that first load.
+import "../../flows/ServedRevisions";
 
 // The Fetches tab: the server's sentences for one skill's counts, a row for each revision
 // that was fetched, and who fetched it for an administrator of the namespace alone.
@@ -12,6 +15,7 @@ import { FetchesTab } from "./FetchesTab";
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   skillUsage: vi.fn(),
+  getRevisionRuns: vi.fn(),
 }));
 
 const REPORT =
@@ -149,6 +153,62 @@ describe("The Fetches tab", () => {
     expect(vi.mocked(skillUsage)).toHaveBeenCalledTimes(1);
     expect(vi.mocked(skillUsage).mock.calls[0][0]).toEqual({ org: "dev", namespace: "ns" });
     expect(vi.mocked(skillUsage).mock.calls[0][1]).toMatchObject({ name: "deploy-notes", bySubject: true });
+  });
+
+  // Fails if the tab reads the runs before the section is opened, reads them for another
+  // skill, namespace or kind, or draws a column the read record does not fill for a skill.
+  it("shows runs and grades under the fetch counts", async () => {
+    signIn("viewer");
+    const STATEMENT = "The record holds reads of 1 revision of this skill.";
+    vi.mocked(getRevisionRuns).mockResolvedValue({
+      found: true,
+      kind: "skill",
+      key: "deploy-notes",
+      since: "2026-11-10T00:00:00Z",
+      until: "2026-12-10T00:00:00Z",
+      revisions: [
+        {
+          versions: ["2"],
+          written_at: null,
+          comparable: true,
+          revision_recorded: true,
+          first_served_at: "2026-12-04T09:00:00.000Z",
+          last_served_at: "2026-12-05T10:00:00.000Z",
+          receipts: 5,
+          unlabelled_receipts: 0,
+          runs: 3,
+          runs_readable: 3,
+          grades: { pass: 2, fail: 1, ungraded: 0 },
+          runs_elsewhere: 0,
+          runs_ambiguous: 0,
+          flags: [],
+          runs_listed: [],
+          session_runs: 0,
+          readers: 2,
+          statement: "Revision 2. 3 runs read it.",
+        },
+      ],
+      revisions_total: 1,
+      truncated: false,
+      statement: STATEMENT,
+    });
+    render(<FetchesTab namespace="ns" name="deploy-notes" usage={usage} onRetry={() => {}} />);
+    const fold = await screen.findByRole("button", { name: "Served revisions" });
+    // Under the counts: the fetch table stands before the section's heading.
+    const fetches = screen.getByRole("table", { name: "Fetches of each revision" });
+    expect(fetches.compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(vi.mocked(getRevisionRuns)).not.toHaveBeenCalled();
+    fireEvent.click(fold);
+    expect(await screen.findByText(STATEMENT)).toBeVisible();
+    const rows = within(screen.getByRole("table", { name: "Served revisions" })).getAllByRole("row");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "VersionsRunsGrades",
+      "23Pass 2Fail 1Ungraded 0",
+      "Revision 2. 3 runs read it.",
+    ]);
+    expect(vi.mocked(getRevisionRuns)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(getRevisionRuns).mock.calls[0][0]).toEqual({ org: "dev", namespace: "ns" });
+    expect(vi.mocked(getRevisionRuns).mock.calls[0][1]).toMatchObject({ kind: "skill", key: "deploy-notes" });
   });
 
   // Fails if a server that does not serve the read draws an error with a Retry.

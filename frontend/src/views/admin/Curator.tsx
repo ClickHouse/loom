@@ -606,12 +606,14 @@ function ReportsLine({ reports }: { reports: CuratorReports }) {
  *  A reported fact's count links to its report, or to its reports when it has several.
  *  `reports` is the namespace's open reports, which the "Needs a second look" card alone
  *  passes: its reported documents and its line are drawn under the findings, also when the
- *  section itself lists nothing.
+ *  section itself lists nothing. `onServed`, which that card alone passes too, puts
+ *  "Served revisions" under each key: it opens the fact on the runs its revisions were served to.
  *  `note` is drawn under the list. A section the answer does not hold draws nothing. */
 function FindingsCard({
   title,
   section,
   onOpen,
+  onServed,
   unopened,
   note,
   reports,
@@ -619,6 +621,7 @@ function FindingsCard({
   title: string;
   section: CuratorFindings | null | undefined;
   onOpen: (finding: CuratorFinding) => void;
+  onServed?: (finding: CuratorFinding) => void;
   unopened: Unopened | null;
   note?: ReactNode;
   reports?: CuratorReports | null;
@@ -660,6 +663,19 @@ function FindingsCard({
                     >
                       {f.memory_key}
                     </Link>
+                    {onServed && (
+                      <div>
+                        <Link
+                          component="button"
+                          type="button"
+                          size="sm"
+                          aria-label={`Served revisions of ${f.memory_key}`}
+                          onClick={() => onServed(f)}
+                        >
+                          Served revisions
+                        </Link>
+                      </div>
+                    )}
                     {unopened?.finding === f && (
                       <div role="status" className="text-xs text-text-muted">
                         {unopened.text}
@@ -737,7 +753,8 @@ export function CuratorPanel() {
   const [reload, setReload] = useState(0);
   // The finding whose key was pressed last, in a new object at each press: its fact's
   // holder is read, also when the same key is pressed again.
-  const [asked, setAsked] = useState<{ finding: CuratorFinding } | null>(null);
+  // `section` is the drawer section the fact opens on.
+  const [asked, setAsked] = useState<{ finding: CuratorFinding; section?: "served" } | null>(null);
   const [unopened, setUnopened] = useState<Unopened | null>(null);
   // Every finding on the panel is one row list, so the keys are one tab stop (lib/useRowNav).
   // A reported document is a row of that list too. With no row drawn the arrow keys stay
@@ -790,7 +807,7 @@ export function CuratorPanel() {
   useAbortableEffect(
     (signal, live) => {
       if (!asked) return;
-      const { finding } = asked;
+      const { finding, section } = asked;
       const say = (text: string) => live() && setUnopened({ finding, text });
       // The row is only named here, so a high-sensitivity value is not read.
       getMemoryById(identity.org, finding.memory_id, { signal, omit_high_value: true })
@@ -800,7 +817,11 @@ export function CuratorPanel() {
           // a live one whose copy the person also reads, and the copy's row when only the
           // copy holds it: the line names none of them as the cause.
           if (!row.found || row.namespace !== identity.namespace) say(UNOPENED);
-          else inspect(row.memory_key, { agent: row.agent, userId: row.user_id, sessionId: row.session_id });
+          else {
+            // The drawer unfolds the section named here when it opens, and clears it.
+            useStore.setState({ inspectedSection: section });
+            inspect(row.memory_key, { agent: row.agent, userId: row.user_id, sessionId: row.session_id });
+          }
         })
         .catch((e: unknown) => say(`Couldn't open this fact: ${errorLine(e, { read: true })}`));
     },
@@ -821,9 +842,9 @@ export function CuratorPanel() {
       <ListState kind="error" things="the curator's findings" error={error} onRetry={() => setReload((n) => n + 1)} />
     );
   if (status === null) return <Loading label="Loading the curator's findings" />;
-  const open = (finding: CuratorFinding) => {
+  const open = (finding: CuratorFinding, section?: "served") => {
     setUnopened(null);
-    setAsked({ finding });
+    setAsked({ finding, section });
   };
   const list = { onOpen: open, unopened };
   return (
@@ -832,7 +853,13 @@ export function CuratorPanel() {
       {status.proposals && <ProposalsCard proposals={status.proposals} />}
       {status.drafts && <DraftedAnswersCard drafts={status.drafts} />}
       {status.stewardship && <StewardshipCard section={status.stewardship} />}
-      <FindingsCard title="Needs a second look" section={status.flagged} reports={status.flagged?.reports} {...list} />
+      <FindingsCard
+        title="Needs a second look"
+        section={status.flagged}
+        reports={status.flagged?.reports}
+        onServed={(finding) => open(finding, "served")}
+        {...list}
+      />
       <FindingsCard
         title="Out of date"
         section={status.stale}

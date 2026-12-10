@@ -249,3 +249,88 @@ export async function gradeRun(
 ): Promise<{ graded: number; skipped_active: number; unchanged: number; proposals_decided: RunGradeProposal[] }> {
   return post("/v1/run.grade", { org: id.org, namespace: id.namespace, run_id: runId, grade, reason, source });
 }
+
+/** What `run.revision_runs` names an item by. */
+export type RevisionRunsKind = "memory" | "document" | "skill";
+
+/** One readable run of a revision. Wire shapes mirror server/tasks/api/models_revision.py. */
+export interface RevisionRunsListedRun {
+  // The namespace that holds the run's row.
+  namespace: string;
+  run_id: string;
+  status: string;
+  // "" when the run is not graded, as are the source and the time.
+  grade: string;
+  grade_source: string;
+  graded_at: string;
+  duration_ms: number;
+  // A memory and a run stored in the item's namespace: whether the run's report names the key.
+  reported?: boolean | null;
+}
+
+/** One revision of an item that reads were served. Versions are decimal text: a memory's is
+ *  above 2^53. Every count and sentence is the server's. */
+export interface RevisionRunsRevision {
+  versions: string[];
+  // A memory revision's write time; null for a document, a skill and a version that holds none.
+  written_at?: string | null;
+  comparable: boolean;
+  // False for the one entry that holds the reads whose revision was not recorded.
+  revision_recorded: boolean;
+  first_served_at: string;
+  last_served_at: string;
+  receipts: number;
+  unlabelled_receipts: number;
+  runs: number;
+  runs_readable: number;
+  // Under exactly `pass`, `fail` and `ungraded`.
+  grades: Record<string, number>;
+  // Null for a document and a skill.
+  reported?: number | null;
+  retrieved_only?: number | null;
+  reliance_unknown?: number | null;
+  runs_elsewhere: number;
+  runs_ambiguous: number;
+  // Null unless the caller administers the namespace; absent from a server a release behind.
+  reports?: { open: number; closed: number; ids: string[] } | null;
+  resolved_reports?: string[] | null;
+  flags: { code: string; title: string }[];
+  runs_listed: RevisionRunsListedRun[];
+  session_runs: number;
+  readers: number;
+  statement: string;
+}
+
+export interface RevisionRunsResponse {
+  found: boolean;
+  kind: string;
+  key: string;
+  since: string;
+  until: string;
+  revisions: RevisionRunsRevision[];
+  // Null when the window holds more served revisions than one read counts.
+  revisions_total: number | null;
+  truncated: boolean;
+  statement: string;
+  report?: { report_id: string; state: string; target_version: string; resolution_revision: string } | null;
+  reason?: string;
+  reports_on_other_revisions?: number | null;
+  reports_truncated?: boolean;
+}
+
+/** The revisions of one item that reads were served since `since`, with the runs that read
+ *  each, from the run rows of the item's namespace and of `runNamespaces`. The server refuses
+ *  the read (403) when the caller may not read one of them. */
+export async function getRevisionRuns(
+  id: { org: string; namespace: string },
+  item: { kind: RevisionRunsKind; key: string; since: string; runNamespaces: readonly string[] },
+): Promise<RevisionRunsResponse> {
+  return post<RevisionRunsResponse>("/v1/run.revision_runs", {
+    org: id.org,
+    namespace: id.namespace,
+    kind: item.kind,
+    key: item.key,
+    since: item.since,
+    run_namespaces: item.runNamespaces,
+  });
+}
