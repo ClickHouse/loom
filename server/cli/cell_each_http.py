@@ -304,8 +304,8 @@ async def _census(
         and is_cell_name(answer.get("cell"))
     ):
         raise Unready(
-            f"Cell {answer['cell']} is not serving and enforced: finish the first cell's "
-            "attach, or remove a later cell, which stays attaching (`loom cell remove` with "
+            f"Cell {answer['cell']} is not serving and enforced: finish its attach (`loom "
+            "cell attach`), or remove a cell that never attached (`loom cell remove` with "
             "that cell's settings), then run this again (with --resume once an outcome file "
             "exists)"
         )

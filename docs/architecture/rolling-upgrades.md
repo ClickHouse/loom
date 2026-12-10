@@ -3272,7 +3272,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_delegated_role.py` check N's side, and the mixed-version gate does
      not check this rule.
 
-177. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+177. **A local embedder saved from the dashboard** (no migration): N saves a model
+     configuration whose embedding provider is `local` (Admin › Models,
+     `POST /v1/admin/models`) and reads one back. A previous build whose
+     `EmbeddingSetup` does not take `local` cannot open that sealed configuration. Such
+     a process refuses to start, with an error that names the signing secret although
+     the secret is fine. One already running logs a refresh failure every few seconds,
+     keeps its earlier model settings and stops acknowledging model changes. While a
+     rebuild to the local model is pending it can take `configuration_lock` and mark the
+     switch failed; with no stored vectors the save applies at once, and such a process,
+     whose admission no pending change closed, keeps embedding writes with its earlier
+     model beside N's local ones. This departs from rule 3: N writes the value its own release first
+     reads. Only a deployment that saves a local embedder from the dashboard is exposed;
+     one chosen with `LOOM_EMBEDDING_MODEL` writes no saved configuration. No code gate
+     holds the save: step 8 of the [upgrade procedure](../operations/upgrades.md#upgrade-procedure)
+     saves a local embedder only once every replica runs N, and the
+     [rollback](../operations/upgrades.md#rollback) resets the model settings to the
+     environment first. `tests/unit/test_provider_activation.py` checks N's save, and
+     the mixed-version gate does not check this rule.
+
+178. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
      `176_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
@@ -3344,7 +3363,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the reference (rule 145; skipped where the base build has no report table);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 177);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 178);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);
