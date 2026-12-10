@@ -5,9 +5,10 @@ and the live entity_vectors rows a dead key's re-emit tombstones.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Sequence
 from typing import Any
 
-from server.core import pg
+from server.core import org_registry, pg
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
 from server.memory.store.rows import MemoryRow, _hydrate, identity_key, next_version
@@ -35,6 +36,7 @@ async def find_expired_candidates(
     batch_size: int = 500,
     org_filter: str | None = None,
     namespace_filter: str | None = None,
+    refused: Sequence[str],
     ch: _CHClient | None = None,
 ) -> list[MemoryRow]:
     """Live rows whose `expires_at` has passed, oldest expiry first — the
@@ -44,6 +46,7 @@ async def find_expired_candidates(
     window): loom sets none by default. Full projection so the sweep can
     write a version row without a second read. The read filter already
     hides these rows from get/search; the sweep gives them their post-action.
+    The `refused` orgs' rows (`org_registry.work_refused`) wait, taking no slot.
     """
     ch = ch or _default_client()
     # Under the ClickHouse authority a namespace with `retention_days` is deleted by its
@@ -60,6 +63,7 @@ async def find_expired_candidates(
     if namespace_filter:
         extra += " AND namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
+    extra += org_registry.ch_refused_sql("org", refused, params)
     # Ask whether anything has expired before reading the sixty-column
     # projection under FINAL. The probe is narrow (two
     # columns) and not FINAL: a live version that qualifies is a physical
@@ -99,12 +103,13 @@ async def find_embedding_stubs(
     max_attempts: int,
     org_filter: str | None = None,
     namespace_filter: str | None = None,
-    exclude_orgs: frozenset[str] = frozenset(),
+    exclude_orgs: Collection[str],
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """memory_embeddings rows with embedding_dim=0 (stubs) that haven't
     been poisoned. Used by the embedding_worker. `exclude_orgs` (orgs whose
-    model calls are switched off) leaves their stubs where they are. Held stubs
+    model calls are switched off, and those `org_registry.work_refused` lists)
+    leaves their stubs where they are. Held stubs
     wait until `embed_retry_at` before taking a slot.
 
     `version` rides along so the worker can write its replacement at
@@ -121,9 +126,7 @@ async def find_embedding_stubs(
     if namespace_filter is not None:
         extra_where += " AND namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
-    if exclude_orgs:
-        extra_where += " AND org NOT IN {exclude_orgs:Array(String)}"
-        params["exclude_orgs"] = sorted(exclude_orgs)
+    extra_where += org_registry.ch_refused_sql("org", sorted(exclude_orgs), params, "exclude_orgs")
     # Two phases. Under FINAL the WHERE is applied after the merge, so a
     # single query would read every selected column of every row (3.1 GB and
     # 488k rows per pass) to find an empty queue. Phase 1 has no FINAL:

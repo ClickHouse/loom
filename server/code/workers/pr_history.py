@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
 from server.settings import settings
@@ -78,7 +79,9 @@ async def _run(result: CodePrHistoryResult) -> None:
     # The pass starts at the entry the previous one did not finish, so the
     # entries after a cut are served before the ones already served: a slow
     # entry early in the list cannot keep the later ones from ever syncing.
-    configured = configured_repos()
+    # An org that is not active on this cell waits; a shut cell gate takes no entry.
+    refused = await org_registry.work_refused()
+    configured = [c for c in configured_repos() if org_registry.takes_work(c.org, refused)]
     repos = rotate_to(configured, pass_context.resume_cursor())
     walkable: list[Any] = []  # the entries whose forge answered this pass's sync
     for i, cfg in enumerate(repos):

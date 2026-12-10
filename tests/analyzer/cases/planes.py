@@ -1064,8 +1064,8 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         status="active" if f else "",
         ch=ch,
     )
-    await PF.scan_active_projection_failures(ch=ch)
-    await PF.scan_active_projection_failures(after=(_DT, _UUID), ch=ch)
+    await PF.scan_active_projection_failures(ch=ch, exclude_orgs=frozenset())
+    await PF.scan_active_projection_failures(after=(_DT, _UUID), ch=ch, exclude_orgs=frozenset())
     await PF.mark_projection_failures_resolved(org=ORG, failure_ids=[_UUID], ch=ch)
     await PF.list_projection_failures(
         org=ORG, scope_where=ADMIN_SCOPE, scope_params=ADMIN_SCOPE_PARAMS, ch=ch
@@ -1080,6 +1080,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await EQ.claim_batch(
         limit=10,
         lease_seconds=60,
+        exclude_orgs=["held"] if f else [],
         ch=ch,
         org_filter=ORG if f else None,
         namespace_filter=NS if f else None,
@@ -1709,7 +1710,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.find(ORG, NS, "runbooks", ch=ch)
     await store.live_count(ORG, NS, ch=ch)
     await store.list_live(ORG, NS, 100, ch=ch)
-    await store.due(_DT, 51, ch=ch)
+    await store.due(_DT, 51, refused=["held"], ch=ch)
     every = {
         "memory_type": "semantic",
         "key_prefix": "runbook/",
@@ -1812,7 +1813,7 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await learnings.pending_curator_drafts(ORG, NS, limit=20, candidate_ids=[_UUID], ch=ch)
     await query_history.find(ORG, NS, "metrics", ch=ch)
     await query_history.list_sources(ORG, NS, 10, ch=ch)
-    await query_history.active_after(_UUID, 10)
+    await query_history.active_after(_UUID, 10, refused=["held"], ch=ch)
     await learnings.list_by_status(
         ORG, NS, "pending", exclude_source_kinds=("query_history",), ch=ch
     )
@@ -1836,6 +1837,7 @@ async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import documents, gaps
 
     await gaps.latest_gaps(ORG, NS, limit=20, ch=ch)
+    await gaps.namespaces_to_build(7, 10, refused=["held"], ch=ch)
     await documents.shared_document_exists(ORG, NS, ch=ch)
     query = HybridSearchQuery(
         org=ORG,

@@ -29,11 +29,12 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.app.index import erasing
+from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import caller_text
@@ -147,12 +148,18 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
     # attempts untouched, and the periodic full scan from zero finds them once
     # the org is back on (the watermark may have moved past them meanwhile).
     off = await customer.switched_off_orgs()
+    # Nor are those of an org that is not active on this cell.
+    refused = await org_registry.work_refused()
+    if refused is None:  # a shut cell gate: nothing may be taken
+        return
     # A namespace being erased is not scanned either: a row written after the purge
     # would fail the erasure's residue check.
     repos = [
         (cfg.org, cfg.namespace)
         for cfg in configured_repos()
-        if cfg.org not in off and not await erasing.being_erased(cfg.org, cfg.namespace)
+        if cfg.org not in off
+        and org_registry.takes_work(cfg.org, refused)
+        and not await erasing.being_erased(cfg.org, cfg.namespace)
     ]
     result.full_scan = _full_scan_due()
     for table, text_of in _TABLES:
@@ -165,6 +172,7 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
             result,
             text_of=text_of,
             from_zero=result.full_scan,
+            refused=refused,
         )
         if table == "code_chunks":
             result.chunks_embedded += embedded
@@ -172,7 +180,7 @@ async def _run(result: CodeEmbedRecoveryResult) -> None:
             result.summaries_embedded += embedded
     if result.full_scan:
         await _note_behind(repo, set(repos) - _unpublished, result)
-    await _republish(repo, set(repos), embedder, max_attempts, result)
+    await _republish(repo, set(repos), embedder, max_attempts, result, refused)
 
 
 async def _note_behind(
@@ -199,6 +207,7 @@ async def _republish(
     embedder: Any,
     max_attempts: int,
     result: CodeEmbedRecoveryResult,
+    refused: Sequence[str],
 ) -> None:
     """The counts and coverage rows of each drained namespace, as the ingest pass
     publishes them after a commit. A namespace this pass wrote no vectors to is
@@ -208,6 +217,8 @@ async def _republish(
     next pass retries it. One this pass did not scan (removed, or its org
     switched off) waits, so a removed one is never written after its purge."""
     for org, ns in sorted((_unpublished & repos) - result.chunks_landed):
+        if not org_registry.takes_work(org, refused):
+            continue
         try:
             with sequential_reads():  # a lagging replica must not replace a row with older figures
                 if await repo.pending_embed_chunks(org, ns, embedder.model_name, max_attempts, 1):
@@ -246,6 +257,7 @@ async def _recover_table(
     *,
     text_of: Callable[[dict[str, Any]], str],
     from_zero: bool,
+    refused: Sequence[str],
 ) -> int:
     """One key scan for the table (`_batch()` keys per configured repo), the
     full rows in pages of `_KEYS_PER_READ` keys, one embed call per namespace
@@ -311,6 +323,7 @@ async def _recover_table(
         text_of=text_of,
         max_attempts=max_attempts,
         result=result,
+        refused=refused,
     )
 
 
@@ -363,6 +376,7 @@ async def _embed_rows(
     text_of: Callable[[dict[str, Any]], str],
     max_attempts: int,
     result: CodeEmbedRecoveryResult,
+    refused: Sequence[str],
 ) -> int:
     """Embed the pass's rows per `(org, namespace)` — the provider spans and
     spend stay attributed to the namespace — `_batch()` texts an embed call,
@@ -380,6 +394,8 @@ async def _embed_rows(
     for r in rows:
         groups.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
     for (org, ns), whole in groups.items():
+        if not org_registry.takes_work(org, refused):  # its stubs wait, attempts untouched
+            continue
         set_worker_identity("code_embed_recovery", org=org, namespace=ns)
         pass_context.set_namespace(ns)
         batch = _batch()

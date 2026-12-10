@@ -353,7 +353,7 @@ async def test_claim_mirrors_every_column_and_leases() -> None:
     ch = StubCH()
     ch.query_all_returns = [[_stored_row()]]
     before = datetime.now(UTC)
-    claimed = await q.claim_batch(limit=5, lease_seconds=600, ch=ch)
+    claimed = await q.claim_batch(limit=5, lease_seconds=600, ch=ch, exclude_orgs=())
     assert len(claimed) == 1
     row = claimed[0]
     assert tuple(row.keys()) == q.COLUMNS
@@ -373,7 +373,7 @@ async def test_claim_mirrors_every_column_and_leases() -> None:
 @pytest.mark.asyncio
 async def test_claim_empty_queue_writes_nothing() -> None:
     ch = StubCH()
-    assert await q.claim_batch(limit=5, lease_seconds=1, ch=ch) == []
+    assert await q.claim_batch(limit=5, lease_seconds=1, ch=ch, exclude_orgs=()) == []
     assert ch.inserts == []
 
 
@@ -1354,7 +1354,7 @@ async def test_the_claim_takes_other_work_while_an_enqueuer_is_held() -> None:
             _queued("b-2", "process:sa:t:agent-b", 3),
         ]
     )
-    claimed = await q.claim_batch(limit=1, lease_seconds=600, ch=table)
+    claimed = await q.claim_batch(limit=1, lease_seconds=600, ch=table, exclude_orgs=())
     assert [r["queue_id"] for r in claimed] == ["b-1"]  # not agent-a's, which would be held
     sql = table.sql[0]
     assert "startsWith(last_error, 'held: ') AND lease_until >= now64(3)" in sql
@@ -1363,7 +1363,7 @@ async def test_the_claim_takes_other_work_while_an_enqueuer_is_held() -> None:
         == 2
     )
     table.rows["a-held"]["lease_until"] = datetime.now(UTC) - timedelta(seconds=1)
-    claimed = await q.claim_batch(limit=3, lease_seconds=600, ch=table)
+    claimed = await q.claim_batch(limit=3, lease_seconds=600, ch=table, exclude_orgs=())
     assert [r["queue_id"] for r in claimed] == ["a-held", "a-next", "b-2"]  # the hold is over
 
 
@@ -1401,7 +1401,7 @@ async def test_a_payload_only_enqueuer_waits_without_holding_another_enqueuer(
             return run(setup, sql, params)
 
     ch = NativeQueue()
-    claimed = await q.claim_batch(limit=1, lease_seconds=600, ch=ch)
+    claimed = await q.claim_batch(limit=1, lease_seconds=600, ch=ch, exclude_orgs=())
     assert [row["queue_id"] for row in claimed] == ["b-next"]
     assert [row["queue_id"] for row in ch.inserts[0][1]] == ["b-next"]
 

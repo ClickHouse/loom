@@ -468,7 +468,7 @@ async def _notified(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[tuple[st
     ]
     delivered: list[tuple[str, str, str]] = []
 
-    async def pending_watches(*, limit: int) -> list[Any]:
+    async def pending_watches(*, limit: int, refused: Any = ()) -> list[Any]:
         return pending
 
     async def states(self: Any, pairs: list[tuple[str, str]]) -> dict[Any, Any]:
