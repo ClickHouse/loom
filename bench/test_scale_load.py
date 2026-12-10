@@ -7,6 +7,7 @@ import asyncio
 import json
 import math
 import re
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -1350,17 +1351,15 @@ def test_the_fleet_spreads_its_writes_over_new_orgs(
     assert bodies == []
 
 
-def test_left_to_worker_counts_each_taken_over_delivery_of_the_runs_orgs_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A delivery under a lease token other than its commit's (1) was taken by the
-    delivery worker: counted once however many samples see it; another org's, or one
-    still under its commit's lease, is not."""
+def test_left_to_worker_counts_each_taken_over_delivery_once() -> None:
+    """A delivery the SQL finds under a lease token other than its commit's was taken by
+    the delivery worker: counted once however many samples see it, with one more sample
+    after the run ends, and the connection closed."""
     orgs = ["scale-fleet-t-0", "scale-fleet-t-1"]
     samples = [
-        [("scale-fleet-t-0", "ns0", 1, 1), ("scale-fleet-t-0", "ns0", 2, 3)],
-        [("scale-fleet-t-0", "ns0", 2, 3), ("scale-fleet-t-1", "ns0", 4, 2)],
-        [("scale-other", "ns0", 5, 2), ("scale-fleet-t-1", "ns0", 4, 2)],
+        [("scale-fleet-t-0", "ns0", 2)],
+        [("scale-fleet-t-0", "ns0", 2), ("scale-fleet-t-1", "ns0", 4)],
+        [("scale-fleet-t-1", "ns0", 4)],
     ]
     asked: list[Any] = []
 
@@ -1380,19 +1379,51 @@ def test_left_to_worker_counts_each_taken_over_delivery_of_the_runs_orgs_once(
 
     class Conn:
         async def fetch(self, sql: str, *args: Any) -> list[Any]:
-            asked.append(args)
+            asked.append((sql, *args))
             return samples.pop(0)
 
         async def close(self) -> None:
             asked.append("closed")
 
-    async def connect(dsn: str) -> Conn:
-        return Conn()
-
-    monkeypatch.setitem(__import__("sys").modules, "asyncpg", SimpleNamespace(connect=connect))
     seen: set[tuple[str, str, int]] = set()
     errors: list[str] = []
-    scale_load._watch_takeovers({"LOOM_PG_DSN": "postgres://x"}, orgs, stop, seen, errors)
+    asyncio.run(scale_load._watch_takeovers(Conn(), orgs, stop, seen, errors))
     assert seen == {("scale-fleet-t-0", "ns0", 2), ("scale-fleet-t-1", "ns0", 4)}
-    assert asked == [(orgs,)] * 3 + ["closed"] and samples == []
+    sql = "SELECT org, namespace, seq FROM loom.memory_deliveries"
+    sql += " WHERE org = ANY($1) AND lease_token <> 1"
+    assert asked == [(sql, orgs)] * 3 + ["closed"] and samples == []
     assert errors == []
+
+
+def test_a_fleet_whose_postgres_watcher_cannot_connect_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The watcher connects before the run: a refused connection stops the run, rather
+    than reporting no write left to the delivery worker."""
+
+    async def connect(dsn: str) -> Any:
+        raise OSError("connection refused")
+
+    def sampled(*args: Any) -> Any:
+        pytest.fail("the run started without its watcher")
+
+    monkeypatch.setitem(sys.modules, "asyncpg", SimpleNamespace(connect=connect))
+    monkeypatch.setattr(scale_load, "_env", lambda path: {"LOOM_PG_DSN": "postgres://x"})
+    monkeypatch.setattr(scale_load, "ch_client", lambda env: object())
+    monkeypatch.setattr(scale_load, "_new_org", lambda ch, org, env: None)
+    monkeypatch.setattr(scale_load, "_sampled_run", sampled)
+    args = argparse.Namespace(
+        org="scale-fleet-t",
+        env=".env.pg",
+        base_url="http://a",
+        rate=200.0,
+        seconds=0.03,
+        namespaces=1,
+        orgs=1,
+        max_in_flight=8,
+        timeout=5,
+        settle=0.0,
+        out=str(tmp_path / "out.json"),
+    )
+    with pytest.raises(OSError, match="connection refused"):
+        fleet(args)

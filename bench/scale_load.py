@@ -1005,49 +1005,39 @@ def _sample_every_second(
         stop.wait(1.0)
 
 
-# A delivery taken from its commit's lease (`pg_memory.COMMIT_TOKEN`, 1) by the delivery
-# worker or a waiting admission: a write its process's flush left to the worker. It stays,
+COMMIT_TOKEN = 1  # pg_memory.COMMIT_TOKEN
+
+# The deliveries of the run's orgs taken from their commit's lease by the delivery worker
+# or a waiting admission: writes their process's flush left to the worker. Each stays,
 # settled, at least the insert bound (over 60 s) after its lease ends, so a sample a second
 # sees each one.
-_DELIVERIES = (
-    "SELECT org, namespace, seq, lease_token FROM loom.memory_deliveries WHERE org = ANY($1)"
+_TAKEN_OVER = (
+    "SELECT org, namespace, seq FROM loom.memory_deliveries"
+    f" WHERE org = ANY($1) AND lease_token <> {COMMIT_TOKEN}"
 )
 
 
-def taken_over(rows: Any, orgs: list[str]) -> set[tuple[str, str, int]]:
-    """The deliveries of `orgs` among `rows` (org, namespace, seq, lease_token) that are
-    no longer under their commit's lease."""
-    return {
-        (str(org), str(ns), int(seq)) for org, ns, seq, token in rows if org in orgs and token != 1
-    }
-
-
-def _watch_takeovers(
-    env: dict[str, str],
+async def _watch_takeovers(
+    conn: Any,
     orgs: list[str],
     stop: threading.Event,
     seen: set[tuple[str, str, int]],
     errors: list[str],
 ) -> None:
-    """`taken_over` into `seen` about once a second until `stop`, and once more after it,
-    on a Postgres connection of its own."""
-    import asyncpg
-
-    async def go() -> None:
-        conn = await asyncpg.connect(pg_dsn(env))
-        try:
-            while True:
-                try:
-                    seen.update(taken_over(await conn.fetch(_DELIVERIES, orgs), orgs))
-                except Exception as e:  # noqa: BLE001 — a missed sample is counted, not fatal
-                    errors.append(type(e).__name__)
-                if stop.is_set():
-                    return
-                await asyncio.to_thread(stop.wait, 1.0)
-        finally:
-            await conn.close()
-
-    asyncio.run(go())
+    """`_TAKEN_OVER` into `seen` about once a second until `stop`, and once more after
+    it; `conn` is closed at the end."""
+    try:
+        while True:
+            try:
+                rows = await conn.fetch(_TAKEN_OVER, orgs)
+                seen.update((str(org), str(ns), int(seq)) for org, ns, seq in rows)
+            except Exception as e:  # noqa: BLE001 — a missed sample is counted, not fatal
+                errors.append(type(e).__name__)
+            if stop.is_set():
+                return
+            await asyncio.to_thread(stop.wait, 1.0)
+    finally:
+        await conn.close()
 
 
 def _insert_limits(ch: Any) -> dict[str, int]:
@@ -1221,7 +1211,7 @@ def fleet(args: argparse.Namespace) -> None:
     after it. With `--orgs` N above 1, write i goes to org `<--org>-<i % N>`, each a new
     one. Under the Postgres authority it reports `left_to_worker`: the run's writes whose
     flush left them to the delivery worker, as Postgres showed them about once a second
-    (`taken_over`)."""
+    (`_TAKEN_OVER`)."""
     # 0.29 a second for 100 s is 28.999...: the float error loses no write
     writes = args.rate * args.seconds + 1e-9
     if not 1 <= writes < math.inf:
@@ -1274,9 +1264,18 @@ def fleet(args: argparse.Namespace) -> None:
     stop = threading.Event()
     watcher = None
     if env.get("LOOM_PG_DSN"):
-        watcher = threading.Thread(
-            target=_watch_takeovers, args=(env, orgs, stop, seen, seen_errors), daemon=True
-        )
+        import asyncpg
+
+        # Connected here, so a refused connection stops the run before it writes. The
+        # watcher thread then runs this loop, which owns the connection.
+        pg_loop = asyncio.new_event_loop()
+        try:
+            conn = pg_loop.run_until_complete(asyncpg.connect(pg_dsn(env)))
+        except BaseException:
+            pg_loop.close()
+            raise
+        watch = _watch_takeovers(conn, orgs, stop, seen, seen_errors)
+        watcher = threading.Thread(target=pg_loop.run_until_complete, args=(watch,), daemon=True)
         watcher.start()
     t0, t1, (lat, errors, skipped, sent_for), figures = _sampled_run(
         ch, env, args.settle, run_window
@@ -1284,6 +1283,7 @@ def fleet(args: argparse.Namespace) -> None:
     stop.set()
     if watcher is not None:
         watcher.join()
+        pg_loop.close()
     # The run's keys in ClickHouse at the settle's end (the orgs had none before it), read
     # before the part-log flush can wait: below the writes served, publication fell behind.
     keys_published = _after_run(lambda: sum(published(ch, org) for org in orgs))

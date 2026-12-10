@@ -639,9 +639,7 @@ async def test_an_admission_past_its_wait_names_the_last_busy_fence(monkeypatch)
     with pytest.raises(writes.FenceUnavailableError) as failed:
         async with writes.fenced_many([name], wait_s=0.25):
             pytest.fail("a busy holder was admitted")
-    # The wait ends on a busy take, re-raised as it is, or at the deadline check.
-    assert failed.value.kind in ("busy", "admission_deadline")
-    assert failed.value.fence == _short(name)
+    assert (failed.value.kind, failed.value.fence) == ("admission_deadline", _short(name))
     monkeypatch.setattr(writes.leases, "take", AsyncMock(return_value=None))
     with pytest.raises(writes.FenceUnavailableError) as busy:
         async with writes.fenced_many([name], wait_s=0):

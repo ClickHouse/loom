@@ -56,6 +56,7 @@ class _Entry:
     ch: _CHClient
     # Resolved once the entry is published, or with why it is not.
     done: asyncio.Future[None]
+    queued_at: float
     # What an earlier send of this entry already landed: a retry sends only the rest.
     rows_sent: bool = False
     documents_sent: bool = False
@@ -63,7 +64,6 @@ class _Entry:
     stale: list[tuple[str, str, int]] = field(default_factory=list)
     # Why the entry was left to the delivery worker; None: published.
     error: BaseException | None = None
-    queued_at: float = field(default_factory=time.monotonic)
 
 
 @dataclass
@@ -75,7 +75,7 @@ class _Flush:
     ended: float | None = None
 
     def took_s(self, now: float) -> float:
-        return (self.ended or now) - self.started
+        return (now if self.ended is None else self.ended) - self.started
 
     def fence_wait_s(self) -> float:
         return sum(seconds for seconds, _ in self.admissions)
@@ -136,6 +136,7 @@ async def submit(
         retried,
         ch or _default_client(),
         loop.create_future(),
+        time.monotonic(),
     )
     batch = _batch()
     batch.queue.append(entry)
@@ -217,10 +218,11 @@ async def _run(batch: _Batch) -> None:
             batch.sending, batch.queue = batch.queue, []
             batch.tokens -= 1
             with lease_writes.counting_admission() as admissions:
-                batch.flush = _Flush(time.monotonic(), admissions)
+                flush = _Flush(time.monotonic(), admissions)
+                batch.flush = flush
                 await _flush(batch.sending)
-            batch.flush.ended = time.monotonic()
-            batch.ahead, batch.flush = batch.flush, None
+            flush.ended = time.monotonic()
+            batch.ahead, batch.flush = flush, None
             batch.sending = []
     except BaseException as e:
         # Cancelled (a shutdown), or a bug: nothing queued is left unanswered.
@@ -279,10 +281,6 @@ def _within_lease(entries: list[_Entry], stage: str) -> list[_Entry]:
     return [entry for entry in entries if entry.error is None]
 
 
-def _stage(error: BaseException) -> str:
-    return "unanswered" if _unanswered(error) else "refused"
-
-
 async def _each_alone(
     entries: list[_Entry],
     error: BaseException,
@@ -297,7 +295,7 @@ async def _each_alone(
     live = [entry for entry in entries if entry.error is None]
     if len(live) <= 1 or _unanswered(error):
         for entry in live:
-            _fail(entry, error, stage or _stage(error))
+            _fail(entry, error, stage or ("unanswered" if _unanswered(error) else "refused"))
         return
     log.warning(
         "pg_batch: a send of %d commits together was refused (%s); one at a time",
@@ -352,16 +350,20 @@ def _fail(entry: _Entry, error: BaseException, stage: str) -> None:
     The line names the stage that left it ('queued' or 'after_read': its lease ran out
     before its send; 'unanswered' or 'refused' by ClickHouse, a fence or the lease
     store; 'retirement'; 'flush_failed') and its cause, with the flush's timing. For
-    'queued' that is the flush ahead's, which held the queue."""
+    'queued' that is the flush ahead's, which held the queue, or none when that flush
+    ended before the entry was queued. `flush_size` counts the whole flush's commits."""
     batch = _batch()
     now = time.monotonic()
-    flush = batch.ahead if stage == "queued" else batch.flush
-    started = batch.flush.started if batch.flush is not None else now
+    flush = batch.flush
+    started = flush.started if flush is not None else now
     ahead = ""
     if stage == "queued":
+        flush = batch.ahead
+        if flush is None or flush.ended is None or flush.ended <= entry.queued_at:
+            flush = None  # no flush held this entry in the queue
         ahead = f" ahead_fence={flush.last_fence() if flush is not None else ''}"
     log.warning(
-        "pg_batch: left to the delivery worker: stage=%s cause=%s group=%d queued_s=%.2f"
+        "pg_batch: left to the delivery worker: stage=%s cause=%s flush_size=%d queued_s=%.2f"
         " lease_left_s=%.2f flush_s=%.2f fence_wait_s=%.2f%s",
         stage,
         lease_writes.cause_summary(error),

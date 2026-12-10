@@ -27,8 +27,8 @@ class FenceUnavailableError(BackendUnavailableError):
     'admission_deadline' (the admission's wait ran out). `fence` is the short id
     (`fence_id`) of the busy key, or of the last one an admission met."""
 
-    def __init__(self, message: str = "", *, kind: str = "", fence: str = "") -> None:
-        super().__init__(message)
+    def __init__(self, message: str = "", *, kind: str = "", fence: str = "", **extra: Any) -> None:
+        super().__init__(message, **extra)
         self.kind = kind
         self.fence = fence
 
@@ -44,10 +44,9 @@ def fence_id(name: str) -> str:
 
 
 def cause_summary(error: BaseException) -> str:
-    """`error_summary`, with what a fence or lease error says of its cause: a fence
-    refusal's kind and fence id, the fence id of a lease the lease store did not answer
-    for (its operation is the lease's name, never logged), or another Loom error's
-    operation, unless it names a lease."""
+    """`error_summary`, plus a fence error's kind and fence id, or a Loom error's
+    operation when it names no lease. A lease store error gives its lease's fence id: its
+    operation is the lease's name, never logged."""
     out = error_summary(error)
     if isinstance(error, FenceUnavailableError):
         if error.kind:
@@ -72,8 +71,8 @@ _admissions: ContextVar[list[tuple[float, str]] | None] = ContextVar(
 
 @contextmanager
 def counting_admission() -> Iterator[list[tuple[float, str]]]:
-    """Record every fence admission in the block, the sends it gathers included, in the
-    list it yields: (seconds waited, whether admitted or not; the last busy fence it met)."""
+    """Each admission in the block, the sends it gathers included, appends (seconds it
+    waited, last busy fence id or '') to the list it yields."""
     waits: list[tuple[float, str]] = []
     token = _admissions.set(waits)
     try:
@@ -183,28 +182,10 @@ async def _admit(names: list[str], ttl: float, ch: Any, wait_s: float) -> list[l
     """The leases on `names`, retried while a key is busy for up to `wait_s`. The wait,
     and the last busy fence met, go to `counting_admission`'s list when one is set."""
     started = time.monotonic()
-    busy: list[str] = []
-    try:
-        return await _admit_within(names, ttl, ch, wait_s, busy)
-    finally:
-        waits = _admissions.get()
-        if waits is not None:
-            waits.append((time.monotonic() - started, busy[-1] if busy else ""))
-
-
-async def _admit_within(
-    names: list[str], ttl: float, ch: Any, wait_s: float, busy: list[str]
-) -> list[leases.Lease]:
-    if wait_s <= 0:
-        try:
-            return await _take_all(names, ttl, ch)
-        except FenceUnavailableError as e:
-            busy.append(e.fence)
-            raise
-
+    last_busy = ""
     loop = asyncio.get_running_loop()
     loop_until = loop.time() + wait_s
-    until = time.monotonic() + wait_s
+    until = started + wait_s
     deadline = asyncio.timeout_at(loop_until)
     held: list[leases.Lease] = []
     admitted = False
@@ -216,10 +197,16 @@ async def _admit_within(
         return FenceUnavailableError(
             "write fence admission exceeded its deadline",
             kind="admission_deadline",
-            fence=busy[-1] if busy else "",
+            fence=last_busy,
         )
 
     try:
+        if wait_s <= 0:
+            try:
+                return await _take_all(names, ttl, ch)
+            except FenceUnavailableError as e:
+                last_busy = e.fence
+                raise
         async with deadline:
             while True:
                 if left() <= 0:
@@ -227,10 +214,10 @@ async def _admit_within(
                 try:
                     held = await _take_all(names, ttl, ch)
                 except FenceUnavailableError as e:
-                    busy.append(e.fence)
+                    last_busy = e.fence
                     remaining = left()
                     if remaining <= 0:
-                        raise
+                        raise past_deadline() from None
                     # Release partial batches before waiting for overlapping keys.
                     await asyncio.sleep(min(0.1, remaining))
                     continue
@@ -245,6 +232,9 @@ async def _admit_within(
             raise
         raise past_deadline() from None
     finally:
+        waits = _admissions.get()
+        if waits is not None:
+            waits.append((time.monotonic() - started, last_busy))
         if held and not admitted:
             await finish_cleanup(_release_all(held), name="lease_writes.release")
 

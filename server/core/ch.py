@@ -989,7 +989,7 @@ class LateSendError(BackendUnavailableError):
     """A send the start guard refused for starting after its deadline (`late_send`)."""
 
 
-def late_send(e: BaseException, what: str) -> Exception | None:
+def late_send(e: BaseException, what: str) -> LateSendError | None:
     """The answer to `what` refused for starting after its deadline (`start_guard`), or
     None for any other error."""
     if not is_throw_if_refusal(e, DEADLINE_MESSAGE):

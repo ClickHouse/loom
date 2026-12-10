@@ -1496,18 +1496,19 @@ these stores, and no partition of it passed 7 in any of a run's samples. The dec
 
 A series is used only when every write each of its runs served was published by its own
 process's flush before its settle ended. The other series left writes to the delivery worker
-through parked refusal fences. A send whose insert failed after it passed its fences
-(ClickHouse refused it short of disk space, code 243; it started too late for the start
-guard after the host stalled; `rmt_carry` refused it before sending) cannot tell whether the
-insert started, so it leaves its fences to expire, 142 s at the defaults. A flush that meets
-one of those stripes waits at it up to the 60 s write limit, and its process, which sends
-one flush at a time, holds every later commit in its queue meanwhile: their 4 s leases run
-out there (`stage=queued`), and the waiting flush ends at the limit
-(`kind=admission_deadline`, `fence_wait_s=60.01`, naming the parked fence). These series ran
-on one shared host with ClickHouse (on a 2 GiB tmpfs) and Postgres on tmpfs, five runs each
-unless noted, at 8 writes a second for 120 s with a 30 s settle; the counts are the server
-logs' lines (`pg_batch: left to the delivery worker`, by stage and cause, and `lease_writes:
-fences left to expire`), and the runs are not in the artifact:
+through parked refusal fences. A send treats any error after it passed its fences as one
+that may have started the insert, including a refusal known to precede the send, so it
+leaves its fences to expire, 142 s at the defaults. Here ClickHouse refused the insert short
+of disk space (code 243), it started too late for the start guard after the host stalled, or
+`rmt_carry` refused it before sending. A flush that meets one of those stripes waits at it
+up to the 60 s write limit, and its process, which sends one flush at a time, holds every
+later commit in its queue meanwhile: their 4 s leases run out there (`stage=queued`), and
+the waiting flush ends at the limit (`kind=admission_deadline`, `fence_wait_s=60.01`, naming
+the parked fence). These series ran on one shared host with ClickHouse (on a 2 GiB tmpfs)
+and Postgres on tmpfs, five runs each unless noted, at 8 writes a second for 120 s with a
+30 s settle; the counts are the server logs' lines (`pg_batch: left to the delivery worker`,
+by stage and cause, and `lease_writes: fences left to expire`), and the runs are not in the
+artifact:
 
 | Series                              | Runs with hand-offs | Writes left | Queued behind a flush | At a fence | Lease store | Other | Sends that parked fences | On a parked fence | Write p99, median run | 1-minute load |
 | ----------------------------------- | ------------------- | ----------- | --------------------- | ---------- | ----------- | ----- | ------------------------ | ----------------- | --------------------- | ------------- |

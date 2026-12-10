@@ -966,8 +966,8 @@ def _hand_offs(caplog: pytest.LogCaptureFixture) -> list[dict[str, str]]:
         if "left to the delivery worker: stage=" not in line:
             continue
         head, rest = line.split(" cause=", 1)
-        cause, tail = rest.split(" group=", 1)
-        fields = dict(f.split("=", 1) for f in ("group=" + tail).split(" "))
+        cause, tail = rest.split(" flush_size=", 1)
+        fields = dict(f.split("=", 1) for f in ("flush_size=" + tail).split(" "))
         out.append({"stage": head.rsplit("=", 1)[1], "cause": cause, **fields})
     return out
 
@@ -996,7 +996,23 @@ async def test_a_lease_run_out_behind_a_flush_at_the_fences_logs_stage_queued(
     assert float(line["lease_left_s"]) == pytest.approx(-2.0)
     assert float(line["flush_s"]) == pytest.approx(6.0)
     assert float(line["fence_wait_s"]) == pytest.approx(6.0)
-    assert line["ahead_fence"] == "abababab/3" and line["group"] == "1"
+    assert line["ahead_fence"] == "abababab/3" and line["flush_size"] == "1"
+
+
+async def test_a_lease_run_out_waiting_for_the_pace_names_no_flush_ahead(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A flush that ended before the commit was queued did not hold it in the queue: the
+    line names no flush ahead, though one waited at a fence before."""
+    batch = _Batching(monkeypatch, interval_ms=30_000)
+    batch.fence_waits = [(6.0, "abababab/3")]
+    with caplog.at_level(logging.WARNING, logger=pg_batch.__name__):
+        await batch.submit("first", 1)
+        with pytest.raises(pg_lease.PublicationPending):
+            await batch.submit("late", 2, lease_s=4)  # the pace holds it 24 s
+    [line] = _hand_offs(caplog)
+    assert line["stage"] == "queued" and float(line["queued_s"]) == pytest.approx(24.0)
+    assert (line["flush_s"], line["fence_wait_s"], line["ahead_fence"]) == ("0.00", "0.00", "")
 
 
 async def test_a_lease_run_out_during_the_heads_read_logs_stage_after_read(
@@ -1024,7 +1040,7 @@ async def test_a_group_clickhouse_did_not_answer_logs_stage_unanswered(
     assert {line["cause"] for line in lines} == {
         "BackendUnavailableError status 503 operation=insert"
     }
-    assert {line["group"] for line in lines} == {"2"} and batch.handed_over == []
+    assert {line["flush_size"] for line in lines} == {"2"} and batch.handed_over == []
 
 
 async def test_a_commit_refused_alone_logs_stage_refused(
@@ -1037,7 +1053,7 @@ async def test_a_commit_refused_alone_logs_stage_refused(
             batch.submit("good", 1), batch.submit("bad", 2), return_exceptions=True
         )
     [line] = _hand_offs(caplog)
-    assert (line["stage"], line["cause"], line["group"]) == ("refused", "RuntimeError", "2")
+    assert (line["stage"], line["cause"], line["flush_size"]) == ("refused", "RuntimeError", "2")
     assert "a send of 2 commits together was refused (RuntimeError); one at a time" in caplog.text
 
 
@@ -1090,7 +1106,11 @@ async def test_a_flush_that_fails_logs_stage_flush_failed(
     with pytest.raises(pg_lease.PublicationPending):
         await entry
     [line] = _hand_offs(caplog)
-    assert (line["stage"], line["cause"], line["group"]) == ("flush_failed", "CancelledError", "1")
+    assert (line["stage"], line["cause"], line["flush_size"]) == (
+        "flush_failed",
+        "CancelledError",
+        "1",
+    )
 
 
 async def test_a_lease_store_refusal_at_admission_logs_its_kind_and_fence_id(
