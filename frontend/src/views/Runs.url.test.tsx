@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, listRunsPage, PASS_AGENT, type RunGetResponse, type RunRow } from "../api";
+import { ApiError, type Coverage, listRunsPage, PASS_AGENT, type RunGetResponse, type RunRow } from "../api";
 import { toastError } from "../components/Toast";
 import { readPlace } from "../lib/place";
 import { useStore } from "../lib/state";
@@ -380,10 +380,24 @@ describe("Runs starts from the agent its address names", () => {
 // runs that were served the memory, and a chip says so and removes the filter.
 describe("Runs starts from the memory its address names", () => {
   const asked = () => vi.mocked(listRunsPage).mock.calls.map(([, opts]) => [opts?.servedKey, opts?.memoryActivity]);
+  // What run.list answers beside the runs that were served a key.
+  const COVERAGE: Coverage = {
+    clock: "record",
+    known_as_of: "2026-09-21T17:00:00Z",
+    namespace: "ns",
+    complete: true,
+    gaps: [],
+    summary: "Receipts as recorded now in namespace ns: complete.",
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(listRunsPage).mockImplementation(async () => ({ runs: [listed], total: 1, paged: true }));
+    vi.mocked(listRunsPage).mockImplementation(async (_id, opts) => ({
+      runs: [listed],
+      total: 1,
+      paged: true,
+      coverage: opts?.servedKey ? COVERAGE : null,
+    }));
     useStore.setState({
       authed: true,
       whoami: null,
@@ -432,5 +446,56 @@ describe("Runs starts from the memory its address names", () => {
     await screen.findByRole("button", { name: "fix the thing" });
     expect(asked()).toEqual([["", "with"]]);
     expect(screen.queryByText("Runs that read")).toBeNull();
+  });
+
+  // Fails when "Runs that read this", chosen while the page is open (a memory opened from a
+  // run's read list), changes the address alone: the list stays every run, with no chip,
+  // folded, and the run stays open though the address no longer names it.
+  it("a navigation to the key while the page is open filters the list and closes the run", async () => {
+    getRun.mockImplementation(async (_id, runId) => answer(runId === listed.run_id ? listed : null));
+    show(HOME);
+    await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    await screen.findByRole("dialog", { name: "fix the thing" });
+    act(() => useStore.getState().navigate("runs", { query: { served_key: "deploy/window" } }));
+    await waitFor(() => expect(asked().at(-1)).toEqual(["deploy/window", ""]));
+    expect(screen.getByText("Runs that read")).toBeInTheDocument();
+    expect(screen.getByText("deploy/window")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(address()).toBe(`${HOME}&served_key=deploy%2Fwindow`);
+    // Back to the entry without the key lists every run again.
+    window.history.replaceState(null, "", HOME);
+    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() => expect(asked().at(-1)?.[0]).toBe(""));
+    expect(screen.queryByText("Runs that read")).toBeNull();
+  });
+
+  // Fails when the page of a server that did not read the key, which is every run, is drawn
+  // under the chip as the runs that read the memory.
+  it("an answer with no coverage is not drawn as the runs that read the key", async () => {
+    vi.mocked(listRunsPage).mockImplementation(async () => ({ runs: [listed], total: 1, paged: true }));
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("its answer carries no coverage");
+    expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull();
+    expect(screen.getByText("Runs that read")).toBeInTheDocument();
+    // Without the key the same page is the list.
+    await userEvent.click(screen.getByRole("button", { name: "Stop filtering by deploy/window" }));
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  // Fails when a list that leaves out runs the memory was served to reads as the whole list.
+  it("a cut answer says so in the server's sentence", async () => {
+    const summary = "Receipts as recorded now in namespace ns: incomplete.";
+    vi.mocked(listRunsPage).mockImplementation(async () => ({
+      runs: [listed],
+      total: 1,
+      paged: true,
+      coverage: { ...COVERAGE, complete: false, gaps: [{ kind: "receipts", reason: "cut" }], summary },
+    }));
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(screen.getByText(summary)).toBeInTheDocument();
+    expect(screen.getByText("incomplete")).toBeInTheDocument();
   });
 });

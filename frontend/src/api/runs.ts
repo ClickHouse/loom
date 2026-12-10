@@ -86,6 +86,9 @@ export interface RunListPage {
   // False when the server does not page (a replica a release behind): it ignores `offset`
   // and answers its newest runs with no total.
   paged: boolean;
+  // What the answer to `servedKey` covers; null when the server sent none. A replica a
+  // release behind ignores the key and answers every run, with no coverage.
+  coverage?: Coverage | null;
 }
 
 /** The agent a curator pass's row is filed under (`PASS_AGENT`, server/tasks/domain/session_runs.py). */
@@ -110,7 +113,12 @@ export async function listRunsPage(
 ): Promise<RunListPage> {
   // Cut by characters (code points, as the server counts), never inside one.
   const q = opts.q ? Array.from(opts.q.trim()).slice(0, RUN_LIST_MAX_Q).join("") : undefined;
-  const out = await post<{ runs: RunRow[]; total?: number; ignored_args?: string[] }>(
+  const out = await post<{
+    runs: RunRow[];
+    total?: number;
+    ignored_args?: string[];
+    coverage?: Coverage | null;
+  }>(
     "/v1/run.list",
     {
       org: id.org,
@@ -130,7 +138,7 @@ export async function listRunsPage(
   );
   const total = typeof out.total === "number" ? out.total : null;
   const paged = opts.offset ? !(out.ignored_args ?? []).includes("offset") : total !== null;
-  return { runs: out.runs || [], total, paged };
+  return { runs: out.runs || [], total, paged, coverage: out.coverage ?? null };
 }
 
 // The page's rows alone, for callers that do not page.

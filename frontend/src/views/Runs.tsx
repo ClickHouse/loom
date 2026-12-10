@@ -14,12 +14,15 @@ import {
   isPassRun,
   listRunsPage,
   RUN_LIST_MAX_OFFSET,
+  type Coverage,
   type RunGetResponse,
   type RunOrder,
   type RunRow,
   type RunStatus,
 } from "../api";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
+import { useUrlParam } from "../lib/useUrlParam";
+import { NOT_ANSWERED } from "../lib/pastTimeWords";
 import {
   Chip,
   ListRow,
@@ -51,7 +54,7 @@ import { ListToolbar, ListToolbarSearch } from "../components/ui/ListToolbar";
 import { DraftSearch } from "../components/ui/DraftSearch";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { RunGrade } from "../flows/RunGrade";
-import { RunReliance } from "../flows/RunReliance";
+import { CoverageLine, RunReliance } from "../flows/RunReliance";
 import { canWrite, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { focusViewHeading } from "../lib/place";
@@ -563,6 +566,8 @@ interface Shown {
   key: string;
   /** The filters alone: the total holds across a page-size change. */
   filterKey: string;
+  /** What the answer says it covers; null when it says nothing. */
+  coverage: Coverage | null;
 }
 
 /** The run the replay is asked for: the list's row when a row opened it, the id alone when
@@ -690,6 +695,17 @@ export function Runs() {
     setPage(0);
     setViewParam("served_key", null);
   };
+  // The address moved while the page is open: a memory's "Runs that read this" chosen on
+  // this page, or Back or Forward between two of its entries. The list is the one the
+  // address names, from its first page and unfolded as a link opens it, and the open run
+  // is the one the address names, or none.
+  const linkedKey = useUrlParam("served_key") ?? "";
+  if (linkedKey !== servedKey) {
+    setServedKey(linkedKey);
+    setPage(0);
+    if (linkedKey) setHideConn(false);
+    setOpened(linkedRun);
+  }
 
   const scope = `${identity.org}\n${identity.namespace}`;
   // Another namespace is another list: its first page, nothing on screen, before its first
@@ -769,6 +785,7 @@ export function Runs() {
           pageSize,
           key: readKey,
           filterKey,
+          coverage: p.coverage ?? null,
         }));
         setLoading(false);
         const seen = p.runs.map((r) => r.agent).filter(Boolean);
@@ -836,8 +853,18 @@ export function Runs() {
     [local, shown, q, order],
   );
   // It answered as many as it sends: the server holds more than these.
-  const capped = local && shown !== null && shown.runs.length >= LOCAL_LIMIT;
-  const rows = localRows ? localRows.slice(page * pageSize, (page + 1) * pageSize) : (shown?.runs ?? []);
+  // The runs that read a memory, asked of a server that did not read the field: a replica a
+  // release behind answers every run with no coverage, which is not drawn as that list.
+  const answered = shown !== null && shown.filterKey === filterKey;
+  const unanswered = servedKey !== "" && error === null && answered && !shown?.coverage;
+  // The memory's receipts name more runs than the list keeps: the server's sentence says so.
+  const partial = servedKey !== "" && error === null && answered && shown?.coverage?.complete === false;
+  const capped = local && shown !== null && !unanswered && shown.runs.length >= LOCAL_LIMIT;
+  const rows = unanswered
+    ? []
+    : localRows
+      ? localRows.slice(page * pageSize, (page + 1) * pageSize)
+      : (shown?.runs ?? []);
   const busy = loading && shown !== null;
   // The opened run as run.get answers it: the list row carries only RUNS_FIELDS.
   // A run.get answer for the run opened before is not this one's.
@@ -854,7 +881,12 @@ export function Runs() {
   const searching = q !== "" || filter !== "" || agent !== "" || servedKey !== "";
   // The read of what is asked now answered with no rows, on the first page shown.
   const nothingShown =
-    error === null && shown !== null && !loading && rows.length === 0 && (localRows ? page : shown.page) === 0;
+    error === null &&
+    shown !== null &&
+    !loading &&
+    !unanswered &&
+    rows.length === 0 &&
+    (localRows ? page : shown.page) === 0;
   // The fold hides runs with no memory activity on the server, so an empty folded first
   // page cannot tell an empty namespace from one whose runs are all hidden: one read of a
   // single run, unfolded, says which. Until it answers the page says nothing more; a failed
@@ -1054,6 +1086,12 @@ export function Runs() {
         <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
           <span className="text-text-muted">Runs that read</span>
           <Chip label={servedKey} mono onRemove={dropServedKey} removeLabel={`Stop filtering by ${servedKey}`} />
+        </div>
+      )}
+      {unanswered && <Alert role="alert" state="danger" size="small" text={NOT_ANSWERED} className="mb-3" />}
+      {partial && (
+        <div className="mb-3">
+          <CoverageLine coverage={shown?.coverage} />
         </div>
       )}
 

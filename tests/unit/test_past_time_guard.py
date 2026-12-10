@@ -182,8 +182,9 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
 ) -> None:
     """A read of a named version judges its key by the versions at or below the one
     asked, as a read by key does. Fails when a key with a version a consolidation wrote
-    below the asked one is served while a user's erasure is unfinished, or when a
-    version above the asked one hides a key."""
+    below the asked one is served while a user's erasure is unfinished, when a version
+    above the asked one hides a key, or when a key that holds a full list of versions
+    above the asked one is judged without the versions below it."""
     from datetime import UTC, datetime
 
     from server.memory.store import past_time as store
@@ -191,6 +192,8 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
 
     written = datetime(2030, 1, 1, tzinfo=UTC)
     low, asked, above = (1_900_000_000_000_000_000 + n for n in (1, 2, 3))
+    # The newest version of a key that holds a full list of versions above `asked`.
+    top = asked + store.VERSIONS_PER_KEY
 
     def row(key: str, version: int, tags: list[str], value: str = "") -> MemoryRow:
         return MemoryRow(
@@ -216,6 +219,7 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
 
     history = {
         key_id("merged_below"): [
+            row("merged_below", above, []),
             row("merged_below", asked, []),
             row("merged_below", low, ["consolidated"]),
         ],
@@ -223,15 +227,24 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
             row("merged_above", above, ["consolidated"]),
             row("merged_above", asked, []),
         ],
+        key_id("long"): [
+            *(row("long", version, []) for version in range(top, asked, -1)),
+            row("long", asked, []),
+            row("long", low, ["consolidated"]),
+        ],
     }
-    text_read: list[bool] = []
+    # Each read of the versions at or below a bound: the keys, the bound, with text.
+    reads: list[tuple[list[store.KeyId], int, bool]] = []
 
     async def version_rows(org: str, namespace: str, versions: Any, **_: Any) -> dict:
         return {(key, version): row(key[3], version, [], "the text") for key, version in versions}
 
     async def versions_at(org: str, namespace: str, ids: Any, record_ns: int, **kw: Any) -> dict:
-        text_read.append(kw["text"])
-        return {key: [r for r in history[key] if r.version <= record_ns] for key in ids}
+        reads.append((list(ids), record_ns, kw["text"]))
+        return {
+            key: [r for r in history[key] if r.version <= record_ns][: store.VERSIONS_PER_KEY]
+            for key in ids
+        }
 
     async def bounds_and_heads(org: str, namespace: str, ids: Any, bound: int, **_: Any) -> Any:
         bounds = {
@@ -265,10 +278,22 @@ async def test_a_named_version_is_fenced_by_the_keys_lower_versions(
     monkeypatch.setattr(past_time.settings, "retention_memory_days", 0)
 
     below, over = (key_id("merged_below"), asked), (key_id("merged_above"), asked)
-    read = await past_time.read_versions("o", "n", [below, over], started_s=0, admitted=True)
+    # A later version of a key of the request puts the request's highest version above
+    # the others: each key is still judged by its versions at or below its own.
+    later = (key_id("merged_below"), above)
+    # The newest version and an early one of a key with a full list between them.
+    newest, early = (key_id("long"), top), (key_id("long"), asked)
+    read = await past_time.read_versions(
+        "o", "n", [below, over, later, newest, early], started_s=0, admitted=True
+    )
 
     assert read.answers[below].found is False and read.answers[below].dropped is True
     served = read.answers[over].row
     assert served is not None and served.value == "the text"
-    # The fence reads the lower versions with no text.
-    assert text_read == [False]
+    # The list of the key's newest versions ends above the early one, so the key is
+    # read again at it and the consolidated version below it hides the key.
+    assert read.answers[early].found is False and read.answers[early].dropped is True
+    # The fence reads the lower versions with no text: every key at the highest
+    # version asked, then the key with a full list at its early version.
+    ids = [key_id("merged_below"), key_id("merged_above"), key_id("long")]
+    assert reads == [(ids, top, False), ([key_id("long")], asked, False)]

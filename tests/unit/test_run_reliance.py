@@ -477,52 +477,49 @@ async def test_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_todays_text_of_many_identities_is_one_read(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Items that changed under several identities read today's text at once, with every
-    axis open; a key whose newest row is another identity's is then read under its own.
-    Fails when each identity costs a read, when another identity's row of a key fills
-    the item, or when such a key is left with no text."""
+    """Items that changed under several identities read today's text in one read, each
+    by the identity its head was judged under. Fails when each identity costs a read,
+    when the read opens an identity axis, when a row labelled high or a row at another
+    version than the head's fills an item, or when a key the read does not answer
+    gains a text."""
     from types import SimpleNamespace
 
     from server.memory.app import past_time
     from server.tasks.api.models_run import RunRelianceNow
     from server.tasks.app import run_as_served
 
-    def row(agent: str, key: str, version: int, value: str, sensitivity: str = "") -> Any:
-        return SimpleNamespace(
-            agent=agent,
-            user_id="-",
-            session_id="-",
-            memory_key=key,
-            version=version,
-            value=value,
-            sensitivity=sensitivity,
-        )
+    def row(version: int, value: str, sensitivity: str = "") -> Any:
+        return SimpleNamespace(version=version, value=value, sensitivity=sensitivity)
 
-    reads: list[tuple[tuple[str, str, str], list[str]]] = []
-    # Every agent holds one key of its own; agent a's "both" is older than agent z's.
-    newest = [row(f"a{i}", f"k{i}", 5, f"text {i}") for i in range(4)]
-    newest += [row("z", "both", 9, "the other identity's text")]
-    own = {("a0", "-", "-"): [row("a0", "both", 5, "text of a0")]}
+    def key_id(agent: str, key: str) -> tuple[str, str, str, str]:
+        return (agent, "-", "-", key)
 
-    async def rows_today(_org: str, _ns: str, identity: Any, keys: Any) -> list[Any]:
-        reads.append((identity, sorted(keys)))
-        return newest if identity == ("*", "*", "*") else own[identity]
+    reads: list[list[tuple[str, str, str, str]]] = []
+    # Every agent holds one key of its own, and agent a0 a second one, labelled since,
+    # and a third, written again after its head was judged. Agent a3's key is gone.
+    today = {key_id(f"a{i}", f"k{i}"): row(5, f"text {i}") for i in range(3)}
+    today[key_id("a0", "labelled")] = row(5, "a text labelled high", "high")
+    today[key_id("a0", "rewritten")] = row(9, "a later text")
+
+    async def rows_today(_org: str, _ns: str, ids: Any) -> dict[Any, Any]:
+        reads.append(list(ids))
+        return {i: today[i] for i in ids if i in today}
 
     monkeypatch.setattr(past_time, "rows_today", rows_today)
     content = run_as_served.Content()
-    changed = {(f"a{i}", "-", "-"): [f"k{i}"] for i in range(4)}
-    changed[("a0", "-", "-")].append("both")
-    for keys in changed.values():
-        for key in keys:
-            content.now[(MEMORY, key)] = RunRelianceNow(found=True, version="5")
+    changed = [*today, key_id("a3", "k3")]
+    for *_, key in changed:
+        content.now[(MEMORY, key)] = RunRelianceNow(found=True, version="5")
     await run_as_served._todays_values("o", "n", changed, content)
 
-    assert reads == [
-        (("*", "*", "*"), ["both", "k0", "k1", "k2", "k3"]),
-        (("a0", "-", "-"), ["both"]),
-    ]
-    values = {key: now.value for (_, key), now in content.now.items()}
-    assert values == {"both": "text of a0", **{f"k{i}": f"text {i}" for i in range(4)}}
+    assert reads == [changed]
+    now = {key: (item.value, item.withheld) for (_, key), item in content.now.items()}
+    assert now == {
+        **{f"k{i}": (f"text {i}", "") for i in range(3)},
+        "labelled": (None, "high"),
+        "rewritten": (None, ""),
+        "k3": (None, ""),
+    }
 
 
 # ------------------------------------------------------- the handler and the read

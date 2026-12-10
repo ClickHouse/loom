@@ -15,7 +15,8 @@ import {
   type SearchHit,
   type SearchTraceLogRow,
 } from "../api";
-import { NOT_ANSWERED, PastTimeControl, SINCE, WITHHELD_WORDS, usePastTime } from "../components/PastTimeControl";
+import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
+import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
 import { useStore, useIdentity } from "../lib/state";
 import { PageContainer } from "../layout/PageContainer";
 import { MemoryTabs } from "../components/MemoryTabs";

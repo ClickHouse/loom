@@ -265,17 +265,37 @@ async def version_rows(
 # with more is reported as cut
 LADDER_VERSIONS = 512
 
-# Every version of each key, under every identity that holds it, with no value column:
-# the key's bloom index prunes it.
+# Every version of each key, under every identity that holds it, with no value column.
+# A receipt names a key and no identity, so the inner read names the identities that
+# hold each key from the table's `by_key` projection, which is sorted by the key: it
+# reads each key's range. It runs without FINAL, which no projection serves, and only
+# names identities: every version comes from the outer read, a primary-key range an
+# identity and key, as every other read of the history reads it.
 _LADDER_SQL = """
         SELECT agent, user_id, session_id, memory_key, version,
                toStringCutToZero(content_sha256) AS sha256
         FROM loom.memory_versions FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND memory_key IN {keys:Array(String)}/*scope*/
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+          AND (agent, user_id, session_id, memory_key) IN (
+              SELECT agent, user_id, session_id, memory_key
+              FROM loom.memory_versions
+              WHERE org = {org:String} AND namespace = {ns:String}
+                AND memory_key IN {keys:Array(String)}/*scope*/
+          )/*scope*/
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
         """
+
+# Today's row of each key, a live one, whole: a primary-key range a key.
+_TODAY_SQL = (
+    _MEMORY_FINAL_PROJECTION
+    + """
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+          AND (agent, user_id, session_id, memory_key)
+              IN {ids:Array(Tuple(String, String, String, String))}/*scope*/
+        WHERE tombstoned_at IS NULL
+        """
+)
 
 
 async def ladder(
@@ -311,6 +331,33 @@ async def ladder(
             continue
         out.setdefault(key_id[3], []).append((key_id, int(r["version"]), str(r["sha256"])))
     return out, cut
+
+
+async def rows_today(
+    org: str,
+    namespace: str,
+    ids: Sequence[KeyId],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[KeyId, MemoryRow]:
+    """Today's row of each of `ids` inside `scope`, whole and with its text; a key that
+    is deleted or holds no row is absent. Under the Postgres authority the rows are the
+    authority's heads."""
+    if not ids:
+        return {}
+    if pg.enabled():
+        found = await pg_memory.heads_by_keys([(org, namespace, *i) for i in ids])
+        rows = [_hydrate(raw) for raw in found.values()]
+        return {
+            (r.agent, r.user_id, r.session_id, r.memory_key): r
+            for r in rows
+            if row_in_read_scope(scope, r.user_id, r.session_id)
+        }
+    ch = ch or _default_client()
+    params = _base(org, namespace, ids)
+    sql = _TODAY_SQL.replace(_SCOPE, scope_and(scope, params))
+    return {_key_id(r): _hydrate(r) for r in await query_all_sliced(ch, sql, params, "ids")}
 
 
 def _key_bounds(r: Any) -> KeyBounds:

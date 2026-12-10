@@ -3610,12 +3610,29 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `value_preview` String MATERIALIZED substring(value, 1, 2048),
     `value_len` UInt32 MATERIALIZED length(value),
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
-    INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
+    PROJECTION by_key
+    (
+        SELECT
+            org,
+            namespace,
+            memory_key,
+            agent,
+            user_id,
+            session_id
+        ORDER BY
+            org,
+            namespace,
+            memory_key,
+            agent,
+            user_id,
+            session_id
+    )
 )
 ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(created_at)
 ORDER BY (org, namespace, agent, user_id, session_id, memory_key, version)
-SETTINGS index_granularity = 128, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 128, non_replicated_deduplication_window = 1000, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.memory_webhook_attempts
 CREATE TABLE IF NOT EXISTS loom.memory_webhook_attempts

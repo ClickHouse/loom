@@ -237,7 +237,7 @@ function Answer({
 /** The server's own sentence on what the answer covers, with the mark every answer about
  *  another time carries: a run with no record is then not read as a run that was served
  *  nothing. A server a release behind sends none, and nothing is drawn. */
-function CoverageLine({ coverage }: { coverage?: Coverage | null }) {
+export function CoverageLine({ coverage }: { coverage?: Coverage | null }) {
   if (!coverage) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
@@ -477,10 +477,14 @@ function Now({ item }: { item: RunRelianceItem }) {
   if (!now) return null;
   if (!now.found) return <span className="text-text-muted">Not served today</span>;
   if (now.withheld) return <span className="text-text-muted">Withheld: open the memory to read it</span>;
+  // An item with no served text (its receipts name no revision, or none is retained) has
+  // nothing today's can be the same as.
+  const served = item.revisions.find((r) => r.served)?.served;
+  if (!served) return <span className="text-text-muted">Served today: open the item to read it</span>;
   if (now.value === null || now.value === undefined) {
     // A document's and a skill's text of today is not in the answer: the newest revision
     // the history holds says whether the item changed since.
-    const changed = item.revisions.find((r) => r.served)?.served?.since === "changed";
+    const changed = served.since === "changed";
     return <span className="text-text-muted">{changed ? "Changed: open the item to read it" : "Same as served"}</span>;
   }
   return <p className="whitespace-pre-wrap break-words">{shown(now.value)}</p>;

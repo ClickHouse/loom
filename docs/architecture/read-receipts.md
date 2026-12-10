@@ -701,6 +701,17 @@ was served nothing.
   receipt names (`doc_version`, `chunk_idx`), a skill's body from the skill's rows at
   the revision the receipt names. A call with `include_content` names no other
   namespace.
+- **A memory's versions are found by its key.** A receipt names the key and no
+  identity, and `loom.memory_versions` is sorted by the identity before the key. The
+  table carries a ClickHouse projection, `by_key`, that holds the key columns of each
+  part sorted by `(org, namespace, memory_key, agent, user_id, session_id)`. One
+  statement names the identities that hold each key from the projection, a range a
+  key, and reads their versions from the table's own order, a range an identity and
+  key; today's text of the items that changed since is one more statement by identity
+  and key. Each statement reads the ranges of the run's items, whatever the namespace
+  holds: `tests/integration/test_run_as_served_scale.py` bounds the rows each reads by
+  the items. The projection names identities and serves no version, so an identity it
+  still lists for a key whose rows a delete removed adds nothing to the answer.
 - **`match` says how the history names a memory revision**, by the first that holds:
   `hash`, a version with the content hash the read held; `version`, the version the
   receipt names, or, when the memory history holds no version there, the namespace's

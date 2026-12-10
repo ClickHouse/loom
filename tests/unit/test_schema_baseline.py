@@ -216,6 +216,7 @@ def test_the_journal_files() -> None:
         "167_shared_versions.sql",
         "168_cost_rollup_ingested_at.sql",
         "169_read_receipts_as_of.sql",
+        "170_memory_versions_by_key.sql",
     ]
 
 

@@ -645,6 +645,8 @@ describe("RunReliance", () => {
             ],
             now: { found: true },
           }),
+          // The receipts name no revision: a passage of the row, with no version and no hash.
+          item({ key: "unnamed", revisions: [{ versions: [], match: "none" }], now: { found: true, value: null } }),
         ],
         { coverage: coverage() },
       ),
@@ -672,6 +674,11 @@ describe("RunReliance", () => {
     const gone = await rowOf("gone");
     expect(within(gone).getByText("Not retained")).toBeInTheDocument();
     expect(within(gone).getByText("Not served today")).toBeInTheDocument();
+    // An item with no served text has nothing today's can be the same as.
+    const unnamed = await rowOf("unnamed");
+    expect(within(unnamed).getByText("Not retained")).toBeInTheDocument();
+    expect(within(unnamed).getByText("Served today: open the item to read it")).toBeInTheDocument();
+    expect(within(unnamed).queryByText("Same as served")).toBeNull();
     expect(within(await rowOf("secret")).getAllByText("Withheld: open the memory to read it")).toHaveLength(2);
     expect(within(await rowOf("scrubbed")).getByText("Redacted")).toBeInTheDocument();
     // The receipt's version is gone: the text is marked as the nearest one retained.

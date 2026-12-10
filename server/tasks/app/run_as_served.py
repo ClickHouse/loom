@@ -252,7 +252,6 @@ def _item_revisions(
             if copy is None:
                 out.append(_unmatched(revision, content, "memory"))
                 continue
-            newest_since = newest_since or copy.copy.since
             out.append(_stamped(revision, match.match, _served_shared(copy)))
             continue
         target = (
@@ -298,36 +297,19 @@ def _item_now(
 
 
 async def _todays_values(
-    org: str, namespace: str, changed: dict[tuple[str, str, str], list[str]], content: Content
+    org: str, namespace: str, changed: Sequence[KeyId], content: Content
 ) -> None:
-    """Today's text of the items that changed, as a bulk read by key reads it. Items
-    under several identities are read at once with every axis open, which answers the
-    newest row of each key: a key whose newest row is another identity's is then read
-    under its own, so the reads grow with such keys and not with the identities."""
+    """Today's text of the items that changed, each read under the identity its head
+    was judged under: one statement, whatever the identities."""
     from server.memory.app import past_time
 
-    def fill(rows: Sequence[Any], holder: dict[str, tuple[str, str, str]]) -> None:
-        for row in rows:
-            if (row.agent, row.user_id, row.session_id) != holder.get(row.memory_key):
-                continue
-            del holder[row.memory_key]
-            was = content.now[(MEMORY, row.memory_key)]
-            if row.sensitivity == "high":
-                content.now[(MEMORY, row.memory_key)] = was.model_copy(update={"withheld": "high"})
-            elif str(row.version) == was.version:
-                content.now[(MEMORY, row.memory_key)] = was.model_copy(update={"value": row.value})
-
-    holder = {key: identity for identity, keys in changed.items() for key in keys}
-    if len(changed) > 1:
-        fill(await past_time.rows_today(org, namespace, ("*", "*", "*"), list(holder)), holder)
-    left: dict[tuple[str, str, str], list[str]] = {}
-    for key, identity in holder.items():
-        left.setdefault(identity, []).append(key)
-    for identity, keys in left.items():
-        fill(
-            await past_time.rows_today(org, namespace, identity, keys),
-            dict.fromkeys(keys, identity),
-        )
+    for key_id, row in (await past_time.rows_today(org, namespace, changed)).items():
+        item_id = (MEMORY, key_id[3])
+        was = content.now[item_id]
+        if row.sensitivity == "high":
+            content.now[item_id] = was.model_copy(update={"withheld": "high"})
+        elif str(row.version) == was.version:
+            content.now[item_id] = was.model_copy(update={"value": row.value})
 
 
 def _shared_now(key: str, shared: SharedVersions) -> RunRelianceNow:
@@ -367,20 +349,23 @@ async def _memory(
     read = await past_time.read_versions(org, namespace, asked, started_s=started_s, admitted=True)
     content.retention_days = read.window.days if read.window else None
     now = utc_now()
-    # The items whose text changed since, by the identity their head is read under.
-    changed: dict[tuple[str, str, str], list[str]] = {}
+    # The items whose text changed since, each under the identity its head is read under.
+    changed: list[KeyId] = []
     for item in items:
+        matches = resolved[item.key]
         newest_since = _item_revisions(
-            item, resolved[item.key], read, shared, ladder.get(item.key, []), content, now
+            item, matches, read, shared, ladder.get(item.key, []), content, now
         )
-        holder = identity.get(item.key)
-        if holder is None and any(match.shared for match in resolved[item.key]):
+        # An item served from the shared copy alone stands beside the copy of today,
+        # whoever else holds a row of the key.
+        if any(m.shared for m in matches) and not any(m.held for m in matches):
             content.now[(MEMORY, item.key)] = _shared_now(item.key, shared)
             continue
+        holder = identity.get(item.key)
         today, high = _item_now(holder, read, now)
         content.now[(MEMORY, item.key)] = today
         if holder is not None and today.found and newest_since == "changed" and not high:
-            changed.setdefault(holder[:3], []).append(item.key)
+            changed.append(holder)
     await _todays_values(org, namespace, changed, content)
 
 

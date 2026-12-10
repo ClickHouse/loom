@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLatestSkill, getSkill, listGrants, skillUsage, type Coverage, type SkillDetail } from "../api";
-import { NOT_ANSWERED } from "../components/PastTimeControl";
+import { NOT_ANSWERED } from "../lib/pastTimeWords";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";

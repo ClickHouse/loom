@@ -273,10 +273,6 @@ export type PastRead =
   | { state: "answered"; answer: MemoryDetail; coverage: Coverage }
   | { state: "failed"; message: string };
 
-// The words a read of another time shares with what a run was served, which loads
-// without the control.
-export { NOT_ANSWERED, SINCE, WITHHELD_WORDS };
-
 /** Reads `memoryKey` at `time` while `enabled` and a time is chosen. */
 export function usePastRead(identity: Identity, memoryKey: string | null, time: PastTime, enabled: boolean): PastRead {
   const [read, setRead] = useState<PastRead>({ state: "idle" });

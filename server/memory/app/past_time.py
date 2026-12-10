@@ -1077,21 +1077,10 @@ class VersionsRead:
     window: Window | None
 
 
-async def rows_today(
-    org: str, namespace: str, identity: tuple[str, str, str], memory_keys: Sequence[str]
-) -> list[MemoryRow]:
-    """Today's rows of `memory_keys` under one identity tuple, as a bulk read by key
-    reads them under the caller's read scope."""
-    import server.memory.store as repo
-
-    agent, user_id, session_id = identity
-    return await repo.get_many_by_keys(
-        repo.Identity(
-            org=org, namespace=namespace, agent=agent, user_id=user_id, session_id=session_id
-        ),
-        list(memory_keys),
-        scope=request_scope(),
-    )
+async def rows_today(org: str, namespace: str, ids: Sequence[KeyId]) -> dict[KeyId, MemoryRow]:
+    """Today's live row of each of `ids` inside the caller's read scope, whole
+    (`store.rows_today`): one statement, a primary-key range a key."""
+    return await store.rows_today(org, namespace, ids, scope=request_scope())
 
 
 async def version_ladder(
@@ -1120,7 +1109,9 @@ async def read_versions(
     it: under the head check, the erasure fence, the label check and the refusal probe
     of `read_keys`, unchanged. The fence judges a key by its versions at or below the
     one asked, read with no text: a version a consolidation wrote below it hides the
-    key under a user's erasure, as it does from a read by key. A version the history
+    key under a user's erasure, as it does from a read by key. A key that holds
+    `VERSIONS_PER_KEY` versions or more above a version asked is read a second time,
+    at that version. A version the history
     no longer holds, and a key those guards hide, answer as a version that never
     existed. `started_s` is when the request began reading: an erasure unfinished
     then, or finished since, fences. Nothing is written. A store, a ledger or a probe
@@ -1141,6 +1132,20 @@ async def read_versions(
             if rows
             else {}
         )
+        # A key's list holds its newest `VERSIONS_PER_KEY` versions at or below
+        # `highest`. A version asked below the newest of a full list may have versions
+        # below it that the list left out, so the key is read again at that version:
+        # the fence then judges it over the versions a read by key at it holds.
+        short: dict[int, list[KeyId]] = {}
+        for key, version in asked:
+            held = below.get(key, [])
+            if version and len(held) >= store.VERSIONS_PER_KEY and version < held[0].version:
+                short.setdefault(version, []).append(key)
+        for version, keys in short.items():
+            again = await store.versions_at(org, namespace, keys, version, scope=scope, text=False)
+            for key, held in again.items():
+                seen = {r.version for r in below[key]}
+                below[key] = [*below[key], *(r for r in held if r.version not in seen)]
         bounds, heads, registration = await store.bounds_and_heads(
             org, namespace, ids, highest, scope=scope
         )

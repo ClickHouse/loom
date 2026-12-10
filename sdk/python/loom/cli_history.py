@@ -1340,7 +1340,9 @@ def render_run(answer: Mapping[str, Any], *, content: bool) -> str:
     for item in answer.get("items") or []:
         revisions = item.get("revisions") or []
         versions = ", ".join(
-            "+".join(r.get("versions") or ["by hash"])
+            "+".join(
+                r.get("versions") or ["not recorded" if r.get("match") == "none" else "by hash"]
+            )
             + (" (past-time read)" if r.get("past_time") else "")
             for r in revisions
         )
@@ -1397,7 +1399,7 @@ def render_served_runs(answer: Mapping[str, Any]) -> str:
     ]
     more = _runs_not_shown(answer)
     if more:
-        lines.append(f"{more} more runs are not shown")
+        lines.append(f"{more} more run{'' if more == 1 else 's'} not shown")
     return _sentence_last(answer, lines or ["no run was served this item"])
 
 

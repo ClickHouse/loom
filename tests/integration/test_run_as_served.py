@@ -200,13 +200,16 @@ async def test_ladder_version_then_nearest_then_none(
 ) -> None:
     """Receipts with no hash, with a version the history does not hold, and with
     neither; a version between two writers' rows of one key; and the version of a
-    shared copy, which the memory history does not hold."""
+    shared copy, which the memory history does not hold, of a key no agent wrote and
+    of a key one agent wrote too."""
     ns = _ns("ladder")
     copy = "the orders cluster is restored from the newest snapshot"
     shared = _share(ch_client, {"org": ORG, "namespace": ns}, "shared_copy", copy, _hours_ago(3))
+    beside = _share(ch_client, {"org": ORG, "namespace": ns}, "copy_and_row", copy, _hours_ago(3))
     async with _agent(control_plane_url, ns) as a, _agent(control_plane_url, ns, "other") as b:
         for key in ("by_version", "by_nearest", "by_nothing"):
             await a.memory.set(key, f"{FIRST} ({key})", memory_type="semantic")
+        await a.memory.set("copy_and_row", SECOND, memory_type="semantic")
         await a.memory.set("two_writers", FIRST, memory_type="semantic")
         await b.memory.set("two_writers", SECOND, memory_type="semantic")
         version = {
@@ -226,10 +229,11 @@ async def test_ladder_version_then_nearest_then_none(
                 ("never_held", 7, ""),
                 ("two_writers", theirs + 5, ""),
                 ("shared_copy", shared, ""),
+                ("copy_and_row", beside, ""),
             ],
             datetime.now(UTC).replace(microsecond=0),
         )
-        answer = await _as_served(a, run, 6)
+        answer = await _as_served(a, run, 7)
 
     items = _by_key(answer)
     assert {key: item["revisions"][0]["match"] for key, item in items.items()} == {
@@ -242,6 +246,7 @@ async def test_ladder_version_then_nearest_then_none(
         "two_writers": "none",
         # The memory history holds no such version: the shared copy at it answers.
         "shared_copy": "version",
+        "copy_and_row": "version",
     }
     assert items["by_version"]["revisions"][0]["served"]["value"] == f"{FIRST} (by_version)"
     assert items["by_nearest"]["revisions"][0]["served"]["value"] == f"{FIRST} (by_nearest)"
@@ -259,6 +264,11 @@ async def test_ladder_version_then_nearest_then_none(
         "value": None,
         "withheld": "",
     }
+    # One agent holds a row of the key too. The run read the copy, so the copy of
+    # today stands beside it, not that agent's row.
+    both = items["copy_and_row"]
+    assert both["revisions"][0]["served"]["value"] == copy
+    assert (both["now"]["version"], both["now"]["value"]) == (str(beside), None)
     kinds = {k["kind"]: k["level"] for k in answer["coverage"]["kinds"]}
     assert kinds["memory"] == "identified"
     assert answer["coverage"]["complete"] is False

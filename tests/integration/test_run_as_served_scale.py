@@ -5,10 +5,10 @@ seeded as the list's scale test seeds them. One run holds a receipt of 200 of th
 half name the version and the hash of a past version, half the version alone. The test
 reads the run with its content, checks that every item is served the text of that
 version, and prints what each statement of one request read and the times of twenty
-requests beside the budget (`pytest -s` shows them). The time is printed and not
-asserted: the ladder statement reads the key columns of the namespace's whole history,
-since a bloom index does not prune a list of 200 keys, so the time grows with the
-namespace. The statements are asserted: they do not grow with the items.
+requests beside the budget (`pytest -s` shows them). The statements are asserted:
+their number does not grow with the items, and the rows each reads are bounded by the
+items, whatever the namespace holds. The time is printed and not asserted: it is the
+machine's as much as the read's.
 """
 
 from __future__ import annotations
@@ -47,6 +47,11 @@ REQUESTS = 20
 # versions, the bounds and heads, the ledger and today's rows. They do not grow with
 # the items, nor with the identities the items are filed under.
 STATEMENTS = 12
+# The most rows one statement reads for each item, whatever the namespace holds: the
+# index granules around a key's versions, of 128 rows each in the memory tables, in
+# each part that holds one. A statement that reads the namespace passes it on the
+# brief's 250,000 keys, where the namespace holds 12,500 version rows an item.
+ROWS_PER_ITEM = 8 * 128
 
 
 def _text(k: int) -> str:
@@ -80,10 +85,11 @@ async def test_two_hundred_items_with_content_measured(
 ) -> None:
     """A run that was served 200 keys of the namespace answers the text of each in a
     fixed number of statements. Fails when an item is not served the version its
-    receipt names or today's text beside it, when the answer is not complete, or when
-    the statements grow with the items or with the identities they are filed under.
-    Prints the rows, the bytes and the time of each statement of one request, and the
-    time of the requests beside the budget."""
+    receipt names or today's text beside it, when the answer is not complete, when
+    the statements grow with the items or with the identities they are filed under, or
+    when a statement reads more rows than the items account for. Prints the rows, the
+    bytes and the time of each statement of one request, and the time of the requests
+    beside the budget."""
     assert KEYS >= ITEMS
     base = _now() - timedelta(days=VERSIONS + 2)
     _seed(ch_client, me, base)
@@ -148,3 +154,5 @@ async def test_two_hundred_items_with_content_measured(
         f"  max {max(times):.3f} s  budget {BUDGET_S:.3f} s at p95"
     )
     assert len(sent) <= STATEMENTS, sent
+    over = [s for s in sent if s[0] > ITEMS * ROWS_PER_ITEM]
+    assert not over, f"a statement reads more than {ROWS_PER_ITEM} rows an item: {over}"

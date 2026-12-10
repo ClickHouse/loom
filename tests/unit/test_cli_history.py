@@ -1147,6 +1147,16 @@ RUN_ANSWER: dict[str, Any] = {
             ],
             "now": {"found": False},
         },
+        {
+            "namespace": "team",
+            "kind": "memory",
+            "key": "rota",
+            "state": "returned",
+            "last_served_at": "2029-12-30T10:00:07.000Z",
+            # The receipts name no revision: neither a version nor a hash.
+            "revisions": [{"versions": [], "past_time": False, "match": "none"}],
+            "now": {"found": True, "version": "1893574800000000002"},
+        },
     ],
 }
 
@@ -1184,6 +1194,11 @@ def test_history_run_prints_coverage_and_exits_3(
     )
     assert lines[1:3] == ["      ship on Tuesday", "    now: ship on Friday"]
     assert lines[3].endswith("  not retained") and lines[4] == "    now: not served"
+    # An item whose receipts name no revision is not printed as one held by its hash.
+    assert lines[5] == (
+        "memory  rota  returned  versions not recorded  last served 2029-12-30T10:00:07.000Z"
+        "  not retained"
+    )
     assert lines[-2:] == ["  not covered: not_recorded (1)", RUN_COVERAGE["summary"]]
 
     # A request id is sent in place of the run, and a complete answer exits 0.
@@ -1238,8 +1253,11 @@ def test_history_run_served_key_lists_runs(
     assert (code, err) == (3, "")
     assert out.splitlines() == [
         "r1  completed  2029-12-30T10:00:00Z  ship",
-        "499 more runs are not shown",
+        "499 more runs not shown",
         "Receipts as recorded now in namespace team: complete.",
     ]
     code, _, _ = _history_run(capsys, "--served-key", "doc://runbook")
     assert code == 0
+    wire.reply = {**listed, "total": 2}
+    _, out, _ = _history_run(capsys, "--served-key", "doc://runbook")
+    assert out.splitlines()[1] == "1 more run not shown"
