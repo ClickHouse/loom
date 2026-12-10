@@ -1020,8 +1020,7 @@ function TokenForm({
           </p>
           {captureOrigin ? (
             <p className="text-xs text-text-muted">
-              Create the namespace in Namespace settings and set its default conflict policy to Manual review before
-              issuing a capture token.
+              A capture token writes to a namespace that exists: create it in Namespace settings first.
             </p>
           ) : (
             <div className="flex gap-2">

@@ -379,8 +379,6 @@ def mint_token(
     if is_reserved_subject(subject):
         # Only an end-user issuer's tokens carry these.
         raise ValueError(f"{RESERVED_SUBJECT}: {subject!r}")
-    if capture_origin and not is_service_account:
-        raise TokenError("capture_origin is only valid on an approved service-account credential")
     now = int(time.time()) if issued_at is None else issued_at
     payload: dict[str, Any] = {
         "sub": subject,
@@ -405,26 +403,11 @@ def mint_token(
         payload["read_scope"] = validate_read_scope(read_scope)
     if read_user_id:
         payload["read_user_id"] = str(read_user_id)
-    if traffic_class:
-        from server.observability.traffic_class import TRAFFIC_CLASSES, normalize_class
-
-        tc = normalize_class(traffic_class)
-        if not tc:
-            raise TokenError(
-                f"traffic_class must be one of {TRAFFIC_CLASSES}, got {traffic_class!r}"
-            )
-        payload["traffic_class"] = tc
-    if consumer:
-        from server.observability.consumer import claim_consumer
-
-        c = claim_consumer(consumer)
-        if not c:
-            raise TokenError(f"consumer must be a printable name, got {consumer!r}")
-        payload["consumer"] = c
-    if capture_origin:
-        if capture_origin not in CAPTURE_ORIGINS:
-            raise TokenError("capture_origin must be claude-code or codex")
-        payload["capture_origin"] = capture_origin
+    payload.update(
+        _label_claims(
+            traffic_class, consumer, capture_origin, is_service_account=is_service_account
+        )
+    )
     if parents:
         payload["parents"] = list(parents)
     if parent_subjects:
@@ -888,6 +871,44 @@ def _consumer_claim(raw: Any) -> str:
 
 
 CAPTURE_ORIGINS = frozenset({"claude-code", "codex"})
+
+
+def _label_claims(
+    traffic_class: str | None,
+    consumer: str | None,
+    capture_origin: str | None,
+    *,
+    is_service_account: bool,
+) -> dict[str, str]:
+    """The claims that label a token's traffic: its class, its consumer and the integration
+    a captured service-account credential writes as. A value none of them takes refuses
+    the mint."""
+    claims: dict[str, str] = {}
+    if traffic_class:
+        from server.observability.traffic_class import TRAFFIC_CLASSES, normalize_class
+
+        tc = normalize_class(traffic_class)
+        if not tc:
+            raise TokenError(
+                f"traffic_class must be one of {TRAFFIC_CLASSES}, got {traffic_class!r}"
+            )
+        claims["traffic_class"] = tc
+    if consumer:
+        from server.observability.consumer import claim_consumer
+
+        c = claim_consumer(consumer)
+        if not c:
+            raise TokenError(f"consumer must be a printable name, got {consumer!r}")
+        claims["consumer"] = c
+    if capture_origin:
+        if not is_service_account:
+            raise TokenError(
+                "capture_origin is only valid on an approved service-account credential"
+            )
+        if capture_origin not in CAPTURE_ORIGINS:
+            raise TokenError("capture_origin must be claude-code or codex")
+        claims["capture_origin"] = capture_origin
+    return claims
 
 
 def _capture_origin_claim(decoded: dict[str, Any]) -> str:

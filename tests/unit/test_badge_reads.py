@@ -322,3 +322,33 @@ async def test_agents_connected_bounds_first_seen_to_the_lookback(
     assert seen["sql"].index("toIntervalDay({lb:UInt16})") < seen["sql"].index(
         "max(ts) AS last_seen"
     ), cte
+
+
+@pytest.mark.asyncio
+async def test_a_failed_backlog_read_still_answers_the_counts_and_a_decision_reads_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.store import conflicts as conflicts_repo
+
+    backlog_reads = 0
+
+    async def count_review(org: str, namespace: str, scope: Any = None) -> tuple[int, int]:
+        return 3, 1
+
+    async def count_conflict_backlog(*_: Any, **__: Any) -> dict[str, dict[str, int]]:
+        nonlocal backlog_reads
+        backlog_reads += 1
+        raise OSError("backlog read failed")
+
+    monkeypatch.setattr(conflicts_repo, "count_review", count_review)
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", count_conflict_backlog)
+    out = await conflicts_mod.handle_conflicts_list(
+        ConflictsListInput(org="acme", namespace="team", count_only=True, fresh=True)
+    )
+    assert (out.total, out.proposals, out.backlog) == (3, 1, None)
+    assert backlog_reads == 1
+    total, _, split = await conflicts_mod._review_counts_cached(
+        conflicts_repo, "acme", "team", conflicts_mod.WHOLE_NAMESPACE, fresh=True
+    )
+    assert (total, split, backlog_reads) == (3, None, 1)

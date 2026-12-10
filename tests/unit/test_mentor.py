@@ -2401,7 +2401,7 @@ def test_every_profile_ledger_read_leaves_the_inspectors_out() -> None:
 
 
 def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:
-    from server.insights.store.mentor import ProfileReads
+    from server.memory.app.conflicts_ops import conflict_backlog
 
     ch = _CH(
         {
@@ -2412,29 +2412,14 @@ def test_mentor_conflict_backlog_is_namespace_scoped_and_labels_rows() -> None:
             ]
         }
     )
-    reads = ProfileReads(
-        "org-x",
-        "ns-y",
-        "agent",
-        3600,
-        ops={"sets": m.SETS, "gets": m.GETS, "searches": m.SEARCHES, "packs": m.PACKS},
-        limits={"ttl": 60, "large": 1, "huge": 2, "advisory": 3, "clip": 4, "episodic_chars": 5},
-        ch=ch,
-    )
-    out = asyncio.run(reads.conflict_backlog())
+    out = asyncio.run(conflict_backlog("org-x", "ns-y", ch=ch))
+    assert out is not None
     assert out["pending_judgement"]["unknown"] == 5
     assert out["resolver_judged"]["caller_written"] == 2
     assert out["cosine_only"]["plugin_captured"] == 3
-    sql, params = ch.sqls[0], ch.params[0]
-    assert "FROM loom.memory FINAL" in sql and "FROM loom.memory_embeddings FINAL" in sql
-    assert "argMax(tuple(conflict_checked_at), version).1" in sql
-    assert "ifNull(e.matched, 0) = 0, 'pending_judgement'" in sql
-    assert "USING (org, namespace, agent, user_id, session_id, memory_key, content_sha256)" in sql
-    assert "status = 'conflicted'" in sql and "GROUP BY judgement, provenance" in sql
-    assert "m.capture_origin IN ('claude-code', 'codex')" in sql
-    assert "capture_sha256 = content_sha256" in sql
-    assert "e.conflict_checked_at > toDateTime(2, 'UTC'), 'pending_judgement'" in sql
-    assert params == {"org": "org-x", "ns": "ns-y"}
+    assert ch.params[0] == {"org": "org-x", "ns": "ns-y"}
+    # A failed read leaves the split out and the brief still answers.
+    assert asyncio.run(conflict_backlog("o", "n", ch=_CH({M_CONFLICT_BACKLOG: OSError()}))) is None
 
 
 def test_a_profile_whose_repository_fact_failed_is_remembered_briefly(

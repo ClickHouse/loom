@@ -3403,6 +3403,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_read_receipts.py` and
      `tests/integration/test_read_receipts_passages.py` check N's side, and the
      mixed-version gate checks both (`passage_receipts_across`).
+
 182. **Taking back a soft-deleted name asks the gate** (no migration): N decides whether
      `code.repo.add`, `code.repo.add_branch` or `tracker.source.add` may register a
      soft-deleted namespace again with the gate's ADMIN check for every signed-in
@@ -3452,11 +3453,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      general policy would flag it or leave it. N-1 settles every pair by the general
      policy alone, so while both serve the general policy's action is the same on each,
      and only that extra retirement depends on the replica that judged the pair. N-1's
-     `namespace.register` writes the row without the two settings, which read back as `manual_review` and 0.98: re-set them after a rollback. A
-     snapshot, a restore and an instance import carry no provenance, so a restored row is
-     caller-written. N-1 does not serve `conflicts.bulk_accept`; a Review queue request
-     that reaches it fails as an unknown op and changes nothing. No gate holds the
-     rollout. `tests/unit/test_provenance.py`, `tests/unit/test_conflict_resolver.py`
+     `namespace.register` writes the row without the two settings, which then read back
+     as `manual_review` and 0.98: re-set them once the rollout ends, and after a rollback.
+     N keeps a deferred `memory.set_from_messages` request's origin in its queue payload;
+     an N-1 worker that replays the request ignores the key, so its rows are
+     caller-written. A snapshot, a restore, an instance import and a copy into another
+     namespace carry no provenance. N-1 does not serve `conflicts.bulk_accept`; a Review
+     queue request that reaches it fails as an unknown op and changes nothing. No gate
+     holds the rollout. `tests/unit/test_provenance.py`, `tests/unit/test_conflict_resolver.py`
      and `tests/integration/test_conflict_resolver_ch.py` check N's side, and the
      mixed-version gate does not check this rule.
 

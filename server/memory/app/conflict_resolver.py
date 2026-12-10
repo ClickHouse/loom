@@ -475,31 +475,24 @@ async def _settle_pair(
     """Act on one pair after re-reading both rows; what was done ({"action": ...}, for
     the audit row) when something changed, else None. A key another write holds past
     the lock's wait raises PreconditionFailedError."""
-    from server.auth.grant_claims import account_change
     from server.core.ch import get_client
     from server.memory.store import conflicts as conflicts_repo
 
-    # Namespace settings and the final row retirement share the registry claim.
-    # A settings edit that lands during the judge call therefore wins this fence.
-    async with account_change(org, namespace):
-        current = await conflicts_repo.namespace_write_row(org, namespace, ch=get_client())
-        current_policy = current.get("default_conflict_policy")
-        if current_policy == "append_only":
-            return None
-        if current_policy == "manual_review" and action == cr.RETIRE:
-            action = cr.FLAG
-        settled_why = dict(why) | {
-            "captured_conflict_policy": str(
-                current.get("captured_conflict_policy") or "manual_review"
-            ),
-            "captured_conflict_confidence": str(
-                current.get("captured_conflict_confidence") or 0.98
-            ),
-        }
-        async with _pair_locks(org, namespace, row, peer):
-            taken, retired = await _settle_locked_pair(
-                org, namespace, row, peer, action, counts, why=settled_why
-            )
+    # Re-read the settings after the judge call: a policy edit that landed during it wins.
+    current = await conflicts_repo.namespace_write_row(org, namespace, ch=get_client())
+    current_policy = current.get("default_conflict_policy")
+    if current_policy == "append_only":
+        return None
+    if current_policy == "manual_review" and action == cr.RETIRE:
+        action = cr.FLAG
+    settled_why = dict(why) | {
+        "captured_conflict_policy": str(current.get("captured_conflict_policy") or "manual_review"),
+        "captured_conflict_confidence": str(current.get("captured_conflict_confidence") or 0.98),
+    }
+    async with _pair_locks(org, namespace, row, peer):
+        taken, retired = await _settle_locked_pair(
+            org, namespace, row, peer, action, counts, why=settled_why
+        )
     if retired is not None:
         await _after_retire(org, namespace, retired)
     return taken
@@ -584,12 +577,7 @@ async def _settle_locked_pair(
         done = await _clear(org, row, head)
     if not done:
         return None, None
-    if action == cr.RETIRE:
-        counts.retired += 1
-    elif action == cr.FLAG:
-        counts.flagged += 1
-    else:
-        counts.cleared += 1
+    _count_action(counts, action)
     taken: dict[str, Any] = {"action": action}
     if captured_update:
         taken["applied_policy"] = "captured_resolver_update"
@@ -601,6 +589,15 @@ async def _settle_locked_pair(
         # or it stays on the review queue, stamped and never re-checked.
         taken["flag_cleared"] = await _unlink(org, row, str(head.memory_id))
     return taken, retired
+
+
+def _count_action(counts: Counts, action: str) -> None:
+    if action == cr.RETIRE:
+        counts.retired += 1
+    elif action == cr.FLAG:
+        counts.flagged += 1
+    else:
+        counts.cleared += 1
 
 
 async def _ordered_pair_action(

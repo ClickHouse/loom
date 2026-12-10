@@ -172,11 +172,17 @@ async def count_conflict_backlog(
 
     Counts are rows, not independent pairs: links can be reciprocal and a cluster can
     connect more than two rows. Unknown provenance stays visible as its own bucket.
-    Without a current embedding mark, an unresolved memory still needs review.
+    Without a current embedding mark, an unresolved memory still needs review. Both sides
+    read the conflicted rows' keys alone, so the cost follows the queue, not the namespace.
     """
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace}
     scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
+    conflicted = f"""
+                FROM loom.memory FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND status = 'conflicted' AND tombstoned_at IS NULL
+                  {scope_filters}"""
     rows = await ch.query_all(
         f"""
         SELECT judgement, provenance, count() AS n
@@ -202,10 +208,7 @@ async def count_conflict_backlog(
             FROM (
                 SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256,
                        created_at, source_class, actor, {CAPTURE_ORIGIN_SQL} AS capture_origin
-                FROM loom.memory FINAL
-                WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND status = 'conflicted' AND tombstoned_at IS NULL
-                  {scope_filters}
+                {conflicted}
             ) AS m
             LEFT JOIN (
                 SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256,
@@ -215,6 +218,9 @@ async def count_conflict_backlog(
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND scope = 'private' AND status IN ('active', 'conflicted')
                   AND tombstoned_at IS NULL
+                  AND (agent, user_id, session_id, memory_key) IN (
+                      SELECT agent, user_id, session_id, memory_key {conflicted}
+                  )
                 GROUP BY org, namespace, agent, user_id, session_id, memory_key, content_sha256
             ) AS e
             USING (org, namespace, agent, user_id, session_id, memory_key, content_sha256)
@@ -316,7 +322,6 @@ async def settle(
     when: datetime,
     skip: Callable[[MemoryRow], bool] | None = None,
     expected_sha256: dict[str, str] | None = None,
-    unlink: Mapping[str, set[str]] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]] | None:
     """A resolve's one write to `namespace`: the `tombstone` rows are tombstoned, with
@@ -336,11 +341,7 @@ async def settle(
         raise ValueError("a row is on both sides of the write")
 
     def keep(row: MemoryRow) -> dict[str, Any]:
-        if unlink is None:
-            return {"status": "active"}
-        gone = unlink[str(row.memory_id)]
-        remaining = [peer for peer in row.conflict_with if str(peer) not in gone]
-        return {"status": "conflicted" if remaining else "active", "conflict_with": remaining}
+        return {"status": "active"}
 
     if not tombstone:
         if not activate:

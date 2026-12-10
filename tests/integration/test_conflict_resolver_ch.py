@@ -745,7 +745,6 @@ async def test_activation_settlement_fences_conflict_links_in_clickhouse(
             audit_note="allow",
             when=naive_utc_now_seconds(),
             expected_sha256=expected,
-            unlink={ids[0]: {ids[1]}, ids[1]: {ids[0]}},
             ch=ch,
         )
 
@@ -768,8 +767,9 @@ async def test_activation_settlement_fences_conflict_links_in_clickhouse(
 
     after = await lifecycle.heads_by_ids(org, NS, ids, ch=ch, strong=True)
     assert all(after[mid].status == ("active" if change == "none" else "conflicted") for mid in ids)
+    # A settled row keeps its `conflict_with`, as a resolve leaves it.
     for mid, peer in (ids, ids[::-1]):
-        assert after[mid].conflict_with == ([] if change == "none" else [peer])
+        assert after[mid].conflict_with == [peer]
     assert after[ids[1]].content_sha256 == (expected[ids[1]] if change == "none" else changed_hash)
 
 
@@ -779,7 +779,6 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(ch: Any)
     from server.auth.context import set_current_auth
     from server.auth.jwt import mint_token, verify_token
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
-    from server.insights.store.mentor import ProfileReads
     from server.memory.api.models_conflicts import ConflictsListInput
     from server.memory.app.conflicts import mark_peers_conflicted
     from server.memory.app.conflicts_ops import handle_conflicts_list
@@ -835,24 +834,6 @@ async def test_signed_capture_origin_reaches_conflicts_list_and_backlog(ch: Any)
         backlog = await count_conflict_backlog(org, NS, scope=WHOLE_NAMESPACE, ch=ch)
         assert backlog["resolver_judged"]["plugin_captured"] >= 1
         assert sum(group["plugin_captured"] for group in backlog.values()) == 2
-        mentor_backlog = await ProfileReads(
-            org,
-            NS,
-            "capture-test",
-            3600,
-            ops={"sets": (), "gets": (), "searches": (), "packs": ()},
-            limits={
-                "ttl": 60,
-                "large": 1,
-                "huge": 2,
-                "advisory": 3,
-                "clip": 4,
-                "episodic_chars": 5,
-            },
-            ch=ch,
-        ).conflict_backlog()
-        assert mentor_backlog["resolver_judged"]["plugin_captured"] >= 1
-        assert sum(group["plugin_captured"] for group in mentor_backlog.values()) == 2
     finally:
         set_current_auth(None)
 
@@ -862,10 +843,9 @@ async def test_conflict_backlog_uses_current_marks_and_counts_unmatched_rows(
 ) -> None:
     from server.core.ch import sequential_reads
     from server.core.datetimes import naive_utc_now_seconds
-    from server.insights.store.mentor import ProfileReads
     from server.memory.api.models_conflicts import ConflictsListInput
     from server.memory.app import after_write, conflicts
-    from server.memory.app.conflicts_ops import handle_conflicts_list
+    from server.memory.app.conflicts_ops import conflict_backlog, handle_conflicts_list
     from server.memory.domain.conflicts import ConflictResult
     from server.memory.store.conflict_resolver import JUDGED_MARK, OWED_MARK
     from server.memory.store.embeddings import live_embedding_rows_for_key
@@ -935,22 +915,8 @@ async def test_conflict_backlog_uses_current_marks_and_counts_unmatched_rows(
         ConflictsListInput(org=org, namespace=NS, count_only=True, fresh=True)
     )
     with sequential_reads():
-        mentor = await ProfileReads(
-            org,
-            NS,
-            "bot",
-            3600,
-            ops={"sets": (), "gets": (), "searches": (), "packs": ()},
-            limits={
-                "ttl": 60,
-                "large": 1,
-                "huge": 2,
-                "advisory": 3,
-                "clip": 4,
-                "episodic_chars": 5,
-            },
-            ch=ch,
-        ).conflict_backlog()
+        # `mentor.brief` reads the same split.
+        mentor = await conflict_backlog(org, NS, ch=ch)
     assert result.total == len(cases)
     assert result.backlog is not None
     assert result.backlog.model_dump() == mentor

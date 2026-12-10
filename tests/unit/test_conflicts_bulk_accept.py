@@ -152,8 +152,14 @@ async def test_each_item_settles_on_its_own_at_the_reviewed_revisions(
             raise OSError("read unavailable")
         return rows.get(memory_id)
 
+    day = 86_400 * 10**9
+
     async def assertion_order(org: str, ns: str, pair_rows: list[object]):
-        return resolver.AssertionOrder({str(r.memory_id): (1, 1) for r in pair_rows}, [])
+        # The winner's statement is days newer, as the resolver retires.
+        return resolver.AssertionOrder(
+            {str(r.memory_id): ((2 if i == 0 else 0) * day, 0) for i, r in enumerate(pair_rows)},
+            [],
+        )
 
     @asynccontextmanager
     async def no_lease(*_key: str) -> AsyncIterator[None]:
@@ -178,6 +184,7 @@ async def test_each_item_settles_on_its_own_at_the_reviewed_revisions(
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
     monkeypatch.setattr(resolver, "_assertion_order", assertion_order)
     monkeypatch.setattr(resolver, "_undone", lambda *args: False)
+    monkeypatch.setattr(resolver, "_outranked", lambda *args: _async_value(False))
     monkeypatch.setattr(resolver.queue, "under_erasure", lambda org: _async_value(False))
     monkeypatch.setattr(key_write_lock.key_write_locks, "hold", no_lease)
     monkeypatch.setattr(conflicts_ops, "_resolve_conflict", resolve)
@@ -209,6 +216,50 @@ async def test_each_item_settles_on_its_own_at_the_reviewed_revisions(
     assert len(called) == 1
     assert called[0][0].decision == "revise" and called[0][0].peer_id == "loser"
     assert called[0][1] == {"winner": sha_a, "loser": sha_b}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", ["loser_newer", "same_day", "outranked"])
+async def test_a_pair_the_resolver_would_not_retire_is_refused(monkeypatch, held: str) -> None:
+    import server.memory.store as memory_repo
+    from server.memory.app import conflict_resolver as resolver
+    from server.memory.app import conflicts_ops
+    from server.memory.store import key_write_lock
+
+    day = 86_400 * 10**9
+    winner, loser = _row("winner", "loser", "a" * 64, "k1"), _row("loser", "winner", "b" * 64, "k2")
+    when = {"loser_newer": (day, 3 * day), "same_day": (day + 1, day)}.get(held, (3 * day, day))
+    if held == "same_day":
+        # Both writers dated the fact to one day: no order between them.
+        winner.valid_at = loser.valid_at = "2026-01-02"
+
+    async def get_by_id(memory_id: str, **_kwargs):
+        return {"winner": winner, "loser": loser}[memory_id]
+
+    async def assertion_order(org: str, ns: str, pair_rows: list[object]):
+        return resolver.AssertionOrder({"winner": (when[0], 0), "loser": (when[1], 0)}, [])
+
+    @asynccontextmanager
+    async def no_lease(*_key: str) -> AsyncIterator[None]:
+        yield
+
+    async def resolve(*args, **kwargs):
+        raise AssertionError("a held pair is not settled")
+
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(resolver, "_assertion_order", assertion_order)
+    monkeypatch.setattr(resolver, "_outranked", lambda *a: _async_value(held == "outranked"))
+    monkeypatch.setattr(resolver.queue, "under_erasure", lambda org: _async_value(False))
+    monkeypatch.setattr(key_write_lock.key_write_locks, "hold", no_lease)
+    monkeypatch.setattr(conflicts_ops, "_resolve_conflict", resolve)
+    out = await conflicts_ops.handle_conflicts_bulk_accept(
+        ConflictsBulkAcceptInput(
+            org="org", namespace="ns", items=[_item("winner", "loser", "a" * 64, "b" * 64)]
+        )
+    )
+    assert [(r.status, r.reason) for r in out.results] == [
+        ("failed", "The resolver leaves this pair to a person's decision")
+    ]
 
 
 async def _async_value(value):

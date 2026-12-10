@@ -78,6 +78,8 @@ async def test_conflict_backlog_counts_rows_by_mark_and_provenance() -> None:
     assert "capture_sha256 = content_sha256, capture_origin, ''" in sql
     assert "AS provenance" in sql
     assert "m.source_class = 'asserted' AND startsWith(m.actor, 'human:')" in sql
+    # The vector side reads the conflicted rows' keys alone, not the namespace.
+    assert "AND (agent, user_id, session_id, memory_key) IN (" in sql
     assert params == {"org": "o", "ns": "n"}
 
 
@@ -239,13 +241,12 @@ async def test_activation_settlement_guards_reviewed_heads(
         audit_note="allow",
         when=now,
         expected_sha256=None if change == "unguarded" else expected,
-        unlink={mid: set(heads[mid].conflict_with) for mid in ids if mid in heads},
         ch=StubCH(),
     )
 
     if change in ("none", "unguarded"):
         assert result == [] and written == ids
-        assert all(heads[mid].status == "active" and not heads[mid].conflict_with for mid in ids)
+        assert all(heads[mid].status == "active" for mid in ids)
         if not activate_both:
             assert heads["peer"] == before["peer"]
     else:
@@ -315,41 +316,6 @@ async def test_settle_writes_rmt_versions(
     assert captured["flags"] == {"exact": True, "whole": True, "guard_sha256": None}
     assert captured["update"]["status"] == "tombstoned"
     assert captured["update"]["source_trace"] == written
-
-
-@pytest.mark.asyncio
-async def test_settling_one_of_two_peers_keeps_the_other_on_the_queue(monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    import server.memory.store as memory_repo
-
-    heads = {
-        mid: SimpleNamespace(memory_id=mid, conflict_with=links, status="conflicted")
-        for mid, links in (("a", ["b", "c"]), ("b", ["a"]), ("c", ["a"]))
-    }
-
-    async def cascade(org, victims, *, beside, whole, exact, **kwargs):
-        assert whole and exact
-        for mid in victims:
-            heads[mid].status = "tombstoned"
-        for mid, update in beside.items():
-            vars(heads[mid]).update(update(heads[mid]))
-        return [{"memory_id": mid} for mid in victims]
-
-    monkeypatch.setattr(memory_repo, "tombstone_cascade_by_ids", cascade)
-    for peer, expected in (("b", ["c"]), ("c", [])):
-        await settle(
-            "o",
-            namespace="ns",
-            tombstone=[peer],
-            activate=["a"],
-            unlink={"a": {peer}},
-            audit_note="resolve:revise",
-            when=datetime(2026, 5, 17, tzinfo=UTC),
-        )
-        assert heads["a"].conflict_with == expected
-        assert heads["a"].status == ("conflicted" if expected else "active")
-        assert heads[peer].status == "tombstoned"
 
 
 @pytest.mark.asyncio

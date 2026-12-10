@@ -284,7 +284,8 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
                       {
                         value: "manual_review",
                         label: "Like other memories",
-                        description: "Captured conflicts settle by the namespace conflict policy; the rest wait for review.",
+                        description:
+                          "Captured conflicts settle by the namespace conflict policy; the rest wait for review.",
                       },
                       {
                         value: "resolver_update",

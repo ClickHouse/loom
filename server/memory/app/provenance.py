@@ -6,7 +6,7 @@ are server.memory.domain.provenance."""
 from __future__ import annotations
 
 from server.memory.domain import trust
-from server.memory.domain.provenance import pipeline_actor_var
+from server.memory.domain.provenance import pipeline_actor_var, pipeline_capture_origin_var
 
 
 def writer_actor(fallback: str = "") -> str:
@@ -26,12 +26,15 @@ def writer_actor(fallback: str = "") -> str:
 
 
 def capture_origin() -> str:
-    """The integration origin bound to the verified token; request fields never set it."""
+    """The integration origin bound to the verified token, else the one the enclosing
+    pipeline acts for (`pipeline_actor`); request fields never set it."""
     from server.auth.context import current_auth
 
     auth = current_auth()
+    if auth is None:
+        return pipeline_capture_origin_var.get()
     # `verify_token` refuses a token whose claim names no known integration.
-    return str(getattr(auth, "capture_origin", "") or "") if auth is not None else ""
+    return str(getattr(auth, "capture_origin", "") or "")
 
 
 def revision_capture_origin(existing_sha256: str, new_sha256: str) -> str | None:

@@ -2701,7 +2701,6 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
             audit_note="allow",
             when=naive_utc_now_seconds(),
             expected_sha256=expected,
-            unlink={ids[0]: {ids[1]}, ids[1]: {ids[0]}},
         )
 
     if change == "before_read":
@@ -2724,7 +2723,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
     after = await lifecycle.heads_by_ids(org, ns, ids, strong=True)
     for mid, other in (ids, ids[::-1]):
         assert after[mid].status == ("active" if change == "none" else "conflicted")
-        assert after[mid].conflict_with == ([] if change == "none" else [other])
+        assert after[mid].conflict_with == [other]  # kept, as a resolve leaves it
     assert after[ids[1]].content_sha256 == (expected[ids[1]] if change == "none" else changed_hash)
 
 

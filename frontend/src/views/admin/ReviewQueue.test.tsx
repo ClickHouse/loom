@@ -287,6 +287,10 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
+    await screen.findByRole("table", { name: "Conflicts" }, WAIT);
+    // The resolver's audit rows are read when asked for, not on every visit.
+    expect(listAuditLog).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
     await user.click(await screen.findByRole("button", { name: "Load older suggestions" }, WAIT));
     await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(2), WAIT);
     expect(vi.mocked(listAuditLog).mock.calls[1][1]).toMatchObject({ cursor: "older", limit: 500 });
@@ -313,8 +317,10 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
     await user.click(await screen.findByRole("button", { name: "Load older suggestions" }, WAIT));
     await user.click(screen.getByRole("button", { name: /Keep A/ }));
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
     await waitFor(() => expect(listAuditLog).toHaveBeenCalledTimes(3), WAIT);
     await act(async () => finishOld({ rows: [], next_cursor: "stale" }));
     await user.click(await screen.findByRole("button", { name: "Load older suggestions" }, WAIT));
@@ -428,7 +434,7 @@ describe("ReviewQueue", () => {
     const user = userEvent.setup();
     render(<ReviewQueue />);
     await waitFor(() => expect(listConflicts).toHaveBeenCalled(), WAIT);
-    await waitFor(() => expect(listAuditLog).toHaveBeenCalled(), WAIT);
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
     await screen.findByText("Resolver update suggestions", {}, WAIT);
     const table = screen.getByRole("table", { name: "Conflicts" });
     await user.click(within(table).getByRole("button", { name: "b" }));
@@ -526,6 +532,7 @@ describe("ReviewQueue", () => {
       const previousGeneration = useStore.getState().reviewDecisions;
       const user = userEvent.setup();
       render(<ReviewQueue />);
+      await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
       if (order !== "ordered") {
         await screen.findByRole("table", { name: "Conflicts" }, WAIT);
         if (order === "tied across pages") {
@@ -606,6 +613,7 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
     await screen.findByText("Resolver update suggestions", {}, WAIT);
     await user.click(screen.getByRole("button", { name: "Select this page" }));
     await user.click(screen.getByRole("button", { name: "Accept selected" }));
@@ -665,6 +673,7 @@ describe("ReviewQueue", () => {
     seed("ns-a", "admin");
     const user = userEvent.setup();
     render(<ReviewQueue />);
+    await user.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
     await screen.findByText("Resolver update suggestions", {}, WAIT);
     await user.click(screen.getByRole("button", { name: "Select this page" }));
     await user.click(screen.getByRole("button", { name: "Accept selected" }));

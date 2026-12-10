@@ -65,6 +65,9 @@ RESTORE_IDENTITY_OVERRIDES: frozenset[str] = frozenset(
         "version",
         "tombstoned_at",
         "content_sha256",
+        # A restored row is the restorer's import, of no captured origin (`SNAPSHOT_COLUMNS`).
+        "capture_origin",
+        "capture_sha256",
     }
 )
 

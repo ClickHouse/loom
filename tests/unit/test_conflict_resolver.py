@@ -542,16 +542,9 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
 
     monkeypatch.setattr(resolver, "_current", current)
 
-    from contextlib import asynccontextmanager
-
-    @asynccontextmanager
-    async def account_change(*args: Any, **kwargs: Any):
-        yield
-
     async def namespace_write_row(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return e.captured_settings
 
-    monkeypatch.setattr("server.auth.grant_claims.account_change", account_change)
     monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", namespace_write_row)
     monkeypatch.setattr(queue, "cluster_peers", cluster)
     monkeypatch.setattr(resolver, "judge", judge)

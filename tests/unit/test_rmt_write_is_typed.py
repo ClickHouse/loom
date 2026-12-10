@@ -351,6 +351,8 @@ def _every_column_row() -> mr.MemoryRow:
         entities=["e1"],
         status="conflicted",
         content_sha256="ab" * 32,
+        capture_origin="codex",
+        capture_sha256="ab" * 32,
         recall_count=3,
         last_recalled_at=t,
         value_json='{"x":1}',

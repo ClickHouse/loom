@@ -596,6 +596,8 @@ function ConflictsPanel({
   const [resolverEvents, setResolverEvents] = useState<AuditEntry[]>([]);
   const [resolverCursor, setResolverCursor] = useState<string | null>(null);
   const [loadingResolver, setLoadingResolver] = useState(false);
+  // The resolver's judgements are read when asked for: a page of audit rows is no read for every visit.
+  const [suggestionsAsked, setSuggestionsAsked] = useState(false);
   const [suggestionPage, setSuggestionPage] = useState(0);
   const [bulkSelected, setBulkSelected] = useState<Set<string>>(new Set());
   const [bulkResults, setBulkResults] = useState<ResolverAcceptResult[] | null>(null);
@@ -680,6 +682,7 @@ function ConflictsPanel({
       setError(null);
       setResolverEvents([]);
       setResolverCursor(null);
+      setSuggestionsAsked(false);
       setSuggestionPage(0);
       setBulkSelected(new Set());
       const goneHere = new Set<string>();
@@ -697,25 +700,6 @@ function ConflictsPanel({
           if (live()) setError(e);
         })
         .finally(() => readsOut.current.delete(goneHere));
-      listAuditLog(
-        { org: identity.org, namespace: identity.namespace },
-        {
-          limit: 500,
-          event_type: "memory.conflict_resolver",
-          fields: ["ts", "event_type", "actor", "subject", "request_id", "row_hash"],
-          signal,
-        },
-      )
-        .then((r) => {
-          if (live() && reloadNow.current === reload && queueNow.current === queueKey) {
-            setResolverEvents(r.rows || []);
-            resolverCursorNow.current = r.next_cursor ?? null;
-            setResolverCursor(r.next_cursor ?? null);
-          }
-        })
-        .catch(() => {
-          if (live() && reloadNow.current === reload && queueNow.current === queueKey) setResolverEvents([]);
-        });
       if (rowsOnlyReload.current === reload) return;
       const countHere = { taken: 0, stale: false };
       countsOut.current.add(countHere);
@@ -905,6 +889,8 @@ function ConflictsPanel({
         !target.conflict_with.includes(peerId) ||
         !peer.conflict_with.includes(memoryId) ||
         p.action !== "flag" ||
+        // A flag the resolver chose over a retirement (the peer's standing) is a person's call.
+        Boolean(p.reason) ||
         p.verdict !== "update" ||
         p.same_entity !== true ||
         p.same_attribute !== true ||
@@ -931,13 +917,15 @@ function ConflictsPanel({
   const visiblePage = Math.min(suggestionPage, Math.max(0, Math.ceil(uniqueSuggestions.length / 100) - 1));
   const selectableSuggestions = uniqueSuggestions.slice(visiblePage * 100, (visiblePage + 1) * 100);
 
-  const loadOlderSuggestions = async () => {
-    if (!resolverCursor || resolverLoadingNow.current || resolverCursorNow.current !== resolverCursor) return;
+  const loadSuggestions = async () => {
+    const older = suggestionsAsked;
+    if (resolverLoadingNow.current || (older && (!resolverCursor || resolverCursorNow.current !== resolverCursor)))
+      return;
     const myVisit = visit.current;
     const myQueue = queueKey;
     const myReload = reload;
     const myGeneration = resolverGeneration.current;
-    const myCursor = resolverCursor;
+    const myCursor = older ? resolverCursor : null;
     const current = () =>
       resolverLive.current() &&
       resolverGeneration.current === myGeneration &&
@@ -954,15 +942,16 @@ function ConflictsPanel({
           limit: 500,
           event_type: "memory.conflict_resolver",
           fields: ["ts", "event_type", "actor", "subject", "request_id", "row_hash"],
-          cursor: myCursor,
+          ...(myCursor ? { cursor: myCursor } : {}),
         },
       );
       if (!current()) return;
+      setSuggestionsAsked(true);
       setResolverEvents((events) => [...events, ...page.rows]);
       resolverCursorNow.current = page.next_cursor ?? null;
       setResolverCursor(page.next_cursor ?? null);
     } catch (e) {
-      if (current()) toastError("Couldn't load older suggestions", e);
+      if (current()) toastError(older ? "Couldn't load older suggestions" : "Couldn't load resolver suggestions", e);
     } finally {
       if (
         resolverLive.current() &&
@@ -1112,6 +1101,13 @@ function ConflictsPanel({
         Conflict {at + 1} of {(held ?? rows.length).toLocaleString()} · resolve in order
       </div>
       <BacklogSummary backlog={backlog} />
+      {!suggestionsAsked && (
+        <div className="mb-4">
+          <Button type="secondary" htmlType="button" disabled={loadingResolver} onClick={() => void loadSuggestions()}>
+            {loadingResolver ? "Loading suggestions…" : "Show resolver suggestions"}
+          </Button>
+        </div>
+      )}
       {selectableSuggestions.length > 0 && (
         <Panel className="mb-4">
           <SectionHeading label="Resolver update suggestions" />
@@ -1204,12 +1200,7 @@ function ConflictsPanel({
         </Panel>
       )}
       {resolverCursor && (
-        <Button
-          type="secondary"
-          htmlType="button"
-          disabled={loadingResolver}
-          onClick={() => void loadOlderSuggestions()}
-        >
+        <Button type="secondary" htmlType="button" disabled={loadingResolver} onClick={() => void loadSuggestions()}>
           {loadingResolver ? "Loading suggestions…" : "Load older suggestions"}
         </Button>
       )}

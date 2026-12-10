@@ -37,6 +37,7 @@ from server.memory.api.models_conflicts import (
     _ConflictRow,
 )
 from server.memory.app import definition_allow, webhooks
+from server.memory.domain import conflict_resolution as cr
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.sensitivity import HIGH
 from server.memory.store.rows import stored_value_text
@@ -48,8 +49,10 @@ log = logging.getLogger(__name__)
 
 # Each count read takes the next ticket when it starts; a cached entry keeps its read's ticket.
 _count_tickets = itertools.count(1)
+# Keyed by (org, namespace, scope, with the backlog split).
 _count_cache: dict[
-    tuple[str, str, ReadFilters], tuple[float, int, tuple[int, int, dict[str, dict[str, int]]]]
+    tuple[str, str, ReadFilters, bool],
+    tuple[float, int, tuple[int, int, dict[str, dict[str, int]] | None]],
 ] = {}
 # A read whose ticket is at or below its namespace's drop, or the last full reset, caches nothing.
 _counts_dropped_at: dict[tuple[str, str], int] = {}
@@ -75,10 +78,17 @@ def forget_review_counts(org: str, namespace: str) -> None:
 
 
 async def _review_counts_cached(
-    repo: Any, org: str, namespace: str, scope: ReadFilters, *, fresh: bool = False
-) -> tuple[int, int, dict[str, dict[str, int]]]:
-    """Review counts and the row backlog split, cached together per read scope."""
-    key = (org, namespace, scope)
+    repo: Any,
+    org: str,
+    namespace: str,
+    scope: ReadFilters,
+    *,
+    fresh: bool = False,
+    backlog: bool = False,
+) -> tuple[int, int, dict[str, dict[str, int]] | None]:
+    """Review counts per read scope, with the row backlog split when `backlog` asks for it
+    (`conflicts.list count_only`); a decision's count reads no split."""
+    key = (org, namespace, scope, backlog)
     hit = _count_cache.get(key)
     now = time.monotonic()
     if not fresh and hit is not None and now - hit[0] < settings.memory_conflicts_count_ttl_s:
@@ -86,8 +96,8 @@ async def _review_counts_cached(
     ticket = next(_count_tickets)
     with sequential_reads() if fresh else nullcontext():
         conflicted, proposed = await repo.count_review(org, namespace, scope=scope)
-        backlog = await repo.count_conflict_backlog(org, namespace, scope=scope)
-    counts = (int(conflicted), int(proposed), backlog)
+        split = await conflict_backlog(org, namespace, scope=scope, repo=repo) if backlog else None
+    counts = (int(conflicted), int(proposed), split)
     hit = _count_cache.get(key)
     dropped = max(_counts_reset_at, _counts_dropped_at.get((org, namespace), 0))
     if ticket <= dropped or (hit is not None and hit[1] > ticket):
@@ -96,6 +106,31 @@ async def _review_counts_cached(
         _count_cache.clear()
     _count_cache[key] = (now, ticket, counts)
     return counts
+
+
+async def conflict_backlog(
+    org: str,
+    namespace: str,
+    *,
+    scope: ReadFilters = WHOLE_NAMESPACE,
+    repo: Any = None,
+    ch: Any = None,
+) -> dict[str, dict[str, int]] | None:
+    """The conflicted rows by resolver state and source (`mentor.brief` reads it too, on its
+    own client); None when the read fails."""
+    from server.memory.store import conflicts as conflicts_repo
+
+    try:
+        if repo is not None:
+            split: dict[str, dict[str, int]] = await repo.count_conflict_backlog(
+                org, namespace, scope=scope
+            )
+            return split
+        return await conflicts_repo.count_conflict_backlog(org, namespace, scope=scope, ch=ch)
+    except Exception as e:  # noqa: BLE001 — the counts beside the split still answer
+        degradations.partial("conflicts.list", "backlog_unread", e)
+        log.warning("conflicts backlog read failed for %s/%s: %s", org, namespace, e)
+        return None
 
 
 async def handle_conflicts_list(
@@ -115,13 +150,13 @@ async def handle_conflicts_list(
         # reads no value column — reading the rows costs ~33 MB per tick on a large namespace.
         # The same read counts the pending proposals, so the Review queue badge is one request.
         total, proposals, backlog = await _review_counts_cached(
-            conflicts_repo, input.org, input.namespace, scope, fresh=input.fresh
+            conflicts_repo, input.org, input.namespace, scope, fresh=input.fresh, backlog=True
         )
         return ConflictsListOutput(
             rows=[],
             total=total,
             proposals=proposals,
-            backlog=ConflictBacklog.model_validate(backlog),
+            backlog=None if backlog is None else ConflictBacklog.model_validate(backlog),
         )
     rows = await conflicts_repo.list_conflicted(
         input.org,
@@ -461,9 +496,6 @@ async def _resolve_conflict(
         when=now,
         skip=skip,
         expected_sha256=expected_sha256,
-        unlink={mid: (set(flagged) if mid == own else {own}) for mid in kept}
-        if expected_sha256 is not None
-        else None,
     )
     if tombstoned is None:
         return unresolved  # a row left the conflict before the write read it
@@ -597,9 +629,19 @@ async def _resolve_reviewed_pair(
             return _bulk_accept_result(item, "stale", "Memory revision or conflict changed")
         if _bulk_pair_is_protected(winner, loser):
             return _bulk_accept_result(item, "failed", "A memory is protected from bulk acceptance")
-        order = await resolver._assertion_order(input.org, input.namespace, [winner, loser])
-        if resolver._undone(winner, loser, order.when, order.undos):
+        # The resolver's own order and standing checks: a pair it would not retire is a
+        # person's to decide one at a time (`conflicts.resolve`).
+        action = await resolver._ordered_pair_action(
+            input.org, input.namespace, winner, loser, cr.RETIRE
+        )
+        if action is None:
             return _bulk_accept_result(item, "failed", "An Undo or erasure protects this pair")
+        if action != cr.RETIRE or await resolver._outranked(
+            input.org, input.namespace, winner, loser
+        ):
+            return _bulk_accept_result(
+                item, "failed", "The resolver leaves this pair to a person's decision"
+            )
         if await resolver_queue.under_erasure(input.org):
             return _bulk_accept_result(item, "failed", "An Undo or erasure protects this pair")
         write_fence_locked: set[str] = set()
