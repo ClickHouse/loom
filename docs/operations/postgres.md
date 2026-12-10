@@ -216,8 +216,12 @@ Limits of the check:
 A cell's web Deployment fits at most
 
 ```text
-pods = (budget - workers - jobs - operator reserve) / (2 x webWorkers x web process)
+pods = (budget - workers - jobs - operator reserve - 2 x workers child)
+       / (2 x webWorkers x web process)
 ```
+
+where `workers child` is one workers process with `workers.enabled` false, else 0: the web
+term counts it, and the render's check doubles it.
 
 Past that, or with the cell's Postgres near its storage or write rate, the cell takes no
 more load, and what to do depends on which cell it is:

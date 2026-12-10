@@ -80,7 +80,7 @@ class _Store:
         self.hosts = {r["host"]: r["cell"] for r in rows}
         self.placements: dict[str, str] = {}
         self.org_directory: dict[str, str] = {}  # org -> origin
-        self.locked: list[list[str]] = []  # the names each batch locked first
+        self.locks: list[Any] = []  # the locks taken, in order
         self.audit: list[tuple[str, str, dict[str, Any]]] = []
         self.statements = 0
         self.down = False
@@ -117,12 +117,15 @@ class _Conn:
     async def execute(self, sql: str, *a: Any) -> str:
         self._count()
         cells = self.s.cells
+        if sql.startswith("SELECT pg_advisory_xact_lock($1)"):
+            self.s.locks.append("directory")
+            return ""
         if sql.startswith(("SELECT pg_advisory_xact_lock", "SELECT pg_logical_emit_message")):
             return ""
         if "pg_advisory_xact_lock($1, key)" in sql:  # the name locks
             return ""
         if "pg_advisory_xact_lock(lock, key)" in sql:  # the name and placement locks
-            self.s.locked.append(sorted(a[2]))
+            self.s.locks.append(sorted(a[2]))
             return ""
         if "SET attach_started_at" in sql:
             row = cells[a[0]]
@@ -169,6 +172,8 @@ class _Conn:
                 else None
             )
         assert sql.startswith("SELECT cell, is_first"), sql
+        if "FOR UPDATE" in sql:
+            self.s.locks.append(f"row {a[0]}")
         return self._row(a[0], sql)
 
     async def fetchval(self, sql: str, *a: Any) -> Any:
@@ -1014,8 +1019,8 @@ def test_a_later_cells_attach_places_its_pair_and_serves(client: TestClient, lat
     assert r.status_code == 200 and r.json() == {"cell": "eu-2", "placed": 3, "placed_orgs": 3}
     assert later.placements == {"code-org": "eu-2", "jit-org": "eu-2", "partner": "eu-2"}
     assert later.org_directory == dict.fromkeys(["code-org", "jit-org", "partner"], "config")
-    # The name and placement locks of the batch, before the directory lock.
-    assert later.locked[-1] == ["code-org", "jit-org", "partner"]
+    # The name and placement locks of the batch, before the directory lock and the row's.
+    assert later.locks[-3:] == [["code-org", "jit-org", "partner"], "directory", "row eu-2"]
     again = _later(client, "attach/place", batch)
     assert again.json() == {"cell": "eu-2", "placed": 0, "placed_orgs": 3}
     serving = {"deployment_id": "dep-2", "nonces": dict(NONCES)}
@@ -1053,6 +1058,37 @@ def test_a_later_cell_skips_an_end_user_org_another_spelling_of_which_is_placed(
     r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["jit-org", "partner"]})
     assert r.status_code == 200 and r.json()["placed"] == 1
     assert later.placements == {"Partner": "eu-1", "jit-org": "eu-2"}
+
+
+def test_a_later_cell_judges_an_end_user_org_against_its_whole_pair(
+    client: TestClient, later: _Store
+) -> None:
+    """Where `batches()` splits the pair does not change what is placed: an end-user org
+    is judged against every unplaced configured org, not only its own batch's."""
+    fields = {**LATER_FIELDS, "configured_orgs": ["acme", "jit-org"], "end_user_orgs": ["Acme"]}
+    later.cells["eu-2"]["current_fp"] = cell.as_value(fields)
+    body = _begin(deployment_id="dep-2", current_fp=cell.as_value(fields))
+    assert _later(client, "attach/begin", body).status_code == 200
+    # Another spelling of the configured 'acme', which a later batch places.
+    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["Acme"]})
+    assert r.status_code == 200 and r.json()["placed"] == 0
+    # The two configured orgs fill the quota, so the end-user org waits for room.
+    later.cells["eu-2"]["placements_max"] = 2
+    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["acme", "jit-org"]})
+    assert r.status_code == 200 and r.json()["placed"] == 2
+    assert later.placements == {"acme": "eu-2", "jit-org": "eu-2"}
+
+
+def test_a_later_cell_waits_for_quota_its_later_batches_take(
+    client: TestClient, later: _Store
+) -> None:
+    _later_begun(client)
+    later.cells["eu-2"]["placements_max"] = 2
+    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["partner"]})
+    assert r.status_code == 200 and r.json()["placed"] == 0
+    r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["code-org", "jit-org"]})
+    assert r.status_code == 200 and r.json()["placed_orgs"] == 2
+    assert "partner" not in later.placements
 
 
 @pytest.mark.parametrize(

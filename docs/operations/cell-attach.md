@@ -195,24 +195,28 @@ the cell `serving` ([design](../architecture/cells.md#a-later-cells-attach)). Be
 2. The first cell is `serving`, and the later cell is prepared (`loom cell prepare` with
    `--probe-url` and `--upstream-url`), its host reaching it through the router: attach
    reads `https://<its host>/v1/health/deployment`.
-3. The preconditions above that are not the first cell's (items 2 and 4 to 8 of
-   [before attach](#before-attach)) hold for it.
+3. Items 2 and 4 to 12 of [before attach](#before-attach) hold for it. Item 2's
+   `recording` clauses are the first cell's: a later cell is `enforced` from prepare.
 
 ```bash
-loom cell attach --cell <cell> --dry-run   # the configured and end-user orgs it would place
-loom cell attach --cell <cell>
+# --dry-run prints the configured and end-user orgs it would place
+loom cell attach --cell <cell> --dry-run \
+  --ch-allow-user <servers' ClickHouse user> --pg-allow-role <servers' Postgres role>
+loom cell attach --cell <cell> \
+  --ch-allow-user <servers' ClickHouse user> --pg-allow-role <servers' Postgres role>
 ```
 
 It places the configured orgs of both values of its pair (`oidc_jit_org`, the
 `self_signup_org` of a cell with signup on, its code and tracker orgs), past its closed mark
 and `placements_max`, and its end-user issuers' exact orgs while it has room; an end-user
 org it does not place, and every org of a trailing-star pattern, is placed at its first
-sign-in. A configured org another cell took since prepare refuses the attach before any
-placement, naming the org and the cell: clear the cell's state
+sign-in. Prepare refuses a configured or exact end-user org another cell holds, and
+another spelling of a configured one. One another cell took since prepare refuses the
+attach before any placement, naming the org and the cell: clear the cell's state
 ([fenced state cleanup](cell-control.md#clear-a-registered-unattached-cells-state)), run
-`loom cell remove --cell <cell>`, and prepare it again without that org. Once it serves, a
-later cell serves the orgs it places itself; created orgs (`org.create`, self-service
-sign-up) stay on the first cell.
+`loom cell remove --cell <cell>`, and prepare it again without that configured or end-user
+org. Once it serves, a later cell serves the orgs it places itself; created orgs
+(`org.create`, self-service sign-up) stay on the first cell.
 
 ## Related
 

@@ -26,7 +26,8 @@ Steps 1 to 4 are the design's, as cells.md numbers them:
 A later cell is `enforced` from prepare and holds no org, so it has no scan and no mode
 commit: after the same refusals and `attach/begin`, the triggers, its pair's configured
 and end-user orgs in `attach/place` batches, the tenancy rows of its configured orgs, the
-checks again and `attach/serving` (`Run.attach_later`).
+checks again and `attach/serving` (`Run.attach_later`). Its `--dry-run` runs the
+refusals and prints the configured and end-user orgs it would place.
 
 `--wait` bounds the waits in wall time, `--scan-budget` each full scan. `--dry-run` runs
 the refusals and the scan and prints what would be placed. Participant enrollment and
@@ -280,8 +281,11 @@ class Run:
                     f"reads {first_row}, not ({str(first).lower()}, {self.name})",
                 )
             )
-        if state not in ("recording", "enforced"):
+        if first and state not in ("recording", "enforced"):
             out.append(Refusal("postgres cell state", f"reads {state}"))
+        elif not first and state != "enforced":
+            # Prepare writes a later cell `enforced`, and its attach has no mode commit.
+            out.append(Refusal("postgres cell state", f"reads {state}, not enforced"))
         answered = await self.router.health(str(row.get("host") or ""))
         if answered != expected:
             out.append(

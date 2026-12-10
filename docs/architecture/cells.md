@@ -767,9 +767,10 @@ prepare rerun's 64 KiB body can always carry it. Update bounds only its own cell
 the fleet's current and next values together can pass the 4 MiB total; smaller cell
 configurations, or removing an attaching cell that holds no placement, bring it back.
 
-A later registration refuses a pair whose configured orgs name an org placed in another
-cell, as `loom cell update` does. A configured org placed nowhere stays a reservation, and
-a reservation does not hold the org: an org placed in another cell afterwards makes the
+A later registration refuses a pair whose configured orgs or end-user issuers' exact orgs
+name an org placed in another cell, or whose configured orgs spell a placed org another
+way, as its attach does. A configured org placed nowhere stays a reservation, and a
+reservation does not hold the org: an org placed in another cell afterwards makes the
 later cell's `loom cell update` refuse, naming it. Recovery:
 [fenced state cleanup](../operations/cell-control.md#clear-a-registered-unattached-cells-state),
 then `loom cell remove --cell <cell>`, then a fresh `loom cell prepare` without that org.
@@ -1913,10 +1914,10 @@ the configured orgs of both values of its pair (`oidc_jit_org`, the `self_signup
 cell with signup on, its code and tracker orgs) and its end-user issuers' exact orgs; a
 trailing-star pattern's orgs cannot be listed and are placed at their first sign-in. The
 tenancy rows follow the placements, so a refused batch leaves no org held on the cell that
-another cell holds. A configured org another cell took between registration and attach
-refuses the attach, naming the org and the cell; the recovery is the one a reservation names
-([the cell's own row](#the-cells-own-row)). A rerun finds the placements held and places
-nothing. Once it is serving, `loom cell update` finds every configured org held, a create of
+another cell holds. A configured or end-user org another cell took between registration
+and attach refuses the attach, naming the org and the cell; the recovery is the one a
+reservation names ([the cell's own row](#the-cells-own-row)). A rerun finds the placements
+held and places nothing. Once it is serving, `loom cell update` finds every configured org held, a create of
 one of them answers 409 `ORG_EXISTS`, and its JIT, self-signup and workers serve its
 configured orgs (the cell's `org_directory_sync` applies their directory rows within its
 interval). A later cell serves the orgs it places itself, as a single deployment does; the

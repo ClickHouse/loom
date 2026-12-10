@@ -74,13 +74,18 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     row, and the deployment id the cell's host answers."""
     from server.core import pg_profile
 
-    read: dict[str, Any] = {"first": (False, "second"), "health": "dep-2", "asked": []}
+    read: dict[str, Any] = {
+        "mode": "enforced",
+        "first": (False, "second"),
+        "health": "dep-2",
+        "asked": [],
+    }
 
     async def recorded(_ch: Any) -> dict[str, Any]:
         return {"deployment_id": "dep-2"}
 
     async def read_mode(_conn: Any) -> tuple[str, Any]:
-        return "enforced", read["first"]
+        return read["mode"], read["first"]
 
     async def health(_self: Any, host: str) -> str:
         read["asked"].append(host)
@@ -115,19 +120,28 @@ async def test_a_later_cell_keeps_the_host_and_first_row_checks(stores: dict[str
 
 
 @pytest.mark.asyncio
-async def test_the_first_cell_still_refuses_another_row_and_a_serving_row(
+async def test_a_later_cell_refuses_a_recording_mode_row_before_writing(
     stores: dict[str, Any],
 ) -> None:
-    stores["first"] = (True, "first")
-    row = {**_LATER, "cell": "first", "is_first": True, "other": "second"}
-    run = _run(row)
+    """A later cell's attach has no mode commit, so a `recording` row (a hand edit or a
+    partial restore) refuses before any placement, which would stop every rerun."""
+    stores["mode"] = "recording"
+    reasons = [str(r) for r in await _run(dict(_LATER)).stores_refusals()]
+    assert reasons == ["postgres cell state: reads recording, not enforced"]
+
+
+@pytest.mark.asyncio
+async def test_the_first_cell_still_refuses_another_row(stores: dict[str, Any]) -> None:
+    stores.update(first=(True, "first"), mode="recording")
+    run = _run({**_LATER, "cell": "first", "is_first": True, "other": "second"})
     run.name = "first"
     reasons = [r.reason for r in await run.stores_refusals()]
-    assert any("another cell, second, is registered" in r for r in reasons)
-    run.row = {**_LATER, "state": "serving"}
-    run.name = "second"
-    stores["first"] = (False, "second")
-    reasons = [r.reason for r in await run.stores_refusals()]
+    assert reasons == ["another cell, second, is registered: remove it first (loom cell remove)"]
+
+
+@pytest.mark.asyncio
+async def test_any_cell_refuses_a_serving_row(stores: dict[str, Any]) -> None:
+    reasons = [r.reason for r in await _run({**_LATER, "state": "serving"}).stores_refusals()]
     assert reasons == ["is serving: attach runs while attaching"]
 
 
@@ -245,3 +259,26 @@ async def test_a_later_dry_run_names_the_orgs_and_writes_nothing(
     assert steps.calls == []
     assert run.report["configured_orgs"] == ["code-org", "jit-org", "tracker-org"]
     assert run.report["end_user_orgs"] == ["partner"]
+
+
+@pytest.mark.asyncio
+async def test_a_later_row_takes_the_later_path_through_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After the refusals, a later row goes to `attach_later`: no scan and no
+    `attach/enforced`, which the first cell's path sends."""
+    run = _run(dict(_LATER))
+    calls: list[str] = []
+
+    async def step(name: str, answer: Any = None) -> Any:
+        calls.append(name)
+        return answer
+
+    monkeypatch.setattr(run, "read_own_row", lambda: step("read own row"))
+    monkeypatch.setattr(run, "refusals", lambda: step("refusals", (None, set(), [])))
+    monkeypatch.setattr(run, "attach_later", lambda: step("attach later", 0))
+    monkeypatch.setattr(run, "scan", lambda *_a: step("scan"))
+    monkeypatch.setattr(run, "mutate", lambda path, _body: step(path))
+    monkeypatch.setattr(cell_control, "claim", lambda *_a: step("claim"))
+    assert await run._owned(_owner(None)) == 0
+    assert calls == ["read own row", "refusals", "attach later"]
