@@ -565,6 +565,8 @@ interface Shown {
   key: string;
   /** The filters alone: the total holds across a page-size change. */
   filterKey: string;
+  /** The memory key the rows were asked for; empty for every run. */
+  servedKey: string;
   /** What the answer says it covers; null when it says nothing. */
   coverage: Coverage | null;
 }
@@ -793,6 +795,7 @@ export function Runs() {
           pageSize,
           key: readKey,
           filterKey,
+          servedKey,
           coverage: p.coverage ?? null,
         }));
         setLoading(false);
@@ -862,9 +865,12 @@ export function Runs() {
   );
   // It answered as many as it sends: the server holds more than these.
   // The runs that read a memory, asked of a server that did not read the field: a replica a
-  // release behind answers every run with no coverage, which is not drawn as that list.
+  // release behind answers every run with no coverage, which is not drawn as that list. It
+  // stays undrawn whatever search, order or agent is chosen next, until an answer for the
+  // key carries a coverage: those rows are every run under each of them.
   const answered = shown !== null && shown.filterKey === filterKey;
-  const unanswered = servedKey !== "" && error === null && answered && !shown?.coverage;
+  const unanswered =
+    servedKey !== "" && error === null && shown !== null && shown.servedKey === servedKey && !shown.coverage;
   // The memory's receipts name more runs than the list keeps: the server's sentence says so.
   const partial = servedKey !== "" && error === null && answered && shown?.coverage?.complete === false;
   const capped = local && shown !== null && !unanswered && shown.runs.length >= LOCAL_LIMIT;

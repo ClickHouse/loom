@@ -539,6 +539,20 @@ describe("Runs starts from the memory its address names", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  // Fails when a search, a sort or an agent chosen after such an answer draws its rows,
+  // which are every run, under the chip while the next read is out, or for good against a
+  // server whose list the page searches itself.
+  it("an answer with no coverage stays undrawn while another filter is read", async () => {
+    vi.mocked(listRunsPage).mockImplementation(async () => ({ runs: [listed], total: 1, paged: true }));
+    show(`${HOME}&served_key=deploy%2Fwindow`);
+    await screen.findByRole("alert");
+    vi.mocked(listRunsPage).mockImplementationOnce(() => new Promise(() => {}));
+    await userEvent.type(screen.getByRole("textbox", { name: "Search runs" }), "fix");
+    await waitFor(() => expect(vi.mocked(listRunsPage).mock.calls.at(-1)?.[1]).toMatchObject({ q: "fix" }));
+    expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("its answer carries no coverage");
+  });
+
   // Fails when a list that leaves out runs the memory was served to reads as the whole list.
   it("a cut answer says so in the server's sentence", async () => {
     const summary = "Receipts as recorded now in namespace ns: incomplete.";
