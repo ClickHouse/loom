@@ -215,8 +215,9 @@ another spelling of a configured one. One another cell took since prepare refuse
 attach before any placement, naming the org and the cell: clear the cell's state
 ([fenced state cleanup](cell-control.md#clear-a-registered-unattached-cells-state)), run
 `loom cell remove --cell <cell>`, and prepare it again without that configured or end-user
-org. Once it serves, a later cell serves the orgs it places itself; created orgs
-(`org.create`, self-service sign-up) stay on the first cell.
+org. Once it serves, a later cell serves the orgs it places itself, and takes created orgs
+(`org.create`, self-service sign-up) when neither it nor the first cell signs in through an
+IdP ([where new orgs go](../architecture/cells.md#where-new-orgs-go)).
 
 ## Related
 
