@@ -16,6 +16,7 @@ from server.settings import settings
 
 ON = {
     "horizon": 2940,
+    "configured": 2940,
     "horizon_setting": 0,
     "horizon_source": "default",
     "interval": 1440,
@@ -46,24 +47,29 @@ def test_postgres_16_warns_of_the_second_index_pass() -> None:
 def test_a_small_vacuum_memory_warns_with_its_size() -> None:
     grade, detail = doctor_cell._clearing_grade(180001, 65536, **ON)
     assert grade == "WARN"
-    assert detail.startswith("autovacuum runs with 64 MB")
-    assert "set autovacuum_work_mem 1GB on the Postgres service" in detail
+    assert detail == "autovacuum_work_mem is 64 MB: set 1GB on the Postgres service"
+
+
+def test_an_unset_vacuum_memory_warns_whatever_maintenance_work_mem_reads() -> None:
+    """At -1 autovacuum takes the server's maintenance_work_mem, which a role setting or
+    the DSN may hide from the doctor's session."""
+    grade, detail = doctor_cell._clearing_grade(180001, -1, **ON)
+    assert (grade, detail) == (
+        "WARN",
+        "autovacuum_work_mem is unset (-1): set 1GB on the Postgres service",
+    )
 
 
 def test_both_preconditions_missed_are_one_warn() -> None:
     grade, detail = doctor_cell._clearing_grade(160004, 65536, **ON)
     assert grade == "WARN"
     first, second = detail.split("pg_payload_clear_enabled false; ")
-    assert first.startswith("Postgres 16") and second.startswith("autovacuum runs with 64 MB")
+    assert first.startswith("Postgres 16") and second.startswith("autovacuum_work_mem is 64 MB")
 
 
 class _Conn:
-    def __init__(self, autovacuum_kb: int, maintenance_kb: int = 65536) -> None:
-        self.row = {
-            "version": 170004,
-            "autovacuum_kb": autovacuum_kb,
-            "maintenance_kb": maintenance_kb,
-        }
+    def __init__(self, autovacuum_kb: int) -> None:
+        self.row = {"version": 170004, "autovacuum_kb": autovacuum_kb}
 
     async def fetchrow(self, _sql: str) -> dict[str, int]:
         return self.row
@@ -108,12 +114,10 @@ async def test_clearing_off_reads_neither_store(
     assert (stores["loads"], stores["sessions"]) == (0, 0)
 
 
-async def test_an_unset_autovacuum_work_mem_takes_maintenance_work_mem(
-    stores: dict[str, Any],
-) -> None:
-    stores["conn"] = _Conn(-1, maintenance_kb=65536)
+async def test_the_vacuum_memory_read_is_graded(stores: dict[str, Any]) -> None:
+    stores["conn"] = _Conn(-1)
     grade, detail = await doctor_cell._clearing_reads(None)
-    assert grade == "WARN" and detail.startswith("autovacuum runs with 64 MB"), detail
+    assert grade == "WARN" and detail.startswith("autovacuum_work_mem is unset"), detail
 
 
 async def test_a_stored_interval_is_the_one_graded(stores: dict[str, Any]) -> None:

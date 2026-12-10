@@ -35,7 +35,7 @@ settingsFile:
   namespace_scan_ceiling_rows: 25000
   # The journal keeps metadata only past the horizon, about half its size at a cell's
   # write rate; needs Postgres 17+ and two kept ClickHouse backups (clickhouse-cloud.md).
-  # Under the ClickHouse authority it starts nothing.
+  # Under the ClickHouse authority its passes are idle.
   pg_payload_clear_enabled: true
   # The ClickHouse service's backup frequency: never set below it.
   ch_backup_interval_minutes: 1440

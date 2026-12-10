@@ -879,16 +879,14 @@ async def test_doctor_grades_the_postgres_payload_clearing_runs_on(
         settings_overrides.adopt({})  # restores what the refresh applied
     version = int(await pg.fetchval("SHOW server_version_num"))
     vacuum = await pg.fetchval(
-        "SELECT CASE WHEN a.setting = '-1' THEN m.setting ELSE a.setting END::bigint "
-        "FROM pg_settings a, pg_settings m "
-        "WHERE a.name = 'autovacuum_work_mem' AND m.name = 'maintenance_work_mem'"
+        "SELECT setting::bigint FROM pg_settings WHERE name = 'autovacuum_work_mem'"
     )
     ready = version >= 170000 and vacuum >= 1024 * 1024
     assert grade == ("PASS" if ready else "WARN"), detail
     if version < 170000:
         assert detail.startswith(f"Postgres {version // 10000}: below 17"), detail
     if vacuum < 1024 * 1024:
-        assert f"autovacuum runs with {vacuum // 1024} MB" in detail, detail
+        assert "autovacuum_work_mem is " in detail, detail
 
 
 @pytest.mark.asyncio

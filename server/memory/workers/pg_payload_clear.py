@@ -7,9 +7,9 @@ keeps its metadata and loses its payload: ClickHouse's history serves it from th
 (docs/architecture/storage-authority.md, "Payload clearing"). A profile revision keeps
 its payload. A pass reads batches of LOOM_PG_DELIVERY_BATCH_ROWS until one comes back
 short or half its deadline has gone; the next, in any process, resumes where it stopped
-(the cursor in `loom.worker_status`), and one starts over after reaching the end. Started
-only under the Postgres authority (`registry._is_enabled`), and idle until this process
-adopted the deployment's setting overrides. Off unless LOOM_PG_PAYLOAD_CLEAR_ENABLED.
+(the cursor in `loom.worker_status`), and one starts over after reaching the end. Idle
+under the ClickHouse authority, and until this process adopted the deployment's setting
+overrides. Off unless LOOM_PG_PAYLOAD_CLEAR_ENABLED.
 """
 
 from __future__ import annotations
@@ -81,14 +81,18 @@ def _cursor_of(text: str) -> tuple[datetime, str, str, int] | None:
         return None
 
 
+def configured_horizon_minutes() -> int:
+    """The horizon setting; 0 is twice the backup interval plus the margin."""
+    interval = settings.ch_backup_interval_minutes
+    return settings.pg_payload_restore_horizon_minutes or 2 * interval + BACKUP_MARGIN_MINUTES
+
+
 def effective_horizon_minutes() -> int:
     """The configured horizon, never under the backup interval plus the margin, nor under
-    the insert bound plus the margin; 0 configured is twice the backup interval plus
-    the margin."""
-    interval = settings.ch_backup_interval_minutes
-    configured = settings.pg_payload_restore_horizon_minutes or 2 * interval + BACKUP_MARGIN_MINUTES
+    the insert bound plus the margin."""
+    floor = settings.ch_backup_interval_minutes + BACKUP_MARGIN_MINUTES
     insert_bound = math.ceil(pg.insert_bound_s() / 60)
-    return max(configured, interval + BACKUP_MARGIN_MINUTES, insert_bound + BACKUP_MARGIN_MINUTES)
+    return max(configured_horizon_minutes(), floor, insert_bound + BACKUP_MARGIN_MINUTES)
 
 
 async def _held(

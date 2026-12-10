@@ -116,12 +116,13 @@ async def _writer_reads(allowed_roles: tuple[str, ...]) -> list[tuple[str, str, 
     ]
 
 
+# autovacuum_work_mem is set only server-wide, so this session reads what autovacuum runs
+# with; not maintenance_work_mem, its fallback at -1, which a role or a DSN can change for
+# this session alone.
 _VACUUM_MEMORY = (
     "SELECT current_setting('server_version_num')::int AS version, "
     "(SELECT setting::bigint FROM pg_settings WHERE name = 'autovacuum_work_mem') "
-    "AS autovacuum_kb, "
-    "(SELECT setting::bigint FROM pg_settings WHERE name = 'maintenance_work_mem') "
-    "AS maintenance_kb"
+    "AS autovacuum_kb"
 )
 # The vacuum memory a cell sets (docs/operations/clickhouse-cloud.md), in kB.
 _CELL_VACUUM_KB = 1024 * 1024
@@ -129,9 +130,10 @@ _CELL_VACUUM_KB = 1024 * 1024
 
 def _clearing_grade(
     version_num: int,
-    work_mem_kb: int,
+    autovacuum_kb: int,
     *,
     horizon: int,
+    configured: int,
     horizon_setting: int,
     horizon_source: str,
     interval: int,
@@ -140,10 +142,8 @@ def _clearing_grade(
     """Payload clearing on: the Postgres version and the vacuum memory a cell's write
     rate needs, else the horizon in force and the backups it relies on. WARN, never
     FAIL: both bound vacuum cost and a restore's fall back, not access."""
-    from server.memory.workers.pg_payload_clear import BACKUP_MARGIN_MINUTES
-
     major = version_num // 10000
-    mb = work_mem_kb // 1024
+    mb = autovacuum_kb // 1024
     problems = []
     if version_num < 170000:
         problems.append(
@@ -152,17 +152,15 @@ def _clearing_grade(
             "index passes over five btrees, not one; upgrade the service or set "
             "pg_payload_clear_enabled false"
         )
-    if work_mem_kb < _CELL_VACUUM_KB:
-        problems.append(
-            f"autovacuum runs with {mb} MB (autovacuum_work_mem, or maintenance_work_mem "
-            "where it is -1): set autovacuum_work_mem 1GB on the Postgres service"
-        )
+    if autovacuum_kb == -1:
+        problems.append("autovacuum_work_mem is unset (-1): set 1GB on the Postgres service")
+    elif autovacuum_kb < _CELL_VACUUM_KB:
+        problems.append(f"autovacuum_work_mem is {mb} MB: set 1GB on the Postgres service")
     if problems:
         return WARN, "; ".join(problems)
     # With the horizon setting at 0 its own source is `default`, while the value in force
     # is derived from the interval.
     how = horizon_source if horizon_setting else "twice the interval plus 60"
-    configured = horizon_setting or 2 * interval + BACKUP_MARGIN_MINUTES
     if horizon > configured:
         how += f", raised from {configured}"
     return PASS, (
@@ -178,7 +176,10 @@ async def _clearing_reads(ch: Any) -> tuple[str, str]:
     overrides, since the interval and the horizon are LIVE and the worker clears only
     once it adopted them."""
     from server.core import pg, settings_overrides
-    from server.memory.workers.pg_payload_clear import effective_horizon_minutes
+    from server.memory.workers.pg_payload_clear import (
+        configured_horizon_minutes,
+        effective_horizon_minutes,
+    )
     from server.settings import settings
 
     if not (settings.pg_payload_clear_enabled and pg.enabled()):
@@ -186,13 +187,11 @@ async def _clearing_reads(ch: Any) -> tuple[str, str]:
     await settings_overrides.refresh(ch=ch)
     async with pg.dedicated(statement_timeout_ms=_STATEMENT_MS) as conn:
         found = await conn.fetchrow(_VACUUM_MEMORY)
-    work_mem_kb = int(found["autovacuum_kb"])
-    if work_mem_kb == -1:
-        work_mem_kb = int(found["maintenance_kb"])
     return _clearing_grade(
         int(found["version"]),
-        work_mem_kb,
+        int(found["autovacuum_kb"]),
         horizon=effective_horizon_minutes(),
+        configured=configured_horizon_minutes(),
         horizon_setting=settings.pg_payload_restore_horizon_minutes,
         horizon_source=settings_overrides.row("pg_payload_restore_horizon_minutes")["source"],
         interval=settings.ch_backup_interval_minutes,

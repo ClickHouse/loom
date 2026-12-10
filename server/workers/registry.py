@@ -145,9 +145,6 @@ class _Worker:
     # A second settings flag the worker needs beyond its own (the ledger
     # it reads, the plane it serves); off → the worker is off.
     also_requires: str | None = None
-    # Runs only under the Postgres authority: under the ClickHouse authority it has
-    # nothing to do, so no loop starts even with its switch on.
-    postgres_only: bool = False
     # WorkerSpec.idle_interval_seconds from this settings field.
     idle_interval: str | None = None
     # WorkerSpec.behind_interval_seconds from this settings field.
@@ -347,14 +344,12 @@ _WORKERS: tuple[_Worker, ...] = (
         idle_interval="pg_delivery_idle_interval_seconds",
     ),
     # Clears the payloads of the Postgres authority's revisions every ClickHouse backup
-    # holds. The cell overlay turns it on in both modes; a ClickHouse-only cell runs no
-    # loop for it.
+    # holds; idle under the ClickHouse authority.
     _Worker(
         "pg_payload_clear",
         "server.memory.workers.pg_payload_clear",
         "pg_payload_clear_enabled",
         "pg_payload_clear_interval_seconds",
-        postgres_only=True,
     ),
     _Worker(
         "usage_fold",
@@ -785,8 +780,6 @@ _WORKERS: tuple[_Worker, ...] = (
 
 def _is_enabled(row: _Worker) -> bool:
     if row.enabled is not None and not getattr(settings, row.enabled):
-        return False
-    if row.postgres_only and settings.storage_authority != "postgres":
         return False
     return row.also_requires is None or bool(getattr(settings, row.also_requires))
 

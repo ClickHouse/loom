@@ -26,7 +26,6 @@ _WORKER_ENABLE_FLAGS = sorted(
 def test_worker_meta_matches_enabled_set(monkeypatch: pytest.MonkeyPatch) -> None:
     for flag in _WORKER_ENABLE_FLAGS:
         monkeypatch.setattr(settings, flag, True)
-    monkeypatch.setattr(settings, "storage_authority", "postgres")  # for `postgres_only` rows
 
     supervised = {w.name for w in enabled_workers()}
     declared = set(worker_meta())

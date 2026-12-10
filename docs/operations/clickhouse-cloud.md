@@ -193,9 +193,9 @@ minutes), the journal keeps a revision's metadata and audit row and drops its pa
 which the newest ClickHouse backup or the one before holds
 ([the horizon](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)).
 At a cell's write rate that keeps `loom.memory_revisions` about half the size it would
-reach with every payload. Clearing runs from the first boot, and the first payloads go one
-horizon after the first deliveries, so two steps the chart cannot do come before the
-install:
+reach with every payload. Clearing runs from the first boot that carries the overlay, and
+the first payloads go one horizon later, so two steps the chart cannot do come before the
+install, or before the first upgrade that carries this overlay:
 
 - The Postgres service runs 17 or later (`SHOW server_version_num`; Managed Postgres
   creates 18), with `autovacuum_work_mem` at `1GB` as above. Each clear leaves a dead row
@@ -207,12 +207,12 @@ install:
   backup kept 24 hours, a failed newest backup leaves no backup that holds the cleared
   versions, and a ClickHouse restore loses their content.
 
-Where either cannot be done before the install, put `pg_payload_clear_enabled: false`
-under `settingsFile` in the deployment's own values file (`cell-a.yaml` below), and remove
-it once both hold; where either cannot hold at all, keep it there. A schedule change keeps
-the setting at or above the real interval: raise `ch_backup_interval_minutes` before
-lengthening the schedule, and lower it after shortening it. `loom doctor` on the cell names
-a Postgres that misses the first step, and the interval and horizon the workers clear with
+Otherwise install or upgrade with `pg_payload_clear_enabled: false` under `settingsFile`
+in the deployment's own values file (`cell-a.yaml` below), and remove it once both hold;
+where either cannot hold at all, keep it there. A schedule change keeps the setting at or
+above the real interval: raise `ch_backup_interval_minutes` before lengthening the
+schedule, and lower it after shortening it. `loom doctor` on the cell names a Postgres
+that misses the first step, and the interval and horizon the workers clear with
 (`cell_payload_clearing`); Loom cannot read the service's backup schedule. A deployment
 that served a build without `010_revision_delivered_at.sql` turns clearing on no sooner
 than one horizon after a build with it serves alone

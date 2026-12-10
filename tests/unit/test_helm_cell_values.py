@@ -64,31 +64,16 @@ def test_a_cell_requires_codes_and_holds_codes_first_off_in_both_modes(
 
 
 @pytest.mark.parametrize(
-    ("overlays", "authority", "runs"),
-    [
-        (helm_cell_values.CELL, "postgres", True),
-        (helm_cell_values.CLICKHOUSE_ONLY_CELL, "clickhouse", False),
-    ],
+    "overlays",
+    [helm_cell_values.CELL, helm_cell_values.CLICKHOUSE_ONLY_CELL],
     ids=["postgres cell", "clickhouse-only cell"],
 )
-def test_the_overlay_clears_payloads_only_where_postgres_holds_the_journal(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    overlays: tuple[str, ...],
-    authority: str,
-    runs: bool,
+def test_the_overlay_clears_payloads_at_a_daily_backup_with_the_derived_horizon(
+    tmp_path: Path, overlays: tuple[str, ...]
 ) -> None:
-    """Both modes take the overlay's switch; a ClickHouse-only cell has no journal to
-    clear, so it starts no clearing loop."""
-    from server.settings import settings
-    from server.workers import registry
-
     path = tmp_path / "loom.yaml"
     path.write_text(helm_cell_values.cell_settings_file(overlays))
     loaded = Settings.model_validate(read_settings_file(str(path), set(Settings.model_fields)))
     assert loaded.pg_payload_clear_enabled is True
     assert loaded.ch_backup_interval_minutes == 1440
     assert loaded.pg_payload_restore_horizon_minutes == 0
-    monkeypatch.setattr(settings, "pg_payload_clear_enabled", True)
-    monkeypatch.setattr(settings, "storage_authority", authority)
-    assert ("pg_payload_clear" in registry.enabled_worker_names()) is runs

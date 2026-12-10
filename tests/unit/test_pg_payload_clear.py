@@ -405,15 +405,12 @@ def test_the_worker_is_switched_and_paced_by_its_own_settings(
     assert registry.worker_meta()["pg_payload_clear"]["interval_seconds"] == 90
 
 
-def test_the_switch_starts_no_loop_under_the_clickhouse_authority(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_pass_under_the_clickhouse_authority_is_idle(
+    clearing: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A ClickHouse-only deployment has no journal: its switch on starts nothing."""
-    from server.workers import registry
-
-    monkeypatch.setattr(settings, "pg_payload_clear_enabled", True)
-    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    assert "pg_payload_clear" not in registry.enabled_worker_names()
-    assert registry.worker_meta()["pg_payload_clear"]["enabled"] is False
-    monkeypatch.setattr(settings, "storage_authority", "postgres")
-    assert "pg_payload_clear" in registry.enabled_worker_names()
+    """A ClickHouse-only cell takes the overlay's switch too: with no journal, its pass
+    reads nothing and is idle."""
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    clearing["found"] = [_revision(1)]
+    result = await pg_payload_clear.run_pass()
+    assert (result.cleared, clearing["after"], clearing["idle"]) == (0, [], 1)
