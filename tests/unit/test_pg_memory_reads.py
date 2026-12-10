@@ -396,6 +396,20 @@ async def test_key_heads_across_sessions_read_each_key_once(fake: _PG) -> None:
 
 
 @pytest.mark.asyncio
+async def test_live_key_heads_keep_one_status_in_the_statement(fake: _PG) -> None:
+    """A same-key read that wants one status binds it, so Postgres returns no head of
+    another; a row stored without a status is an active one. With no status named the
+    statement filters none."""
+    await pg_memory.live_key_heads("o", "n", ["k2", "k1"], scope=OWN_SESSION, status="proposed")
+    sql, args = fake.only()
+    assert args == ("o", "n", ["k1", "k2"], "proposed", "u", "s")
+    assert "coalesce(row->>'status', 'active') = $4" in sql
+    fake.calls.clear()
+    await pg_memory.live_key_heads("o", "n", ["k"], scope=WHOLE_NAMESPACE)
+    sql, args = fake.only()
+    assert args == ("o", "n", ["k"]) and "status" not in sql
+
+
 async def test_newest_live_ids_bind_each_pair_once_and_never_an_unstorable_one(fake: _PG) -> None:
     """One statement over the exact pairs, inside the scope; that it picks the newest live
     head through the live-head index is proven against a real Postgres."""

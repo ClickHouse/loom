@@ -919,8 +919,9 @@ async def pending_heads_by_keys(
     if not keys:
         return []
     if pg.enabled():
-        heads = await pg_memory.live_key_heads(org, namespace, keys, scope=WHOLE_NAMESPACE)
-        rows = [h for h in heads if h.get("status") == "proposed"]
+        rows = await pg_memory.live_key_heads(
+            org, namespace, keys, scope=WHOLE_NAMESPACE, status="proposed"
+        )
     else:
         ch = ch or _default_client()
         rows = await ch.query_all(
