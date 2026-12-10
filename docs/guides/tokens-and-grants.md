@@ -296,8 +296,9 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   `@me`) is refused, as `namespace.register` refuses one.
 - **Taking back a soft-deleted name needs its admin.** `code.repo.add`,
   `code.repo.add_branch` and `tracker.source.add` register a soft-deleted namespace again
-  only for a caller the gate admits there at admin, as `namespace.register` does: the
-  token's claim must reach admin, and a restricted name needs a claim naming it.
+  only for a caller the gate admits there at admin, as `namespace.register` does. On a
+  restricted name that is a token that names it, its own role at admin and a direct admin
+  grant; a sign-in names only active restricted namespaces, so it never takes one back.
 - **Service accounts inherit.** An `sa:` subject with no grant of its own on a namespace
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the

@@ -75,11 +75,8 @@ def test_a_signed_in_caller_takes_back_a_soft_deleted_name_as_the_gate_admits_ad
     classification: str,
     caller: str,
 ) -> None:
-    """The gate decides the take-back as it decides `namespace.register`: the token's
-    claim, a restricted row's two factors, and for a delegated token its creator's grant
-    (`authz._check_delegated`, whose factors `test_delegated_role.py` checks). The
-    subject's raw grant decides nothing, so a writer token, or one whose claim leaves a
-    restricted row out, takes nothing back. A restricted row is handed to the gate's
+    """The gate decides the take-back as it decides `namespace.register`, and the
+    subject's raw grant decides nothing. A restricted row is handed to the gate's
     snapshot first: the row may be newer than it."""
     from tests.unit.principals import acting_as, principal
 
@@ -107,8 +104,10 @@ def test_a_signed_in_caller_takes_back_a_soft_deleted_name_as_the_gate_admits_ad
         "server.identity.app.namespace_classification.note_restricted",
         lambda org, namespace: noted.append(namespace),
     )
-    extra = {"subject": "sa:t", "creator": "ann"} if caller == "a delegated token" else {}
-    with acting_as(principal("admin", org="acme", **{"subject": "alice", **extra})):
+    extra: dict[str, Any] = {"subject": "alice"}
+    if caller == "a delegated token":
+        extra = {"subject": "sa:t", "creator": "ann"}
+    with acting_as(principal("admin", org="acme", **extra)):
         assert asyncio.run(registration.namespace_claimable("acme", "code-x")) is claimable
     assert asked == [Role.ADMIN]
     assert marked == ([True] if verdict is None else [])
@@ -135,3 +134,45 @@ def test_an_unverifiable_admin_check_refuses_a_name_in_use_as_the_server_s(
     )
     assert asyncio.run(registration.refused_as_in_use("acme", "team")) is True
     assert marked == [True]
+
+
+@pytest.mark.parametrize(
+    ("claim", "claimable"),
+    [(("*",), False), (("tracker-ops",), True)],
+    ids=["a wildcard claim", "a claim naming it"],
+)
+def test_a_restricted_name_goes_back_only_to_a_token_naming_it(
+    monkeypatch: pytest.MonkeyPatch, claim: tuple[str, ...], claimable: bool
+) -> None:
+    """Through the real gate: an admin token whose subject holds a direct admin grant
+    takes a soft-deleted restricted name back only when its claim names it. The gate's
+    snapshot has not seen the row yet, so the take-back notes it first."""
+    import server.auth.authz as authz
+    import server.identity.app.namespace_classification as nc
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+
+    async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any]:
+        return {"active": False, "classification": "restricted"}
+
+    async def _grant(org: str, namespace: str, subject: str) -> Role | None:
+        return Role.ADMIN if (namespace, subject) == ("tracker-ops", "ops@x") else None
+
+    monkeypatch.setattr(registration, "namespace_row", _row)
+    monkeypatch.setattr(authz, "grant_role_for", _grant)
+    nc.reset()
+    nc._cache["acme"] = (1e12, frozenset())
+    set_current_auth(
+        AuthInfo(
+            subject="ops@x",
+            org="acme",
+            namespaces=claim,
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+        )
+    )
+    try:
+        assert asyncio.run(registration.namespace_claimable("acme", "tracker-ops")) is claimable
+    finally:
+        set_current_auth(None)
+        nc.reset()

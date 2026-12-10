@@ -77,12 +77,10 @@ async def not_admin_error(org: str, namespace: str, caller: str) -> AuthInsuffic
 async def namespace_claimable(org: str, namespace: str) -> bool:
     """Whether a domain may register (org, namespace) as new for the caller: no
     directory row and not refused as in use (`refused_as_in_use`), or a soft-deleted
-    row the caller administers. The gate decides ADMIN there, as `namespace.register`
-    does: the token's claim and, on a restricted row, its two factors count, and for a
-    delegated token its creator's grant (`admin_grantee`). With auth off the caller's own
-    grant decides. A soft-deleted namespace keeps its data and grant rows, so registering
-    it again would make anyone else, a subject whose grant there was revoked included,
-    its admin."""
+    row the gate admits the caller to at ADMIN (`row_reach`), as `namespace.register`
+    does. With auth off the caller's own grant decides. A soft-deleted namespace keeps
+    its data and grant rows, so registering it again would make anyone else, a subject
+    whose grant there was revoked included, its admin."""
     from server.auth.authz import Role, grant_role_for, row_reach
     from server.auth.context import current_auth, current_caller
     from server.auth.default_namespace import auth_off_subject
