@@ -429,6 +429,11 @@ async def index_as_of(
             block["status"] = "stale"
             if now.unfinished:
                 block["lag_commits"] = -1
+                if failing := block.get("failing_tiers"):  # the parser tier's row alike
+                    block["failing_tiers"] = [
+                        {**t, "lag_commits": -1} if t.get("tier") == "ingest" else t
+                        for t in failing
+                    ]
         # Freshness on the span wherever as_of is emitted (search, ask, grep):
         # "was the index stale when it served this" joins latency and quality.
         set_code_span_attributes(lag_commits=block["lag_commits"], stale=block["stale"])

@@ -1729,8 +1729,11 @@ async def test_an_answer_says_the_index_is_stale_while_a_shipment_is_half_applie
     common.invalidate_index_as_of(ORG, NS)
     at_a = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A, remote_head=A, ahead=0)
     assert await _apply(env, at_a) == "applied"
+    # a failing parser tier the block lists, with the lag it counts
+    await apply.tier_health.record(env.store, ORG, NS, "ingest", RuntimeError("refused"))
     block = await common.index_as_of(env.store, ORG, NS)  # cached from here on
     assert (block["commit"], block["stale"], block["status"]) == (A, False, "fresh")
+    assert [t["lag_commits"] for t in block["failing_tiers"] if t["tier"] == "ingest"] == [0]
     assert "stale_reason" not in block
 
     files = [_file(f"src/f{i}.py", f"f{i}", commit=B) for i in range(2)]
@@ -1751,6 +1754,8 @@ async def test_an_answer_says_the_index_is_stale_while_a_shipment_is_half_applie
     warm = await common.index_as_of(env.store, ORG, NS)
     assert {k: warm[k] for k in stale} == stale and states == []  # the cached block, and the row
     assert warm["lag_commits"] == -1  # not the 0 the block cached before the shipment counted
+    # the failing parser tier's row of the block, alike
+    assert [t["lag_commits"] for t in warm["failing_tiers"] if t["tier"] == "ingest"] == [-1]
     common.invalidate_index_as_of(ORG, NS)
     cold = await common.index_as_of(env.store, ORG, NS)
     assert cold == warm and states == [NS]
