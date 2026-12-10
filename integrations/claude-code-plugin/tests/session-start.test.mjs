@@ -1295,7 +1295,11 @@ test("the code line says why the index is not read, as the server answered it", 
   for (const reason of ["not_member", "token_scope", "closed", ""]) {
     for (const joinPolicy of ["open", "approval", "closed"]) {
       for (const delegated of [false, true]) {
-        assert.doesNotMatch(line({ ...row, reason, joinPolicy, delegated }), ASKS, `${reason}/${joinPolicy}`);
+        assert.doesNotMatch(
+          line({ ...row, reason, joinPolicy, delegated }),
+          ASKS,
+          `${reason}/${joinPolicy}/${delegated}`,
+        );
       }
     }
   }

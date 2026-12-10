@@ -187,12 +187,15 @@ async def test_token_naming_the_restricted_namespace_is_not_token_scope(plane) -
 
 @pytest.mark.asyncio
 async def test_failed_grants_read_fails_open_to_maintained(plane) -> None:
+    """With the caller's grants unread, a refused row names no reason: the listing does
+    not know whether the caller holds a grant."""
     from server.code.api.models_repos import CodeReposInput
 
     plane["maintained"] = None
     set_current_auth(_login_token())
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG))
     assert out.repos and all(r.has_maintainer for r in out.repos)
+    assert [r.unreadable_reason for r in out.repos if not r.readable] == ["", ""]
 
 
 @pytest.mark.asyncio

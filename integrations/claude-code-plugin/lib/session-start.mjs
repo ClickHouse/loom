@@ -199,7 +199,8 @@ export function notIndexedLine(remotes = [], entry = null) {
  *  is not a reader (with how the namespace is joined, or that a request is
  *  pending), or the index is closed to it. A delegated token is refused by
  *  the grants of the account that created it, so its line names that account
- *  and none of the token's own standing, which is not what the server read. */
+ *  and none of the token's own standing, which is not what the server
+ *  refused it by. */
 export function refusalWords(refused) {
   if (refused.reason === "token_scope") return "this session's token does not name that namespace";
   if (refused.reason !== "not_member") return "this session's principal may not read it";
