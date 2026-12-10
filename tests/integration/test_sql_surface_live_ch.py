@@ -816,8 +816,8 @@ async def test_a_read_over_the_profiles_row_cap_is_refused(
         "loom.agent_runs", [_run(org, "ns", f"r{i}") for i in range(runs)], column_names=_RUN
     )
     count = "SELECT count() FROM loom.sql_v1_runs"
+    made = await sql_access.grant(user, scope, login_check=_login_check, views=("runs",), ch=ch)
     try:
-        made = await sql_access.grant(user, scope, login_check=_login_check, views=("runs",), ch=ch)
         assert made.password
         assert _rows(_as(user, made.password), count) == [(runs,)]
         # A grant writes the caps into both profiles: one under the grantee's rows.
