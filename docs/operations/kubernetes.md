@@ -373,6 +373,16 @@ with more than one replica (the web Deployment's `replicaCount` is 3 by default,
 1 first) or with `autoscaling` on, and it refuses the web and workers pods mounting the same
 claim.
 
+Those refusals read the values of one render, so moving a claim from one role to the
+other is not one step. An upgrade that mounts the workers' claim on the web Deployment and
+turns the workers off in the same `helm upgrade` patches the Deployment and deletes the
+StatefulSet in that order, and the old workers pod takes time to exit: the new web pod can
+start while it still holds the claim, and a ReadWriteOnce volume fails to attach to both.
+In the other direction the Deployment's new pod and the StatefulSet's pod race the same way.
+Stop the role that holds the claim first and wait for its pod to terminate
+(`kubectl scale statefulset/loom-workers --replicas=0`, or `workers.enabled: false` in an
+upgrade of its own), then mount the claim on the other role.
+
 A workers pod keeps a claim of its own by default (`workers.claim`, below).
 `workers.claim.existingClaim: <name>` mounts one you created instead: the claim template
 leaves the StatefulSet, the chart refuses more than one `workers.replicaCount`, and the

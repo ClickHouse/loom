@@ -668,6 +668,29 @@ jobs:
           # is YAML-parsed as an int and Kubernetes rejects the Deployment's string field.
           out=$(render --set replicaCount=1 --set cache.volume=existingClaim --set cache.existingClaim=123 --show-only templates/deployment.yaml)
           [ "$(count 'claimName: "123"' "$out")" = 1 ] || { echo "a numeric claim name does not render as a quoted string"; exit 1; }
+          # A claim name is read in its string form: `--set cache.existingClaim=0` arrives as an
+          # int, so testing the value itself refuses a name Kubernetes accepts as "0".
+          for zero in --set --set-string; do
+            if ! out=$(render --set replicaCount=1 --set cache.volume=existingClaim $zero cache.existingClaim=0 --show-only templates/deployment.yaml 2>&1); then
+              echo "$zero cache.existingClaim=0 does not render: $out"; exit 1
+            fi
+            [ "$(count 'claimName: "0"' "$out")" = 1 ] && [ "$(count 'type: Recreate' "$out")" = 1 ] || { echo "$zero cache.existingClaim=0 does not mount claim \"0\""; exit 1; }
+          done
+          # An empty name is what "needs cache.existingClaim" means, set to "" or left unset,
+          # and a blank one is no more a name than an empty one.
+          refused "cache.volume existingClaim needs cache.existingClaim" --set replicaCount=1 --set cache.volume=existingClaim --set-string cache.existingClaim=
+          refused "cache.volume existingClaim needs cache.existingClaim" --set replicaCount=1 --set cache.volume=existingClaim --set-string "cache.existingClaim= "
+          # The workers' name is read the same way: a numeric name mounts the claim instead of
+          # leaving the claim template in place, which keeps a claim per pod and mounts nothing named.
+          if ! out=$(render --set workers.enabled=true --set workers.claim.existingClaim=0 --show-only templates/workers.yaml 2>&1); then
+            echo "a numeric workers claim does not render: $out"; exit 1
+          fi
+          [ "$(count 'volumeClaimTemplates:' "$out")" = 0 ] && [ "$(count 'claimName: "0"' "$out")" = 1 ] || { echo "a numeric workers claim does not mount the claim"; exit 1; }
+          # One claim named 0 on one side and "0" on the other is still one claim.
+          refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=0 --set replicaCount=1 --set workers.enabled=true --set workers.claim.existingClaim=0
+          refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=0 --set replicaCount=1 --set workers.enabled=true --set-string workers.claim.existingClaim=0
+          # A zero-named claim takes the same autoscaling refusal as any other claim.
+          refused "autoscaling must stay off with an existing claim" --set cache.volume=existingClaim --set cache.existingClaim=0 --set replicaCount=1 --set autoscaling.enabled=true
           echo "an existing claim renders as expected"
       - name: install PyYAML for the render gates
         run: |

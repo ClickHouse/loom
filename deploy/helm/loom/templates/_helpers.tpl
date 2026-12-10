@@ -655,12 +655,23 @@ loom.yaml: |
 {{- .Values.settingsFile | toJson | sha256sum -}}
 {{- end }}
 
+{{/* A claim's name in its string form, "" when none is set. Helm gives
+`--set cache.existingClaim=0` an int, and `not` on that reads 0 as absent, so a name
+Kubernetes accepts is refused as missing. Read the string form instead. */}}
+{{- define "loom.claimName" -}}
+{{- if kindIs "invalid" . -}}
+{{- else -}}
+{{- toString . | trim -}}
+{{- end -}}
+{{- end -}}
+
 {{/* The role's cache: the web Deployment's `cache`, or the workers' own — a claim per pod
 from `workers.claim` unless `workers.claim.existingClaim` names a claim they mount. */}}
 {{- define "loom.cacheFor" -}}
 {{- if .workers -}}
-{{- if .root.Values.workers.claim.existingClaim -}}
-{{- dict "volume" "existingClaim" "existingClaim" .root.Values.workers.claim.existingClaim | toYaml -}}
+{{- $claim := include "loom.claimName" .root.Values.workers.claim.existingClaim -}}
+{{- if $claim -}}
+{{- dict "volume" "existingClaim" "existingClaim" $claim | toYaml -}}
 {{- else -}}
 {{- dict "volume" "claimTemplate" | toYaml -}}
 {{- end -}}
@@ -710,7 +721,8 @@ its own (`workers.claim.existingClaim`). */}}
   emptyDir:
     sizeLimit: {{ $cache.sizeLimit }}
 {{- else if eq $cache.volume "existingClaim" }}
-{{- if not $cache.existingClaim }}
+{{- $claim := include "loom.claimName" $cache.existingClaim }}
+{{- if not $claim }}
 {{- fail "cache.volume existingClaim needs cache.existingClaim (the PersistentVolumeClaim's name)" }}
 {{- end }}
 {{- /* A ReadWriteOnce claim is held by one pod: one workload, one replica. */}}
@@ -739,7 +751,7 @@ its own (`workers.claim.existingClaim`). */}}
 {{- end }}
 - name: cache
   persistentVolumeClaim:
-    claimName: {{ $cache.existingClaim | quote }}
+    claimName: {{ $claim | quote }}
 {{- else }}
 {{- fail "cache.volume must be emptyDir, ephemeral or existingClaim" }}
 {{- end }}
