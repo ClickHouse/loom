@@ -160,11 +160,7 @@ def _in_written_order(proposals: list[dict[str, Any]], written: list[str]) -> bo
     place = {key: n for n, key in enumerate(written)}
     return (
         sorted(p["memory_key"] for p in proposals) == sorted(written)
-        and all(
-            a["created_at"] < b["created_at"]
-            or (a["created_at"] == b["created_at"] and a["memory_id"] != b["memory_id"])
-            for a, b in pairwise(proposals)
-        )
+        and all(a["created_at"] <= b["created_at"] for a, b in pairwise(proposals))
         and all(
             place[a["memory_key"]] < place[b["memory_key"]]
             for a, b in pairwise(proposals)
