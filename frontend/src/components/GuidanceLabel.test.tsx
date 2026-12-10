@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DefinitionDisputeDetail, OtherClaim, SearchHit } from "../api";
 import { axeViolations } from "../test/axe";
-import { DisputeChip, GuidanceLabel } from "./GuidanceLabel";
+import { DisputeChip, SuggestedUse } from "./DisputeChip";
+import { GuidanceLabel } from "./GuidanceLabel";
 
 // A definition hit whose guidance carries the other definitions of its name: the label
 // shows the state as a badge and, where it lists its reasons, the other definitions behind
@@ -58,7 +59,7 @@ describe("GuidanceLabel", () => {
   });
 
   it("shows Disputed and the other claim with its writer", async () => {
-    render(<GuidanceLabel hit={hit(detail())} reasons />);
+    render(<GuidanceLabel hit={hit(detail())} />);
     expect(screen.getByText("Disputed")).toBeInTheDocument();
     expect(toggle()).toHaveTextContent("Other definitions (1)");
     expect(toggle()).toHaveAttribute("aria-expanded", "false");
@@ -80,7 +81,7 @@ describe("GuidanceLabel", () => {
       applies_to: { team: "Growth", period: "2026" },
       others: [other({ applies_to: { team: "Finance", product: "billing" } })],
     });
-    const { container } = render(<GuidanceLabel hit={hit(scoped, "none")} reasons />);
+    const { container } = render(<GuidanceLabel hit={hit(scoped, "none")} />);
     expect(screen.getByText("Alternatives")).toBeInTheDocument();
     const [item] = within(await open()).getAllByRole("listitem");
     // A key this build does not know (`period`) is not shown.
@@ -91,14 +92,14 @@ describe("GuidanceLabel", () => {
   });
 
   it("shows Disagreement confirmed for a confirmed state", async () => {
-    render(<GuidanceLabel hit={hit(detail({ state: "confirmed" }))} reasons />);
+    render(<GuidanceLabel hit={hit(detail({ state: "confirmed" }))} />);
     expect(screen.getByText("Disagreement confirmed")).toBeInTheDocument();
     await open();
     expect(screen.getByText("None is preferred: show both, or ask which applies.")).toBeVisible();
   });
 
   it("shows Both apply for an allowed pair", async () => {
-    const { container } = render(<GuidanceLabel hit={hit(detail({ state: "allowed" }), "none")} reasons />);
+    const { container } = render(<GuidanceLabel hit={hit(detail({ state: "allowed" }), "none")} />);
     expect(screen.getByText("Both apply")).toBeInTheDocument();
     await open();
     expect(screen.getByText("An admin recorded that both apply.")).toBeVisible();
@@ -107,7 +108,7 @@ describe("GuidanceLabel", () => {
 
   it("shows no chip for unknown", () => {
     // The label's reason already says the dispute was not read.
-    render(<GuidanceLabel hit={hit(detail(), "unknown")} reasons />);
+    render(<GuidanceLabel hit={hit(detail(), "unknown")} />);
     expect(screen.getByText(/Suggested use: validate lead/)).toBeInTheDocument();
     expect(screen.queryByText("Disputed")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
@@ -120,29 +121,29 @@ describe("GuidanceLabel", () => {
   });
 
   it("shows no chip for a definition no other claim shares", () => {
-    render(<GuidanceLabel hit={hit(null, "none")} reasons />);
+    render(<GuidanceLabel hit={hit(null, "none")} />);
     expect(screen.queryByText("Disputed")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     cleanup();
     // An object with no other definition and nothing left out says nothing either.
-    render(<GuidanceLabel hit={hit(detail({ others: [] }))} reasons />);
+    render(<GuidanceLabel hit={hit(detail({ others: [] }))} />);
     expect(screen.queryByText("Disputed")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("reads a state it does not know as Disputed only when the dispute is unresolved", async () => {
-    render(<GuidanceLabel hit={hit(detail({ state: "escalated" }))} reasons />);
+    render(<GuidanceLabel hit={hit(detail({ state: "escalated" }))} />);
     expect(screen.getByText("Disputed")).toBeInTheDocument();
     await open();
     expect(screen.getByText("None is preferred: show both, or ask which applies.")).toBeVisible();
     cleanup();
-    render(<GuidanceLabel hit={hit(detail({ state: "escalated" }), "none")} reasons />);
+    render(<GuidanceLabel hit={hit(detail({ state: "escalated" }), "none")} />);
     expect(screen.queryByText("Disputed")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("the other definitions open and close by keyboard", async () => {
-    render(<GuidanceLabel hit={hit(detail())} reasons />);
+    render(<GuidanceLabel hit={hit(detail())} />);
     const panel = document.getElementById(toggle().getAttribute("aria-controls") ?? "");
     expect(panel).not.toBeNull();
     expect(panel).not.toBeVisible();
@@ -158,7 +159,7 @@ describe("GuidanceLabel", () => {
   });
 
   it("says the list may not be complete when the object is incomplete", async () => {
-    render(<GuidanceLabel hit={hit(detail({ incomplete: true }))} reasons />);
+    render(<GuidanceLabel hit={hit(detail({ incomplete: true }))} />);
     await open();
     expect(
       screen.getByText("This list may not be complete: a definition or part of its text is left out."),
@@ -168,13 +169,13 @@ describe("GuidanceLabel", () => {
     expect(screen.queryByText(/more definitions/i)).toBeNull();
     cleanup();
     // Nothing listed and something left out: the chip and the note, with no item.
-    render(<GuidanceLabel hit={hit(detail({ others: [], incomplete: true }))} reasons />);
+    render(<GuidanceLabel hit={hit(detail({ others: [], incomplete: true }))} />);
     expect(screen.getByText("Disputed")).toBeInTheDocument();
     expect(toggle()).toHaveTextContent("Other definitions (0)");
   });
 
   it("a claim without text says its text is not shown", async () => {
-    render(<GuidanceLabel hit={hit(detail({ others: [other({ body: null })] }))} reasons />);
+    render(<GuidanceLabel hit={hit(detail({ others: [other({ body: null })] }))} />);
     const [item] = within(await open()).getAllByRole("listitem");
     expect(item).toHaveTextContent("Its text is not shown.");
   });
@@ -182,15 +183,16 @@ describe("GuidanceLabel", () => {
   it("renders markup in a claim's text as text", async () => {
     const markup = '<img src=x onerror="alert(1)"><b>bold</b>';
     const claims = [other({ body: markup, memory_key: "definition/<i>k</i>", actor: "human:<u>dana</u>" })];
-    const { container } = render(<GuidanceLabel hit={hit(detail({ others: claims, names: ["<s>n</s>"] }))} reasons />);
+    const { container } = render(<GuidanceLabel hit={hit(detail({ others: claims, names: ["<s>n</s>"] }))} />);
     const [item] = within(await open()).getAllByRole("listitem");
     expect(item).toHaveTextContent(markup);
     expect(item).toHaveTextContent("definition/<i>k</i>");
     expect(container.querySelector("img, b, i, u, s")).toBeNull();
   });
 
-  it("without reasons it renders the chip and no control", () => {
-    render(<GuidanceLabel hit={hit(detail())} />);
+  it("the suggested use alone renders the chip and no control", () => {
+    render(<SuggestedUse hit={hit(detail())} />);
+    expect(screen.getByText(/Suggested use: clarify dispute/)).toBeInTheDocument();
     expect(screen.getByText("Disputed")).toBeInTheDocument();
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.queryByRole("link")).toBeNull();
@@ -198,7 +200,7 @@ describe("GuidanceLabel", () => {
   });
 
   it("links to the Definitions tab with the first name as term", async () => {
-    render(<GuidanceLabel hit={hit(detail())} reasons />);
+    render(<GuidanceLabel hit={hit(detail())} />);
     await open();
     const link = screen.getByRole("link", { name: "Open in the Review queue" });
     expect(link).toHaveAttribute("href", "/admin/review_queue?tab=definitions&term=active+user");
@@ -207,12 +209,12 @@ describe("GuidanceLabel", () => {
   });
 
   it("has no axe violation", async () => {
-    const { container } = render(<GuidanceLabel hit={hit(detail({ incomplete: true }))} reasons />);
+    const { container } = render(<GuidanceLabel hit={hit(detail({ incomplete: true }))} />);
     expect(await axeViolations(container)).toEqual([]);
     await open();
     expect(await axeViolations(container)).toEqual([]);
     cleanup();
-    const bare = render(<GuidanceLabel hit={hit(detail())} />);
+    const bare = render(<SuggestedUse hit={hit(detail())} />);
     expect(await axeViolations(bare.container)).toEqual([]);
   });
 });

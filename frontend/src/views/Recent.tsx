@@ -26,7 +26,7 @@ import { useStore, useIdentity } from "../lib/state";
 import { loadDockRuntime, useDock } from "../lib/assistantDock";
 import { STARTERS_WAIT } from "./assistant/startersWait";
 import { MemoryCard } from "../components/MemoryCard";
-import { DisputeChip } from "../components/GuidanceLabel";
+import { DisputeChip } from "../components/DisputeChip";
 import { SearchScores, SearchWhy } from "../components/SearchWhy";
 import { IconButton } from "../components/IconButton";
 import { Alert, ListRow, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";

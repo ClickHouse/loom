@@ -1,5 +1,4 @@
 import { memo, useId, useState, type MouseEvent } from "react";
-import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -7,60 +6,27 @@ import type { DefinitionDisputeDetail, SearchHit } from "../api";
 import { isModifiedClick } from "../lib/graphLink";
 import { navigationHref, useStore } from "../lib/state";
 import { NameBadge } from "./AgentBadge";
-
-type Guidance = SearchHit["use_guidance"];
-
-/** The team and product a definition declares it applies to, as one line; a key this build
- *  does not know is not shown, and a definition that declares neither reads "not declared".
- *  Beside the chip: the one module every view of a definition's dispute loads. */
-export const appliesTo = (scope: { team?: string; product?: string } | undefined) =>
-  [scope?.team && `team ${scope.team}`, scope?.product && `product ${scope.product}`].filter(Boolean).join(" · ") ||
-  "not declared";
-
-/** What a dispute's state says of a definition, and the line that closes the list of the
- *  other definitions. The words for definitions that both stand never say "disputed". */
-const STATES = {
-  suspected: {
-    badge: <Badge text="Disputed" state="warning" size="sm" />,
-    closing: "None is preferred: show both, or ask which applies.",
-  },
-  confirmed: {
-    badge: <Badge text="Disagreement confirmed" state="warning" size="sm" />,
-    closing: "None is preferred: show both, or ask which applies.",
-  },
-  alternatives: {
-    badge: <Badge text="Alternatives" state="neutral" size="sm" />,
-    closing: "These apply to different teams, products or periods.",
-  },
-  allowed: {
-    badge: <Badge text="Both apply" state="success" size="sm" />,
-    closing: "An admin recorded that both apply.",
-  },
-};
-
-/** The state a hit's guidance shows, or null for none: the dispute was not read (`unknown`),
- *  the hit carries no object, or no other definition shares its name. A state this build
- *  does not know reads as disputed only while the dispute is unresolved. */
-function shownState(guidance: Guidance): keyof typeof STATES | null {
-  const detail = guidance?.definition_dispute;
-  if (!guidance || !detail || guidance.dispute === "unknown") return null;
-  if (detail.others.length === 0 && !detail.incomplete) return null;
-  if (detail.state in STATES) return detail.state as keyof typeof STATES;
-  return guidance.dispute === "unresolved" ? "suspected" : null;
-}
-
-/** Whether a definition's name is disputed, as a badge and no control: a row shows it
- *  without the label. A memo: Click UI's Badge measures its text on every render. */
-export const DisputeChip = memo(function DisputeChip({ hit }: { hit: SearchHit }) {
-  const state = shownState(hit.use_guidance);
-  return state && <span className="inline-flex align-middle">{STATES[state].badge}</span>;
-});
+import { BADGES, shownState, SuggestedUse, type DisputeState } from "./DisputeChip";
 
 /** A dispute's state as its badge, in the chip's words. A state this build does not hold,
  *  and none (a server that tells none apart), read as disputed. */
 export const DisputeStateBadge = memo(function DisputeStateBadge({ state }: { state: string | undefined }) {
-  return STATES[state !== undefined && state in STATES ? (state as keyof typeof STATES) : "suspected"].badge;
+  return BADGES[state !== undefined && state in BADGES ? (state as DisputeState) : "suspected"];
 });
+
+/** The team and product a definition declares it applies to, as one line; a key this build
+ *  does not know is not shown, and a definition that declares neither reads "not declared". */
+export const appliesTo = (scope: { team?: string; product?: string } | undefined) =>
+  [scope?.team && `team ${scope.team}`, scope?.product && `product ${scope.product}`].filter(Boolean).join(" · ") ||
+  "not declared";
+
+/** The line that closes the list of the other definitions, by the dispute's state. */
+const CLOSING: Record<DisputeState, string> = {
+  suspected: "None is preferred: show both, or ask which applies.",
+  confirmed: "None is preferred: show both, or ask which applies.",
+  alternatives: "These apply to different teams, products or periods.",
+  allowed: "An admin recorded that both apply.",
+};
 
 /** The link to the Review queue's Definitions tab, filtered to one name: a plain click
  *  opens it here, a modified one (a new tab or window) is the browser's. */
@@ -119,27 +85,21 @@ function OtherDefinitions({ detail, closing }: { detail: DefinitionDisputeDetail
   );
 }
 
-/** How the server suggests a hit is used. A disputed definition also shows its state; with
- *  `reasons` it lists the other definitions of the name, and without (inside an option
- *  button) the state alone, since no control sits inside a control. */
-export function GuidanceLabel({ hit, reasons = false }: { hit: SearchHit; reasons?: boolean }) {
+/** How the server suggests a hit is used, with its reasons. A disputed definition also
+ *  shows its state and lists the other definitions of the name. The header search shows
+ *  `SuggestedUse` alone: no control sits inside its option button. */
+export function GuidanceLabel({ hit }: { hit: SearchHit }) {
   const guidance = hit.use_guidance;
   if (!guidance) return null;
   const state = shownState(guidance);
   const detail = guidance.definition_dispute;
-  const use = (
-    <>
-      Suggested use: {guidance.next_step.replaceAll("_", " ")} <DisputeChip hit={hit} />
-    </>
-  );
-  if (!reasons) return <span className="block text-xs text-text-muted">{use}</span>;
   return (
     <div className="text-xs text-text-muted">
-      <span className="block">{use}</span>
+      <SuggestedUse hit={hit} />
       {guidance.reasons.length > 0 && (
         <span className="block">{guidance.reasons.map((reason) => reason.replaceAll("_", " ")).join(", ")}</span>
       )}
-      {state && detail && <OtherDefinitions detail={detail} closing={STATES[state].closing} />}
+      {state && detail && <OtherDefinitions detail={detail} closing={CLOSING[state]} />}
     </div>
   );
 }
