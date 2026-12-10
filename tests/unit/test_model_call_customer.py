@@ -225,7 +225,7 @@ def test_the_embedding_worker_makes_one_call_per_org(metered) -> None:
     assert [v[0] for v, _ in out] == [1.0, 2.0, 3.0]  # in the rows' order
 
 
-def test_with_no_customer_header_a_mixed_org_pass_is_one_call(monkeypatch) -> None:
+def test_with_no_customer_header_a_mixed_org_pass_is_one_call_per_org(monkeypatch) -> None:
     from server.memory.workers import embedding
 
     monkeypatch.setattr(settings, "inference_customer_header", "")
@@ -236,7 +236,8 @@ def test_with_no_customer_header_a_mixed_org_pass_is_one_call(monkeypatch) -> No
     ]
     emb = _ByOrg()
     out = asyncio.run(embedding._embed_rows(emb, rows))
-    assert emb.calls == [("", 2)]
+    # Each call names its org, which the usage meter bills its spend to.
+    assert emb.calls == [("acme", 1), ("beta", 1)]
     assert [v[0] for v, _ in out] == [1.0, 2.0]
 
 

@@ -16,7 +16,7 @@ import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any, Final, Literal
+from typing import Any, ClassVar, Final, Literal
 
 import httpx
 
@@ -236,6 +236,8 @@ async def _post(
 
 
 class AnthropicLLMClient:
+    # The module that reports this client's usage (usage meter).
+    usage_reporter: ClassVar[str] = "server.llm.anthropic"
     provider = "anthropic"
 
     def __init__(self, model: str, *, api_key: str | None = None) -> None:
