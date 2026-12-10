@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -695,6 +696,20 @@ async def test_an_orphan_does_not_outlive_its_job() -> None:
     assert done.stdout == b"started\n"
     await asyncio.sleep(0.5)
     assert _running("sleep 4242") == []
+
+
+def _own_score() -> str:
+    return Path("/proc/self/oom_score_adj").read_text()
+
+
+@linux_only
+@pytest.mark.skipif(not shutil.which("choom"), reason="choom sets the score")
+async def test_a_job_and_what_it_forks_start_at_oom_score_1000() -> None:
+    own = _own_score()
+    script = "cat /proc/self/oom_score_adj; sh -c 'cat /proc/self/oom_score_adj'"
+    done = await sandbox.run_sandboxed(["sh", "-c", script], env=ENV, timeout_s=10)
+    assert (done.returncode, done.stdout) == (0, b"1000\n1000\n"), done.stderr
+    assert _own_score() == own
 
 
 async def test_the_ssh_relay_is_refused_a_private_host(monkeypatch) -> None:
