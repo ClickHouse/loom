@@ -110,8 +110,8 @@ def _identifier_mismatch(a: str, b: str) -> bool:
     """Whether two canonical names are different identifiers that the character
     ratio cannot tell apart: names whose numbers differ (`v1.11.0`, `v1.1.10`)
     or two paths whose segments differ (`app/decision.py`, `app/decisions.py`).
-    Separators inside a segment, leading slashes and a diff's `a/` or `b/` side
-    only spell one path another way."""
+    Separators inside a segment other than a dot, leading slashes and a diff's
+    `a/` or `b/` side only spell one path another way."""
 
     if _DIGIT_RUN_RE.findall(a) != _DIGIT_RUN_RE.findall(b):
         return True
@@ -133,7 +133,12 @@ def _segment_spellings(canon: str) -> set[tuple[str, ...]]:
 
 
 def _segments(text: str) -> tuple[str, ...]:
-    return tuple(s for part in text.split("/") if (s := _compact_canonical(part)))
+    # A dot stays: `server.config.py` and `serverconfig.py` are two files.
+    return tuple(
+        ".".join(map(_compact_canonical, part.split(".")))
+        for part in text.split("/")
+        if _compact_canonical(part)
+    )
 
 
 def normalized_entropy(scores: list[float]) -> float:
