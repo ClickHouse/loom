@@ -197,7 +197,8 @@ export function notIndexedLine(remotes = [], entry = null) {
 /** Why the caller may not read an index (the lookup's `refusedRow`), as the
  *  server answered it: the token does not name the namespace, the principal
  *  is not a reader (with how the namespace is joined, or that a request is
- *  pending), or the index is closed to it. A delegated token is refused by
+ *  pending), or the index is closed to it or the listing could not read the
+ *  grants (no reason). A delegated token is refused by
  *  the grants of the account that created it, so its line names that account
  *  and none of the token's own standing, which is not what the server
  *  refused it by. */

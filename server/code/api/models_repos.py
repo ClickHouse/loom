@@ -128,7 +128,7 @@ class CodeRepoSummary(ProjectedRow):
     # already reveal: `token_scope` (restricted; the caller holds a live grant but this
     # token does not name the namespace — re-sign-in with a token that does),
     # `not_member` (no grant; join or request), `closed` (otherwise). Empty on a
-    # readable row, and where the listing could not read the caller's grants.
+    # readable row, and where a grant read of the listing failed.
     unreadable_reason: str = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.

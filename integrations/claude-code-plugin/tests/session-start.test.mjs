@@ -1272,6 +1272,10 @@ test("the code line says why the index is not read, as the server answered it", 
     `${held}and this session's token does not name that namespace.\n\n`,
   );
   assert.equal(line({ ...row, reason: "closed" }), `${held}and this session's principal may not read it.\n\n`);
+  // No reason: the listing could not read the grants.
+  for (const delegated of [false, true]) {
+    assert.equal(line({ ...row, reason: "", delegated }), `${held}and this session's principal may not read it.\n\n`);
+  }
   // A delegated token is refused by its creator's grants: the line names that account, and
   // not the token's own request, whose approval does not admit it.
   const creator = `${held}and the account that created this session's token is not a reader of it`;

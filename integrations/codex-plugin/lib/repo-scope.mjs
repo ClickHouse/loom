@@ -227,7 +227,7 @@ export function candidateLookupOutcome(repos, remotes, branch = "", delegated = 
 
 /** What the entry keeps of a row the caller may not read: the repository and
  *  its namespace, why the server refused (`not_member`, `token_scope`,
- *  `closed`), how the namespace is joined, where the caller stands, and whether
+ *  `closed`, or none where a grant read failed), how the namespace is joined, where the caller stands, and whether
  *  its token is delegated: such a token's standing is its own rows, while the
  *  server refuses it by the grants of the account that created it. */
 function refusedRow(row, delegated) {

@@ -245,7 +245,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     source=cfg.source,
                     indexer=cfg.indexer,
                     has_maintainer=has_maintainer,
-                    # No reason where the caller's grants went unread: the listing does not know
+                    # No reason where a grant read failed: the listing may not know the caller's
                     unreadable_reason=""
                     if state.maintained is None
                     else _unreadable_reason(auth, cfg, restricted, state.roles.get(key, "")),
