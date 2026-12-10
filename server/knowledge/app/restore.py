@@ -190,7 +190,7 @@ async def _write_back(
     if caller_gone.is_set():
         return _answer(doc, restored=False, reason="not_restorable")
     # A restored source is live again: refused at the org's limit before any write.
-    org_quota.check(org, org_quota.DOCUMENTS, documents_repo.new_source(doc))
+    await org_quota.refuse(org, org_quota.DOCUMENTS, documents_repo.new_source(doc))
     restored_version = documents_repo.version_past(doc.version)
     await _record(doc, at, restored_version)
     call.recorded = True

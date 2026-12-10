@@ -138,6 +138,7 @@ server/knowledge/app/gaps.py::erasure_since::1                                  
 server/knowledge/app/gaps.py::record_miss::1                                           telemetry  # a knowledge-gap miss is telemetry; the search answer is whole
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
 server/knowledge/app/lexical_leg.py::_count::1                                         telemetry  # the tie-group counter of a ranked lexical page; the page is whole
+server/knowledge/app/mcp_worker_authorize.py::_revoke_row.revoke::1                    write  # revoking Loom's row in a failed finish's cleanup; the worker is asked either way and the finish's own error answers
 server/knowledge/app/mcp_worker_authorize.py::finish::1                                fail_closed  # a refusing worker or a store that cannot be read links no account: `unavailable`, as a refused standing answers
 server/knowledge/app/mcp_worker_authorize.py::start::1                                 fail_closed  # a store that cannot be read starts no authorization: `unavailable`, as a refused caller answers
 server/knowledge/app/mcp_worker_credentials.py::revoke_at_worker::timeout::1           answer  # a worker that has not confirmed in time is `pending`, the word the disconnect answers
@@ -305,6 +306,7 @@ server/memory/app/curator_opinions.py::run_step::1                              
 server/memory/app/curator_opinions.py::run_step::timeout::1                            logged_only_nonanswer  # the curator pass's model step: the proposal gets no opinion, and the pass row's `model` says how the calls ended
 server/memory/app/curator_questions.py::_holds::1                                      fail_closed            # the curator pass's question walk: a rule that cannot be read is not met, and the pass row's code for the question says so
 server/memory/app/curator_questions.py::eligibility::1                                 fail_closed            # the curator pass's question walk: a rule that cannot be read is not met, and the pass row's code for the question says so
+server/memory/app/curator_requests.py::_unmet::1                                       fail_closed            # the refusal's wording: a mode that cannot be read refuses with the gate, as an unmet one does
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
 server/memory/app/decision.py::handle_decision_record::1                               write

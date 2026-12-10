@@ -8,8 +8,9 @@ access that follows the store's own permissions. The caller's view of today's so
 in [knowledge: document sources](../features/knowledge.md#document-sources); parsing is
 in [document extraction](document-extraction.md). Optional provider notifications
 request the same sync path; [source push](source-push.md) describes their setup,
-authentication and lifecycle. [The MCP source client](mcp-source-client.md) is the
-internal client a future MCP source will use; no source calls it yet.
+authentication and lifecycle. A remote MCP server is read by the
+[source worker](mcp-source-worker.md), which holds its credential; the
+[worker boundary](mcp-source-worker-boundary.md) states what crosses to Loom.
 
 ## What changes
 
@@ -832,6 +833,23 @@ reads carries them. A namespace's readers get their own namespace's numbers from
 `sync.silent` is true) and `copy_counts.expired_sources_week` (those whose
 `sync.copies_expired_at` is within the last seven days), counted over the sources the
 list shows, beside `copy_counts.withheld_sources`.
+
+### What differs from a source read through the operator's worker
+
+An assigned source's copies are read by every reader of its namespace on the strength of
+the worker subject's reads, within the two time bounds
+([where an assigned source lives](#where-an-assigned-source-lives),
+[copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)). A
+source that is revoked or that nobody verifies loses its copies
+([a worker subject's turn](#a-worker-subjects-turn),
+[copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)). An
+assigned source syncs under either storage authority
+([a worker subject's turn](#a-worker-subjects-turn)).
+
+A source read through the operator's source worker keeps owner-only copies, served on
+evidence of the owner's own access, and is refreshed only under the Postgres knowledge
+authority; its requirements, with the test that shows each, are in
+[requirements and their tests](mcp-source-worker-boundary.md#requirements-and-their-tests).
 
 ### Many sources in one org
 
@@ -2413,6 +2431,11 @@ statements and census keys against these, and its tests pin each one:
   failure reveals no special code or failed stage. Full internal evidence remains
   available for recovery and authorized
   platform-admin status reads.
+- An owner's deletion and a namespace erasure remove the upstream token a person
+  authorized for a source worker account, which the worker's secret mount holds: the
+  worker deletes it before the account row that names it goes, and the erasure fails as
+  retryable until every worker the routes file names has confirmed
+  ([worker account stores](mcp-source-worker-boundary.md#worker-account-stores)).
 - A person's connected accounts and the sources they own, with every mirrored copy those
   wrote, are erased when an org admin asks; afterwards no source row names them.
   Canonical-person deletion runs from the required SCIM lifecycle; it never infers that a

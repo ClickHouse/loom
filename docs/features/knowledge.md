@@ -992,6 +992,20 @@ Each page of retired copies writes one `knowledge.delete` audit row with the sou
 id, the count and the reason. When the namespace's sources are retired with the
 namespace, an assigned source's copies are queued the same way.
 
+### Live reads
+
+`knowledge.source.live` reads one selected resource of a source registered through a
+source worker, under the caller's own connection, and answers the text, the source link
+and the fetch time, or one closed status. It stores no copy: a live read writes no
+document, chunk or memory, so a later search does not find the text. The read does leave
+records: one event row with its status and no argument or result, what the worker's
+credential backend and the upstream server keep of the read, and the text in the client
+that received it
+([what a live read leaves](../architecture/mcp-source-worker-boundary.md#what-a-live-read-leaves)).
+This is not a guarantee that nothing is retained anywhere: the worker's credential
+backend, the upstream server and the client that receives the answer each keep what they
+keep.
+
 ### Who reads a source's copies
 
 Who reads an imported copy depends on the source, not only on the namespace or
@@ -3437,6 +3451,16 @@ reports alone, and adds evidence to their own report with `knowledge.reports.evi
 Deleting a report's target deletes no report: the target then reads as gone, the reporter
 still reads their own words, and a maintainer's reason is shown to nobody while the target
 cannot be read.
+
+A person reports a problem from the dashboard with **Report a problem…**: in a memory's
+**More** menu, on each hit of the Library's **Find a passage**, and on each memory and
+document row of a run's [read list](runs.md#what-a-run-read). The dialog asks whether the
+item is incorrect or out of date, what is wrong and, optionally, what it should say. It
+files the report in the namespace that holds the item, about the revision on screen, and
+changes nothing else. It then says whether the report was filed, was already filed and is
+taken or waits for evidence, or was not filed because a report in the same words is
+closed, and links to the report. It takes the writer role on the namespace that holds the
+item ([how the dashboard files a report](../architecture/knowledge-reports.md#dashboard)).
 
 In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
 report with the acts its state allows. An admin takes or releases it, asks its reporter

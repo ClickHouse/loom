@@ -516,8 +516,10 @@ after each change, and takes the orgs in turn. A restamp matches only rows whose
 differs from the new value. On a lightweight-update server it is an `UPDATE … SET` that
 writes a patch part, under a guard of half the table's
 `max_uncompressed_bytes_in_patches`, and a recalculation folds old patches; elsewhere,
-and on `memory_embeddings` and `chunks` where a patch part turns off the codes-first
-vector read, it is a tagged `ALTER … UPDATE` looked for at the next pass. `ch.insert`
+on a table without the block-number columns a patch part names its rows by
+([migrations](../development/migrations.md#runner-directives)), and on `memory_embeddings`
+and `chunks` where a patch part turns off the codes-first vector read, it is a tagged
+`ALTER … UPDATE` looked for at the next pass. `ch.insert`
 refuses to start an attempt for a batch whose stamps were read longer ago than the
 cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
 holds each table's recorded default, run times and fold.

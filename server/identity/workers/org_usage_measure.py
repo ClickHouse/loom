@@ -22,7 +22,7 @@ WORKER = "org_usage_measure"
 
 async def run_pass() -> int:
     """The number of org rows written."""
-    if not org_quota.counted() or not org_quota.limits_set():
+    if not org_quota.measure_mode() or not org_quota.limits_set():
         return 0
     with record_pass(WORKER) as rec:
         at, version = await org_usage.clock()

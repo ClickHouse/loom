@@ -618,12 +618,12 @@ async def _refuse_past_quota(job: dict[str, Any]) -> None:
     """A new source of an org at its documents limit ends the job before anything is
     extracted or embedded; the source's row is read only for an org with no room."""
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
-    room = org_quota.headroom(org, org_quota.DOCUMENTS)
+    room = await org_quota.room(org, org_quota.DOCUMENTS)
     if room is None or room > 0:
         return
     prior = await documents_repo.get_one(org, ns, uri, include_superseded=True)
     try:
-        org_quota.check(org, org_quota.DOCUMENTS, documents_repo.new_source(prior))
+        org_quota.refuse_past_room(org, org_quota.DOCUMENTS, documents_repo.new_source(prior), room)
     except QuotaExceededError as e:
         raise JobFailed("quota_exceeded", e.message) from e
 

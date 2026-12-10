@@ -46,15 +46,15 @@ def _held(monkeypatch: pytest.MonkeyPatch, table: str) -> None:
     async def states(ch: Any) -> dict[str, retention_state.TableState]:
         return {table: retention_state.TableState(table, daily_at=NOW)}
 
-    async def lightweight(ch: Any) -> bool:
-        return True
+    async def lightweight(ch: Any) -> frozenset[str]:
+        return frozenset({table})
 
     async def backlog(ch: Any, org: str, tables: list[str]) -> dict[str, int]:
         return {}
 
     monkeypatch.setattr(retention_admission, "held_tables", held_tables)
     monkeypatch.setattr(retention_state, "table_states", states)
-    monkeypatch.setattr(retention_state, "lightweight_updates", lightweight)
+    monkeypatch.setattr(retention_state, "lightweight_tables", lightweight)
     monkeypatch.setattr(retention_admission, "_org_backlog", backlog)
 
 
