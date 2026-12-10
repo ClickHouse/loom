@@ -42,6 +42,7 @@ COMPUTED_TARGETS = {
     ("server/core/schema/table_rebuild.py", "copy_sql"): (
         "a table rebuild's copy into its twin and back: every row keeps its scope and stamps"
     ),
+    ("server/core/vectors/index/state.py", "sql"): "a vector index's state table",
     ("server/core/write_stamps.py", "<module>"): "the Postgres write stamps",
     ("server/erasure/store/steps_principals.py", "_rewrite"): "principal and directory rows",
     ("server/insights/domain/analysis.py", "entity_sql"): "an analyst sandbox table",
