@@ -226,6 +226,9 @@ LOOM_PUBLIC_BASE_URL: {{ required "publicBaseUrl is required" .Values.publicBase
 {{- if not (hasKey .Values.env "LOOM_OAUTH_ISSUER") }}
 LOOM_OAUTH_ISSUER: {{ .Values.publicBaseUrl | quote }}
 {{- end }}
+{{- if .Values.workers.cache }}
+{{- fail "workers.cache is replaced by workers.claim (storageClassName, size): the workers keep their cache on a claim per pod. An upgrade that reuses the release's values keeps it: add --set workers.cache=null" }}
+{{- end }}
 {{- if and .Values.ingress.enabled (eq .Values.trustedProxies "127.0.0.1") }}
 {{- fail "ingress.enabled needs trustedProxies: the ingress controller's or balancer's source range, or every client shares one sign-in limit" }}
 {{- end }}
@@ -378,16 +381,10 @@ jobs: {{ mul (ternary 2 1 .Values.analyticsExport.enabled) $web }}
 {{- end }}
 
 {{/* What the running release's pods can open: the figures its Deployments recorded
-(`old`), plus the pods outside their current ReplicaSet or terminating, which a rollout
-or a scale-down leaves running for a while (`extra`, from each pod's own figure). The
-workers StatefulSet runs at most one pod an ordinal and surges none, so its pods are
-never extra: `stsSeen` says it is live, `stsReplicas` is its size, `stsPod` the largest
-figure one of its pods can open (its template's, or a live pod's still on an older
-revision), and `leftover` sums its pods at or past both its size and the new one, an
-earlier, larger size's, still terminating. A pod that has ended (evicted, completed)
-holds no connection and stays listed until the cluster collects it, so it is skipped.
-`bare` names a live object a build before the budget made, which records no figure;
-`seen` is false when `lookup` reads nothing (an install, helm template, Argo CD). */}}
+(`old`), plus the pods outside their current ReplicaSet or terminating (`extra`); an
+ended pod holds none. The workers StatefulSet surges no pod, so its pods are never
+extra: its peak is per ordinal, over `keep` ordinals, and `leftover` sums those past
+`keep` (docs/operations/postgres.md#connection-budget). */}}
 {{- define "loom.pgLive" -}}
 {{- $ns := .Release.Namespace -}}
 {{- $full := include "loom.fullname" . -}}
@@ -445,18 +442,14 @@ leftover: {{ $leftover }}
 stsSeen: {{ not (empty $set) }}
 stsReplicas: {{ $stsReplicas }}
 stsPod: {{ $stsPod }}
+keep: {{ $keep }}
 bare: {{ $bare | quote }}
 seen: {{ $seen }}
 {{- end }}
 
-{{/* With postgres.connectionBudget set, refuse values the cell's Postgres cannot hold.
-The steady state, and the next rollout from it: the web Deployment keeps its old pods
-until they terminate, beside the surge, and the workers StatefulSet stops each pod
-before it starts the replacement, so the web figure counts twice and the workers once.
-This rollout: the running pods beside the new web pods and the workers' peak, which is
-per ordinal (the larger of the old and new sizes, at the larger pod figure) while a
-StatefulSet is live, and the new workers figure otherwise. Each total adds the Job pods
-and the operator reserve. */}}
+{{/* With postgres.connectionBudget set, refuse values the cell's Postgres cannot hold,
+in the steady state and through this rollout. The web figure counts twice in a
+rollout, the workers' once (docs/operations/postgres.md#connection-budget). */}}
 {{- define "loom.pgBudget" -}}
 {{- $pg := .Values.postgres | default dict -}}
 {{- with $pg.connectionBudget -}}
@@ -476,8 +469,7 @@ and the operator reserve. */}}
 {{- $running := ternary (add (int $live.old) (int $live.extra) (int $live.leftover)) (int ($pg.previousConnections | default $web)) $live.seen -}}
 {{- $peak := $workers -}}
 {{- if $live.stsSeen }}
-{{- $replicas := max (int $live.stsReplicas) (ternary (int $.Values.workers.replicaCount) 0 $.Values.workers.enabled) }}
-{{- $peak = mul $replicas (max (int $live.stsPod) (int $f.workersPod)) }}
+{{- $peak = mul (int $live.keep) (max (int $live.stsPod) (int $f.workersPod)) }}
 {{- end -}}
 {{- $mixed := add $running $web $peak $fixed -}}
 {{- if gt $mixed $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d during this rollout: the running pods' %d + (web %d + workers %d) + %s: docs/operations/postgres.md#connection-budget" $budget $mixed $running $web (int $peak) $rest) }}{{ end -}}
@@ -669,9 +661,6 @@ here, as its StatefulSet's claim template supplies `cache`. */}}
 {{- define "loom.volumes" -}}
 {{- $workers := .workers -}}
 {{- with .root -}}
-{{- if (.Values.workers.cache | default dict) }}
-{{- fail "workers.cache is replaced by workers.claim (storageClassName, size): the workers keep their cache on a claim per pod" }}
-{{- end -}}
 {{- $cache := .Values.cache -}}
 - name: tmp
   emptyDir:
@@ -680,8 +669,8 @@ here, as its StatefulSet's claim template supplies `cache`. */}}
   emptyDir:
     medium: Memory
     sizeLimit: 64Mi
-{{- if $workers }}{{/* the claim template's */}}
-{{- else if eq $cache.volume "ephemeral" }}
+{{- if not $workers }}
+{{- if eq $cache.volume "ephemeral" }}
 - name: cache
   ephemeral:
     volumeClaimTemplate:
@@ -706,6 +695,7 @@ here, as its StatefulSet's claim template supplies `cache`. */}}
     sizeLimit: {{ $cache.sizeLimit }}
 {{- else }}
 {{- fail "cache.volume must be emptyDir or ephemeral" }}
+{{- end }}
 {{- end }}
 - name: settings-file
   configMap:

@@ -83,16 +83,28 @@ cache:
     # the Go module cache.
     size: 50Gi
 
+# Two workers pods, the leader and a warm standby, sized for every compiler tier at once
+# (Python 16 GiB, TypeScript 8, Go and C++ jobs, the workers process): requests equal to
+# limits make them Guaranteed, so the server runs at OOM score -997 and a repository job
+# at 1000 is killed first. Each node needs 13 allocatable CPUs and 64 GiB free per pod.
 workers:
   enabled: true
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: "13"
+      memory: 64Gi
+    limits:
+      cpu: "13"
+      memory: 64Gi
   claim:
-    # Mirrors, a checkout and build tree per compiler tier, the Go module
-    # cache: about 30 GiB per ClickHouse-sized C++ entry on top of its mirror.
-    # The gp3 class binds WaitForFirstConsumer, so each claim is made in its pod's
-    # zone, and needs reclaimPolicy: Delete (a deleted claim's disk goes with it)
-    # and allowVolumeExpansion: true (a claim grows through its PVC).
+    # The mirrors of about 1,000 entries (0.5 TB) plus a checkout and build tree per
+    # compiler tier, about 30 GiB for a ClickHouse-sized C++ entry. The gp3 class binds
+    # WaitForFirstConsumer, so each claim is made in its pod's zone, and needs
+    # reclaimPolicy: Delete (a deleted claim's disk goes with it) and
+    # allowVolumeExpansion: true (a claim grows through its PVC).
     storageClassName: gp3
-    size: 200Gi
+    size: 1Ti
 
 networkPolicy:
   enabled: true

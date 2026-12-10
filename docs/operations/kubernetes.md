@@ -199,6 +199,9 @@ helm install loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml
   `volumeBindingMode: WaitForFirstConsumer`, so each volume is made in its pod's zone,
   `reclaimPolicy: Delete`, so a deleted claim's disk goes with it, and
   `allowVolumeExpansion: true`, so a workers claim can grow.
+- **Workers pods.** Two, a leader and a warm standby, sized for every compiler tier at
+  once ([compiler tiers](#compiler-tiers)), each on a 1Ti gp3 claim
+  ([the workers' claims](#the-workers-claims)).
 - **NetworkPolicy.** On, with ingress from the ALB's subnets only. Pods reach DNS,
   ClickHouse, the EKS Pod Identity agent and port 443 anywhere but the instance metadata
   service; the cluster needs a policy engine (the VPC CNI's network policy agent, Calico
@@ -374,7 +377,9 @@ runs, password hashes included, and a snapshot keeps it where no erasure reaches
 
 Each workers pod keeps `/app/var` on a PersistentVolumeClaim of its own,
 `cache-<release>-workers-<n>`, made from `workers.claim` (`storageClassName`, `size`,
-100Gi by default). The claim outlives rollouts and restarts, so a replaced pod finds its
+100Gi by default). With `storageClassName` unset the claims take the cluster's default
+StorageClass; on a cluster without one they stay `Pending` and no workers pod starts,
+so name a class. The claim outlives rollouts and restarts, so a replaced pod finds its
 mirrors and its checkout per compiler tier where it left them. A new or lost claim
 clones its mirrors again before the compiler tiers run, two at a time at the clone rate
 above. It never starts from a snapshot: one would carry instance transfer bundles and
@@ -425,7 +430,8 @@ mirror and checkout files would hold up each step of a rollout for that walk.
 
 The workers pods spread over zones, then nodes, so a zone loss leaves one of two pods
 running the workers. A zonal claim (gp3) decides its pod's zone once bound: the spread
-places only a new claim.
+places only a new claim, and never holds a pod back, whatever
+`topologySpread.whenUnsatisfiable` says.
 
 - **A claim in a lost zone.** The pod stays `Pending` with a volume node affinity
   conflict. Delete the claim, then the pod; the controller makes a new claim in a live
@@ -477,13 +483,14 @@ several GB for a full run of a large tree.
 
 Every tier at once needs more: the Python tier up to 16 GiB, TypeScript 8, Go and C++
 jobs a few GiB each, the workers process about 6.5 GB, and a CPU per process.
-`values-clickhouse-cloud.yaml` runs two workers pods with requests equal to limits, 13
-CPUs and 64Gi, so they are Guaranteed: the server runs at OOM score -997 and a
-repository job at 1000, so the kernel kills a job first
+`values-eks.yaml` runs two workers pods with requests equal to limits, 13 CPUs and
+64Gi, so they are Guaranteed: the server runs at OOM score -997 and a repository job at
+1000, so the kernel kills a job first
 ([repository-job sandbox](./code-index-operations.md#repository-job-sandbox)). Each node
-needs 13 allocatable CPUs and 64 GiB free per workers pod. On cgroup v2 a container past its memory limit loses every process unless
-the kubelet sets `singleProcessOOMKill: true` (Kubernetes 1.32 and later); web and
-workers pods share one `nodeSelector`, so set it on every node pool Loom runs on.
+needs 13 allocatable CPUs and 64 GiB free per workers pod. On cgroup v2 a container past
+its memory limit loses every process unless the kubelet sets
+`singleProcessOOMKill: true` (Kubernetes 1.32 and later); web and workers pods share one
+`nodeSelector`, so set it on every node pool Loom runs on.
 
 ## Repository-job sandbox
 
@@ -606,7 +613,7 @@ the two through a drain.
 
 The StatefulSet replaces its pods one at a time, highest ordinal first, and stops each
 old pod before it starts the replacement, so a claim is never attached on two nodes.
-With `replicaCount: 1` (the chart's default, which `values-eks.yaml` keeps) every
+With `replicaCount: 1` (the chart's default; `values-eks.yaml` runs 2) every
 rollout, not only a publish, stops the workers: no pass runs for the old pod's
 termination (up to `terminationGracePeriodSeconds`, 95 s by default), the volume's
 detach and attach, and the new pod's boot. Run 2: the standby takes the lease while the

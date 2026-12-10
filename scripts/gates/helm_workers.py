@@ -2,9 +2,10 @@
 """Render the chart and check the workers StatefulSet: each workers pod keeps its cache
 on a claim of its own, made from a template that never changes with the chart version
 and deleted with the pod's ordinal or the StatefulSet; a publish rolls the pods one at a
-time without a surge; the pods spread over zones and nodes and skip the ownership walk
-on their claims. The web pods keep their cache as `cache` says, and a leftover
-`workers.cache` is refused.
+time without a surge; the pods spread over zones and nodes, never strictly, and skip the
+ownership walk on their claims. The web pods keep their cache as `cache` says, a leftover
+`workers.cache` is refused, and the EKS overlay runs two Guaranteed workers pods with or
+without Postgres.
 
     python -m scripts.gates.helm_workers
 
@@ -93,6 +94,26 @@ def check_statefulset(docs: list[dict[str, Any]]) -> None:
     for key, value in POD_LABELS.items():
         assert pod["metadata"]["labels"][key] == value, pod["metadata"]["labels"]
     check_claim(sts)
+
+
+def check_spread_never_blocks() -> None:
+    """The workers take the skews from values but always schedule anyway: a bound claim
+    fixes its pod's zone, and a strict spread would leave the pod Pending."""
+    strict = sets(
+        "workers.enabled=true",
+        "topologySpread.whenUnsatisfiable=DoNotSchedule",
+        "topologySpread.zoneSkew=2",
+        "topologySpread.nodeSkew=3",
+    )
+    docs = render(*strict)
+    pod = workers(docs)["spec"]["template"]["spec"]
+    by_key = {c["topologyKey"]: c for c in pod["topologySpreadConstraints"]}
+    zone, node = by_key["topology.kubernetes.io/zone"], by_key["kubernetes.io/hostname"]
+    assert (zone["maxSkew"], zone["whenUnsatisfiable"]) == (2, "ScheduleAnyway"), zone
+    assert (node["maxSkew"], node["whenUnsatisfiable"]) == (3, "ScheduleAnyway"), node
+    web = objects(docs)["Deployment/loom"]["spec"]["template"]["spec"]
+    for constraint in web["topologySpreadConstraints"]:
+        assert constraint["whenUnsatisfiable"] == "DoNotSchedule", constraint
 
 
 def check_claim(sts: dict[str, Any], size: str = "100Gi", storage_class: str = "") -> None:
@@ -206,17 +227,15 @@ def check_pdb() -> None:
 
 
 def check_hosted() -> None:
-    sts = workers(render(*CLOUD))
-    assert sts["spec"]["replicas"] == 2, sts["spec"]["replicas"]
-    resources = loom_container(sts["spec"]["template"])["resources"]
-    guaranteed = {"cpu": "13", "memory": "64Gi"}
-    assert resources["limits"] == guaranteed, resources
-    assert resources["requests"] == {**guaranteed, "ephemeral-storage": "4Gi"}, resources
-    check_claim(sts, size="1Ti", storage_class="gp3")
-    eks = workers(render(*EKS))
-    check_claim(eks, size="200Gi", storage_class="gp3")
-    requests = loom_container(eks["spec"]["template"])["resources"]["requests"]
-    assert requests["ephemeral-storage"] == "4Gi", requests
+    """The EKS overlay, ClickHouse only or under the Postgres one, runs two Guaranteed pods."""
+    for overlays in (EKS, CLOUD):
+        sts = workers(render(*overlays))
+        assert sts["spec"]["replicas"] == 2, (overlays, sts["spec"]["replicas"])
+        resources = loom_container(sts["spec"]["template"])["resources"]
+        guaranteed = {"cpu": "13", "memory": "64Gi"}
+        assert resources["limits"] == guaranteed, (overlays, resources)
+        assert resources["requests"] == {**guaranteed, "ephemeral-storage": "4Gi"}, resources
+        check_claim(sts, size="1Ti", storage_class="gp3")
     check_claim(workers(render(*KIND, *WORKERS)), size="10Gi")
 
 
@@ -237,6 +256,10 @@ def main() -> None:
     for leftover in ("workers.cache.ephemeral.size=200Gi", "workers.cache.volume=emptyDir"):
         refused(CLAIM_REFUSAL, *sets("workers.enabled=true", leftover))
         refused(CLAIM_REFUSAL, *sets("workers.enabled=false", leftover))
+        # The upgrade note's way out for values the release keeps.
+        render(*sets("workers.enabled=true", leftover, "workers.cache=null"))
+    refused("--reset-then-reuse-values", *WORKERS, *sets("workers.claim.size="))
+    check_spread_never_blocks()
     check_web_cache_unchanged()
     check_pdb()
     check_hosted()

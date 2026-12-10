@@ -252,7 +252,8 @@ nodeSelector:
 tolerations: []
 priorityClassName: ""
 
-# Spread pods over zones and nodes; off with topologySpread.enabled=false.
+# Spread pods over zones and nodes; off with topologySpread.enabled=false. The workers
+# pods always schedule anyway: a bound claim fixes their zone.
 topologySpread:
   enabled: true
   zoneSkew: 1
@@ -354,6 +355,8 @@ workers:
   # grow a claim by editing its PVC (cache-<release>-workers-<n>) on a StorageClass
   # with allowVolumeExpansion (docs/operations/kubernetes.md#the-workers-claims).
   claim:
+    # "" = the cluster's default StorageClass: without one the claims stay Pending and
+    # no workers pod starts.
     storageClassName: ""
     size: 100Gi
   # Postgres sizes of each workers process: a workers pod, or with `enabled` false

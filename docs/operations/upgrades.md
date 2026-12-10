@@ -142,7 +142,15 @@ each pod on a claim of its own. The upgrade from a chart that ran them as a Depl
 - A `workers.cache` value is refused: move it to `workers.claim` (`storageClassName`,
   `size`). An upgrade with `--reuse-values` keeps no `workers.claim` and no
   `podSecurityContext.fsGroupChangePolicy`: upgrade with `--reset-then-reuse-values`, or
-  set both.
+  set both. Either flag also keeps a `workers.cache` the release was installed with (an
+  earlier `values-eks.yaml` set one) under the new `-f` files: add
+  `--set workers.cache=null`.
+- `values-eks.yaml` now runs two workers pods of 13 CPUs and 64Gi, each on a 1Ti claim
+  ([on EKS](./kubernetes.md#on-eks)): give the node pool room for them first, or the
+  pods stay `Pending`.
+- With `workers.claim.storageClassName` unset the claims take the cluster's default
+  StorageClass. On a cluster without one they stay `Pending`, no workers pod starts, and
+  Helm still reports the upgrade done: name a class first.
 - The claim template is fixed from then on: grow a claim through its PVC
   ([the workers' claims](./kubernetes.md#the-workers-claims)).
 - With `workers.replicaCount: 1` every later rollout stops the workers while the pod is
