@@ -383,8 +383,8 @@ async def test_required_only_reads_no_counts_for_a_key_no_required_suite_covers(
         counted.append(sorted(keys))
         return []
 
-    monkeypatch.setattr(suite_checks.suites_repo, "selections", _selections)
-    monkeypatch.setattr(suite_checks.suite_results, "newest_counts", _counts)
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "selections", _selections)
+    monkeypatch.setattr(suite_checks.suite_stores.suite_results, "newest_counts", _counts)
     sha = "a" * 64
     uncovered = [("notes/style", sha), ("free", sha)]
     assert await suite_checks.for_keys("o", "ns", uncovered, required_only=True) == {}

@@ -598,9 +598,14 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.mcp_worker_approvals": "pg_knowledge.delete",
     "pg:loom.mcp_worker_source_readers": "pg_knowledge.delete",
     "pg:loom.knowledge_datasets": "pg_knowledge.delete",
+    "pg:loom.suite_revisions": "knowledge_suites.delete",
+    "pg:loom.suite_result_sets": "knowledge_suites.delete",
+    "pg:loom.suite_drafts": "knowledge_suites.delete",
 }
+# A namespace's regression suites: no user axis, as their ClickHouse tables have none.
+_PG_SUITES = ("loom.suite_revisions", "loom.suite_result_sets", "loom.suite_drafts")
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
-PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in _PG_WORKER_METADATA)
+PG_NAMESPACE_ONLY = frozenset("pg:" + t for t in (*_PG_WORKER_METADATA, *_PG_SUITES))
 
 
 def pg_census(scope_type: str) -> dict[str, str]:
@@ -645,6 +650,15 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "deleted at the projection's end, or by the namespace's next begin once stale."
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
+    "loom.suites_backfill": (
+        "the suites backfill's last walk, the walk in progress with the last (org, "
+        "namespace) it copied, and when a Postgres-only build first booted; no content."
+    ),
+    "loom.suite_sends": (
+        "a random token and a deadline per regression suite insert that may still land in "
+        "ClickHouse; no content; deleted by the write's commit, the namespace's erasure, or "
+        "the namespace's next send once expired."
+    ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
         "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "
@@ -688,6 +702,7 @@ PG_IN_USE_TABLES = (
     "loom.knowledge_jobs",
     *_PG_WORKER_METADATA,
     "loom.knowledge_datasets",
+    *_PG_SUITES,
 )
 
 

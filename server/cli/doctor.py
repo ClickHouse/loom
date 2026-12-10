@@ -600,6 +600,28 @@ def _problem_checks(problems: list[Any]) -> list[tuple[str, str, str]]:
     return [(f"problem:{p.code}", grade(p), f"{p.message} Fix: {p.fix}") for p in problems]
 
 
+def _doctor_suites_backfill_check() -> tuple[str, str, str]:
+    """Whether the suites backfill has run (`loom.suites_backfill`), and since when a
+    build that writes Postgres alone has booted."""
+    import asyncio
+
+    from server.core import pg
+    from server.knowledge.store import pg_suites
+
+    async def read() -> tuple[Any, Any]:
+        async with pg.dedicated(statement_timeout_ms=5000) as conn:
+            return await pg_suites.marker(conn)
+
+    try:
+        through, pg_only_since = asyncio.run(read())
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("suites_backfill", WARN, f"not read: {type(e).__name__}: {e}")
+    detail = "no pass yet" if through is None else f"copied through {through.isoformat()}"
+    if pg_only_since is not None:
+        detail += f"; Postgres-only build since {pg_only_since.isoformat()}"
+    return ("suites_backfill", PASS, detail)
+
+
 def _run_doctor_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str, str]]:
     """The live checks (Python, settings, JWT, ClickHouse, LLM) followed
     by the shared problem list, as (name, grade, detail). `allowed_roles` is
@@ -706,6 +728,10 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
         from server.cli import doctor_cell
 
         checks += doctor_cell.cell_checks(allowed_roles)
+
+    # 4d. The suites backfill's marker (the Postgres authority only).
+    if settings_ok and settings.storage_authority == "postgres":
+        checks.append(_doctor_suites_backfill_check())
 
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its

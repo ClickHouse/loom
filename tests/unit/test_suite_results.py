@@ -453,7 +453,9 @@ def _set(
 ) -> str:
     ids = ["card-number", "old-window", "refund-window"]
     return (
-        "INSERT INTO loom.knowledge_suite_results VALUES "
+        "INSERT INTO loom.knowledge_suite_results (org, namespace, suite, memory_key, "
+        "content_sha256, suite_revision, case_ids, candidate, baseline, config, runner, "
+        "recorded_at) VALUES "
         f"('o', '{namespace}', 'billing', '{key}', '{sha}', {revision}, {ids}, {candidate}, "
         f"['pass', '', 'fail'], {{'model': 'm-1'}}, '{runner}', '{at}')"
     )

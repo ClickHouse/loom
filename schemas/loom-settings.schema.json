@@ -6551,7 +6551,7 @@
           "default": 4,
           "minimum": 1,
           "type": "integer",
-          "description": "Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, the capacity read) and a CLI command's work at once; more wait."
+          "description": "Postgres sessions a process opens outside the pool for request-bounded work (a document source write's lock, a regression suite write, the capacity read) and a CLI command's work at once; more wait."
         },
         "pg_delivery_batch_rows": {
           "default": 500,
@@ -7234,6 +7234,12 @@
           "exclusiveMinimum": 0,
           "type": "integer",
           "description": "Seconds one namespace's scan for users behind their structured profile may run; past it the scan fails and the namespace backs off. Above 0."
+        },
+        "suites_backfill_interval_seconds": {
+          "default": 300,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between passes of the suites_backfill worker, which copies the regression suite rows a ClickHouse-only build wrote into Postgres; idle under ClickHouse."
         },
         "supervisor_lease_ttl_s": {
           "default": 30,

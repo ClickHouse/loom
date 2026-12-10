@@ -254,7 +254,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     bounded to the versions stamped before that census (rule 158). It touches nothing
     else:
     data written in the scope after the erasure finished, its links included, stays,
-    tombstoned by `memory.delete` or not.
+    tombstoned by `memory.delete` or not. Under the Postgres authority, N-1's erasure
+    also leaves N's rows of `loom.suite_revisions`, `loom.suite_result_sets` and
+    `loom.suite_drafts` (rule 161): for a namespace saga the command deletes, under each
+    namespace's suite lock, the Postgres suite rows with no ClickHouse twin of their id,
+    and refuses once a build that writes Postgres alone has booted
+    (`loom.suites_backfill.pg_only_since`).
 15. **A marker N writes in a column N-1 reads is not one N-1 reads as its own.** The
     conflict resolver's queue lives on `memory_embeddings.conflict_checked_at`, where an
     N-1 with the per-write judge on reads the epoch itself as a judgement it owes and
@@ -2996,6 +3001,32 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      store alone and a projection in flight in each store alone, and
      `tests/integration/test_graph_marks_postgres.py` checks two processes' layouts on
      one Postgres; the mixed-version gate does not check this rule.
+
+161. **The regression suites in Postgres** (`loom.suite_revisions`,
+     `loom.suite_result_sets`, `loom.suite_drafts`, `loom.suites_backfill` and
+     `loom.suite_sends`, Postgres migration `028_suites.sql`; the `id` column of the three
+     ClickHouse suite tables, migration `169_knowledge_suite_ids.sql`): under the Postgres
+     authority, N commits every revision, result set and draft to both stores in one
+     Postgres transaction that holds the namespace's suite lock, with an `id` in both;
+     N-1 writes ClickHouse alone, with `id` `''`, and a publish on either build holds the
+     KeeperMap claim. N reads Postgres and N-1's ClickHouse rows stamped at or after the
+     backfill's boundary, which the `suites_backfill` worker moves as it copies N-1's
+     rows, so each build serves the other's writes. N never reads a ClickHouse row it
+     wrote itself, so a row whose Postgres commit was lost is served by N-1 alone, as a
+     lost reply's row is today, and N numbers a revision above every ClickHouse
+     revision so no number repeats where N-1 reads. N commits a send row before each
+     ClickHouse insert and deletes it in its commit; N's erasure waits out a live send
+     row before it deletes, so a write that ended without its commit cannot land a row
+     in an erased namespace. An erasure N-1 runs leaves N's Postgres rows (rule 14).
+     Under the ClickHouse authority N writes and reads ClickHouse alone, as N-1 does.
+     The release after N, which ships with the deletion of the ClickHouse authority,
+     reads and writes Postgres alone; the release after it drops the three ClickHouse
+     tables (rule 8), and the one after that the marker and send-row tables. A rollback
+     needs no step: ClickHouse stays written throughout N.
+     `tests/unit/test_suite_stores.py` checks the reads, writes and erasure, and
+     `tests/integration/test_suites_postgres.py` checks a write on N read by a
+     ClickHouse-only reader and an erasure racing a send; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

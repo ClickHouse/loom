@@ -15,9 +15,8 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from server.core.repo_base import _CHClient
+from server.knowledge.app import suite_stores
 from server.knowledge.domain import suite_state, suites
-from server.knowledge.store import suite_results
-from server.knowledge.store import suites as suites_repo
 
 _NO_SET = suite_state.Counts(0, 0, 0)
 
@@ -52,7 +51,7 @@ async def for_keys(
     suite is not required has no entry either, and no counts are read for it."""
     if not contents:
         return {}
-    heads = await suites_repo.selections(org, namespace, ch=ch)
+    heads = await suite_stores.selections(org, namespace, ch=ch)
     covered = suites.coverage(
         (h["suite"], h["memory_keys"], h["memory_key_prefixes"]) for h in heads
     )
@@ -69,7 +68,7 @@ async def for_keys(
     # Each covered key's groups under its suite, by content hash and revision. A set
     # recorded under a suite that no longer covers the key says nothing about it.
     groups: dict[str, dict[tuple[str, int], suite_state.Counts]] = {}
-    for row in await suite_results.newest_counts(org, namespace, suite_of.keys(), ch=ch):
+    for row in await suite_stores.newest_counts(org, namespace, list(suite_of), ch=ch):
         key = str(row["memory_key"])
         if str(row["suite"]) != suite_of[key]:
             continue
@@ -117,7 +116,7 @@ async def required_cover(org: str, namespace: str, *, ch: _CHClient | None = Non
     """Which memory keys of the namespace a required suite covers, from the one
     selections statement `for_keys` reads. No counts are read: the answer says a key is
     covered, never whether a content of it is checked."""
-    heads = await suites_repo.selections(org, namespace, ch=ch)
+    heads = await suite_stores.selections(org, namespace, ch=ch)
     return Cover(
         suites.coverage((h["suite"], h["memory_keys"], h["memory_key_prefixes"]) for h in heads),
         frozenset(str(h["suite"]) for h in heads if h["required"]),

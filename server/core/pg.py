@@ -536,6 +536,15 @@ def idle_across_ch_read_ms() -> int:
     return max(int(idle_timeout_ms()), int((read_s * attempts + 10) * 1000))
 
 
+def idle_across_ch_write_ms() -> int:
+    """How long a transaction may sit idle while one ClickHouse read or insert runs: the
+    read's allowance (`idle_across_ch_read_ms`), or an insert's send bound and 10 s for
+    its reconnects when that is longer."""
+    from server.core import rmt_carry
+
+    return max(idle_across_ch_read_ms(), int((rmt_carry.send_bound_s() + 10) * 1000))
+
+
 def _pool_close_task() -> tuple[Any, asyncio.Task[Any]] | None:
     _check_process()
     loop = asyncio.get_running_loop()
@@ -1327,6 +1336,32 @@ KNOWLEDGE_LOCK_KEY = "hashtextextended('loom.knowledge/' || $1::text || '/' || $
 # a source write holds it for the length of `sources_lease`, and a live source frame
 # holds it shared, so no source change commits while a frame is handed off.
 SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::text, 0)"
+
+
+async def lock_suites(
+    conn: Any,
+    org: str,
+    namespaces: list[str],
+    *,
+    exclusive: bool,
+    client_s: float | None = None,
+) -> None:
+    """The advisory lock of each of `namespaces`' regression suites, to the end of the
+    transaction. A result or draft write and a backfill copy hold it shared, so they do
+    not wait for each other; a publish, an erasure and `loom hygiene erasure-re-verify`
+    hold it exclusive, so no write of the namespace commits beside them. One per distinct
+    key, in ascending key order, so two holders of several never wait in a cycle."""
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    keys = await conn.fetch(
+        "SELECT DISTINCT hashtextextended('loom.suites/' || $1::text || '/' || n, 0) AS k "
+        "FROM unnest($2::text[]) AS n ORDER BY k",
+        org,
+        namespaces,
+        timeout=client_s,
+    )
+    for row in keys:
+        await conn.execute(f"SELECT {fn}($1::bigint)", row["k"], timeout=client_s)
+
 
 # The advisory lock of a policy scope (`k.org`, `k.scope`), one key per scope.
 POLICY_LOCK_KEY = "hashtextextended('loom.policy/' || k.org || '/' || k.scope, 0)"

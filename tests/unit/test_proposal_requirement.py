@@ -138,8 +138,8 @@ async def test_the_accept_reads_checks_sequentially(monkeypatch: pytest.MonkeyPa
         seen["results"] = sequential_reads_active()
         return []
 
-    monkeypatch.setattr(suite_checks.suites_repo, "selections", _selections)
-    monkeypatch.setattr(suite_checks.suite_results, "newest_counts", _counts)
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "selections", _selections)
+    monkeypatch.setattr(suite_checks.suite_stores.suite_results, "newest_counts", _counts)
     picked = {_KEY: SimpleNamespace(value=_TEXT), "gone": p._undecided("gone", triage.CHANGED)}
     # The listing's read is not: the spies tell the two apart.
     await suite_checks.for_keys("o", "n", [(_KEY, sha256_value(_TEXT))])

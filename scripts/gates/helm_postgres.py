@@ -51,7 +51,7 @@ SIZES = (
     "LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS",
     "LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS",
 )
-WEB_SIZES = ("4", "2", "1", "8", "2", "2")
+WEB_SIZES = ("4", "3", "1", "8", "2", "2")
 WORKER_SIZES = ("8", "2", "2", "8", "2", "2")
 RENDERED = (
     "LOOM_STORAGE_AUTHORITY",
@@ -158,7 +158,7 @@ def budgeted(budget: int, *args: str) -> tuple[str, ...]:
 
 def check_budget() -> None:
     """The figures the chart records and the totals it refuses, at the chart's sizes:
-    a web process opens 4 pooled + 2 + 1 sessions + 1 proof = 8, a workers process
+    a web process opens 4 pooled + 3 + 1 sessions + 1 proof = 9, a workers process
     8 + 2 + 2 + 1 = 13, and each pod runs webWorkers processes (the image's most when
     unset, server/core/web_workers.py)."""
     # Under the ClickHouse authority no pod connects to Postgres, and none records a figure.
@@ -166,34 +166,34 @@ def check_budget() -> None:
         assert not figures(doc), (doc["metadata"]["name"], figures(doc))
     # webWorkers unset: 3 pods of MAX_WORKERS processes.
     unset = deployments(*CLOUD, *sets("webWorkers="))["loom"]
-    assert annotation(unset) == (3 * MAX_WORKERS * 8, MAX_WORKERS * 8), annotation(unset)
-    # The cloud overlay: 3 pods of 2 processes and a workers pod, 61 in all; a rollout
-    # doubles it, a hook Job adds 8 and the operator reserve 16.
+    assert annotation(unset) == (3 * MAX_WORKERS * 9, MAX_WORKERS * 9), annotation(unset)
+    # The cloud overlay: 3 pods of 2 processes and a workers pod, 67 in all; a rollout
+    # doubles it, a hook Job adds 9 and the operator reserve 16.
     cloud = deployments(*CLOUD, *sets("networkPolicy.enabled=false"))
-    assert annotation(cloud["loom"]) == (48, 16), annotation(cloud["loom"])
+    assert annotation(cloud["loom"]) == (54, 18), annotation(cloud["loom"])
     assert annotation(cloud["loom-workers"]) == (13, 13), annotation(cloud["loom-workers"])
-    render(*budgeted(146))
+    render(*budgeted(159))
     refused(
-        "postgres.connectionBudget 145 is below 146: "
-        "2 x (web 48 + workers 13) + jobs 8 + operator 16",
-        *budgeted(145),
+        "postgres.connectionBudget 158 is below 159: "
+        "2 x (web 54 + workers 13) + jobs 9 + operator 16",
+        *budgeted(158),
     )
     # The analytics export is a second Job pod at the web values.
-    refused("is below 154", *budgeted(153, *EXPORT))
-    render(*budgeted(154, *EXPORT))
+    refused("is below 168", *budgeted(167, *EXPORT))
+    render(*budgeted(168, *EXPORT))
     # Autoscaling counts the most pods it may run; the surge never changes the count.
-    refused("web 96 + workers 13", *budgeted(146, "autoscaling.enabled=true"))
-    render(*budgeted(146, "strategy.rollingUpdate.maxSurge=3"))
+    refused("web 108 + workers 13", *budgeted(159, "autoscaling.enabled=true"))
+    render(*budgeted(159, "strategy.rollingUpdate.maxSurge=3"))
     # A render without the cluster counts the old pods at postgres.previousConnections.
     refused(
-        "during this rollout: the running pods' 120 + (web 48 + workers 13) + jobs 8",
-        *budgeted(146, "postgres.previousConnections=120"),
+        "during this rollout: the running pods' 120 + (web 54 + workers 13) + jobs 9",
+        *budgeted(159, "postgres.previousConnections=120"),
     )
-    render(*budgeted(146, "postgres.previousConnections=61"))
+    render(*budgeted(159, "postgres.previousConnections=67"))
     # Without the workers Deployment, one web pod runs the child at the workers sizes:
     # the Deployment counts it once, and no pod's own figure does.
     off = deployments(*CLOUD, *sets("workers.enabled=false"))
-    assert annotation(off["loom"]) == (48 + 13, 16) and "loom-workers" not in off
+    assert annotation(off["loom"]) == (54 + 13, 18) and "loom-workers" not in off
     # Sizes below the floors boot refuses fail the render, rather than a pod at start.
     for value, want in (
         ("postgres.poolMaxSize=1", "postgres.poolMaxSize must be at least 2"),
@@ -213,7 +213,7 @@ def check_budget() -> None:
         "workers.pgDedicatedMax=null",
         "workers.pgDedicatedLongMax=null",
     )
-    assert render(*budgeted(146, *unset)) == render(*budgeted(146)), "sizes unset"
+    assert render(*budgeted(159, *unset)) == render(*budgeted(159)), "sizes unset"
     # The budget's preconditions, and the names that would change what it counts.
     refused(
         "postgres.connectionBudget needs postgres.host",

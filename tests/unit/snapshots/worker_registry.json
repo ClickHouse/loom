@@ -236,6 +236,21 @@
    "idle_interval_seconds": null,
    "interval_seconds": 300,
    "max_pass_seconds": null,
+   "name": "suites_backfill",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.suites_backfill:run_pass"
+   }
+  },
+  {
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 300,
+   "max_pass_seconds": null,
    "name": "usage_fold",
    "owned_tables": [],
    "pass_callable": {
@@ -1219,6 +1234,21 @@
    "idle_interval_seconds": null,
    "interval_seconds": 300,
    "max_pass_seconds": null,
+   "name": "suites_backfill",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.suites_backfill:run_pass"
+   }
+  },
+  {
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 300,
+   "max_pass_seconds": null,
    "name": "usage_fold",
    "owned_tables": [],
    "pass_callable": {
@@ -1917,6 +1947,21 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.pg_delivery:run_pass"
+   }
+  },
+  {
+   "deadline_seconds()": 900.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 300,
+   "max_pass_seconds": null,
+   "name": "suites_backfill",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.suites_backfill:run_pass"
    }
   },
   {
