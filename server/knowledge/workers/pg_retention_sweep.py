@@ -4,8 +4,8 @@ ingestion jobs no run has saved for 30 days (`loom.knowledge_jobs`, as
 loom.knowledge_ingestions' TTL drops them), whether or not the ingest worker runs, in
 keyset batches from the cursor its last pass left, until each is caught up or half the
 pass deadline has gone (`server.workers.pg_sweep`). Each pass first reads the swept
-tables' vacuum statistics for the gauges. Runs whatever LOOM_PG_DELIVERY_ENABLED says;
-idle under the ClickHouse authority.
+tables' vacuum statistics for the gauges. Runs only under the Postgres authority,
+whatever LOOM_PG_DELIVERY_ENABLED says.
 """
 
 from __future__ import annotations
