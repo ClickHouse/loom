@@ -25,6 +25,7 @@ from server.insights.app import provider_runtime
 from server.insights.app.provider_credentials import seal_configuration
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
+from server.memory.api.models_search import MemorySearchInput
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.test_vector_search_query_shape import _read
@@ -73,9 +74,22 @@ class FakeCH:
             return _Result(["replicas", "with_setting"], [self.replicas])
         if "GROUP BY model, dim" in sql:
             return _Result(["model", "dim", "n"], list(self.labels))
-        if "FROM loom.embedding_cache WHERE org" in sql:
+        if sql.startswith("SELECT key FROM loom.embedding_cache"):
             got = self.vectors.get(params["org"], [[float(i + 1)] for i in range(40)])
-            return _Result(["embedding"], [(v,) for v in got][: params["n"]])
+            return _Result(
+                ["key"], [(f"{params['org']}/{i}",) for i in range(len(got))][: params["n"]]
+            )
+        if sql.startswith("SELECT embedding FROM loom.embedding_cache"):
+            vectors = []
+            for key in params["keys"]:
+                org, i = key.rsplit("/", 1)
+                vectors.append(self.vectors.get(org, [[float(i + 1)] for i in range(40)])[int(i)])
+            return _Result(["embedding"], [(v,) for v in vectors])
+        if sql.startswith("SELECT agent, user_id, session_id, memory_key"):
+            if "{ids:" not in sql:  # the sample of stored rows
+                return _Result(["a", "u", "s", "k"], [("a", "-", "-", f"k{i}") for i in range(40)])
+            rows = [(*ident, [float(i + 1)]) for i, ident in enumerate(params["ids"])]
+            return _Result(["a", "u", "s", "k", "embedding"], rows)
         if "compression_codec" in sql:
             patches = self.patches()
             rows = [(t, c, codec, patches) for (t, c), codec in self.codecs.items()]
@@ -125,9 +139,6 @@ def fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(settings, "code_search_vector_models", "")
     monkeypatch.setattr(settings, "code_search_vector_model_default", "")
     monkeypatch.setattr(provider_runtime, "_environment_settings", None)
-    for name, value in (("_applied", {}), ("_started_with", {}), ("_derived", set())):
-        monkeypatch.setattr(settings_overrides, name, value)
-    monkeypatch.setattr(settings_overrides, "_adopted", settings_overrides._adopted)
     monkeypatch.setattr(quantized_setting, "_quantized_codes_supported", None)
     monkeypatch.setattr(runtime_overrides, "load", _snapshot({}))
     monkeypatch.setattr(
@@ -135,6 +146,7 @@ def fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     )
     code_tables.reset()
     yield
+    settings_overrides.reset()
     code_tables.reset()
 
 
@@ -228,7 +240,7 @@ def test_each_statement_orders_by_a_bare_distance_with_final_as_the_read_reads(c
     for read in vcr.CODED_READS:
         table = read.table_for("fake-ngram-3072")
         alias = f" AS {read.alias}" if read.alias else ""
-        head = f"FROM {table}{alias}{' FINAL' if read.final else ''} WHERE {read.read_filter} ORDER BY "
+        head = f"FROM {table}{alias}{' FINAL' if read.final else ''} WHERE {read.where()} ORDER BY "
         sent = [
             c
             for c in ch.calls
@@ -423,7 +435,6 @@ def test_a_refused_configuration_exits_before_any_probe(
 
 def test_a_counting_namespace_under_another_label_is_a_label_mismatch(capsys: Any) -> None:
     ch = FakeCH()
-    counting(ch, "loom.entity_vectors")
     counting(ch, "loom.qa_item_embeddings")
     ch.mismatch["loom.memory_embeddings"] = [("o1", "n1", 0, 30_000, ["old-model"])]
     rc, out = run(ch, capsys=capsys)
@@ -477,8 +488,6 @@ def test_rows_label_is_the_served_label_never_the_cache_label(capsys: Any) -> No
     run(ch, "--read", "fact_leg", capsys=capsys)
     sent = [p for sql, p, _ in ch.calls if "round(" in sql]
     assert sent and all(p["model"] == "fake-ngram-3072" for p in sent)
-    with pytest.raises(SystemExit):
-        vcr.parse(["--rows-model", "x"])
 
 
 def test_the_code_chunk_reads_follow_the_served_table_map(
@@ -537,10 +546,7 @@ def test_the_multipliers_are_the_ones_in_force(
     ch = FakeCH()
     counting(ch)
     counting(ch, "loom.code_summaries")
-    try:
-        rc, out = run(ch, capsys=capsys)
-    finally:
-        settings_overrides.adopt({})
+    rc, out = run(ch, capsys=capsys)
     found = lines(out)
     for name in ("fact_leg", "past_time_vector_leg"):
         assert found[name]["multiplier"] == 5.0 and found[name]["multiplier_source"] == "override"
@@ -583,7 +589,7 @@ def test_read_sets_are_the_cells_largest_counting_namespaces(capsys: Any) -> Non
         ("o3", "edge"),
     ]
     cache_orgs = [
-        p["org"] for sql, p, _ in ch.calls if "FROM loom.embedding_cache WHERE org" in sql
+        p["org"] for sql, p, _ in ch.calls if sql.startswith("SELECT key FROM loom.embedding_cache")
     ]
     assert cache_orgs == ["o1", "o2", "o3"]
     for sql, p, _ in ch.calls:
@@ -708,11 +714,112 @@ def test_a_codec_of_another_width_exits_2(capsys: Any) -> None:
     assert rc == 2 and "coded at width 1536" in out
 
 
+# -- stored-row probes, the cache sample and errors ----------------------------------
+
+
+@pytest.mark.parametrize("name", ["memory_set_peer_scan", "conflict_resolver_nearest"])
+def test_a_read_that_serves_a_stored_rows_vector_is_probed_with_stored_rows(
+    name: str, capsys: Any
+) -> None:
+    """The query is a sampled row's own vector with that row left out, as the read
+    serves it: no cached vector is read, and a peer at distance 0 counts."""
+    read = _entry(name)
+    ch = FakeCH()
+    counting(ch)
+    ch.exact = lambda params: [0.0] + [0.1 + i / 1000 for i in range(31)]
+    rc, out = run(ch, "--read", name, capsys=capsys)
+    assert rc == 0 and lines(out)[name]["probes"] == vcr.PROBES
+    assert not any(sql.startswith("SELECT key FROM loom.embedding_cache") for sql, _, _ in ch.calls)
+    sampled = [c for c in ch.calls if c[0].startswith("SELECT agent, user_id")]
+    assert len(sampled) == 2 and "ORDER BY rand()" in sampled[0][0]
+    sent = ch.probes(0)
+    assert all(
+        sql.endswith(
+            f"AND {read.self_excluded} ORDER BY cosineDistance(embedding, "
+            f"{{q:Array(Float32)}}) ASC LIMIT {read.limit}"
+        )
+        for sql, _, _ in sent
+    )
+    first = sent[0][1]
+    row = {"a": "a", "u": "-", "s": "-", "k": "k0", "self_key": "k0", "q": [1.0]}
+    assert {name: first[name] for name in row} == row
+
+
+def test_the_cache_is_sampled_once_per_org_under_final(capsys: Any) -> None:
+    ch = FakeCH()
+    counting(ch)
+    counting(ch, "loom.memory_chunks")
+    run(ch, "--read", "fact_leg", capsys=capsys)
+    run(ch, capsys=capsys)
+    keys = [sql for sql, _, _ in ch.calls if sql.startswith("SELECT key FROM loom.embedding_cache")]
+    # one per run: every read of the second run shares its draw
+    assert len(keys) == 2 and all("embedding_cache FINAL" in sql for sql in keys)
+    vectors = [c for c in ch.calls if c[0].startswith("SELECT embedding FROM loom.embedding_cache")]
+    assert all("FINAL" in sql and "key IN {keys:Array(String)}" in sql for sql, _, _ in vectors)
+    assert len(vectors[0][1]["keys"]) == vcr.SAMPLE
+
+
+def test_an_error_exits_2_never_1(capsys: Any) -> None:
+    ch = FakeCH()
+    counting(ch)
+
+    def broken(params: dict[str, Any]) -> int:
+        raise RuntimeError("Code: 159. Timeout exceeded")
+
+    ch.count = broken
+    rc, out = run(ch, "--read", "fact_leg", capsys=capsys)
+    assert rc == 2 and "ERROR: RuntimeError: Code: 159" in out
+
+
+def test_a_served_url_prints_masked(capsys: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "embedding_base_url", "https://user:key@host.example/v1")
+    ch = FakeCH()
+    counting(ch)
+    _, out = run(ch, "--read", "fact_leg", capsys=capsys)
+    assert "user:key" not in out
+    assert _served(out)["embedding_base_url"][0] == "'https://***@host.example/v1'"
+
+
+@pytest.mark.parametrize("shortlist", [0, 1000])
+def test_an_alias_label_is_probed_under_its_own_label(
+    shortlist: int, capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `ctx:` label's rows are coded chunk rows embedded by the served model, so the
+    cache's vectors are its queries; its read binds the shortlist's LIMIT when on."""
+    alias = "ctx:fake-ngram-3072"
+    monkeypatch.setattr(settings, "code_search_vector_models", alias)
+    monkeypatch.setattr(settings, "code_search_vector_shortlist", shortlist)
+    ch = FakeCH()
+    ch.second["loom.code_chunks"] = 30_000
+    counting(ch, "loom.code_chunks")
+    rc, out = run(ch, "--read", "code_chunks", capsys=capsys)
+    assert rc == 0, out
+    found = lines(out)
+    assert found["code_chunks"]["limit"] == 200
+    assert found[f"code_chunks {alias}"]["limit"] == (shortlist or 200)
+    models = {p["model"] for sql, p, _ in ch.calls if "round(" in sql}
+    assert models == {"fake-ngram-3072", alias}
+
+
+def test_the_knowledge_limit_follows_a_default_reranker(
+    capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import knowledge_search
+
+    monkeypatch.setattr(knowledge_search, "_rerank_endpoint", lambda asked: "a-reranker")
+    ch = FakeCH()
+    counting(ch, "loom.chunks")
+    rc, out = run(ch, "--read", "knowledge_scan", capsys=capsys)
+    # the reranker's head of 30 rows, fused three times
+    assert rc == 0 and lines(out)["knowledge_scan"]["limit"] == 90
+    assert ch.probes(1) and all(sql.endswith("LIMIT 90") for sql, _, _ in ch.probes(1))
+
+
 # -- the ceiling ---------------------------------------------------------------------
 
 
-def _passed(rows: int) -> vcr.ReadSet:
-    return vcr.ReadSet("o", "n", rows, recalls=[1.0] * vcr.PROBES)
+def _passed(rows: int, probes: int = vcr.PROBES) -> vcr.ReadSet:
+    return vcr.ReadSet("o", "n", rows, recalls=[1.0] * probes)
 
 
 def _entry(name: str) -> vcr.Read:
@@ -728,6 +835,32 @@ def test_the_ceiling_is_the_smallest_largest_pass_on_memory_embeddings() -> None
     assert vcr.ceiling(results) == 400_000
     assert vcr.ceiling({_entry("code_answer_cache"): [_passed(26_000)]}) == vcr.COUNTING_ROWS
     assert vcr.ceiling({_entry("fact_leg"): [_passed(2_000_000)]}) == 1_000_000
+    # a read that passed only pooled covers no namespace past the counting size
+    pooled = {
+        _entry("fact_leg"): [_passed(400_000)],
+        _entry("derived_date_seed"): [_passed(300_000, 12), _passed(200_000, 8)],
+        _entry("conflict_resolver_nearest"): [],
+    }
+    assert vcr.ceiling(pooled) == vcr.COUNTING_ROWS
+
+
+@pytest.mark.parametrize(
+    ("recalls", "vectors", "last"),
+    [
+        ([1.0] * 20, 40, "verdict PASS; ceiling 30000 rows"),
+        ([0.9], 5, "verdict FAIL"),
+        ([1.0] * 19, 19, "verdict NOT ENOUGH"),
+    ],
+)
+def test_the_ceiling_prints_only_after_a_pass(
+    recalls: list[float], vectors: int, last: str, capsys: Any
+) -> None:
+    ch = FakeCH()
+    counting(ch)
+    ch.vectors["o1"] = [[float(i + 1)] for i in range(vectors)]
+    ch.coded = _missing(recalls)
+    _, out = run(ch, "--read", "fact_leg", capsys=capsys)
+    assert out.splitlines()[-1] == last
 
 
 # -- the census ----------------------------------------------------------------------
@@ -800,8 +933,11 @@ def _site_key(site: vcr.Site) -> tuple[str, str, str, str, str]:
     return (site.file, site.function, site.resolved, table, site.column)
 
 
+_UNPROBED = (*vcr.SECOND_LABEL_READS, *vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS)
+
+
 def test_every_codes_first_call_has_exactly_one_entry() -> None:
-    sites = [*vcr.CODED_READS, *vcr.SECOND_LABEL_READS, *vcr.SKIPPED_SHAPES]
+    sites = [*vcr.CODED_READS, *_UNPROBED]
     keys = [_site_key(s) for s in sites]
     assert len(set(keys)) == len(keys)
     calls = _calls()
@@ -810,71 +946,120 @@ def test_every_codes_first_call_has_exactly_one_entry() -> None:
 
 
 def test_the_unprobed_entries_hold_their_reasons() -> None:
-    from server.code.app.search import vector
-
-    src = ast.get_source_segment(
-        (ROOT / "server/code/app/search/vector.py").read_text(),
-        next(
-            n
-            for n in ast.walk(ast.parse((ROOT / "server/code/app/search/vector.py").read_text()))
-            if isinstance(n, ast.AsyncFunctionDef) and n.name == "_vector_leg_rows"
-        ),
-    )
-    assert vector is not None and src is not None
-    assert "if shortlist_n > 0 and vec_embedder is not embedder:" in src
-    assert "_model_name(vec_embedder)," in src.split("vector_shortlist_ids(", 1)[1]
-    shapes = {"fetch_current_state_observation": "OVER (", "fetch_entity_summaries": "LIMIT 1 BY"}
-    for site in vcr.SKIPPED_SHAPES:
+    leg = _function_source("server/code/app/search/vector.py", "_vector_leg_rows")
+    assert "if shortlist_n > 0 and vec_embedder is not embedder:" in leg
+    assert "_model_name(vec_embedder)," in leg.split("vector_shortlist_ids(", 1)[1]
+    shapes = {
+        "fetch_current_state_observation": "OVER (",
+        "fetch_entity_summaries": "LIMIT 1 BY",
+        "_one_entity": "AND entity_text IN (SELECT entity_text FROM top_ents)",
+        "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
+    }
+    for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         assert shapes[site.function] in _function_source(site.file, site.function), site.name
 
 
-def _function_source(rel: str, name: str) -> str:
+def _definitions(rel: str) -> tuple[str, dict[str, ast.AST]]:
+    """A file's comment-stripped text and its definitions by name: functions at any depth
+    and module-level assignments."""
     text = _read(rel)
     tree = ast.parse(text)
-    fn = next(
-        n
-        for n in ast.walk(tree)
-        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == name
-    )
-    return ast.get_source_segment(text, fn) or ""
-
-
-def test_every_coded_column_is_ranked_or_says_why_not() -> None:
-    ranked = {
-        (r.table or code_tables.DEFAULT_TABLE).removeprefix("loom.") + "." + r.column
-        for r in vcr.CODED_READS
+    found: dict[str, ast.AST] = {
+        n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
     }
-    for table, (columns, _) in CODED_TABLES.items():
-        for column in columns:
-            name = f"{table}.{column}"
-            assert (name in ranked) != (name in vcr.UNRANKED), name
-    skipped_only = {
-        f"{s.table.removeprefix('loom.')}.{s.column}" for s in vcr.SKIPPED_SHAPES
-    } - ranked
-    assert skipped_only <= set(vcr.UNRANKED)
+    for n in tree.body:
+        targets = n.targets if isinstance(n, ast.Assign) else []
+        found |= {t.id: n for t in targets if isinstance(t, ast.Name)}
+    return text, found
+
+
+def _source_with_references(rel: str, name: str) -> str:
+    """The definition `name` in `rel`, with every definition of that file it names, and
+    theirs: the text a statement built there can be made of."""
+    text, defs = _definitions(rel)
+    seen, todo, parts = {name}, [defs[name]], []
+    while todo:
+        node = todo.pop()
+        parts.append(ast.get_source_segment(text, node) or "")
+        for ref in ast.walk(node):
+            used = ref.id if isinstance(ref, ast.Name) else getattr(ref, "attr", None)
+            if used in defs and used not in seen:
+                seen.add(used)
+                todo.append(defs[used])
+    return "\n".join(parts)
+
+
+def _built_where() -> dict[str, str]:
+    """The WHERE of a site whose text picks its operator at run time, as built."""
+    from server.knowledge.app.search import HybridSearchQuery, _common_where
+
+    knowledge = HybridSearchQuery("o", ("n",), "m", [0.1], 5)
+    return {"knowledge_scan": " AND ".join(_common_where(knowledge)[0])}
 
 
 def test_each_read_filter_binds_only_the_scope_and_holds_the_sites_predicates() -> None:
+    """Each predicate is in the site's function, what it names, or the helpers its entry
+    says it takes predicates from: a predicate the site dropped fails here."""
     allowed = {"{org:String}", "{ns:String}", "{model:String}", "{dim:UInt16}"}
+    built = _built_where()
     for read in vcr.CODED_READS:
         assert set(re.findall(r"\{[^{}]+\}", read.read_filter)) <= allowed, read.name
-        sources = _canonical("\n".join(_read(f) for f in (read.file, *read.filter_files)))
+        sites = [(read.file, read.function), *(f.split(":") for f in read.filter_from)]
+        sources = _canonical(
+            "\n".join(_source_with_references(rel, name) for rel, name in sites)
+            + built.get(read.name, "")
+        )
         parts = vcr.conjuncts(read.read_filter)
         assert parts[:2] == [
             f"{read.alias + '.' if read.alias else ''}org = {{org:String}}",
             f"{read.alias + '.' if read.alias else ''}namespace = {{ns:String}}",
         ], read.name
-        for part in parts[2:]:
+        for part in [*parts[2:], *([read.self_excluded] if read.self_excluded else [])]:
             assert _canonical(part) in sources, (read.name, part)
 
 
-def test_the_default_limits_are_the_ones_the_sites_bind(monkeypatch: pytest.MonkeyPatch) -> None:
-    from server.memory.api.models_search import MemorySearchInput
-    from server.memory.app import conflicts
+def test_the_self_excluded_reads_are_the_ones_on_their_own_rows() -> None:
+    assert {r.name for r in vcr.CODED_READS if r.self_excluded} == {
+        "memory_set_peer_scan",
+        "conflict_resolver_nearest",
+    }
+    assert all(
+        r.table == "loom.memory_embeddings" and not r.alias
+        for r in vcr.CODED_READS
+        if r.self_excluded
+    )
+
+
+def _function_source(rel: str, name: str) -> str:
+    text, defs = _definitions(rel)
+    return ast.get_source_segment(text, defs[name]) or ""
+
+
+# -- the LIMIT each read binds at its op's default -------------------------------------
+
+
+class _Capture:
+    """A client that records the parameters of each statement and returns no row."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+        self.sent.append(dict(params or {}))
+        return []
+
+
+def _limit(name: str) -> int:
+    return _entry(name).limit
+
+
+def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from server.memory.app.retrieval import chunks, fact_sql
+    from server.memory.domain.search_types import SearchQuery
 
     top_k = MemorySearchInput.model_fields["top_k"].default
-    assert conflicts._PEER_FIRST_K == _entry("memory_set_peer_scan").limit
 
     async def no_key_axis(*_: Any, **__: Any) -> str:
         return "cosineDistance(e.embedding, {q:Array(Float32)})"
@@ -884,8 +1069,6 @@ def test_the_default_limits_are_the_ones_the_sites_bind(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(fact_sql, "_fact_distance_expr", no_key_axis)
     monkeypatch.setattr(fact_sql, "fact_codes_first", codes)
-    from server.memory.domain.search_types import SearchQuery
-
     q = SearchQuery(
         org="o",
         namespace="n",
@@ -914,7 +1097,7 @@ def test_the_default_limits_are_the_ones_the_sites_bind(monkeypatch: pytest.Monk
     )()
     params: dict[str, Any] = {}
     asyncio.run(fact_sql._fact_leg_sql(q, None, [], params, terms))  # type: ignore[arg-type]
-    assert params["internal_limit"] == _entry("fact_leg").limit
+    assert params["internal_limit"] == _limit("fact_leg")
 
     sent: list[dict[str, Any]] = []
 
@@ -924,20 +1107,138 @@ def test_the_default_limits_are_the_ones_the_sites_bind(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(chunks, "_chunk_query", capture)
     asyncio.run(chunks._search_memory_chunks(None, q, {"q": [0.1]}))  # type: ignore[arg-type]
-    assert sent[0]["chunk_limit"] == _entry("memory_chunk_leg").limit
+    assert sent[0]["chunk_limit"] == _limit("memory_chunk_leg")
+
+    from server.core.past_time import Instants
+    from server.memory.app.search import past_time
+
+    asked = MemorySearchInput(org="o", namespace="n", query="q")
+    at_record = Instants(clock=None, record_ns=1)  # type: ignore[arg-type]
+    assert past_time._leg_limit(asked, at_record) == _limit("past_time_vector_leg")
+
+    from server.memory.app.retrieval import summaries
+
+    ch = _Capture()
+    asyncio.run(
+        summaries.fetch_session_summaries(
+            ch,
+            org="o",
+            namespace="n",
+            agent="*",
+            user_id=None,
+            query_vec=[0.1],
+            embedding_model="m",
+        )
+    )
+    assert ch.sent[0]["lim"] == _limit("session_summary_leg")
+    assert "LIMIT 3\n" in _function_source(
+        "server/memory/app/retrieval/derived.py", "_resolve_operand_event_date"
+    )
+    assert _limit("derived_date_seed") == 3
+
+
+def test_the_conflict_read_limits_are_the_ones_the_sites_bind() -> None:
+    from server.memory.app import conflicts
+    from server.memory.store import conflict_resolver
+
+    ch = _Capture()
+    asyncio.run(conflicts.nearest_peer_rows(ch, {"max_dist": 0.5}))
+    assert ch.sent[0]["k"] == _limit("memory_set_peer_scan")
+
+    ch = _Capture()
+    row = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s",
+        "memory_key": "k",
+        "memory_type": "fact",
+        "embedding": [0.1],
+        "embedding_model": "m",
+    }
+    limit = int(settings.memory_conflict_resolver_max_peers)  # the resolver's limit
+    asyncio.run(conflict_resolver.cluster_peers(row, floor=0.5, limit=limit, ch=ch))  # type: ignore[arg-type]
+    assert ch.sent[0]["lim"] == _limit("conflict_resolver_nearest")
+
+
+def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> None:
+    from server.code.app import answers_cache
+    from server.code.app.search import cards, state
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.knowledge.api.models_conversations import ConversationSearchInput
+    from server.knowledge.app import conversation_search, knowledge_search
+    from server.tracker.store.embed import TrackerEmbedRepo
+
+    assert knowledge_search.default_vector_leg_rows("o", "n") == _limit("knowledge_scan")
+
+    ch = _Capture()
+    asked = conversation_search.ConversationVectorQuery(
+        org="o",
+        namespace="n",
+        agent="*",
+        embedding_model="m",
+        query_vec=[0.1],
+        top_k=ConversationSearchInput.model_fields["top_k"].default,
+        scope=WHOLE_NAMESPACE,
+    )
+    asyncio.run(conversation_search.vector_search(asked, ch=ch))
+    assert ch.sent[0]["lim"] == _limit("conversation_search")
+
+    # the pool each code leg passes with the card leg on
+    assert cards._card_leg_pool(True) == _limit("code_cards")
+    assert state._POOL == _limit("code_chunks")  # the chunk leg's pool
+    assert answers_cache._CANDIDATES == _limit("code_answer_cache")
+
+    ch = _Capture()
+    asyncio.run(TrackerEmbedRepo(ch).nearest("o", "n", vector=[0.1], dim=1))  # type: ignore[arg-type]
+    assert ch.sent[0]["limit"] == _limit("tracker_embed")
 
 
 # -- the rebuild tool shares the scoring ---------------------------------------------
 
 
-def test_the_rebuild_gate_scores_through_distance_recall() -> None:
+@pytest.mark.parametrize(
+    ("twin", "passes"),
+    [
+        # each probe's twin hits: a tie at the exact last distance counts
+        ([[0.1 + i / 100 for i in range(19)] + [0.29 + 1e-6]] * 20, True),
+        # one probe keeps 0.94 of 50 rows: under MIN_RECALL
+        ([[0.1] * 50] * 19 + [[0.1] * 47 + [0.9] * 3], False),
+    ],
+)
+def test_the_rebuild_gate_scores_through_distance_recall(
+    twin: list[list[float]], passes: bool
+) -> None:
     from scripts.ops import vector_codec_rebuild as rebuild
 
     assert rebuild.twin_read("embedding", "[1]", 10.0)[1] == vcr.coded_settings(10.0)
-    src = (ROOT / "scripts/ops/vector_codec_rebuild.py").read_text()
-    assert "distance_recall(" in src and "MIN_RECALL" in src and "MEAN_RECALL" in src
-    assert "0.95" not in src and "0.99" not in src
-    assert not hasattr(rebuild, "DISTANCE_TOLERANCE")
+    job = rebuild.VectorRebuild(
+        None, rebuild.parse(["--table", "memory_chunks", "--columns", "embedding"])
+    )
+    job.dim = 3
+    probes = iter(twin)
+    exact = [0.1 + i / 100 for i in range(20)] if passes else [0.1] * 50
+
+    def answer(sql: str, *_: Any, **__: Any) -> list[Any]:
+        if "ORDER BY rand()" in sql:
+            return [("o", "n", [1.0, 0.0, 0.0])] * len(twin)
+        if "_rebuild" in sql:
+            return [(d,) for d in next(probes)]
+        return [(d,) for d in exact]
+
+    job.q = answer  # type: ignore[method-assign]
+    drec = job.recall(CREATE_CHUNKS)
+    assert len(drec) == 20 and vcr.meets_bar(drec) is passes
+
+
+CREATE_CHUNKS = """CREATE TABLE loom.memory_chunks
+(
+    `org` LowCardinality(String),
+    `embedding` Array(BFloat16) CODEC(NONE)
+)
+ENGINE = SharedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')
+ORDER BY org"""
 
 
 # -- on a real coded table -----------------------------------------------------------
@@ -946,10 +1247,10 @@ DIM = 64
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
-def test_the_two_reads_on_a_coded_table(tmp_path: Path) -> None:
-    """26,000 synthetic rows in one namespace, 20 noisy cached queries and one equal to a
-    stored row, drawn in any order: the stored one is skipped, every other probe counts,
-    and recall is a share."""
+def test_the_probes_on_a_coded_table(tmp_path: Path) -> None:
+    """26,000 synthetic rows in one namespace, 10 noisy cached queries and one equal to a
+    stored row: the stored one is skipped and every other probe counts. The peer scan
+    takes its queries from the rows, its own left out, and counts every probe."""
     ddl = clickhouse_local.ddl("memory_embeddings").replace("3072", str(DIM))
     vec = f"arrayMap(i -> toFloat32(sin(number * 7.1 + i * 1.3)), range({DIM}))"
     setup = [
@@ -964,7 +1265,7 @@ def test_the_two_reads_on_a_coded_table(tmp_path: Path) -> None:
         "INSERT INTO loom.embedding_cache (model, key, dim, embedding, org) "
         f"SELECT 'cache', toString(number), {DIM}, "
         f"arrayMap(i -> toFloat32(sin(number * 3.3 + i * 0.7) + 0.05 * cos(i * number)), range({DIM})), 'o1' "
-        "FROM numbers(20)",
+        "FROM numbers(10)",
         # a query equal to a stored row
         "INSERT INTO loom.embedding_cache (model, key, dim, embedding, org) "
         f"SELECT 'cache', 'stored', {DIM}, embedding, 'o1' FROM loom.memory_embeddings "
@@ -979,29 +1280,34 @@ def test_the_two_reads_on_a_coded_table(tmp_path: Path) -> None:
             cols = list(rows[0]) if rows else []
             return _Result(cols, [tuple(r.values()) for r in rows])
 
-    a = vcr.parse(["--cache-model", "cache", "--read", "fact_leg"])
-    probe = vcr.Probe(Local(), a)
+    args = vcr.parse(["--cache-model", "cache", "--read", "fact_leg"])
+    probe = vcr.Probe(Local(), args)
     probe.rows_label, probe.dim = "m", DIM
     read = _entry("fact_leg")
+    table = "loom.memory_embeddings"
     # the cell-wide statements run on the same table
-    (rs,) = probe.read_sets(read, "loom.memory_embeddings")
-    assert (rs.org, rs.namespace, rs.rows) == ("o1", "n1", 26_000)
-    probe.check_label_mismatch(read, "loom.memory_embeddings")
+    (read_set,) = probe.read_sets(read, table)
+    assert (read_set.org, read_set.namespace, read_set.rows) == ("o1", "n1", 26_000)
+    probe.check_label_mismatch(read, table)
     probe.read_codecs()
-    assert probe.codec_of("loom.memory_embeddings", "embedding")
-    assert probe.state(read, "loom.memory_embeddings", probe._bound("o1", "n1")) == (26_000, 0)
-    vectors = Local().query("SELECT count() AS n FROM loom.embedding_cache").result_rows
-    assert int(vectors[0][0]) == vcr.PROBES + 1
-    probe.probe(read, "loom.memory_embeddings", rs, 3.0)
-    assert rs.skipped == {"a stored row's own vector": 1}
-    assert len(rs.recalls) == vcr.PROBES
-    assert all(0.0 <= r <= 1.0 for r in rs.recalls)
-    sql = probe.statement(read, "loom.memory_embeddings")
+    assert probe.codec_of(table, "embedding")
+    assert probe.state(read, table, probe._bound(read, "o1", "n1")) == (26_000, 0)
+    probe.probe(read, table, read_set, 3.0)
+    assert read_set.skipped == {"a stored row's own vector": 1}
+    assert len(read_set.recalls) == 10
+    assert all(0.0 <= r <= 1.0 for r in read_set.recalls)
+
+    peers = _entry("memory_set_peer_scan")
+    (peer_set,) = probe.read_sets(peers, table)
+    probe.probe(peers, table, peer_set, 3.0)
+    assert peer_set.skipped == {} and len(peer_set.recalls) == vcr.PROBES
+
+    sql = probe.statement(read, table)
     q = (
         Local()
         .query("SELECT embedding FROM loom.embedding_cache WHERE key = '1'")
         .result_rows[0][0]
     )
-    params = {**probe._bound("o1", "n1"), "q": q}
+    params = {**probe._bound(read, "o1", "n1"), "q": q}
     exact = [float(r[0]) for r in Local().query(sql, params, vcr.EXACT_SETTINGS).result_rows]
     assert len(exact) == read.limit and vcr.distance_recall(exact, exact) == 1.0

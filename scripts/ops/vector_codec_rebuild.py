@@ -110,12 +110,7 @@ from typing import Any
 if (_ROOT := str(Path(__file__).resolve().parents[2])) not in sys.path:  # run as a file
     sys.path.insert(0, _ROOT)
 
-from scripts.ops.vector_codes_recall import (
-    MEAN_RECALL,
-    MIN_RECALL,
-    coded_settings,
-    distance_recall,
-)
+from scripts.ops.vector_codes_recall import coded_settings, distance_recall, meets_bar
 from server.core.ch_names import database, unqualify
 from server.core.schema import table_rebuild as tr
 from server.core.schema.table_rebuild import (
@@ -1292,7 +1287,7 @@ class VectorRebuild:
             log(
                 f"recall gate: distance recall mean {statistics.mean(drec):.3f} min {min(drec):.3f}"
             )
-            if not (min(drec) >= MIN_RECALL and statistics.mean(drec) >= MEAN_RECALL):
+            if not meets_bar(drec):
                 log("GATE FAILED: recall; the twin is left for inspection")
                 return GATE_FAILED
         elif tr.row_count(self.ch, self.t):

@@ -672,8 +672,8 @@ flush never fails a request; a crash loses the queue.
   replica does not know the setting. Its over-fetch is
   `LOOM_MEMORY_SEARCH_FACT_CODES_FETCH_MULTIPLIER`. `scripts/ops/vector_codes_recall.py`
   measures each codes-first read on a live install: it reads the cell's largest
-  namespaces exact and codes-first and passes a read when each of 20 probes keeps 0.95 of
-  the exact top hits and their mean is 0.99
+  namespaces exact and codes-first and passes a read when each of at least 20 probes
+  keeps at least 0.95 of the exact top hits and their mean is at least 0.99
   ([running it](../operations/deployment.md#measure-codes-first-recall)).
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
   `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters
