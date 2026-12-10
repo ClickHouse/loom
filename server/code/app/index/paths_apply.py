@@ -480,7 +480,11 @@ async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
 
     The file rows go first and last, each in an insert of its own that has landed apart
     from the round's other rows (`_write_file_rows`, `_retire_files`): whatever a round
-    that fails has written, each of its paths has a live file row."""
+    that fails has written, each of its paths has a live file row.
+
+    The round's reads of live rows are sequentially consistent: the batch or round
+    before it may have written those rows a moment ago, on another replica, and a row
+    a read misses is never tombstoned."""
     cfg, model = run.cfg, run.model
     live = [r for r in records if not r.deleted]
     held = frozenset((s.qualified_name, s.symbol_id) for r in live for s in r.symbols)
@@ -498,14 +502,15 @@ async def _apply_round(run: _Run, records: list[PathSnapshot]) -> None:
 
     gone: list[dict[str, Any]] = []
     reads: Any  # the repository, with the round's reads answered from memory
-    async with RoundReads(run.repo, run.org, run.ns) as reads:
-        await reads.prefetch_live([r.path for r in records], model)
-        await _write_file_rows(reads, run, live)
-        for record in records:
-            if record.deleted:
-                await _retire_path(reads, run, record.path, gone)
-        # a held model call ends the round, its peers cancelled before the reads close
-        await gather_or_cancel(*(one(reads, r) for r in live))
+    with sequential_reads():
+        async with RoundReads(run.repo, run.org, run.ns) as reads:
+            await reads.prefetch_live([r.path for r in records], model)
+            await _write_file_rows(reads, run, live)
+            for record in records:
+                if record.deleted:
+                    await _retire_path(reads, run, record.path, gone)
+            # a held model call ends the round, its peers cancelled before the reads close
+            await gather_or_cancel(*(one(reads, r) for r in live))
     await _retire_files(run, gone)
     # a provider that returned nothing opens the breaker: the next rounds store stubs
     _note_embed_outcome(cfg, embedder, tally)
@@ -657,10 +662,11 @@ async def _retire_unlisted(run: _Run) -> Outcome | None:
         await _name(run)
         gone: list[dict[str, Any]] = []
         reads: Any
-        async with RoundReads(run.repo, run.org, run.ns) as reads:
-            await reads.prefetch_live(paths, run.model)
-            for path in paths:
-                await _retire_path(reads, run, path, gone)
+        with sequential_reads():  # live rows the rounds before may have just written
+            async with RoundReads(run.repo, run.org, run.ns) as reads:
+                await reads.prefetch_live(paths, run.model)
+                for path in paths:
+                    await _retire_path(reads, run, path, gone)
         await _retire_files(run, gone)
         run.counters["retired"] = run.counters.get("retired", 0) + len(paths)
     return None

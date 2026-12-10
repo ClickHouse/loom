@@ -551,6 +551,32 @@ async def test_a_complete_snapshot_retires_the_paths_it_does_not_list(
     assert len(env.store.live("code_files", ORG, NS)) == 2
 
 
+async def test_the_live_rows_a_round_and_a_retire_round_read_are_read_sequentially(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A round compares the rows it writes with the live rows of its paths, and a retire
+    round tombstones the live rows of the paths it retires. The batch or round before
+    may have written those rows a moment ago, on another replica: every such read is
+    sequentially consistent, so a row it would miss is not left live."""
+    held = [_file("src/a.py", "f", commit=A), _file("src/old.py", "g", commit=A)]
+    assert await _apply(env, _ship(env, 1, held, commit_sha=A)) == "applied"
+    seen: list[tuple[str, bool]] = []
+    for name in dir(env.store):
+        if name.startswith("live_") and name != "live_path_set":
+            read = getattr(env.store, name)
+
+            async def recorded(*args: Any, _name: str = name, _read: Any = read, **kw: Any) -> Any:
+                seen.append((_name, sequential_reads_active()))
+                return await _read(*args, **kw)
+
+            monkeypatch.setattr(env.store, name, recorded)
+    snapshot = _ship(env, 2, [_file("src/a.py", "f", "h", commit=B)], commit_sha=B)
+    assert await _apply(env, snapshot) == "applied"
+    assert [r["path"] for r in env.store.live("code_files", ORG, NS)] == ["src/a.py"]
+    assert {name for name, _ in seen} >= {"live_chunks_for_path", "live_symbols_for_paths"}
+    assert seen and all(flag for _, flag in seen), [n for n, flag in seen if not flag]
+
+
 @pytest.mark.parametrize("left", ["no path to retire", "a path to retire"])
 async def test_a_snapshot_is_not_published_by_a_pass_whose_budget_ended_before_its_list(
     env: Any, monkeypatch: pytest.MonkeyPatch, left: str
