@@ -369,6 +369,7 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/tune.py": "store",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",
+    "server/memory/store/curator.py": "count",
     "server/memory/store/learnings.py": "count",
     "server/memory/store/term_freq.py": "count",
     "server/observability/otel_probes.py": "count",

@@ -2,9 +2,10 @@
 that holds a stored reference to a document.
 
 A deleted head is returned and marked. An address with no row, one whose head belongs to
-one user and a withheld copy of an assigned source are all absent. The addresses are
-read where their last write is, one statement for each list a parameter carries, and a
-statement that fails fails the read.
+one user and a withheld copy of an assigned source are all absent. Copy stamps that
+cannot be read fail the read of a copy address. The addresses are read where their last
+write is, one statement for each list a parameter carries, and a statement that fails
+fails the read.
 """
 
 from __future__ import annotations
@@ -17,34 +18,49 @@ import pytest
 from server.core import ch_params
 from server.core.ch import sequential_reads_var
 from server.knowledge.app import copy_freshness, document_state
+from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.document_state import HeadState
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentHead
 
 ORG, NS = "acme", "team"
 SHA = "a" * 64
+# Two assigned sources: one verified within the bound, one past it.
+FRESH, STALE = "0f7f3f0e-5a4b-4c58-9d0f-6f1f6a2f1c01", "0f7f3f0e-5a4b-4c58-9d0f-6f1f6a2f1c02"
+SERVED_COPY = f"source-doc:{FRESH}:handbook.md"
+WITHHELD_COPY = f"source-doc:{STALE}:handbook.md"
 HELD = {
     "kb/live.md": DocumentHead(20, SHA, "-", False),
     "kb/deleted.md": DocumentHead(30, SHA, "-", True),
     "kb/unhashed.md": DocumentHead(40, "", "-", False),
     # One user's document under an address a shared reference names.
     "kb/personal.md": DocumentHead(50, SHA, "u-7", False),
-    "kb/withheld.md": DocumentHead(60, SHA, "-", False),
+    SERVED_COPY: DocumentHead(55, SHA, "-", False),
+    WITHHELD_COPY: DocumentHead(60, SHA, "-", False),
 }
 
 
 class _Store:
     """The store's head read over `HELD`: the lists it was asked, and how."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, fail_on: int = 0) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, fail_on: int = 0, *, unread: bool = False
+    ) -> None:
         self.asked: list[list[str]] = []
+        self.stamp_reads = 0
         self.fail_on = fail_on
+        self.unread = unread
         monkeypatch.setattr(documents_repo, "document_heads", self.document_heads)
-        monkeypatch.setattr(copy_freshness, "served", self.served)
+        monkeypatch.setattr(copy_freshness, "withheld", self.withheld)
 
-    async def served(self, org: str, namespace: str, uris: Any, **_: Any) -> list[str]:
-        assert (org, namespace) == (ORG, NS)
-        return [uri for uri in uris if uri != "kb/withheld.md"]
+    async def withheld(self, org: str, namespaces: Any, **_: Any) -> Withheld:
+        """The sources past the bound, or, with `unread`, what a failed stamps read
+        answers: every copy address of the namespace left out."""
+        assert (org, list(namespaces)) == (ORG, [NS])
+        self.stamp_reads += 1
+        if self.unread:
+            return Withheld(unread=frozenset({NS}))
+        return Withheld(pairs=frozenset({(NS, STALE)}))
 
     async def document_heads(
         self, org: str, namespace: str, uris: list[str], *, deleted: bool = False, **_: Any
@@ -70,11 +86,31 @@ async def test_only_shared_heads_are_returned_and_a_deleted_one_is_marked(
         "kb/live.md": HeadState(20, SHA, False),
         "kb/deleted.md": HeadState(30, SHA, True),
         "kb/unhashed.md": HeadState(40, "", False),
+        SERVED_COPY: HeadState(55, SHA, False),
     }
     # One statement, of the distinct addresses a read serves.
     (asked,) = store.asked
-    assert asked == sorted({*HELD, "kb/absent.md"} - {"kb/withheld.md"})
+    assert asked == sorted({*HELD, "kb/absent.md"} - {WITHHELD_COPY})
     assert sequential_reads_var.get() is False
+
+
+async def test_unread_copy_stamps_fail_the_read_of_a_copy_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when stamps that cannot be read answer a copy address as one that holds
+    nothing, which a caller reads as a deleted document, or when addresses that are no
+    copy's read the stamps or fail with them."""
+    store = _Store(monkeypatch, unread=True)
+    with pytest.raises(copy_freshness.StampsUnread):
+        await document_state.head_states(ORG, NS, ["kb/live.md", SERVED_COPY])
+    # No head is read once the stamps are unread.
+    assert (store.stamp_reads, store.asked) == (1, [])
+
+    plain = _Store(monkeypatch, unread=True)
+    assert await document_state.head_states(ORG, NS, ["kb/live.md", "kb/absent.md"]) == {
+        "kb/live.md": HeadState(20, SHA, False)
+    }
+    assert plain.stamp_reads == 0
 
 
 async def test_the_addresses_are_read_in_lists_and_a_failed_list_fails_the_read(
@@ -88,12 +124,10 @@ async def test_the_addresses_are_read_in_lists_and_a_failed_list_fails_the_read(
     )
     store = _Store(monkeypatch)
     found = await document_state.head_states(ORG, NS, list(HELD))
-    assert len(store.asked) > 1 and sorted(found) == [
-        "kb/deleted.md",
-        "kb/live.md",
-        "kb/unhashed.md",
-    ]
-    assert [uri for part in store.asked for uri in part] == sorted(set(HELD) - {"kb/withheld.md"})
+    assert len(store.asked) > 1 and sorted(found) == sorted(
+        ["kb/deleted.md", "kb/live.md", "kb/unhashed.md", SERVED_COPY]
+    )
+    assert [uri for part in store.asked for uri in part] == sorted(set(HELD) - {WITHHELD_COPY})
 
     failing = _Store(monkeypatch, fail_on=2)
     with pytest.raises(ConnectionError):

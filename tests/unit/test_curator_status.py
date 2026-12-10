@@ -569,11 +569,10 @@ def _store(
         return [{k: v for k, v in r.items() if k != "refs"} for r in (citing or [])][:limit]
 
     async def cited_evidence(
-        org: str, ns: str, rows: list[dict[str, Any]], *, max_bytes: int, **_: Any
+        org: str, ns: str, rows: list[dict[str, Any]], **_: Any
     ) -> dict[str, list[tuple[str, str]]]:
         # The evidence of the `cited` rows alone, and of no more than the scan cap.
         assert all(r["grounding"] == "cited" for r in rows) and len(rows) <= store.SCAN_CAP
-        assert max_bytes == 16 * 1024
         asked = {(r["id"], r["version"]) for r in rows}
         return {r["id"]: r["refs"] for r in (citing or []) if (r["id"], r["version"]) in asked}
 
@@ -2161,11 +2160,13 @@ async def test_a_definition_whose_source_value_names_no_document_is_not_listed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a definition whose source is a gap id or a query group is listed, a
-    definition written after its document's head is listed, or one whose document was
-    written again or deleted is not."""
+    definition written after its document's head is listed, a deleted head included,
+    or one whose document was written again or deleted since is not."""
     _store(
         monkeypatch,
         citing=[
+            # Written after the document was deleted: the newer row, so not listed.
+            _defined_from(5, "docs/deleted", 70),
             _defined_from(1, "gap-00000000", 50),
             _defined_from(2, "docs/glossary", 50),
             _defined_from(3, "docs/rewritten", 50),
@@ -2174,7 +2175,7 @@ async def test_a_definition_whose_source_value_names_no_document_is_not_listed(
         heads={
             "docs/glossary": HeadState(40, _sha(1), False),
             "docs/rewritten": HeadState(60, _sha(2), False),
-            "docs/deleted": HeadState(45, _sha(3), True),
+            "docs/deleted": HeadState(60, _sha(3), True),
         },
     )
     findings, cut = await curator_citing.stale_citing(ORG, NS, store.SCAN_CAP)
@@ -2314,6 +2315,15 @@ def _cited_fact(n: int, evidence: str, **kw: Any) -> str:
     return f"INSERT INTO loom.memory ({', '.join(cols)}) VALUES ({', '.join(cols.values())})"
 
 
+def _document(uri: str, *, ns: str = NS, deleted: bool = False) -> str:
+    """A document row of the org at the address `uri`."""
+    return (
+        "INSERT INTO loom.documents (org, namespace, source_uri, content, version, "
+        f"superseded_at) VALUES ('{ORG}', '{ns}', '{uri}', 'text', 1, "
+        f"{'now()' if deleted else 'NULL'})"
+    )
+
+
 def _reference(key: str, **over: Any) -> dict[str, Any]:
     """A stored reference to a document, with the document row's hash."""
     ref = {"kind": "document", "key": key, "version": 3, "sha256": _sha(7), "recheck": []}
@@ -2353,7 +2363,7 @@ async def test_a_reference_without_a_document_hash_is_not_judged() -> None:
         _cited_fact(6, _stored(_reference("docs/first")), ns="other"),
     )
     rows = [{"id": _id(n), "version": n} for n in range(1, 7)]
-    assert await store.cited_evidence(ORG, NS, rows, max_bytes=16 * 1024, ch=ch) == {
+    assert await store.cited_evidence(ORG, NS, rows, ch=ch) == {
         _id(1): [("docs/second", _sha(8)), ("docs/first", _sha(9))],
         _id(2): [],
         _id(3): [],
@@ -2362,17 +2372,23 @@ async def test_a_reference_without_a_document_hash_is_not_judged() -> None:
     }
     # A version the table does not hold is not read, and no row asks nothing.
     gone = [{"id": _id(1), "version": 70}]
-    assert await store.cited_evidence(ORG, NS, gone, max_bytes=16 * 1024, ch=ch) == {}
-    assert await store.cited_evidence(ORG, NS, [], max_bytes=16 * 1024, ch=ch) == {}
+    assert await store.cited_evidence(ORG, NS, gone, ch=ch) == {}
+    assert await store.cited_evidence(ORG, NS, [], ch=ch) == {}
 
 
 @needs_clickhouse
 async def test_the_locate_lists_the_served_namespace_wide_citing_facts_newest_first() -> None:
     """Fails when the locate lists a fact of one user or session, a deleted, proposed
-    or rejected one, a row of another grade that is no definition with a source, or
-    another namespace's row, or when it orders by anything but the newest write."""
+    or rejected one, a row of another grade that is no definition with a source, a
+    definition whose source is no document's address in its namespace, or another
+    namespace's row, or when it orders by anything but the newest write."""
     ch = LocalCH(
         *MEMORY,
+        ddl("documents"),
+        _document("docs/b"),
+        # A deleted document is still an address: its head decides what is listed.
+        _document("docs/deleted", deleted=True),
+        _document("docs/elsewhere", ns="other"),
         _cited_fact(1, _stored(_reference("docs/a")), version=10),
         _cited_fact(2, "", grounding="", memory_type="definition", source="docs/b", version=30),
         _cited_fact(3, _stored(_reference("docs/a")), status="conflicted", version=20),
@@ -2388,15 +2404,23 @@ async def test_the_locate_lists_the_served_namespace_wide_citing_facts_newest_fi
         # Revised since: the live version is no longer `cited`.
         _cited_fact(12, _stored(_reference("docs/a")), version=1),
         _cited_fact(12, "", grounding="", version=2),
+        # Definitions whose source is a gap id, or an address only another namespace holds.
+        _cited_fact(13, "", grounding="", memory_type="definition", source="gap-00000000"),
+        _cited_fact(14, "", grounding="", memory_type="definition", source="docs/elsewhere"),
+        _cited_fact(15, "", grounding="", memory_type="definition", source="docs/deleted"),
     )
     served = ("active", "conflicted")
     rows = await store.citing_rows(ORG, NS, statuses=served, limit=10, ch=ch)
     assert [(r["id"], int(r["version"]), r["grounding"], r["memory_type"]) for r in rows] == [
         (_id(2), 30, "", "definition"),
         (_id(3), 20, "cited", "semantic"),
+        (_id(15), 15, "", "definition"),
         (_id(1), 10, "cited", "semantic"),
     ]
-    assert rows[0]["source_resource_id"] == "docs/b"
+    assert [rows[0]["source_resource_id"], rows[2]["source_resource_id"]] == [
+        "docs/b",
+        "docs/deleted",
+    ]
     assert len(await store.citing_rows(ORG, NS, statuses=served, limit=2, ch=ch)) == 2
 
 

@@ -482,7 +482,8 @@ class CuratorStatusOutput(BaseModel):
     # conflicts list.
     flagged: CuratorFindings | None = None
     # Served facts with a stale code link, newest check first, then those tagged
-    # `source-changed`, newest write first.
+    # `source-changed`, newest write first, then those whose cited document changed or
+    # is gone, newest write first.
     stale: CuratorFindings | None = None
     # The tokens the guide and the pinned facts spend of the startup context's budgets.
     primer: CuratorPrimer | None = None

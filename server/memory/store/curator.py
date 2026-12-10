@@ -22,6 +22,7 @@ from typing import Any
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.knowledge.domain.citation_pointer import MAX_STORED_BYTES
 from server.memory.domain.curator import MODE_OFF
 
 # not a setting: bounds one read; a section whose read reaches it answers `too_large`
@@ -109,26 +110,26 @@ _SHOWN_CHARS_SQL = """
 """
 
 # The served facts of the namespace-wide scope that can go stale with a document: those
-# graded `cited`, and the definitions that name a source. No value and no `evidence` is
-# read under FINAL.
-_CITING_ROWS_SQL = """
-    SELECT toString(memory_id) AS id, version, grounding, memory_type, source_resource_id
-    FROM loom.memory FINAL
-    WHERE org = {org:String} AND namespace = {ns:String}
-      AND tombstoned_at IS NULL AND status IN {statuses:Array(String)}
-      AND user_id = '-' AND session_id = '-'
-      AND (grounding = 'cited' OR (memory_type = 'definition' AND source_resource_id != ''))
-    ORDER BY version DESC, memory_id
-    LIMIT {lim:UInt32}
-"""
+# graded `cited`, and the definitions whose source is the address of a document row of
+# the namespace, read by the documents' sort key. A definition whose source is a gap id
+# or a query group is no part of the scan. No value and no `evidence` is read under
+# FINAL.
+_CITING_ROWS_SQL = (
+    "SELECT toString(memory_id) AS id, version, grounding, memory_type, source_resource_id "
+    f"{_LIVE} AND user_id = '-' AND session_id = '-' "
+    "AND (grounding = 'cited' OR (memory_type = 'definition' AND source_resource_id != '' "
+    "AND source_resource_id IN (SELECT source_uri FROM loom.documents "
+    "WHERE org = {org:String} AND namespace = {ns:String}))) "
+    "ORDER BY version DESC, memory_id LIMIT {lim:UInt32}"
+)
 
 # The references a `cited` row stores that a document head can be compared with: of kind
 # `document`, holding the document row's hash, to a document of the row's own namespace
 # (a reference that names no namespace names the row's). Each as its key and that hash,
 # in stored order; no other field of a reference leaves the statement. The column is
-# read as untrusted text: a value over `max_bytes` or of another shape gives no
-# reference. The rows are named by id and version and read without FINAL, as
-# `_SHOWN_CHARS_SQL` reads its rows.
+# read as untrusted text: a value over the bound a writer keeps (`MAX_STORED_BYTES`) or
+# of another shape gives no reference. The rows are named by id and version and read
+# without FINAL, as `_SHOWN_CHARS_SQL` reads its rows.
 _CITED_EVIDENCE_SQL = """
     WITH arrayFilter(
              r -> r.kind = 'document' AND r.doc_sha256 != ''
@@ -349,7 +350,8 @@ async def citing_rows(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Up to `limit` of the namespace-wide live rows, with a status of `statuses`, that
-    are graded `cited` or are a definition naming a source, the last written first:
+    are graded `cited` or are a definition whose source is the address of a document
+    row of the namespace, the last written first:
     each with its `id`, live `version`, `grounding`, `memory_type` and
     `source_resource_id`."""
     return await (ch or _default_client()).query_all(
@@ -363,20 +365,25 @@ async def cited_evidence(
     namespace: str,
     rows: Sequence[Mapping[str, Any]],
     *,
-    max_bytes: int,
     ch: _CHClient | None = None,
 ) -> dict[str, list[tuple[str, str]]]:
     """The documents of the namespace each row cites with a document hash, by id: each
     as (key, hash), in stored order. `rows` name a version each (`id`, `version`), as
     `citing_rows` lists them; a version the table no longer holds has no entry, and a
-    stored value longer than `max_bytes` holds no citation."""
+    stored value longer than `MAX_STORED_BYTES` holds no citation."""
     pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
     if not pairs:
         return {}
     found = await query_all_sliced(
         ch or _default_client(),
         _CITED_EVIDENCE_SQL,
-        {"org": org, "ns": namespace, "pairs": pairs, "max_bytes": max_bytes, "lim": len(pairs)},
+        {
+            "org": org,
+            "ns": namespace,
+            "pairs": pairs,
+            "max_bytes": MAX_STORED_BYTES,
+            "lim": len(pairs),
+        },
         "pairs",
     )
     return {

@@ -718,8 +718,9 @@ async def test_a_definition_whose_source_is_the_document_is_listed_the_same_way(
 ) -> None:
     """Fails when a definition taken from a document is listed before the document is
     written again, is not listed after, stays listed once a new version of it is
-    written, or is not `source_gone` once the document is deleted; or when a
-    definition whose source names no document is listed."""
+    written, is not `source_gone` once the document is deleted, or stays listed once
+    its text is saved after the deletion; or when a definition whose source names no
+    document is listed."""
     team = await org.namespace("off")
     await _write_document(org, team, ANSWERS)
 
@@ -746,7 +747,21 @@ async def test_a_definition_whose_source_is_the_document_is_listed_the_same_way(
     assert _listed(await _stale(org, team)) == []
 
     await org.call("knowledge.delete", namespace=team, source_uri=DOC)
-    assert _listed(await _stale(org, team)) == [("refund window", "source_gone", f"document:{DOC}")]
+    (item,) = (await _stale(org, team))["items"]
+    assert (item["memory_key"], item["code"], item["ref"]) == (
+        "refund window",
+        "source_gone",
+        f"document:{DOC}",
+    )
+
+    # The write the finding names: the saved version is newer than the deleted head.
+    saved = await org.call(
+        "memory.update_by_id",
+        **item["apply"]["args"],
+        value="The fourteen days in which an annual plan was refunded.",
+    )
+    assert saved["updated"] is True
+    assert _listed(await _stale(org, team)) == []
 
 
 async def test_restoring_the_documents_text_takes_the_fact_off_the_list(
@@ -807,7 +822,9 @@ def _plant_facts(
     ch_client: Any, o: _Org, namespace: str, count: int, *, prefix: str, **columns: Any
 ) -> None:
     """Write `count` served, namespace-wide facts as rows, each with `columns`; a
-    callable column is given the fact's number."""
+    callable column is given the fact's number. `memory_type` among them is the facts'
+    type, `semantic` without it."""
+    memory_type = columns.pop("memory_type", "semantic")
     names = [
         "org",
         "namespace",
@@ -829,7 +846,7 @@ def _plant_facts(
             "writer",
             "-",
             "-",
-            "semantic",
+            memory_type,
             f"{prefix}/{n:05d}",
             json.dumps(f"Fact {n} of {prefix}."),
             stamp + n,
@@ -880,6 +897,35 @@ async def test_extracted_rows_do_not_fill_the_scan(
 
     assert (stale["unavailable"], stale["citing_unavailable"]) == ("", "")
     # Newest write first.
+    assert _listed(stale) == [
+        (f"citing/{n:05d}", "source_gone", f"document:kb://missing-{n}.md") for n in (2, 1, 0)
+    ]
+
+
+async def test_definitions_that_name_no_document_do_not_fill_the_scan(
+    org: _Org,  # noqa: F811 — the fixture
+    ch_client: Any,
+) -> None:
+    """Fails unless the 3 citing facts beside 2,100 definitions whose source is a gap
+    id are listed and nothing is cut: a definition that names no document row of the
+    namespace is no part of the scan."""
+    team = await org.namespace("off")
+    _plant_facts(
+        ch_client,
+        org,
+        team,
+        curator_store.SCAN_CAP + 100,
+        prefix="defined",
+        memory_type="definition",
+        source_resource_id=lambda n: f"gap-{n:08x}",
+    )
+    _plant_facts(
+        ch_client, org, team, 3, prefix="citing", grounding="cited", evidence=_cites_missing
+    )
+
+    stale = await _stale(org, team)
+
+    assert (stale["unavailable"], stale["citing_unavailable"]) == ("", "")
     assert _listed(stale) == [
         (f"citing/{n:05d}", "source_gone", f"document:kb://missing-{n}.md") for n in (2, 1, 0)
     ]
