@@ -11690,6 +11690,7 @@ export interface NamespaceSummaryOutput {
   recent_recalls: number;
   distinct_agents: number;
   last_activity_at: string | null;
+  served_7d?: number | null;
 }
 
 export interface NamespaceTaxonomyInput {

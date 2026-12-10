@@ -694,6 +694,32 @@ def _read_outcome_columns(result: dict[str, Any]) -> dict[str, str]:
     return out
 
 
+def _pack_size_columns(result: dict[str, Any]) -> dict[str, str]:
+    """The size of a `context.pack` answer, in tokens: `out_pack_tokens`, the pack as
+    returned (the sections served on top of the budget included), and
+    `out_pack_sections`, each section's own estimate as `name=tokens`. A section's figure
+    is taken before the whole pack is cut to its budget, so on a truncated pack the
+    sections can sum to more than the pack. Numbers and section names only."""
+    out: dict[str, str] = {}
+    tokens = result.get("tokens_estimate")
+    if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
+        out[RESULT_PREFIX + "pack_tokens"] = str(tokens)
+    blocks = result.get("blocks")
+    sections = _numeric_map(
+        {
+            block["section"]: block["tokens_estimate"]
+            for block in (blocks if isinstance(blocks, list) else [])
+            if isinstance(block, dict)
+            and isinstance(block.get("section"), str)
+            and isinstance(size := block.get("tokens_estimate"), int)
+            and not isinstance(size, bool)
+        }
+    )
+    if sections is not None:
+        out[RESULT_PREFIX + "pack_sections"] = sections
+    return out
+
+
 def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     """`out_hits`: how many rows an assistant op's call found, the summed length of the
     output lists `ASSISTANT_FOUND_FIELD` names for it ("0" on an abstention). The
@@ -754,6 +780,9 @@ def project_result(result: Any, *, op_name: str = "") -> dict[str, str]:
         out.update(_retrieval_work_columns(result.get("retrieval_work")))
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
+        # Before the identifier loop, so the map's entry cap never drops the pack's keys.
+        if op_name == "context.pack":
+            out.update(_pack_size_columns(result))
         # A conditional poll returns the same id and version as a read of that revision.
         if op_name == "memory.get" and isinstance(unchanged := result.get("unchanged"), bool):
             out[RESULT_PREFIX + "unchanged"] = "true" if unchanged else "false"

@@ -863,6 +863,36 @@ async def _stored_session_digest(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _served_sums(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The served sums of `namespace.summary` and the Flow summary."""
+    from server.memory.store import served
+
+    since = datetime(2026, 1, 1, tzinfo=UTC).date()
+    await served.served_sum(ORG, NS, since, ch=ch)
+    await served.served_sums(ORG, [NS], since, ch=ch)
+
+
+async def _sharing_agents(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The Flow summary's per-agent read with the pack sizes."""
+    from server.identity.app.me_routes import (
+        _CROSS_NAMESPACE_SCOPES,
+        _SHARING_RECALL_OPS,
+        _SHARING_WRITE_OPS,
+        _sharing_agent_statement,
+    )
+
+    await ch.query_all(
+        _sharing_agent_statement("SELECT {ns:String}"),
+        {
+            "org": ORG,
+            "ns": NS,
+            "wops": _SHARING_WRITE_OPS,
+            "rops": _SHARING_RECALL_OPS,
+            "cross": list(_CROSS_NAMESPACE_SCOPES),
+        },
+    )
+
+
 async def _stale_links(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store.code_links import stale_of_served
 
@@ -1037,6 +1067,8 @@ def cases() -> list[Case]:
                 }
             ),
         ),
+        Case("served.sums", "server.memory.store.served", _served_sums, {}),
+        Case("me_routes.sharing_agents", "server.identity.app.me_routes", _sharing_agents, {}),
         Case(
             "code_links.stale_of_served",
             "server.memory.store.code_links",

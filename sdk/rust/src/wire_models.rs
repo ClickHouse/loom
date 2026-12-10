@@ -61695,6 +61695,8 @@ pub struct NamespaceSummaryOutput {
     pub distinct_agents: Integer,
     #[serde(deserialize_with = "required_nullable")]
     pub last_activity_at: Option<String>,
+    #[serde(default = "default_namespace_summary_output_served_7d")]
+    pub served_7d: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85788,6 +85790,9 @@ fn default_namespace_snapshot_output_snapshot_type_row_hot_quota() -> Integer {
 }
 fn default_namespace_snapshot_output_snapshot_type_row_conflict_policy() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_summary_output_served_7d() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_taxonomy_community_top_entities() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

@@ -12381,6 +12381,7 @@ type NamespaceSummaryOutput struct {
 	RecentRecalls  int64                `json:"recent_recalls"`
 	DistinctAgents int64                `json:"distinct_agents"`
 	LastActivityAt *string              `json:"last_activity_at"`
+	Served7D       Optional[int64]      `json:"served_7d,omitempty"`
 }
 
 // NamespaceTaxonomyInput is the request to namespace.taxonomy.
