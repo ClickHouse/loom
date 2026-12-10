@@ -35,9 +35,8 @@ from server.workers.status import record_pass
 log = logging.getLogger(__name__)
 
 WORKER = "org_usage_recount"
-# not a setting: no recount starts this long into a pass (a first timed-out recount aside);
-# the registry's pass deadline allows for both
-PASS_BUDGET_S = 60
+# No recount starts this long into a pass (a first timed-out recount aside).
+PASS_BUDGET_S = 60  # not a setting: the registry's pass deadline allows for it
 PAIRS_PER_PASS = 50  # not a setting: bounds one pass's reads with the time above
 
 # (org, unit) → when this process may try again a recount that timed out (monotonic).
