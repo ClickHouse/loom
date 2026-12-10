@@ -103,10 +103,6 @@ def _baseline_and_renumber(journal: Path) -> dict[str, str]:
     return ledger
 
 
-def _case(case: str) -> pytest.ParameterSet:
-    return pytest.param(functools.partial(_ledger, case=case), id=case)
-
-
 def _main(
     monkeypatch: pytest.MonkeyPatch, ch: _Database, journal: Path, width: int | None, *args: str
 ) -> int:
@@ -140,9 +136,9 @@ def test_a_codec_that_cannot_be_on_refuses_before_any_statement(
 @pytest.mark.parametrize(
     "build",
     [
-        _case("pending"),
-        _case("partly applied"),
-        _case("nothing pending"),
+        pytest.param(functools.partial(_ledger, case="pending"), id="pending"),
+        pytest.param(functools.partial(_ledger, case="partly applied"), id="partly applied"),
+        pytest.param(functools.partial(_ledger, case="nothing pending"), id="nothing pending"),
         pytest.param(_baseline_and_renumber, id="baselined or renamed"),
     ],
 )
