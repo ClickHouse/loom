@@ -32,6 +32,7 @@ from server.memory.app import curator_opinions, curator_status, finding_counts
 from server.memory.domain import curator as codes
 from server.memory.domain.curator_prompts import REASON_TITLES, VERDICT_TITLES
 from server.memory.domain.worklist import Caller, Waiting
+from server.memory.store import curator as store
 from server.memory.store import finding_counts as counts_store
 from server.memory.workers import curator as worker
 from server.settings import Settings, settings
@@ -683,6 +684,38 @@ async def test_an_unavailable_classification_skips_and_a_restricted_namespace_is
     assert (done["passes"], done["skipped"]) == (1, 2)
     assert world.started() == ["plain"]
     assert len(world.ledger.passes("secret")) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_scheduled_pass_counts_the_day_candidates_under_breadth_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read record that cannot be counted fails the pass's count of `pin`,
+    or leaves it at 0: the facts served on enough days are known and are counted. The
+    pass runs outside a request, where the note of the failed read has no answer to
+    join and must not raise."""
+    ids = [f"00000000-0000-0000-0000-{n:012d}" for n in (1, 2)]
+
+    async def served_days(org: str, ns: str, **_: Any) -> list[dict[str, Any]]:
+        return [{"id": i, "days": 3} for i in ids]
+
+    async def unpinned_ids(org: str, ns: str, asked: list[str], **_: Any) -> set[str]:
+        return set(asked)
+
+    async def served_days_of(org: str, ns: str, asked: list[str], **_: Any) -> dict[str, int]:
+        return {}
+
+    async def refused(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("the read record is over its row bound")
+
+    monkeypatch.setattr(store, "served_days", served_days)
+    monkeypatch.setattr(store, "unpinned_ids", unpinned_ids)
+    monkeypatch.setattr(store, "served_days_of", served_days_of)
+    monkeypatch.setattr(curator_status, "broad_readers", refused)
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+
+    counted = await curator_status.count_sections(ORG, "team", ("pin",), 20)
+    assert counted == {"pin": (2, "")}
 
 
 @pytest.mark.asyncio

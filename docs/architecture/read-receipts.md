@@ -426,7 +426,9 @@ server's own counts take both fragments from `server/memory/store/receipt_reads.
 `READER`, who read as one value (the user the read ran as, else the token's subject, in
 lower case), and `SERVED`, which binds the inspecting consumers from their one list
 (`INSPECTOR_CONSUMERS` in `server/observability/consumer.py`). `run.revision_runs`
-counts with both. `run.reliance` does not filter on the consumer: it lists what was read
+counts with both, and so does the `pin` section of `curator.status`, which counts the
+readers and sessions of each memory key's recall reads of the last 7 days
+([curator status](curator.md#pin)). `run.reliance` does not filter on the consumer: it lists what was read
 under a run's label, whichever client read.
 
 What a run read:
@@ -1036,8 +1038,9 @@ and the rows an older build wrote stay as they are.
 - `server/memory/store/read_receipts.py`
 - `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what
   every count of served reads shares; `revision_pairs`, `revision_counts`: the two
-  statements `run.revision_runs` runs) and `server/memory/app/receipt_reads.py`, which
-  serves them to another plane's handler
+  statements `run.revision_runs` runs; `broad_readers`: the readers of every memory key
+  of a namespace, for the `pin` section of `curator.status`) and
+  `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
 - `server/transport/mcp_runs.py` (`_LABELLED_READS`, `session_label`) and
   `server/tasks/domain/session_runs.py` (`session_run_of`): the run an MCP read is filed

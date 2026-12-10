@@ -1778,6 +1778,10 @@
               "body",
               "options"
             ],
+            "tune_apply": [
+              "body",
+              "options"
+            ],
             "validate": [
               "body",
               "options"
@@ -1833,11 +1837,27 @@
         "org": {
           "class": "OrgOps",
           "methods": {
+            "create": [
+              "body",
+              "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
             "model_calls": [
               "body",
               "options"
             ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "update": [
               "body",
               "options"
             ]

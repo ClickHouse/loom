@@ -13,7 +13,7 @@ statement."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any
 
 from server.core.datetimes import naive_utc_now
@@ -116,6 +116,18 @@ _SERVED_DAYS_SQL = """
     GROUP BY memory_id
     HAVING days >= {min_days:UInt32}
     ORDER BY days DESC, memory_id
+    LIMIT {lim:UInt32}
+"""
+
+# A range of the sort key (org, namespace, memory_id, agent, day) for each id, with the
+# cutoff `_SERVED_DAYS_SQL` binds.
+_SERVED_DAYS_OF_SQL = """
+    SELECT toString(memory_id) AS id, uniqExact(day) AS days
+    FROM loom.memory_served_daily
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND memory_id IN {ids:Array(UUID)}
+      AND day > {since:Date}
+    GROUP BY memory_id
     LIMIT {lim:UInt32}
 """
 
@@ -324,18 +336,49 @@ async def served_days(
     """Up to `limit` of the namespace's memory ids served on at least `min_days` of the
     last `window_days` days, today among them, the id of the most days first: each with
     its `id` and `days`. Whatever the row is now: the caller keeps the live ones."""
-    # `day` is the UTC date a served row is written with; the cutoff is bound in it too.
-    since = naive_utc_now().date() - timedelta(days=window_days)
     return await (ch or _default_client()).query_all(
         _SERVED_DAYS_SQL,
         params={
             "org": org,
             "ns": namespace,
-            "since": since,
+            "since": _served_since(window_days),
             "min_days": int(min_days),
             "lim": int(limit),
         },
     )
+
+
+def _served_since(window_days: int) -> date:
+    """The date before the first of the last `window_days` days, today among them.
+    `day` is the UTC date a served row is written with; the cutoff is bound in it too."""
+    return naive_utc_now().date() - timedelta(days=window_days)
+
+
+async def served_days_of(
+    org: str,
+    namespace: str,
+    ids: Sequence[str],
+    *,
+    window_days: int,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """The days of the last `window_days`, today among them, each of `ids` was served
+    on: an id served on none has no entry."""
+    if not ids:
+        return {}
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        _SERVED_DAYS_OF_SQL,
+        {
+            "org": org,
+            "ns": namespace,
+            "ids": sorted(set(ids)),
+            "since": _served_since(window_days),
+            "lim": len(ids),
+        },
+        "ids",
+    )
+    return {str(r["id"]): int(r["days"]) for r in rows}
 
 
 async def usage_labelled(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:

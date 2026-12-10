@@ -1045,7 +1045,7 @@ flagged: 1
 stale: 0
 primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
 pin: 1
-  Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it (5): deploy-checklist  fix with memory.pin
+  Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it (served on 5 of 7 days to 4 readers in 9 sessions): deploy-checklist  fix with memory.pin
 unpin: 1
   Pinned, with no use labelled in 30 days: spring-sale-banner  fix with memory.unpin
 stewardship: nothing waits
@@ -1061,7 +1061,9 @@ all pins share. The same report lists the candidates:
 - `primer` gives the tokens the namespace's guide and its pinned facts spend against
   their startup budgets, and says when either is over.
 - `pin` lists the served facts that are not pinned and were served on at least 3 of the
-  last 7 days. Its finding names `memory.pin` with the fact's key, the identity that
+  last 7 days, or to at least 3 readers in them, each with its days, readers and
+  sessions as counts ([the `pin` section](../../architecture/curator.md#pin)). Its
+  finding names `memory.pin` with the fact's key, the identity that
   holds it and `if_match_sha256`. `memory.pin` writes a whole new version, so read the
   fact and send its `value` and the fields it should keep back with those arguments. The
   new version records you as its writer.

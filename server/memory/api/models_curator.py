@@ -112,10 +112,21 @@ class CuratorFinding(BaseModel):
     code: str
     # The code in words, the same on every surface.
     title: str
-    # How many reports or failed runs the fact has, the days it was served on
-    # (`served_often`) or its `used` labels of the last 30 days (`over_budget_pin`); 0
-    # for a code that counts nothing.
+    # How many reports or failed runs the fact has, the days of the last 7 the
+    # served-read log holds for it (`served_often`: below 3 for a fact listed for its
+    # readers alone, and 0 when every read of it was one the log leaves out) or its
+    # `used` labels of the last 30 days (`over_budget_pin`); 0 for a code that counts
+    # nothing.
     count: int = 0
+    # For `served_often`, from the read record of the last 7 days: the distinct readers
+    # the fact's key was served to, a reader being the user a read named, else the
+    # token's subject. Null when they were not counted: the section carries `partial`,
+    # several live rows hold the key, or the record holds too few reads of it. Null for
+    # every other code.
+    readers: int | None = None
+    # For `served_often`: the distinct pairs of reader and session among those reads
+    # that named a session; 0 when none did. Null whenever `readers` is.
+    sessions: int | None = None
     # What the finding points at: for `stale_link` the linked file and definition.
     ref: str = ""
     # The write that applies the finding. For a flagged or stale fact and for a pin
@@ -124,6 +135,13 @@ class CuratorFinding(BaseModel):
     # high-sensitivity fact, or a value over `namespace_report_hash_max_bytes`. An unpin
     # carries no hash and is complete.
     apply: TuneApply | None = None
+
+
+class CuratorCode(BaseModel):
+    """A code of a closed set and the words for it, the same on every surface."""
+
+    code: str
+    title: str
 
 
 class CuratorFindings(BaseModel):
@@ -135,13 +153,11 @@ class CuratorFindings(BaseModel):
     # section of a namespace where no fact has a `used` label: a pin without one is not
     # known to be unused there. "" when the section was computed.
     unavailable: str = ""
-
-
-class CuratorCode(BaseModel):
-    """A code of a closed set and the words for it, the same on every surface."""
-
-    code: str
-    title: str
+    # What a listed section leaves out, on `pin` alone: `breadth_unread` when the read
+    # record could not be counted, so `items` holds the facts served on 3 of the last 7
+    # days, each with null `readers`, and none listed for its readers alone. Null when
+    # nothing is left out, and whenever `unavailable` is set.
+    partial: CuratorCode | None = None
 
 
 class CuratorOpinion(BaseModel):
@@ -464,7 +480,9 @@ class CuratorStatusOutput(BaseModel):
     # The tokens the guide and the pinned facts spend of the startup context's budgets.
     primer: CuratorPrimer | None = None
     # Served facts that are not pinned and were served on at least 3 of the last 7 days,
-    # most days first.
+    # or to at least 3 readers in them: most days first, then most readers. Each carries
+    # its days as `count` and its `readers` and `sessions`; `partial` says when the
+    # readers could not be counted.
     pin: CuratorFindings | None = None
     # Pinned facts with no `used` label in 30 days, then, while the other pins are over
     # the budget, the least used of them first.

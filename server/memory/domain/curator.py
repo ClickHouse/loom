@@ -47,7 +47,7 @@ GRADED_FAILS = "graded_fails"
 # stale: a fact whose linked code changed, or whose source document changed
 STALE_LINK = "stale_link"
 SOURCE_CHANGED = "source_changed"
-# pin: a fact that is not pinned and is served day after day
+# pin: a fact that is not pinned and is served day after day, or to several readers
 SERVED_OFTEN = "served_often"
 # unpin: a pinned fact with no `used` label, or one of the least used while the pinned
 # facts are over their startup budget
@@ -58,6 +58,8 @@ OVER_BUDGET_PIN = "over_budget_pin"
 # A pin candidate was served on this many of the last PIN_WINDOW_DAYS days.
 PIN_MIN_DAYS = 3  # not a setting: the finding's title and the op's reference state it
 PIN_WINDOW_DAYS = 7  # not a setting: the finding's title and the op's reference state it
+# A pin candidate was served to this many readers in the last PIN_WINDOW_DAYS days.
+PIN_MIN_READERS = 3  # not a setting: the finding's title and the op's reference state it
 # A pinned fact with no `used` event in this many days is an unpin candidate.
 UNPIN_UNUSED_DAYS = 30  # not a setting: the finding's title and the op's reference state it
 
@@ -72,7 +74,8 @@ FINDING_TITLES: dict[str, str] = {
     STALE_LINK: "Linked code changed",
     SOURCE_CHANGED: "Source document changed",
     SERVED_OFTEN: (
-        f"Served on {PIN_MIN_DAYS} or more of the last {PIN_WINDOW_DAYS} days; "
+        f"Served on {PIN_MIN_DAYS} or more of the last {PIN_WINDOW_DAYS} days, or to "
+        f"{PIN_MIN_READERS} or more readers in them; "
         "a pin stamps the fact with the person who pins it"
     ),
     UNUSED_PIN: f"Pinned, with no use labelled in {UNPIN_UNUSED_DAYS} days",
@@ -87,6 +90,12 @@ UNREADABLE = "unreadable"
 # The unpin section of a namespace where no fact has a `used` event: nobody labels usage
 # there, so a pin without one is not known to be unused.
 NO_USAGE_LABELS = "no_usage_labels"
+# The pin section when the readers of the read record could not be counted: it lists the
+# facts served on enough days and says that the ones read by many readers are missing.
+BREADTH_UNREAD = "breadth_unread"
+BREADTH_UNREAD_TITLE = (
+    "Facts read by many readers are not listed: the read record could not be counted"
+)
 
 # The one write that fixes a flagged or stale fact, and what keeps it from overwriting a
 # change made since the report.
