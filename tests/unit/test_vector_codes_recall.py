@@ -404,7 +404,6 @@ def test_served_settings_equal_what_the_server_loads(monkeypatch: pytest.MonkeyP
     asyncio.run(provider_runtime.load_active_configuration(rows))
     loaded = {name: getattr(provider_runtime.settings, name) for name in served}
     assert served == loaded
-    provider_runtime.install_provider_keys({})
     provider_runtime.llm_client.reset()
     provider_runtime.embedder.reset()
 

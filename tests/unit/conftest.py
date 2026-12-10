@@ -1158,7 +1158,7 @@ def _provider_clients_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
-def _provider_keys_left_as_found() -> Iterator[None]:
+def _provider_keys_left_empty() -> Iterator[None]:
     """Start and end every test with no saved provider keys installed.
 
     Loading a model configuration (`provider_runtime.load_active_configuration`)
