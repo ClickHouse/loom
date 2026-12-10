@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from server.core.past_time import Coverage
 from server.memory.api.models_common import _Identity
@@ -523,6 +523,10 @@ class MemoryStackInput(_Identity):
 
 
 class _StackEntry(BaseModel):
+    # Not on the wire: the document passage a knowledge entry is, for its read receipt
+    # (the entry names the document's address, not its revision or the passage).
+    _document: Any = PrivateAttr(default=None)
+
     use_guidance: UseGuidance | None = None
     section: Literal["profile", "pinned", "recent_recall", "procedure", "knowledge"]
     memory_key: str = ""

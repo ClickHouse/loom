@@ -3380,6 +3380,20 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      projection and the settings stay. `tests/integration/test_run_as_served.py`
      checks that a row inserted without the column reads as a current read, and the
      mixed-version gate does not check this rule.
+181. **The receipt of a document passage a packed answer shows** (rows of
+     `loom.read_receipts`, no migration, no column): N writes one receipt for each
+     document passage that a `context.pack` or a `memory.stack` prints and for each
+     passage of the block a `memory.ask` or a `memory.brief` gave the model
+     ([read receipts](read-receipts.md#documents)). N-1 writes the memory rows of those
+     four answers and no passage receipt, so a run it served lists no document from
+     them, and nothing is written for those reads later. While both serve, such a
+     passage has a receipt or none by the replica that answered, and a missing receipt
+     means "not recorded". Both builds read and erase the rows: a passage row has the
+     columns of any receipt N writes, and N-1 names none it does not know (rule 180). No
+     gate holds the rollout and a rollback has nothing to undo.
+     `tests/unit/test_read_receipts.py` and
+     `tests/integration/test_read_receipts_passages.py` check N's side, and the
+     mixed-version gate checks both (`passage_receipts_across`).
 
 ## What checks them
 
@@ -3407,6 +3421,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - `memory.amend` on this build writes a correction and the head's copy two stamps
   above it; a base build that has no such op answers 404 and serves the amended key's
   current text (rule 149);
+- a `context.pack` with documents and a `memory.ask` that this build serves under a run
+  leave a receipt for the document passage each shows, which `run.reliance` lists on
+  either build; the same reads served by a base build that writes no passage receipt
+  list the run's memory and no document (`passage_receipts_across`, rule 181);
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);
