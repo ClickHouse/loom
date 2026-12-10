@@ -1,6 +1,6 @@
 """Identifiers merge only with another spelling of themselves.
 
-String similarity scores `borealis-e11`/`borealis-e1` and `decisions.py`/`decision.py`
+String similarity scores `paymentserror`/`paymenterror` and `decisions.py`/`decision.py`
 above the fuzzy gate, so without this gate one entity node held both and every edge of
 the second landed on the first.
 """
@@ -19,9 +19,9 @@ from server.memory.app.entity_resolution import (
 )
 from server.memory.domain.graph_quality import (
     canonical_entity_text,
+    identifier_key,
     identifier_kind,
     identifier_mismatch,
-    identity_key,
 )
 from tests.unit.ch_fake import RecordingCH
 
@@ -72,6 +72,9 @@ def _written(
         ("a/server/x.py", "file"),
         ("/server/x.py", "file"),
         ("src/x.js", "file"),
+        ("server/x.py:469", "file"),
+        ("x.py:12:3", "file"),
+        ("ghcr.io/acme/api:16", "file"),
         ("v1.2.3", "version"),
         ("1.2.3", ""),
         ("2024/01/05", ""),
@@ -95,20 +98,23 @@ def test_identifier_kind(text: str, kind: str) -> None:
     assert identifier_kind(text) == kind
 
 
-def test_identity_key_drops_only_spelling_differences() -> None:
-    assert identity_key("a/server/x.py") == identity_key("b/server/x.py") == "server/x.py"
-    assert identity_key("/server/x.py") == "server/x.py"
+def test_identifier_key_drops_only_spelling_differences() -> None:
+    assert identifier_key("a/server/x.py") == identifier_key("b/server/x.py") == "server/x.py"
+    assert identifier_key("/server/x.py") == "server/x.py"
     # A line and column in a file are the file; a number after another name stays.
-    assert identity_key("server/x.py:469:3") == "server/x.py"
-    assert identity_key("x.py:12") == "x.py"
-    assert identity_key("commit:123") == "commit:123"
+    assert identifier_key("server/x.py:469:3") == "server/x.py"
+    assert identifier_key("x.py:12") == "x.py"
+    assert identifier_key("commit:123") == "commit:123"
+    assert identifier_key("ghcr.io/acme/api:16") == "ghcr.io/acme/api:16"
     # A URL's scheme folds to http; its port stays.
-    assert identity_key("https://x.com/a/") == identity_key("http://x.com/a") == "http://x.com/a"
-    assert identity_key("http://x.com:8080") == "http://x.com:8080"
+    assert (
+        identifier_key("https://x.com/a/") == identifier_key("http://x.com/a") == "http://x.com/a"
+    )
+    assert identifier_key("http://x.com:8080") == "http://x.com:8080"
     # A top-level `a/` directory is not a diff prefix.
-    assert identity_key("a/c.py") == "a/c.py"
-    assert identity_key("docs/") == "docs"
-    assert len({identity_key(t) for t in ("foo/bar.py", "foo_bar.py", "foobar.py")}) == 3
+    assert identifier_key("a/c.py") == "a/c.py"
+    assert identifier_key("docs/") == "docs"
+    assert len({identifier_key(t) for t in ("foo/bar.py", "foo_bar.py", "foobar.py")}) == 3
 
 
 @pytest.mark.parametrize(
@@ -132,6 +138,12 @@ def test_identity_key_drops_only_spelling_differences() -> None:
         ("data/train.json", "data/train.jsonl", "data/train.json", "self"),
         ("/var/log/app.log", "/var/log/app.log.1", "/var/log/app.log", "self"),
         (f"commit:{SHA}", f"commit:{SHA[:-1]}3", f"commit:{SHA}", "self"),
+        (
+            "/home/dev/project/src/components/x",
+            "/home/dev/project/src/components",
+            "/home/dev/project/src/components/x",
+            "self",
+        ),
         # The score gates alone keep these apart too.
         ("shard-13", "shard-12", "shard-13", "self"),
         ("shard-1", "shard-12", "shard-1", "self"),
@@ -143,11 +155,14 @@ def test_identity_key_drops_only_spelling_differences() -> None:
         ("ipv4", "ipv6", "ipv4", "self"),
         ("python 3.11", "python 3.12", "python 3.11", "self"),
         ("c.py", "a/c.py", "c.py", "self"),
+        ("ghcr.io/acme/api:16", "ghcr.io/acme/api:15", "ghcr.io/acme/api:16", "self"),
         # Spellings of one identifier merge at any score.
         ("a/server/x.py", "server/x.py", "server/x.py", "fuzzy"),
         ("/server/x.py", "server/x.py", "server/x.py", "fuzzy"),
         ("./server/x.py", "server/x.py", "server/x.py", "fuzzy"),
         ("src/app/x.py:469", "src/app/x.py", "src/app/x.py", "fuzzy"),
+        ("server/x.py:469", "server/x.py", "server/x.py", "fuzzy"),
+        ("x.py:12", "x.py", "x.py", "fuzzy"),
         ("https://example.com/docs", "http://example.com/docs", "http://example.com/docs", "fuzzy"),
         # Plain names keep merging as before.
         ("billing-service", "billing service", "billing service", "fuzzy"),
@@ -291,4 +306,31 @@ async def test_a_redirect_does_not_carry_a_batch_decision_past_the_gate(
         _written("src/t/x.test.mjs", "src/t/x.test.mjs", 1.0, "self", 3),
         _written("t/x.test.m", "t/x.test.m", 1.0, "self", 2),
         _written("t/x.test.mjs", "src/t/x.test.mjs", score, "fuzzy", 2),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_evidence_never_renames_a_file_onto_a_line_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A second sighting of `src/app/x.py:469` outweighs the file's one, and an unseen
+    # line joins a file never observed itself; the file keeps its plain name both times.
+    ch = _map_ch(
+        monkeypatch,
+        [_row("src/app/x.py", "src/app/x.py", 1), _row("src/app/x.py:469", "src/app/x.py", 1)],
+    )
+    resolved = await resolve_entities_for_write(
+        ch, org="o", namespace="n", entity_texts=["src/app/x.py:469"]
+    )
+    assert resolved == {"src/app/x.py:469": "src/app/x.py"}
+    assert ch.inserted("loom.entity_canonical_map") == [
+        _written("src/app/x.py:469", "src/app/x.py", 0.96, "existing", 2)
+    ]
+    ch = _map_ch(monkeypatch, [_row("src/app/x.py", "src/app/x.py", 0)])
+    resolved = await resolve_entities_for_write(
+        ch, org="o", namespace="n", entity_texts=["src/app/x.py:470"]
+    )
+    assert resolved == {"src/app/x.py:470": "src/app/x.py"}
+    assert ch.inserted("loom.entity_canonical_map") == [
+        {**_written("src/app/x.py:470", "src/app/x.py", 1.0, "fuzzy", 1), "created_at": NOW}
     ]

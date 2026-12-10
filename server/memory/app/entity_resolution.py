@@ -20,9 +20,9 @@ from server.core.errors import VectorInputTooLargeError
 from server.memory.api.models_search import SEARCH_ENTITY_FILTER_MAX
 from server.memory.domain.graph_quality import (
     canonical_entity_text,
+    identifier_key,
     identifier_kind,
     identifier_mismatch,
-    identity_key,
 )
 from server.observability import degradations
 
@@ -206,14 +206,14 @@ class PreparedCandidates(list[PreparedCandidate]):
             self._chars[pos] = got
         return got
 
-    def same_identifier(self, kind: str, key: str) -> str | None:
+    def candidate_with_key(self, kind: str, key: str) -> str | None:
         """The candidate of this kind with this identity key, the first in sort
         order; the index is built on the first identifier-shaped mention."""
         if self._identities is None:
             self._identities = {}
             for canon, _compact, _l, _cl in self:
                 if found := identifier_kind(canon):
-                    self._identities.setdefault((found, identity_key(canon)), canon)
+                    self._identities.setdefault((found, identifier_key(canon)), canon)
         return self._identities.get((kind, key))
 
 
@@ -344,7 +344,7 @@ def choose_canonical_candidate(
     if any(c[0] == mention for c in prepared):
         return EntityResolutionDecision(mention, mention, 1.0, "exact")
     kind = identifier_kind(mention)
-    if kind and (same := prepared.same_identifier(kind, identity_key(mention))) is not None:
+    if kind and (same := prepared.candidate_with_key(kind, identifier_key(mention))) is not None:
         return EntityResolutionDecision(mention, same, 1.0, "fuzzy")
     m_compact = compact_entity_text(mention)
     m_len, m_clen = len(mention), len(m_compact)
@@ -402,6 +402,12 @@ def _redirected(
     if identifier_mismatch(decision.mention_text, new_canonical):
         return EntityResolutionDecision(decision.mention_text, decision.mention_text, 1.0, "self")
     return replace(decision, canonical_text=new_canonical)
+
+
+def _decorates(mention: str, canonical: str) -> bool:
+    """Whether the mention is a longer spelling of the canonical's identifier
+    (`src/x.py:469` or `a/src/x.py` for `src/x.py`): evidence never renames a node onto it."""
+    return len(mention) > len(canonical) and identifier_key(mention) == identifier_key(canonical)
 
 
 async def resolve_entities_for_write(
@@ -473,7 +479,11 @@ async def resolve_entities_for_write(
                 decisions.append(EntityResolutionDecision(mention, mention, 1.0, "self"))
                 continue
             mention_evidence = int(existing.get("evidence_count") or 0) + 1
-            if mapped != mention and mention_evidence > self_evidence.get(mapped, 0):
+            if (
+                mapped != mention
+                and mention_evidence > self_evidence.get(mapped, 0)
+                and not _decorates(mention, mapped)
+            ):
                 # This observation tips the mention's direct attestation
                 # past its current canonical's: flip direction and re-point
                 # the old canonical's cluster below.
@@ -492,7 +502,11 @@ async def resolve_entities_for_write(
         if prepared_candidates is None:
             prepared_candidates = _prepare_canonical_candidates(candidates)
         decision = choose_canonical_candidate(mention, prepared_candidates)
-        if decision.strategy == "fuzzy" and self_evidence.get(decision.canonical_text, 0) < 1:
+        if (
+            decision.strategy == "fuzzy"
+            and self_evidence.get(decision.canonical_text, 0) < 1
+            and not _decorates(mention, decision.canonical_text)
+        ):
             # The matched canonical was never directly observed as a
             # mention itself — the observed surface is the better-attested
             # variant, so it becomes the canonical.

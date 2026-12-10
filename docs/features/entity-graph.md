@@ -51,11 +51,12 @@ edges of the entities its writer declared, never its text.
    or once normalised (NFKC turns `ﬁ` into `fi`), on write and in an `entity_filter`; a point write refuses such a fact
    subject or object instead. Within a namespace, a new mention spelled almost like a known entity
    (`Billing_Service`, `billing service`) joins it when one candidate clearly wins (`loom.entity_canonical_map`).
-   An identifier (a path, URL, version, commit or error name) joins only another spelling of itself
-   (`a/server/x.py`, `server/x.py:469` and `server/x.py`; never `x.py` and `x.pyi`), and names whose numbers
-   differ stay apart (`shard-12` and `shard-13`, `windows 10` and `windows 1.0`). A `.js` name without a slash
-   (`node.js`) and a date (`2024/01/05`) are names, not identifiers. A stored mapping that breaks that rule is split the next time a write names the
-   mention; the rows already written keep the entity they were stored with.
+   An identifier (a path, URL, version, commit or error name) joins only another spelling of itself (`a/server/x.py`,
+   `server/x.py:469` and `server/x.py`; never `x.py` and `x.pyi`), and names whose numbers differ stay apart
+   (`shard-12` and `shard-13`, `windows 10` and `windows 1.0`, `ghcr.io/acme/api:16` and `ghcr.io/acme/api:15`). A
+   `.js` name without a slash (`node.js`) and a date (`2024/01/05`) are names, not identifiers. A stored mapping that
+   breaks that rule is split the next time a write names the mention; the rows already written keep the entity they
+   were stored with.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a
