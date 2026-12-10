@@ -917,7 +917,8 @@ def _call_worker_source(
             try:
                 create_private(save, text + "\n")
             except OSError as e:
-                # A file that appeared since the check is kept as it is.
+                # A file that appeared since the check is kept as it is; a write that
+                # failed left none.
                 unsaved.append(e.strerror or "not written")
                 return
             print("\n".join(_saved_summary(out, save)))

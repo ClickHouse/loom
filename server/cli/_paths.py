@@ -34,8 +34,13 @@ def write_private(path: Path, text: str, *, newline: str | None = None) -> Path:
 def create_private(path: Path, text: str) -> Path:
     """Create `path` holding `text`, owner-only (0600), and never over an existing file:
     `FileExistsError` when one is there, a symlink included. For a file that must stay
-    the one its writer saw, such as a preview whose evidence expires."""
+    the one its writer saw, such as a preview whose evidence expires. A write that fails
+    removes the file this call created, so the name holds the whole text or nothing."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
     return path

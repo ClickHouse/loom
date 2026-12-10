@@ -4,7 +4,9 @@ and the selection the repeated flag builds."""
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 import stat
 from pathlib import Path
 from typing import Any
@@ -134,6 +136,36 @@ def test_a_file_that_appeared_meanwhile_is_kept(
     assert out.out == ""
     assert out.err.splitlines() == [f"--save: {saved} was not written (File exists)"]
     assert saved.read_text(encoding="utf-8") == "another writer's"
+
+
+def test_a_failed_write_leaves_no_file_so_the_same_path_saves_next_time(
+    tmp_path: Path,
+    posted: Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a write that stops after the file was created leaves a partial file
+    under the name, which the next run with the same path would refuse as existing."""
+    saved = tmp_path / "preview.json"
+
+    def _disk_full(fd: int, *args: Any, **kwargs: Any) -> Any:
+        os.write(fd, b"{")
+        os.close(fd)
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    posted.answer = PREVIEW
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "fdopen", _disk_full)
+        assert _run([*_argv("worker-preview", *RESOURCES), "--save", str(saved)]) == 1
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert out.err.splitlines() == [
+        f"--save: {saved} was not written ({os.strerror(errno.ENOSPC)})"
+    ]
+    assert list(tmp_path.iterdir()) == []
+
+    assert _run([*_argv("worker-preview", *RESOURCES), "--save", str(saved)]) == 0
+    assert json.loads(saved.read_text(encoding="utf-8")) == PREVIEW
 
 
 def test_create_private_never_replaces_a_file(tmp_path: Path) -> None:

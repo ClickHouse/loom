@@ -852,8 +852,9 @@ as a time and `saved`. The fingerprint and the evidence stay in the file, which 
 source text. A path that exists, `-` or a directory that does not exist is refused before
 any request (exit 2), and a file that appeared meanwhile is kept (exit 1): a saved preview
 is never replaced, because its evidence expires and a newer file under the same name would
-hide which preview a registration used. Any other status writes nothing. The registration
-reads the fingerprint and evidence from that file (`--preview-file`).
+hide which preview a registration used. Any other status writes nothing, and a write that
+fails leaves no file (exit 1), so the same path can be given again. The registration reads
+the fingerprint and evidence from that file (`--preview-file`).
 
 Both take `--replaces <source id>` to replace the selection of the caller's own source;
 the answer stays JSON on stdout, and
