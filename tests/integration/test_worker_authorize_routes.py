@@ -500,9 +500,10 @@ async def test_one_state_delivered_twice_at_once_links_once(
     answers = await asyncio.gather(
         world.finish(alice, state, cookie), world.finish(alice, state, cookie)
     )
-    assert sorted(body["status"] for _status, body, _header in answers) == ["connected", "expired"]
     # Only the request that spent the entry deletes the cookie.
-    assert sorted(_deletes(header, cookie) for _status, _body, header in answers) == [False, True]
+    assert sorted(
+        (body["status"], _deletes(header, cookie)) for _status, body, header in answers
+    ) == [("connected", True), ("expired", False)]
     assert world.worker.count(_FINISH) == 1 and world.worker.count(_ENROLL) == 1
     assert len(await world.accounts(pg_conn)) == 1
 
