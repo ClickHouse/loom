@@ -11,12 +11,12 @@ mode were read again.
 
 A request needs what a pass and its opinions need (`curator_gates.first_unmet`), and one
 that is unmet or cannot be read refuses. Only a pending proposal of the namespace's
-shared scope that is not marked `high`, whose text does not read as sensitive and that
-has no stored opinion on its content at the guide's revision is asked about. An id of
-another namespace, a missing one and a malformed one read the same, with no key. Under
-the Postgres memory authority the reads start once ClickHouse holds every revision the
-namespace committed (`pg_validation.published_reads`); past that wait, or with Postgres
-down, the call answers that 503.
+shared scope that is not marked `high`, whose text is not empty and does not read as
+sensitive, and that has no stored opinion on its content at the guide's revision is
+asked about. An id of another namespace, a missing one and a malformed one read the
+same, with no key. Under the Postgres memory authority the reads start once ClickHouse
+holds every revision the namespace committed (`pg_validation.published_reads`); past
+that wait, or with Postgres down, the call answers that 503.
 
 The request row holds ids, keyed hash prefixes and counts. The requester is named in
 the audit row alone, which holds counts and the request's id (docs/architecture/curator.md).

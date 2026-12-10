@@ -1591,8 +1591,8 @@ each selected proposal fits the namespace's guide
 ([filing a request](../architecture/curator.md#filing-a-request)). It takes at most 20
 rows. Its dialog reads the plan first and sends nothing to a model: the proposals that
 would be asked about, by key; the rows passed over at no cost, each with why (not pending,
-sensitive, filed under a user or a session, or already holding an opinion on this text and
-guide); the estimated cost, or "unknown" for a model with no listed price; what is sent
+sensitive, filed under a user or a session, holding no text, or already holding an opinion
+on this text and guide); the estimated cost, or "unknown" for a model with no listed price; what is sent
 (the namespace's guide and each proposal's text, cut to 2,000 characters, to the
 deployment's model provider); and that the request starts at the curator's next check,
 within 5 minutes, and cannot be withdrawn once sent. **Cancel** holds the focus when the
