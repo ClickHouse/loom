@@ -480,7 +480,7 @@ Report how much of a repository the index covers at its head: per language, per 
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `as_of_commit` | `str` | git_head |
+| `as_of_commit` | `str` | git_head; "" also while a shipment is half applied to an entry another Loom instance indexes, whose rows are then of two commits |
 | `languages` | `list[CodeLanguageCoverage]` | One row per language, the most files first. |
 | `tiers` | `list[CodeTierCoverage]` | Call-graph edge counts per tier. |
 | `gaps` | `CodeCoverageGaps \| None` | None when the gap queries failed — absence, never a fabricated zero. |

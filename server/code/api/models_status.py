@@ -313,7 +313,9 @@ class CodeCoverageOutput(BaseModel):
 
     org: str
     namespace: str
-    as_of_commit: str = ""  # git_head
+    # git_head; "" also while a shipment is half applied to an entry another Loom
+    # instance indexes, whose rows are then of two commits
+    as_of_commit: str = ""
     # One row per language, the most files first.
     languages: list[CodeLanguageCoverage]
     # Call-graph edge counts per tier.

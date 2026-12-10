@@ -679,6 +679,43 @@ async def test_a_commit_is_unknown_when_the_state_read_fails(
         index_status.reset_repo_status_cache()
 
 
+async def test_the_coverage_report_names_no_commit_while_a_shipment_is_half_applied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`code.coverage` counts the rows the index holds. While a shipment to B is half
+    applied over A those rows are of two commits, so the report is as of no commit;
+    once the shipment has reached its end it is as of B. The state is read sequentially
+    consistent."""
+    from server.code.api.models_status import CodeCoverageInput
+    from server.code.app import index_status
+    from server.core.ch import sequential_reads_active
+
+    b = "b" * 40
+    state: dict[str, Any] = {
+        "git_head": {"value": "a" * 40},
+        "index_shipment_unfinished": {"value": "batch-2", "detail": b},
+    }
+    reads: list[bool] = []
+
+    class Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            reads.append(sequential_reads_active())
+            return dict(state)
+
+    async def counted(repo: Any, org: str, ns: str, state: Any) -> Any:
+        empty = {"files": [], "chunks": [], "symbols": [], "edges": [], "misc": {}}
+        return empty, None
+
+    monkeypatch.setattr(index_status, "CodeRepo", Repo)
+    monkeypatch.setattr(index_status, "_coverage_cached", counted)
+    asked = CodeCoverageInput(org=ORG, namespace=NS)
+    assert (await index_status.handle_code_coverage(asked)).as_of_commit == ""
+    state.pop("index_shipment_unfinished")
+    state["git_head"] = {"value": b}  # the shipment has reached its end
+    assert (await index_status.handle_code_coverage(asked)).as_of_commit == b
+    assert reads == [True, True]
+
+
 async def test_a_mirror_command_refuses_an_externally_indexed_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

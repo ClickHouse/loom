@@ -1110,14 +1110,21 @@ async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
     """Report how much of a repository the index covers at its head: per language, per tier, and the
     gaps."""
 
+    from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+    from server.code.domain.index.state import shipment_unfinished
+
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
+    external = externally_indexed(repo_for_namespace(org, ns))
     # The coverage scans (every chunk, symbol and
     # edge of the namespace under FINAL — 175 MB per call) are change-driven:
     # remembered while the writers' watermarks match, like `table_counts`.
-    state = await repo.all_state(org, ns)
-    head = state_value(state, "git_head")
+    with sequential_reads() if external else contextlib.nullcontext():
+        state = await repo.all_state(org, ns)
+    # the rows of a half-applied shipment are of two commits: they are as of neither
+    unfinished = shipment_unfinished(state, external=external)
+    head = "" if unfinished else state_value(state, "git_head")
     cov, gap_counts = await _coverage_cached(repo, org, ns, state)
     gaps: CodeCoverageGaps | None = None
     if gap_counts is not None:
