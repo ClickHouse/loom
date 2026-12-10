@@ -4192,6 +4192,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::NamespaceTuneOutput>, crate::CallFailure> {
         self.call("namespace.tune", &request, options)
     }
+    /// Call `namespace.tune_apply`.
+    pub fn namespace_tune_apply(
+        &self,
+        request: crate::NamespaceTuneApplyInput,
+    ) -> Result<crate::NamespaceTuneApplyOutput, crate::Error> {
+        self.namespace_tune_apply_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.tune_apply` with per-request options and metadata.
+    pub fn namespace_tune_apply_with_options(
+        &self,
+        request: crate::NamespaceTuneApplyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceTuneApplyOutput>, crate::CallFailure> {
+        self.call("namespace.tune_apply", &request, options)
+    }
     /// Call `namespace.register_ontology`.
     pub fn namespace_register_ontology(
         &self,

@@ -667,6 +667,30 @@ Draft changes to a namespace's extraction rules, categories and guide from what 
 | `skipped` | `list[str]` | Sections that drafted nothing, as "section: reason": a read that failed, or evidence that rules the draft out. |
 | `model_used` | `bool` | Proposals use no model: every draft is built from the rows, the documents, the audit and the current settings. |
 
+## `namespace.tune_apply`
+
+Apply the guide and category drafts of `namespace.tune` that a person reviewed, each named by its id.
+
+`POST /v1/namespace.tune_apply` · MCP `loom_namespace_tune_apply` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `proposals` | `list[TuneApplyProposal]` | required | The drafts to apply, 1 to 20, in the order they are applied. |
+| `min_rows` | `int` | `5` | The `min_rows` the drafts were read with (default 5, 2 to 10,000). |
+| `max_category_proposals` | `int` | `5` | The `max_category_proposals` the drafts were read with (default 5, 0 to 20). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `results` | `list[TuneApplyResult]` | One result per proposal, in the order sent. |
+| `applied` | `int` | Results with status `applied`. |
+| `noop` | `int` | Results with status `noop`. |
+| `refused` | `int` | Results with status `refused`. |
+| `not_proposed` | `int` | Results with status `not_proposed`. |
+| `not_applicable` | `int` | Results with status `not_applicable`. |
+| `failed` | `int` | Results with status `failed`. |
+
 ## `namespace.validate`
 
 Integrity report for one namespace, in one call, shaped for the agent that just wrote to it.

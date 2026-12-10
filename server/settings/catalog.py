@@ -7317,6 +7317,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # format fails, every extractor's capabilities read at once (5 s in all, cached for a
     # minute).
     "namespace.tune": 8000,
+    # Four reads (plain tags, categories, guide, key prefixes), then at most 20 writes,
+    # a category write with its embedding call.
+    "namespace.tune_apply": 5000,
     "namespace.browse": 120,
     "namespace.cancel_request": 80,
     "namespace.delete": 60,

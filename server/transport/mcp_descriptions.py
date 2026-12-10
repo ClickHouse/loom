@@ -2095,6 +2095,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "apply it with its guard. Nothing is applied; show a proposal to the person to "
         "approve, never apply it yourself."
     ),
+    "namespace.tune_apply": (
+        "Apply drafts of the guide and the categories from namespace.tune that a person "
+        "reviewed, each by its `target`, `id` and `current_revision`, and nothing else: "
+        "show the drafts and get the person's approval first. The server computes the "
+        "drafts again and writes only one it still proposes; a draft that moved is "
+        "`refused`. `results` has one status per proposal, and an applied guide draft "
+        "answers `undo`, the write that puts the guide back."
+    ),
     "knowledge.inspect": (
         "A namespace's documents, read-only: live and deleted counts by format and source "
         "scheme, retired versions, live chunks per embedding model and how many search "

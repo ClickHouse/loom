@@ -63,6 +63,9 @@ _SKIP_OPS = {
     "namespace.mark_seen",
     "namespace.cancel_request",
     "namespace.register_category",
+    # Not a read: it writes the guide and categories of the caller's own namespace.
+    # test_tune_apply_from_another_principal_is_refused_and_writes_nothing probes it.
+    "namespace.tune_apply",
     "namespace.register_ontology",
     "namespace.delete",
     "namespace.rollback",
@@ -7100,6 +7103,66 @@ def test_a_previewed_cluster_is_applied_only_by_a_writer_of_its_namespace(
     [applied] = ok(writer, "memory.consolidate_apply", ns, clusters=[cluster])["clusters"]
     assert (applied["status"], sorted(applied["retired_keys"])) == ("applied", sorted(days))
     assert live(outsider, other) == before[other]
+
+
+def test_tune_apply_from_another_principal_is_refused_and_writes_nothing(
+    control_plane_url, mint_test_token
+) -> None:
+    """`namespace.tune_apply` writes a namespace's guide and categories only for a writer
+    of that namespace. Fails when a viewer of the namespace, a writer of another
+    namespace or a principal of another organization, each holding the real ids of the
+    namespace's drafts, is answered anything but a refusal, or when the guide is written
+    by one of them."""
+    org = unique_org("tune-leak")
+    tag = uuid.uuid4().hex[:6]
+    ns, other = f"team-{tag}", f"other-{tag}"
+
+    def person(subject: str, namespace: str, role: str, in_org: str = org) -> str:
+        return mint_test_token(
+            org=in_org, namespaces=[namespace], roles=[role], subject=f"{subject}-{tag}"
+        )
+
+    writer, viewer = person("wanda", ns, "writer"), person("vera", ns, "viewer")
+    outsider = person("olga", other, "writer")
+    foreign = person("finn", ns, "writer", unique_org("tune-leak-x"))
+
+    def ask(token: str, op: str, **body: Any) -> httpx.Response:
+        """A 429 is the test's own pace on the namespace's bucket: wait and send again."""
+        for _ in range(30):
+            r = _post(control_plane_url, token, op, {"org": org, "namespace": ns, **body})
+            if r.status_code != 429:
+                break
+            time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        return r
+
+    def ok(token: str, op: str, **body: Any) -> dict[str, Any]:
+        r = ask(token, op, **body)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    canary = _canary()
+    for n in range(6):
+        row = {"agent": "a", "memory_key": f"billing/row-{n}", "tags": ["billing"]}
+        ok(writer, "memory.set", **row, value=f"Invoice {n} for {canary}.")
+    drafts = {p["target"]: p for p in ok(writer, "namespace.tune", sample_limit=1)["proposals"]}
+    category, guide = (
+        {"target": d["target"], "id": d["id"], "current_revision": d["current_revision"]}
+        for d in (drafts["namespace.category"], drafts["namespace.guide"])
+    )
+
+    # The writer's own category write lands first: the namespace's state is readable.
+    assert ok(writer, "namespace.tune_apply", proposals=[category])["applied"] == 1
+    assert len(ok(writer, "namespace.list_categories")["categories"]) == 1
+
+    for who, token in (("viewer", viewer), ("outsider", outsider), ("foreign", foreign)):
+        r = ask(token, "namespace.tune_apply", proposals=[guide])
+        assert r.status_code == 403, f"{who}: {r.status_code} {r.text[:300]}"
+        assert canary not in r.text and "results" not in r.json(), who
+    assert ok(writer, "namespace.guide_get")["found"] is False
+
+    # Positive control: the same proposal from the namespace's writer is applied.
+    [applied] = ok(writer, "namespace.tune_apply", proposals=[guide])["results"]
+    assert (applied["status"], applied["revision"]) == ("applied", 1)
 
 
 # memory.record.query and memory.definitions.list at another time read the version

@@ -90,6 +90,7 @@ are on `agent.account` and `agent.deployment`.
 | Work the report queue             | `knowledge.reports.list`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.reports.evidence` ([each call](#work-the-report-queue))    | `agent.client.knowledge.reports_list(...)`, `.reports_get(...)`, `.reports_update(...)`, `.reports_evidence(...)`                                        |
 | Corrections                       | `knowledge.corrections.open --data @open.json`; `loom corrections list`, `show`, `cancel`, `accept` ([corrections](../architecture/corrections.md))  | `agent.client.knowledge.corrections_open(...)`, `.corrections_get(...)`, `.corrections_list(...)`, `.corrections_cancel(...)`, `.corrections_apply(...)` |
 | Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> kinds:='[]'`; `loom worklist` ([what waits for a decision](#what-waits-for-a-decision))                           | `agent.client.namespace.worklist(...)`                                                                                                                   |
+| Ask AI: the draft cards           | `namespace.tune`, then `namespace.tune_apply` with the chosen ids ([reviewed drafts](#apply-reviewed-tune-drafts))                                   | `agent.client.namespace.tune(...)`, `.tune_apply(...)`                                                                                                   |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                                                |
 | Review queue (merge duplicates)   | `loom memory consolidate --out`, then `--apply` ([chosen clusters](#merge-chosen-near-duplicates)); `memory.consolidate`, `memory.consolidate_apply` | `agent.client.memory.consolidate(...)`, `.consolidate_apply(...)`                                                                                        |
 | Review queue (proposals)          | `loom proposals list`, `show <key>` with citations, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script)) | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                                            |
@@ -275,6 +276,36 @@ Send a chosen entry as it was answered. A cluster whose text, key or members dif
 the preview, or whose memories changed since, is answered `skipped` with `changed` and
 nothing of it is written; preview again. A cluster answered `not_reached` is sent again
 ([what each answer means](../features/memory/conflicts-and-refusal.md#duplicates)).
+
+## Apply reviewed tune drafts
+
+`namespace.tune` drafts changes to a namespace's guide and categories.
+`namespace.tune_apply` applies the drafts a person chose from that answer, each named by
+its `target`, `id` and `current_revision`, never by a value:
+
+```console
+$ loom call namespace.tune namespace=<ns> > drafts.json
+$ jq '.proposals[] | select(.target == "namespace.guide") | {id, current_revision, proposed}' drafts.json
+$ loom call namespace.tune_apply namespace=<ns> \
+    proposals:='[{"target":"namespace.guide","id":"<id>","current_revision":<n>}]' \
+    | jq '.results[] | {target, status, code, detail, revision, undo}'
+```
+
+Pass the `min_rows` and `max_category_proposals` the first call was made with when they
+were not the defaults. A draft that changed since it was read is answered `refused` or
+`not_proposed` and nothing of it is written; read the drafts again
+([what each status means](../features/namespaces-and-sharing.md#applying-the-drafts-a-person-selected)).
+
+An applied guide draft answers `undo` with a `restore_revision` and an
+`expected_revision`. To put the guide back, read the earlier text and save it over the
+draft's revision; with a `restore_revision` of 0 there was no guide, and `content=""`
+clears it:
+
+```console
+$ loom call namespace.guide_get namespace=<ns> revision:=<restore_revision> | jq '{content}' > earlier.json
+$ jq '. + {namespace: "<ns>", expected_revision: <expected_revision>}' earlier.json > undo.json
+$ loom call namespace.guide_set --data @undo.json
+```
 
 ## Work the report queue
 

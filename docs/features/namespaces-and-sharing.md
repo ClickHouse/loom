@@ -1098,6 +1098,54 @@ which says where a row came from, not what it is about. A check the audit could 
 listed in `skipped` as `audit.<check>`. A token narrowed below the namespace
 (`read_scope`) cannot call it.
 
+A guide draft's text lists at most 12 key prefixes, the most used of those it adds, and
+for a namespace with no guide at most 12 tags picked the same way, each by name and with
+no row count; the counts are the last clause of its `rationale`. The draft's `id` therefore stays the same while the namespace
+is written to, and changes when a prefix or tag enters or leaves the listed set or the
+guide changes. A namespace with no guide whose tags could not be read drafts no guide,
+and `skipped` names the read.
+
+### Applying the drafts a person selected
+
+`namespace.tune_apply` (writer) applies guide and category drafts by id. A call names 1
+to 20 `proposals`, each the `target`, `id` and `current_revision` of a draft as
+`namespace.tune` answered it, and the `min_rows` and `max_category_proposals` the drafts
+were read with. A proposal has no field for a value or an argument: the server computes
+the drafts again, once per call and before the first write, and writes only a draft it
+still proposes, through the draft's own op (`namespace.guide_set`,
+`namespace.register_category`) with the arguments and the guard it computed. `results`
+holds one entry per proposal, in the order sent:
+
+| `status`         | Meaning                                                                                                                                                                                                           |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`        | The draft's write ran. A guide draft answers the new `revision` and its `undo`.                                                                                                                                   |
+| `noop`           | The namespace already holds what the draft sets.                                                                                                                                                                  |
+| `refused`        | `code` is `PRECONDITION_FAILED`: the guide is at another revision than the draft was read at, or a category of that name was registered after the drafts were read. Read the drafts again.                        |
+| `not_proposed`   | No draft of this target has this id now: the guide, the tags or the key layout changed, or the draft is applied already.                                                                                          |
+| `not_applicable` | The target is not applied here, and no read is made for it: extraction instructions go with each writer's own requests, and the two deployment settings keep their own route. `detail` says where it is applied.  |
+| `failed`         | A read the target's drafts depend on failed (`detail` names it as `skipped` does), or the write raised (`code` and `detail` carry its error code and message, or the error's kind and the request id to look up). |
+
+One proposal's status never stops the next, nothing is rolled back, and the answer counts
+each status. `revision` is the guide's revision after the proposal whenever the guide's
+write ran, so a refused caller knows what to read. Under the Postgres memory authority a
+call made while the namespace's projection is behind, or Postgres is down, fails with
+that 503 before any write. The answer and the audit row hold ids, statuses and revisions,
+never the guide's text, a category's description or a drafted value. A token narrowed
+below the namespace (`read_scope`) cannot call it, and no MCP toolset lists it: an agent
+reaches it by name, after a person approved the drafts.
+
+An applied guide draft answers `undo`: the `op` (`namespace.guide_set`),
+`restore_revision` (the revision the guide was at) and `expected_revision` (the revision
+the draft wrote). To undo, read the earlier text with `namespace.guide_get` and that
+`revision`, and send it to `namespace.guide_set` with that `expected_revision`; a
+`restore_revision` of 0 means there was no guide, and the undo sends an empty `content`.
+A category has no undo: registering it again corrects its description, and it is not
+removed.
+
+A repeat under the same `Idempotency-Key` answers the stored answer and writes nothing. A
+repeat without one finds each applied draft no longer proposed, or refused by its guard,
+and writes nothing either.
+
 ### Document drafts
 
 The settings that cut and extract documents are the deployment's, the only place they
