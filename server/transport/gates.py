@@ -453,6 +453,50 @@ async def authorize(
     _note_admitted(target)
 
 
+# The code ops that read a namespace's progress or registration, not its rows: a build
+# from a base is watched through them while it runs. Every other read-only `code.*` op
+# is refused for a namespace that is being seeded (`refuse_unpublished`).
+SEED_VISIBLE_OPS: Final[frozenset[str]] = frozenset(
+    {
+        "code.as_of",
+        "code.first_build",
+        "code.held_rebuilds",
+        "code.index_definitions",
+        "code.index_errors",
+        "code.index_status",
+        "code.lag",
+        "code.ledger_passes",
+        "code.repos",
+        "code.scip_status",
+    }
+)
+
+
+async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
+    """A namespace being built from a base holds the base's copied rows before they are
+    reconciled at the branch head, and the copy was authorized for the copier, not for
+    the branch's readers: no code read serves them until the build publishes (`seeding`).
+    The refusal is the one gate both transports pass before the handler, so every read
+    op and every namespace of a fan-out is covered, and a new read op is covered by
+    default. Raises BackendUnavailableError, which names the retry."""
+    if not op.name.startswith("code.") or op.name in SEED_VISIBLE_OPS or not op.read_only:
+        return
+    from server.code.app.common import resolve_code_identity, seeding
+    from server.core.errors import BackendUnavailableError, LoomServerError
+
+    names = [*(getattr(input_obj, "namespaces", None) or []), getattr(input_obj, "namespace", "")]
+    for name in dict.fromkeys(n for n in names if n):
+        try:
+            org, ns = resolve_code_identity(getattr(input_obj, "org", ""), name)
+        except LoomServerError:
+            return  # the handler refuses a call that names no usable namespace
+        if await seeding(org, ns):
+            raise BackendUnavailableError(
+                f"{ns} is being built from another branch and is not readable until it is "
+                "published; retry once its first index is done (code.index_status)"
+            )
+
+
 async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str] | None:
     """The code namespaces of `org` the caller reads, for a refusal that tells it which to
     name: the entries `code.repos` lists to it as readable, so never one it is refused.

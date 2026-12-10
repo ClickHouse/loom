@@ -507,6 +507,7 @@ async def _call_tool(
                 llm_free.serving(op),
                 hint_naming(toolset, schema_profile) as namer,
             ):
+                await gates.refuse_unpublished(op, input_obj)
                 result = await op.handler(input_obj)
         except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
             return _handler_failed(

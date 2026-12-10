@@ -235,6 +235,23 @@ def invalidate_index_as_of(org: str, ns: str) -> None:
     _AS_OF_CACHE.pop((org, ns))
 
 
+async def seeding(org: str, ns: str) -> bool:
+    """Whether `ns` holds rows a build from a base has copied and not yet published:
+    its seed cursor is past `choose` and it has no `git_head`. A published namespace
+    is the as-of cache's (`index_as_of` fills it only for one with a head), so a
+    trunk read pays nothing here; any other pays one state read, and a namespace
+    that turns published is seen at once, as the cache keeps no unpublished answer."""
+    if _AS_OF_CACHE.get((org, ns)) is not None:
+        return False
+    from server.code.app.index.seed import CHOOSE, CURSOR_KEY
+    from server.code.store.index import CodeRepo
+
+    state = await CodeRepo().all_state(org, ns)
+    cursor = str((state.get(CURSOR_KEY) or {}).get("value") or "")
+    head = str((state.get("git_head") or {}).get("value") or "")
+    return bool(cursor) and cursor != CHOOSE and not head
+
+
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count
 # behind it is `table_counts`' fingerprint-cached scan, held a minute while the entry is
 # building and ten otherwise (code_context).
