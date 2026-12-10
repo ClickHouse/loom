@@ -15423,6 +15423,8 @@ class KnowledgeSourceWorker(TypedDict, total=False):
     last_synced_at: NotRequired[Optional[str]]
     requested_at: NotRequired[Optional[str]]
     resources: NotRequired[Optional[list[str]]]
+    source_id: NotRequired[Optional[str]]
+    team_access: NotRequired[Optional[bool]]
 
 
 WorkerMode = Literal["live", "snapshot", "selected_refresh"]
@@ -16135,6 +16137,7 @@ class KnowledgeSourceWorkerPreviewInput(TypedDict, total=False):
     interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
+    replaces: NotRequired[Optional[str]]
 
 
 class ResourceIdentity(TypedDict, total=False):
@@ -16155,6 +16158,7 @@ class KnowledgeSourceWorkerPreviewBody(TypedDict, total=False):
     interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
+    replaces: NotRequired[Optional[str]]
 
 
 class KnowledgeSourceWorkerPreviewOutput(TypedDict, total=False):
@@ -16166,6 +16170,11 @@ class KnowledgeSourceWorkerPreviewOutput(TypedDict, total=False):
     fingerprint: NotRequired[Optional[str]]
     evidence: NotRequired[Optional[str]]
     expires_at: NotRequired[Optional[int]]
+    adds: NotRequired[Optional[int]]
+    removes: NotRequired[Optional[int]]
+    keeps: NotRequired[Optional[int]]
+    team_links_end: NotRequired[Optional[bool]]
+    retiring: NotRequired[Optional[int]]
 
 
 ReaderPolicy = Literal["owner_only", "current_team_access"]
@@ -16220,6 +16229,7 @@ class KnowledgeSourceWorkerRegisterInput(TypedDict, total=False):
     interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
+    replaces: NotRequired[Optional[str]]
     fingerprint: Required[str]
     evidence: Required[str]
 
@@ -16237,6 +16247,7 @@ class KnowledgeSourceWorkerRegisterBody(TypedDict, total=False):
     interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
+    replaces: NotRequired[Optional[str]]
     fingerprint: Required[str]
     evidence: Required[str]
 
@@ -16245,6 +16256,8 @@ class KnowledgeSourceWorkerRegisterOutput(TypedDict, total=False):
     status: Required[Literal["ok", "denied", "name_taken", "stale", "overloaded", "unavailable"]]
     source_id: NotRequired[Optional[str]]
     name: NotRequired[Optional[str]]
+    copies: NotRequired[Optional[str]]
+    retiring: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceWorkerUnlinkInput(TypedDict, total=False):

@@ -202,8 +202,15 @@ _OPERATOR = _PUBLIC.model_copy(
         "requested_at": "",
     }
 )
+# The owner alone reads the account and what a replacement of the selection sends: the
+# registration's id and its team access.
 _OWNER = _OPERATOR.model_copy(
-    update={"connection_id": CONNECTION, "connection_generation": str(GENERATION)}
+    update={
+        "connection_id": CONNECTION,
+        "connection_generation": str(GENERATION),
+        "source_id": UUID(int=1),
+        "team_access": False,
+    }
 )
 _OUTAGE = BackendUnavailableError("grant store unavailable", operation="grants")
 

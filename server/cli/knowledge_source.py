@@ -379,6 +379,14 @@ def _worker_source(p: argparse.ArgumentParser) -> None:
         help='A JSON list of the resources to read, such as [{"type": "resource", "id": '
         '"..."}]; - reads it from stdin',
     )
+    p.add_argument(
+        "--replaces",
+        default=None,
+        metavar="SOURCE_ID",
+        help="Replace the selection of your own source of this name and keep the source: "
+        "its ID, worker.source_id in `loom knowledge source list`. Every other flag must "
+        "be the source's own",
+    )
 
 
 def _item_objects(values: list[str], flag: str = "--item-json") -> list[dict[str, Any]] | None:
@@ -724,7 +732,59 @@ def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:
         "team_access": args.team_access,
         "selection": selection,
         **({} if args.interval_seconds is None else {"interval_seconds": args.interval_seconds}),
+        **({} if args.replaces is None else {"replaces": args.replaces}),
     }
+
+
+# What a refused replacement adds to its status line, by status.
+_REPLACEMENT_REFUSED = {
+    "denied": "Only the selection changes: the worker, profile, connection, mode, interval "
+    "and team access must be the source's own.",
+    # A server that does not know `replaces` checks the name as for a new source.
+    "name_taken": "The server that answered does not replace selections yet. Try again.",
+}
+
+
+def _replacement_lines(out: dict[str, Any]) -> list[str]:
+    """What a replacement's answer says beside its JSON: a preview's counts and whether
+    the members link again, a registration's sentence for its `copies` word, or why a
+    refused one was refused."""
+    status = out.get("status")
+    if status != "ok":
+        return [line] if (line := _REPLACEMENT_REFUSED.get(str(status))) else []
+    lines = []
+    if out.get("adds") is not None:
+        lines.append(
+            f"Adds {out.get('adds')}, removes {out.get('removes')}, keeps {out.get('keeps')}; "
+            f"{out.get('retiring')} stored copies will be removed."
+        )
+    if out.get("team_links_end"):
+        lines.append("Members who linked this source must link it again.")
+    if out.get("copies") == "retiring":
+        # The word's own sentence speaks of every copy; a replacement removes some.
+        lines.append(f"{out.get('retiring')} stored copies will be removed; the rest are kept.")
+    elif out.get("copies"):
+        lines.append(_copies_sentence(out))
+    return lines
+
+
+def _call_worker_source(
+    args: argparse.Namespace, op: str, body: dict[str, Any], timeout: float | None = None
+) -> int:
+    """Call a preview or a registration and print its answer as JSON on stdout, which
+    `worker-register --preview-file` reads; a replacement's sentences go to stderr, after
+    the status line of a refusal."""
+    answered: dict[str, Any] = {}
+
+    def show(out: dict[str, Any]) -> None:
+        answered.update(out)
+        print(json.dumps(out, indent=2, sort_keys=True))
+
+    code = _call(args, op, body, timeout=timeout, has_status=True, show=show)
+    if args.replaces is not None:
+        for line in _replacement_lines(answered):
+            print(line, file=sys.stderr)
+    return code
 
 
 def _cmd_worker_preview(args: argparse.Namespace) -> int:
@@ -732,7 +792,7 @@ def _cmd_worker_preview(args: argparse.Namespace) -> int:
     if body is None:
         return 2
     op = "knowledge.source.worker_preview"
-    return _call(args, op, body, timeout=PREVIEW_TIMEOUT_S, has_status=True)
+    return _call_worker_source(args, op, body, timeout=PREVIEW_TIMEOUT_S)
 
 
 def _cmd_worker_register(args: argparse.Namespace) -> int:
@@ -751,7 +811,7 @@ def _cmd_worker_register(args: argparse.Namespace) -> int:
         return 2
     body["fingerprint"] = preview.get("fingerprint")
     body["evidence"] = preview.get("evidence")
-    return _call(args, "knowledge.source.worker_register", body, has_status=True)
+    return _call_worker_source(args, "knowledge.source.worker_register", body)
 
 
 __all__ = ["register_knowledge_source_cli"]
