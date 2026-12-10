@@ -322,7 +322,9 @@ async def test_concurrent_sweepers_delete_no_live_row_and_a_skipped_row_goes_at_
 ) -> None:
     import asyncpg
 
-    async with _authority(monkeypatch) as (dsn, admin):
+    # A connection per gathered pass: under a smaller pool cap the passes would queue and
+    # one could find the table already swept by the others.
+    async with _authority(monkeypatch, pg_pool_max_size=4) as (dsn, admin):
         await admin.execute(_KEYS, "x", "3 days", 20_000)
         await admin.execute(_KEYS, "live", "-1 day", 100)
         await admin.execute(

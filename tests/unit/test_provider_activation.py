@@ -253,6 +253,8 @@ async def test_only_one_pending_configuration(
     with pytest.raises(HTTPException) as error:
         await activation.save_configuration(setup_input())
     assert error.value.status_code == 409
+    # A failed change waits for an administrator, who can retry or discard it.
+    assert ("discard" in error.value.detail) == (state == "failed")
     activation.write_configuration.assert_not_awaited()
 
 

@@ -146,7 +146,9 @@ export const WAITED = {
     // A read's result is held no longer than the script holds it as a hook of
     // its own (its READ_EXIT_MS).
     { script: "loom-file-context", tools: "Read|Grep|Bash", planes: ["memory"], waitMs: 2000 },
-    { script: "loom-mentor-hint", tools: "mcp__plugin_loom_loom__.*", planes: ["memory", "code"] },
+    // The directory validator allows a plugin server's tools
+    // (mcp__plugin_<plugin>_<server>__) and warns on mcp__loom__, a user-scope server.
+    { script: "loom-mentor-hint", tools: "mcp__plugin_clickhouse-loom_loom__.*", planes: ["memory", "code"] },
     { script: "loom-blast-radius", tools: "Edit|Write|MultiEdit", planes: ["code"] },
     // The test line rides a command that may have written a file. One that only
     // reads wrote none: a file changed out of the hooks' sight waits for the next

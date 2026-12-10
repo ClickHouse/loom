@@ -303,25 +303,40 @@ def _retention_change(
     retention_lowered: bool,
     retention_lengthened: bool = False,
 ) -> dict[str, Any]:
-    """When the namespace's own retention or tiering last changed, and when a change last
-    shortened (`retention_lowered`) or lengthened (`retention_lengthened`) what its rows
-    keep, both judged by the caller: the `retention_recalc` worker follows a lowering,
-    and the TTL clauses hold a lengthening until its restamp. Carried forward when the
-    call changes neither."""
     old = existing or {}
     before = (int(old.get("retention_days") or 0), int(old.get("warm_days") or 0))
     after = (
         before[0] if input.retention_days is None else int(input.retention_days),
         before[1] if input.warm_days is None else int(input.warm_days),
     )
+    return retention_change(
+        existing, after, now, lowered=retention_lowered, lengthened=retention_lengthened
+    )
+
+
+def retention_change(
+    existing: dict[str, Any] | None,
+    after: tuple[int, int],
+    now: datetime,
+    *,
+    lowered: bool,
+    lengthened: bool,
+) -> dict[str, Any]:
+    """When the namespace's own retention or tiering last changed, and when a change last
+    shortened (`lowered`) or lengthened (`lengthened`) what its rows keep, both judged by
+    the caller: the `retention_recalc` worker follows a lowering, and the TTL clauses hold
+    a lengthening until its restamp. Carried forward when `after`, the new
+    (retention_days, warm_days), is what `existing` holds."""
+    old = existing or {}
+    before = (int(old.get("retention_days") or 0), int(old.get("warm_days") or 0))
     changed = old.get("retention_changed_at") or EPOCH
     lowered_at = old.get("retention_lowered_at") or EPOCH
     lengthened_at = old.get("retention_lengthened_at") or EPOCH
     if after != before:
         changed = now
-        if retention_lowered:
+        if lowered:
             lowered_at = now
-        if retention_lengthened:
+        if lengthened:
             lengthened_at = now
     return {
         "retention_changed_at": changed,
@@ -532,7 +547,7 @@ async def _judge_retention(
 
 
 @asynccontextmanager
-async def _retention_admitted(
+async def retention_admitted(
     row: dict[str, Any], existing: dict[str, Any] | None, lengthens: bool, ch: Any
 ) -> AsyncIterator[None]:
     """Hold the write of `row` under the retention admission its change needs. Under the
@@ -616,7 +631,7 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
-        async with _retention_admitted(row, existing, lengthens, ch):
+        async with retention_admitted(row, existing, lengthens, ch):
             with identity_write(input.org):
                 await ch.insert("loom.namespaces", [row])
     retention_stamp.forget(input.org, input.namespace)

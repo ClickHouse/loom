@@ -62,6 +62,9 @@ class PassContext:
     # The pass left work it could not finish: a worker whose spec names a
     # `behind_interval_seconds` is next run after that instead of its interval.
     behind: bool = False
+    # The worker says the pass moved work although a leg failed, so the behind
+    # interval applies to a partial pass too (`mark_behind(despite_failures=True)`).
+    behind_despite_failures: bool = False
     # `code_git_fetch_timeout_s` as the supervisor read it at admission, the value
     # the pass deadline was computed from. A checkout move runs its git steps under
     # it, so an operator raising the setting mid-pass cannot outlast that deadline.
@@ -211,16 +214,19 @@ def mark_idle() -> None:
         pass
 
 
-def mark_behind() -> None:
+def mark_behind(*, despite_failures: bool = False) -> None:
     """Say this pass left work for the next one: the supervisor sleeps the spec's
-    `behind_interval_seconds` (when set) instead of its interval. Never raises; a call
-    outside a supervised pass is a debug line."""
+    `behind_interval_seconds` (when set) instead of its interval. A pass with a noted
+    failed leg keeps the partial-retry wait unless `despite_failures`, which a worker
+    passes only when it knows its failed legs did not stop the pass's progress. Never
+    raises; a call outside a supervised pass is a debug line."""
     try:
         ctx = _current.get()
         if ctx is None:
             log.debug("pass_context.mark_behind outside a supervised pass")
             return
         ctx.behind = True
+        ctx.behind_despite_failures = despite_failures
     except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
         pass
 

@@ -278,7 +278,7 @@ test("an invalid installed endpoint hands nothing off and leaves no file", async
   }
 });
 
-const LOOM_TOOL = "mcp__plugin_loom_loom__";
+const LOOM_TOOL = "mcp__plugin_clickhouse-loom_loom__";
 /** Tool calls by what they are to the capture script and the scripts the host waits for. */
 const CALLS = {
   shellRead: { tool_name: "Bash", tool_input: { command: "grep -n combine parser.py | head -5" } },
@@ -779,7 +779,7 @@ const VALIDATE = {
 
 test("a Stop's gates answer as one block, and a mode runs its own plane's gates alone", async () => {
   const box = sandbox();
-  toolCall(box, "mcp__plugin_loom_loom__loom_memory_set", { memory_key: "repo/decision/x" });
+  toolCall(box, "mcp__plugin_clickhouse-loom_loom__loom_memory_set", { memory_key: "repo/decision/x" });
   const loom = await heldLoom({ replies: { "namespace.validate": VALIDATE, "namespace.audit": AUDIT } });
   loom.release();
   const stop = (session, extra) =>
@@ -825,7 +825,7 @@ test("a Stop the test gate holds, where the install asks for it, is held through
   changedCheckout(box);
   indexed(box);
   toolCall(box, "Edit", { file_path: path.join(box.cwd, "src", "app.py") });
-  toolCall(box, "mcp__plugin_loom_loom__loom_memory_set", { memory_key: "repo/decision/x" });
+  toolCall(box, "mcp__plugin_clickhouse-loom_loom__loom_memory_set", { memory_key: "repo/decision/x" });
   // What the server answers for a change that owes a test run.
   const owed = { ...TEST_GATE, obligations: true };
   const loom = await heldLoom({ replies: { "code.test_gate": owed, "namespace.validate": VALIDATE } });

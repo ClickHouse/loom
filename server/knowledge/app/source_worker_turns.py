@@ -631,12 +631,12 @@ async def _retire_observed(turn: Turn, input: KnowledgeSourceWorkerCommitInput) 
     uris = [assigned_uri(src.source_id, seen.document_id) for seen in input.observations]
     if not uris:
         return 0
-    with sequential_reads():  # a replica behind an upload would say not held
-        held = await store.assigned_held(src.org, src.namespace, src.source_id, uris)
+    item = _retirement(src, _REPORTED)
+    held = await source_retirements.copies_at(item, uris)
     if not held:
         return 0
     await _still_current(turn)
-    await source_retirements.retire_listed(_retirement(src, _REPORTED), held)
+    await source_retirements.retire_listed(item, held)
     return len(held)
 
 
@@ -649,8 +649,7 @@ async def _queue_revoked(turn: Turn) -> int:
     src = turn.src
     await _still_current(turn)
     await source_ops._queue_retirement(src, reason=retirement_queue.REVOKED)
-    with sequential_reads():  # a replica behind the turn's uploads
-        return await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+    return await source_retirements.copies_left(_retirement(src, retirement_queue.REVOKED))
 
 
 async def _retire_revoked(turn: Turn, before: int) -> int:
@@ -661,16 +660,14 @@ async def _retire_revoked(turn: Turn, before: int) -> int:
     is queued and the retirement worker finishes."""
     src = turn.src
     note_budget_shape("revoked")  # the request retires copies before it answers
+    item = _retirement(src, retirement_queue.REVOKED)
     left = before
     deadline = time.monotonic() + REVOKED_RETIRE_SECONDS
     try:
         try:
-            await source_retirements.retire_copies(
-                _retirement(src, retirement_queue.REVOKED), lambda: time.monotonic() >= deadline
-            )
+            await source_retirements.retire_copies(item, lambda: time.monotonic() >= deadline)
         finally:
-            with sequential_reads():
-                left = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
+            left = await source_retirements.copies_left(item)
     except Exception as e:  # noqa: BLE001 — the entry is queued; the worker retires the rest
         log.warning(
             "knowledge.source.worker: retiring revoked copies stopped: %s", type(e).__name__
