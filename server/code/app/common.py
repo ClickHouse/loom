@@ -129,10 +129,10 @@ def gate_default_refused() -> Exception | None:
 NAMESPACES_NAMED = 20
 
 
-def name_a_namespace(readable: Sequence[str] = ()) -> str:
+def name_a_namespace(readable: Sequence[str] | None = None) -> str:
     """What a code call that names no namespace is told to do: name one of `readable`,
     the code namespaces its caller reads (the first `NAMESPACES_NAMED`, then how many
-    more), or, with none, find one in `code.repos`."""
+    more), or, with none or where they were not read (None), find one in `code.repos`."""
     if not readable:
         return "name the code namespace to read (code.repos lists them)"
     more = len(readable) - NAMESPACES_NAMED
@@ -141,17 +141,24 @@ def name_a_namespace(readable: Sequence[str] = ()) -> str:
     return f"name one of the code namespaces you can read: {named}{rest}"
 
 
+def namespaces_field(readable: Sequence[str] | None) -> dict[str, list[str]]:
+    """The `namespaces` the body of such a refusal carries: the names its message gives,
+    possibly none. No field where the names were not read (None): an empty list would
+    say the caller reads none."""
+    return {} if readable is None else {"namespaces": list(readable[:NAMESPACES_NAMED])}
+
+
 class NoCodeNamespaceError(ValidationError):
     """A code call in `org` names no namespace and the deployment sets no default. Its
-    body lists as `namespaces` the code namespaces the caller reads there. A handler does
-    not know them and raises it with none: the transport that answers it reads them
-    (`gates.handler_refusal`)."""
+    body lists as `namespaces` the code namespaces the caller reads there, where they
+    were read. A handler does not know them and raises it without: the transport that
+    answers it reads them, within the caller's budget (`gates.handler_refusal`)."""
 
-    def __init__(self, org: str, readable: Sequence[str] = ()) -> None:
+    def __init__(self, org: str, readable: Sequence[str] | None = None) -> None:
         super().__init__(
             "no code namespace given and this deployment sets no default "
             f"(LOOM_CODE_NAMESPACE); {name_a_namespace(readable)}",
-            namespaces=list(readable[:NAMESPACES_NAMED]),
+            **namespaces_field(readable),
         )
         self.org = org
 

@@ -44,6 +44,10 @@ here, once:
   interval, so a broken limiter is visible without logging every request.
 - `handler_refusal`: after the dispatch, a code handler's own refusal of a call that
   names no namespace is told the code namespaces its caller reads, as the gate's is.
+- `code_names_rate_limit`: the budget of that lookup, for both refusals. A call that
+  names no namespace draws no bucket, so the lookup draws code.repos' from a slot of
+  the caller's own. Past it, or when the limiter fails, nothing is read and the refusal
+  names none.
 """
 
 from __future__ import annotations
@@ -56,10 +60,10 @@ from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import tenancy
 from server.code.app.common import (
-    NAMESPACES_NAMED,
     NoCodeNamespaceError,
     gate_default_refused,
     name_a_namespace,
+    namespaces_field,
     note_gate_default_refused,
     plane_namespace_for,
     plane_org_for,
@@ -441,17 +445,21 @@ async def authorize(
     await _admitted(op, auth, target, transport=transport)
 
 
-async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str]:
+async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str] | None:
     """The code namespaces of `org` the caller reads, for a refusal that tells it which to
     name: the entries `code.repos` lists to it as readable, so never one it is refused.
-    Empty where they cannot be read: the refusal then points to `code.repos` alone."""
+    None where they were not read, and the refusal then points to `code.repos` alone: the
+    caller's budget for the lookup is spent (`code_names_rate_limit`), which is drawn
+    before anything is read, or the listing cannot be read."""
     from server.code.app.repos import readable_namespaces
 
+    if not code_names_rate_limit(auth, org):
+        return None
     try:
         return await readable_namespaces(auth, org)
     except Exception as e:  # noqa: BLE001 — the refusal is answered with or without the names
         log.warning("code namespaces of %s unread for a refusal: %s", log_value(org), log_value(e))
-        return []
+        return None
 
 
 async def _naming_readable(
@@ -459,11 +467,11 @@ async def _naming_readable(
 ) -> IdentityIncompleteError:
     """A scoped token's `refusal` on a code call in `org` that names no namespace: the
     same words, then the code namespaces the token reads there (`name_a_namespace`),
-    which the body lists as `namespaces`, as `NoCodeNamespaceError`'s does."""
+    which the body lists as `namespaces` where they were read, as
+    `NoCodeNamespaceError`'s does."""
     readable = await _readable_code_namespaces(auth, org)
     return IdentityIncompleteError(
-        f"{refusal.message}; {name_a_namespace(readable)}",
-        namespaces=readable[:NAMESPACES_NAMED],
+        f"{refusal.message}; {name_a_namespace(readable)}", **namespaces_field(readable)
     )
 
 
@@ -473,7 +481,8 @@ async def handler_refusal[E: BaseException](
     """A handler's `error` as its caller is answered: itself, but for a code op's refusal
     of a call that names no namespace (`NoCodeNamespaceError`), which names the code
     namespaces the caller reads, as `authorize` answers a scoped token's. The handler
-    does not know them, and they are read only once it has refused."""
+    does not know them, and they are read only once it has refused, within the caller's
+    budget for the lookup."""
     if not (op.name.startswith("code.") and isinstance(error, NoCodeNamespaceError)):
         return error
     return NoCodeNamespaceError(error.org, await _readable_code_namespaces(auth, error.org))
@@ -660,6 +669,24 @@ def session_end_rate_limit(auth: AuthInfo | None, org: str) -> CheckResult | Non
     except Exception as e:  # noqa: BLE001 — FAILS OPEN: a limiter error admits the DELETE
         fail_open.note("rate_limit", "run.complete", e)
         return None
+
+
+def code_names_rate_limit(auth: AuthInfo | None, org: str) -> bool:
+    """Whether the caller's readable code namespaces may be read for a refusal in `org`
+    (`_readable_code_namespaces`). The refused call names no namespace, so it drew no
+    bucket, and the lookup makes code.repos' reads: it draws that op's buckets from a
+    slot of its own per subject (one slot for the callers with no subject), so one
+    caller's refused calls cannot use up another's slot, and each lookup still counts
+    against the org's shared bucket. A limiter that fails is noted as `rate_limit`'s
+    other failures are and leaves the names unread: the refusal needs none."""
+    from server.core.ratelimit import get_limiter
+
+    subject = auth.subject if auth is not None and auth.subject else ""
+    try:
+        return get_limiter().check(f"code-namespace-hint:{subject}", "code.repos", org=org).allowed
+    except Exception as e:  # noqa: BLE001 — a limiter error leaves the names unread
+        fail_open.note("rate_limit", "code.repos", e)
+        return False
 
 
 @contextmanager

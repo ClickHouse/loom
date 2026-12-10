@@ -5,8 +5,11 @@ the gate (400 IDENTITY_INCOMPLETE) and any other caller's by the handler (422
 VALIDATION_FAILED). Both transports answer the same message and the same `namespaces`:
 the entries of the org the call acts in that `code.repos` lists to the caller as
 readable, sorted, at most `NAMESPACES_NAMED`. A caller that reads none is pointed to
-`code.repos`, and the refusal of any other operation is unchanged. The ops, the tokens
-and the gate are the real ones; ClickHouse is a fake that holds no grant.
+`code.repos`, and the refusal of any other operation is unchanged. The names are read
+within a rate limit of the caller's own, from the directory rows of that org's entries
+alone; where they were not read the refusal carries no `namespaces`. The ops, the tokens,
+the gate and the limiter are the real ones, the limiter on a clock the test moves;
+ClickHouse is a fake that holds no grant.
 """
 
 from __future__ import annotations
@@ -30,19 +33,23 @@ from server.code.app.common import (
     name_a_namespace,
     resolve_code_identity,
 )
+from server.code.app.index import repo_registry
 from server.code.domain.index import repos
+from server.core import fail_open, ratelimit
 from server.core.errors import (
     IdentityIncompleteError,
     ValidationError,
     error_help_link,
     register_exception_handler,
 )
+from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, CheckResult, Limit, Limiter
 from server.operations.base import Operation
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import gates, mcp_call, mcp_outcome
 from server.transport import http as http_mod
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clock_fake import ManualClock
 from tests.unit.code_fixtures import repo_config
 from tests.unit.principals import acting_as, principal
 
@@ -61,6 +68,28 @@ NO_DEFAULT = "no code namespace given and this deployment sets no default (LOOM_
 SEE_CODE_REPOS = "name the code namespace to read (code.repos lists them)"
 # The listing's directory read, which only a refused call makes.
 DIRECTORY_READ = "toString(join_policy) AS join_policy"
+# The limiter slot a caller's lookups draw: one per subject, and one for no subject.
+SLOT = "code-namespace-hint:"
+
+
+class Draws(Limiter):
+    """The limiter, with each draw recorded as (slot, op, org)."""
+
+    def __init__(self, clock: ManualClock) -> None:
+        super().__init__(clock=clock)
+        self.draws: list[tuple[str, str, str | None]] = []
+
+    def check(
+        self,
+        namespace: str,
+        op_name: str,
+        *,
+        org: str | None = None,
+        actor: str | None = None,
+        traffic_class: str = "",
+    ) -> CheckResult:
+        self.draws.append((namespace, op_name, org))
+        return super().check(namespace, op_name, org=org, actor=actor, traffic_class=traffic_class)
 
 
 def _entry(namespace: str, org: str = ORG, **fields: Any) -> repos.RepoConfig:
@@ -81,7 +110,9 @@ ENTRIES = [
 
 class Served:
     """`code.search` and one op outside the code plane on both transports, over `entries`
-    (a test may add to them), on a deployment with no default code namespace."""
+    (a test may add to them), on a deployment with no default code namespace. The
+    limiter is the process's own kind with full buckets, on `clock`; `refreshes` counts
+    the registry refreshes a lookup starts with."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self._patch = monkeypatch
@@ -92,8 +123,21 @@ class Served:
         monkeypatch.setattr(settings, "code_namespace", "")
         monkeypatch.setattr(settings, "auth_required", True)
         monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+        monkeypatch.setattr(settings, "web_workers", 1)
+        monkeypatch.setattr(settings, "ratelimit_shared", "off")
         self.ch = RecordingCH(strict=False)
         self.ch.install(monkeypatch)
+        self.clock = ManualClock()
+        self.limiter = Draws(self.clock)
+        monkeypatch.setattr(ratelimit, "get_limiter", lambda: self.limiter)
+        self.refreshes = 0
+        refresh_db_repos = repo_registry.refresh_db_repos
+
+        async def refresh(*args: Any, **kwargs: Any) -> Any:
+            self.refreshes += 1
+            return await refresh_db_repos(*args, **kwargs)
+
+        monkeypatch.setattr(repo_registry, "refresh_db_repos", refresh)
 
         async def no_defaults(auth: Any, client_name: str | None = None) -> None:
             return None
@@ -143,23 +187,29 @@ class Served:
             assert result["content"][0]["text"] == f"{answer['code']}: {answer['message']}"
         return answer.pop("status", None), answer
 
+    def lookups(self) -> tuple[int, int, int]:
+        """How often the names were looked up so far: (draws of a lookup's slot,
+        registry refreshes, directory reads)."""
+        drawn = sum(1 for slot, _, _ in self.limiter.draws if slot.startswith(SLOT))
+        return drawn, self.refreshes, len(self.ch.statements(DIRECTORY_READ))
+
 
 @pytest.fixture
 def served(monkeypatch: pytest.MonkeyPatch) -> Served:
     return Served(monkeypatch)
 
 
-def scoped(*namespaces: str, org: str = ORG) -> str:
+def scoped(*namespaces: str, org: str = ORG, subject: str = "sa:reader") -> str:
     """A token whose authority is per namespace: viewer on each of `namespaces`."""
     roles = dict.fromkeys(namespaces, "viewer")
     return mint_token(
-        "sa:reader", org, namespaces=list(namespaces), roles=[], ns_roles=roles, ttl_seconds=300
+        subject, org, namespaces=list(namespaces), roles=[], ns_roles=roles, ttl_seconds=300
     )
 
 
-def flat(*namespaces: str, org: str = ORG) -> str:
+def flat(*namespaces: str, org: str = ORG, subject: str = "reader") -> str:
     """A token with one role for every namespace its claim names."""
-    return mint_token("reader", org, namespaces=list(namespaces), roles=["viewer"], ttl_seconds=300)
+    return mint_token(subject, org, namespaces=list(namespaces), roles=["viewer"], ttl_seconds=300)
 
 
 Token = Callable[..., str]
@@ -308,7 +358,7 @@ def test_the_code_planes_refusal_from_another_ops_handler_names_none(
     served: Served, kind: str
 ) -> None:
     """Only a code op is told the names: the same refusal leaving the handler of any other
-    op is answered as raised, and nothing is read for it."""
+    op is answered as raised, with no `namespaces`, and nothing is read for it."""
     other = OPERATIONS_BY_NAME[OTHER_OP]
 
     async def refusing(inp: Any) -> Any:
@@ -317,11 +367,7 @@ def test_the_code_planes_refusal_from_another_ops_handler_names_none(
     served.serve(dataclasses.replace(other, handler=refusing))
     status, body = served.refused(kind, OTHER_OP, {"org": ORG}, flat("code-a", "code-b"))
     assert status == 422
-    assert body == {
-        "code": "VALIDATION_FAILED",
-        "message": f"{NO_DEFAULT}; {SEE_CODE_REPOS}",
-        "namespaces": [],
-    }
+    assert body == {"code": "VALIDATION_FAILED", "message": f"{NO_DEFAULT}; {SEE_CODE_REPOS}"}
     assert not served.ch.statements(DIRECTORY_READ)
 
 
@@ -411,7 +457,8 @@ def test_names_that_cannot_be_read_leave_the_refusal_pointing_to_code_repos(
     served: Served, kind: str, token: Token, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A registry not read yet answers the listing 503. The caller named no namespace
-    either way, so it is still told to name one, with none named."""
+    either way, so it is still told to name one. Which ones it reads is not known: the
+    refusal carries no `namespaces`, where an empty list would say it reads none."""
     status, code, lead = ANSWERS[token]
 
     def unread() -> list[Any]:
@@ -420,7 +467,7 @@ def test_names_that_cannot_be_read_leave_the_refusal_pointing_to_code_repos(
     monkeypatch.setattr(repos, "configured_repos", unread)
     got, body = served.refused(kind, CODE_OP, SEARCH, token("code-a"))
     assert got == status
-    assert body == {"code": code, "message": f"{lead}; {SEE_CODE_REPOS}", "namespaces": []}
+    assert body == {"code": code, "message": f"{lead}; {SEE_CODE_REPOS}"}
 
 
 @pytest.mark.parametrize(
@@ -452,19 +499,18 @@ def test_a_code_refusal_that_naming_a_namespace_would_not_lift_is_left_as_it_was
 
 def test_the_handlers_refusal_names_none_on_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     """Outside a transport nobody reads the caller's namespaces: the refusal is a
-    VALIDATION_FAILED in the words it had, with an empty list. A call with no org is
-    refused as it was, and takes no list."""
+    VALIDATION_FAILED in the words it had, and carries no `namespaces`. Built with the
+    names that were read, it lists them, an empty list when the caller reads none. A call
+    with no org is refused as it was, and takes no list."""
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", "")
     with pytest.raises(NoCodeNamespaceError) as e:
         resolve_code_identity("", "")
     assert isinstance(e.value, ValidationError) and e.value.org == ORG
     assert (e.value.code, e.value.status_code) == ("VALIDATION_FAILED", 422)
-    assert e.value.to_detail() == {
-        "code": "VALIDATION_FAILED",
-        "message": f"{NO_DEFAULT}; {SEE_CODE_REPOS}",
-        "namespaces": [],
-    }
+    unread = {"code": "VALIDATION_FAILED", "message": f"{NO_DEFAULT}; {SEE_CODE_REPOS}"}
+    assert e.value.to_detail() == NoCodeNamespaceError(ORG, None).to_detail() == unread
+    assert NoCodeNamespaceError(ORG, []).to_detail() == unread | {"namespaces": []}
     assert resolve_code_identity("", "code-a") == (ORG, "code-a")
     monkeypatch.setattr(settings, "code_org", "")
     for namespace, missing in (("", "org and namespace"), ("code-a", "org")):
@@ -531,3 +577,171 @@ def test_a_refusal_reads_the_directory_for_the_calls_org_only(
     assert read.params["keys"] == KEYS[ORG]
     sent = repr([s.params for s in served.ch.calls])
     assert "elsewhere" not in sent and "code-z" not in sent
+
+
+# ------------------------------------------------------------------ the lookup's budget
+
+
+def _slot(credential: str | None) -> str:
+    """The limiter slot the lookups for `credential`'s subject draw."""
+    return SLOT + (verify_token(credential).subject if credential else "")
+
+
+def _unread(token: Token) -> tuple[int, dict[str, Any]]:
+    """What `token`'s kind is answered where the names were not read: its status and
+    the whole body, which points to `code.repos` and carries no `namespaces`."""
+    status, code, lead = ANSWERS[token]
+    return status, {"code": code, "message": f"{lead}; {SEE_CODE_REPOS}"}
+
+
+@TRANSPORTS
+@TOKENS
+def test_the_names_are_read_within_the_callers_budget(
+    served: Served, kind: str, token: Token
+) -> None:
+    """The caller's slot holds two lookups. Each draws it once, refreshes the registry
+    once and reads the directory once. The third refused call finds the slot empty: it
+    reads nothing and is answered the refusal with the pointer and no `namespaces`.
+    Another caller is still told its names, and the first one again once its slot has
+    refilled."""
+    status, code, lead = ANSWERS[token]
+    caller = token("code-a", "code-b")
+    other = token("code-c", subject="sa:another" if token is scoped else "another")
+    served.limiter.set_namespace_limit(_slot(caller), "code", Limit(capacity=2, rate=1.0))
+    told = {
+        "code": code,
+        "message": f"{lead}; name one of the code namespaces you can read: code-a, code-b",
+        "namespaces": ["code-a", "code-b"],
+    }
+    for n in (1, 2):
+        assert served.refused(kind, CODE_OP, SEARCH, caller) == (status, told)
+        assert served.lookups() == (n, n, n)
+    assert served.refused(kind, CODE_OP, SEARCH, caller) == _unread(token)
+    assert served.lookups() == (3, 2, 2)
+    assert served.refused(kind, CODE_OP, SEARCH, other)[1]["namespaces"] == ["code-c"]
+    assert served.lookups() == (4, 3, 3)
+    assert served.refused(kind, CODE_OP, SEARCH, caller) == _unread(token)
+    served.clock.advance(1.0)
+    assert served.refused(kind, CODE_OP, SEARCH, caller) == (status, told)
+    assert served.lookups() == (6, 4, 4)
+
+
+@TRANSPORTS
+@TOKENS
+def test_a_caller_that_reads_none_spends_its_budget_too(
+    served: Served, kind: str, token: Token
+) -> None:
+    """The budget is drawn before anything is read, whatever the lookup would find. A
+    caller that reads no code namespace is told so, with an empty list, until its slot
+    is empty. After that nothing is read for it, and the refusal no longer says what it
+    reads."""
+    status, code, lead = ANSWERS[token]
+    caller = token("notes")
+    served.limiter.set_namespace_limit(_slot(caller), "code", Limit(capacity=2, rate=1.0))
+    none = {"code": code, "message": f"{lead}; {SEE_CODE_REPOS}", "namespaces": []}
+    for n in (1, 2):
+        assert served.refused(kind, CODE_OP, SEARCH, caller) == (status, none)
+        assert served.lookups() == (n, n, n)
+    assert served.refused(kind, CODE_OP, SEARCH, caller) == _unread(token)
+    assert served.lookups() == (3, 2, 2)
+
+
+@TRANSPORTS
+@TOKENS
+def test_only_a_refused_code_call_draws_the_slot_and_draws_it_once(
+    served: Served, kind: str, token: Token
+) -> None:
+    """A call that names its namespace, and another op's refusal, look nothing up. The
+    refused code call draws its caller's slot once: code.repos' buckets, in the org the
+    call acts in."""
+    op = OPERATIONS_BY_NAME[CODE_OP]
+
+    async def answered(inp: Any) -> Any:  # the handler, up to where it reads its index
+        resolve_code_identity(inp.org, inp.namespace)
+        return op.output_model(results=[], route="hybrid")
+
+    served.serve(dataclasses.replace(op, handler=answered), OPERATIONS_BY_NAME[OTHER_OP])
+    credential = token("code-a")
+    named = {**SEARCH, "namespace": "code-a"}
+    if kind == "http":
+        assert served.post(CODE_OP, named, credential).status_code == 200
+    else:
+        assert served.tool(CODE_OP, named, credential)["result"]["isError"] is False
+    served.refused(kind, OTHER_OP, {"org": ORG}, scoped("code-a"))
+    assert served.lookups() == (0, 0, 0)
+    served.refused(kind, CODE_OP, SEARCH, credential)
+    assert served.lookups() == (1, 1, 1)
+    assert served.limiter.draws[-1] == (_slot(credential), "code.repos", ORG)
+
+
+@TRANSPORTS
+@TOKENS
+def test_a_limiter_that_fails_leaves_the_names_unread(
+    served: Served, kind: str, token: Token, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The budget cannot be drawn, so nothing is read: the refusal points to `code.repos`
+    and carries no `namespaces`, and the failure is counted with the rate limiter's."""
+
+    class Broken:
+        def check(self, *args: Any, **kwargs: Any) -> CheckResult:
+            raise RuntimeError("the limiter's table cannot be read")
+
+    monkeypatch.setattr(ratelimit, "get_limiter", lambda: Broken())
+    noted = fail_open.counts().get("rate_limit", 0)
+    assert served.refused(kind, CODE_OP, SEARCH, token("code-a")) == _unread(token)
+    assert served.lookups() == (0, 0, 0)
+    assert fail_open.counts()["rate_limit"] == noted + 1
+
+
+@TRANSPORTS
+def test_with_auth_off_the_callers_of_an_org_share_one_slot(
+    served: Served, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No token, so no subject: the lookups draw the one slot kept for such callers."""
+    monkeypatch.setattr(settings, "auth_required", False)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
+    served.limiter.set_namespace_limit(SLOT, "code", Limit(capacity=1, rate=1.0))
+    _, body = served.refused(kind, CODE_OP, SEARCH, None)
+    assert body["namespaces"] == ["code-a", "code-b", "code-c", "code-sealed"]
+    assert served.refused(kind, CODE_OP, SEARCH, None) == _unread(flat)
+    assert served.lookups() == (2, 1, 1)
+    assert served.limiter.draws[-2:] == [(SLOT, "code.repos", ORG)] * 2
+
+
+def test_the_budget_is_code_repos_buckets_on_a_slot_per_subject(served: Served) -> None:
+    """What a lookup draws, with the limits as they ship: the `code` class's bucket on a
+    slot named after the subject, and the bucket of the org the call acts in, which the
+    org's other code calls share. One subject's slot does not spend another's; callers
+    with no subject share one."""
+    limiter = served.limiter
+    reader = principal(subject="sa:reader", org=ORG)
+    another = principal(subject="sa:another", org=ORG)
+    assert DEFAULT_LIMITS["code"] == Limit(capacity=60, rate=10)
+    assert DEFAULT_ORG_LIMITS["code"] == Limit(capacity=180, rate=30)
+    assert gates.code_names_rate_limit(reader, ORG) is True
+    assert limiter.draws == [(f"{SLOT}sa:reader", "code.repos", ORG)]
+    slot = limiter._ns_buckets[(ORG, f"{SLOT}sa:reader", "code")]
+    shared = limiter._org_buckets[(ORG, "code")]
+    assert (slot.capacity, slot.rate, slot.tokens) == (60, 10, 59)
+    assert (shared.capacity, shared.rate, shared.tokens) == (180, 30, 179)
+    # The slot's burst, then nothing until it refills: one lookup a tenth of a second.
+    assert all(gates.code_names_rate_limit(reader, ORG) for _ in range(59))
+    assert gates.code_names_rate_limit(reader, ORG) is False
+    assert gates.code_names_rate_limit(another, ORG) is True
+    served.clock.advance(0.1)
+    assert gates.code_names_rate_limit(reader, ORG) is True
+    assert gates.code_names_rate_limit(reader, ORG) is False
+    assert gates.code_names_rate_limit(None, ORG) is True
+    assert limiter.draws[-1] == (SLOT, "code.repos", ORG)
+    assert (ORG, SLOT, "code") in limiter._ns_buckets
+
+
+def test_every_lookup_counts_against_the_orgs_shared_code_bucket(served: Served) -> None:
+    """With the org's `code` bucket empty no caller of that org has its names read,
+    whatever its own slot holds; a call that acts in another org is not held by it."""
+    served.limiter.set_org_limit(ORG, "code", Limit(capacity=1, rate=0.0))
+    reader = principal(subject="sa:reader", org="*")
+    another = principal(subject="sa:another", org="*")
+    assert gates.code_names_rate_limit(reader, ORG) is True
+    assert gates.code_names_rate_limit(another, ORG) is False
+    assert gates.code_names_rate_limit(another, "elsewhere") is True

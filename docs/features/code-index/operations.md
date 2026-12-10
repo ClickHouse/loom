@@ -16,7 +16,11 @@ refused with a validation error, or with `IDENTITY_INCOMPLETE` for a namespace-s
 token. Either refusal names the code namespaces the caller can read in the org the call
 acts in, the ones `code.repos` lists to it as readable: up to 20, sorted, in the message
 and in `detail.namespaces` (`namespaces` in an MCP result). A caller that reads none gets
-an empty list and is pointed to `code.repos`.
+an empty list and is pointed to `code.repos`. The names are read within a rate limit of
+the caller's own: each lookup draws the `code` buckets on a slot per token subject, and
+the org's. Past it, or when the listing cannot be read, the refusal points to
+`code.repos` and carries no `namespaces`: a missing list means the names were not read,
+an empty one that the caller reads none.
 
 Over MCP, a `namespace` that is no namespace runs on the one it names: a repository's
 name, or an indexed namespace's name with a longer or shorter commit hash, when the
