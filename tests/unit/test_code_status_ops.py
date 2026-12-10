@@ -305,6 +305,30 @@ async def test_index_status_of_a_namespace_no_entry_indexes_names_no_repository(
 
 
 @pytest.mark.asyncio
+async def test_a_commit_is_judged_on_the_cached_heads_when_the_state_read_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An entry this deployment indexes applies no shipment: when the state read a
+    commit is judged on fails, the commit is judged against the cached status's heads,
+    as it was."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    reads = {"n": 0}
+
+    async def all_state(self: Any, org: str, ns: str) -> dict[str, dict[str, Any]]:
+        reads["n"] += 1
+        if reads["n"] > 1:  # the cached status read, then this call's own read
+            raise RuntimeError("the replica did not answer")
+        return dict(_STATE)
+
+    monkeypatch.setattr(_FakeRepo, "all_state", all_state)
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput(commit="a" * 40))
+    assert reads["n"] == 2 and out.commit_coverage is not None
+    assert out.commit_coverage.fast is True and out.commit_coverage.commits_since == 0
+    assert out.commit_coverage.waiting_on == ["C++"]  # the cached tier has not reached it
+
+
+@pytest.mark.asyncio
 async def test_index_status_survives_missing_clone(monkeypatch: pytest.MonkeyPatch) -> None:
     import server.code.app.index.gitrepo as gitrepo
     from server.code.api.models_status import CodeIndexStatusInput
@@ -751,8 +775,10 @@ async def test_a_commit_question_gets_the_compact_answer_by_default(
     from server.code.api.models_status import CodeIndexStatusInput
     from server.code.app.index import commit_coverage as cc
 
-    async def _cov(git_dir, commit, head, tiers, paths=None, gap="", unfinished=False):
-        assert unfinished is False  # an entry this deployment indexes applies no shipment
+    async def _cov(
+        git_dir, commit, head, tiers, paths=None, gap="", unfinished=False, unread=False
+    ):
+        assert not (unfinished or unread)  # an entry this deployment indexes ships nothing
         return {
             "commit": commit,
             "in_mirror": True,

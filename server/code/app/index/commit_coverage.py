@@ -45,6 +45,8 @@ _PATHS_MEMO_MAX = 512
 PATHS_CAP = 300
 # What `waiting_on` names while the entry's state names an unfinished shipment.
 SHIPMENT_UNFINISHED = "a shipment is being applied"
+# What `waiting_on` names when such an entry's state could not be read.
+STATE_UNREAD = "commit not checked: the index state could not be read"
 
 
 async def _commits_since(git_dir: str, commit: str, watermark: str) -> int:
@@ -127,6 +129,7 @@ async def commit_coverage(
     paths: list[str] | None = None,
     gap: str = "",
     unfinished: bool = False,
+    unread: bool = False,
 ) -> dict[str, Any]:
     """The coverage block `code.index_status` returns for `commit`.
 
@@ -137,7 +140,9 @@ async def commit_coverage(
     is a host without the mirror; `gap` says why (`mirrors.history_dir`). `unfinished`:
     the entry's state names a shipment that has not reached its end
     (`state.shipment_unfinished`); the index is then not the one `git_head` describes,
-    and no tier is judged."""
+    and no tier is judged. `unread`: the state of an entry another Loom instance indexes
+    could not be read, so whether a shipment is half applied is not known; no tier is
+    judged either."""
     commit = (commit or "").strip()
     paths_asked = [p for p in (paths or []) if isinstance(p, str) and p][:2000]
     out: dict[str, Any] = {
@@ -156,8 +161,8 @@ async def commit_coverage(
     if not valid_commit(commit):
         out["waiting_on"] = ["invalid commit"]
         return out
-    if unfinished:
-        out["waiting_on"] = [SHIPMENT_UNFINISHED]
+    if unfinished or unread:
+        out["waiting_on"] = [SHIPMENT_UNFINISHED if unfinished else STATE_UNREAD]
         return out
     fast = await covered(git_dir, commit, git_head)
     # Not known to be inside the indexed head (outside it, or the mirror did not answer):

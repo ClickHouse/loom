@@ -61,7 +61,8 @@ class CodeCommitCoverage(BaseModel):
     names the ones that have not. A commit the fast tier has not reached answers as a
     commit the mirror does not hold (`in_mirror` false, every `covered` null). While a
     shipment is half applied to an entry another Loom instance indexes, no commit is
-    ready and `waiting_on` names the shipment alone."""
+    ready and `waiting_on` names the shipment alone; when that entry's state cannot be
+    read, no commit is ready and `waiting_on` says it was not checked."""
 
     commit: str = ""
     in_mirror: bool = False

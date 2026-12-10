@@ -137,6 +137,12 @@ namespace says nothing about a commit outside its indexed head
 ([the bound](history-and-prs.md#history-stays-inside-the-indexed-head)), so a poller
 reads `ready` and nothing else until it turns true.
 
+For an entry another Loom instance indexes, no commit is ready while a shipment is half
+applied: `waiting_on` names the shipment alone, and a coverage watch posts nothing until
+the shipment has reached its end. When such an entry's state cannot be read, the commit
+is not checked: `ready` is false and `waiting_on` says why, since the cached heads cannot
+say whether a shipment is half applied.
+
 ```python
 st = await agent.code.index_status(namespace="code-myrepo", commit=merge_sha, paths=pr_files)
 cov = st["commit_coverage"]
