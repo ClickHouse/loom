@@ -120,7 +120,7 @@ class Space:
 
     def oldest_first(self) -> list[str]:
         """The keys of the pending proposals in the order `order="oldest"` lists them: by
-        first write, to the second, then by id, which no write order names."""
+        first write, to the second, then by id, which is random."""
         rows = self.ch.query(
             "SELECT memory_key FROM loom.memory FINAL"
             " WHERE org = {org:String} AND namespace = {ns:String} AND status = 'proposed'"
