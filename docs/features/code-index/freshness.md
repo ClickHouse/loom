@@ -76,7 +76,7 @@ base while the answer read it.
 What a search keeps for a later call follows the same state. The search memo of such an
 entry is found only until its next shipment ends, and a continuation page says
 `page_stale` when a shipment was applied since its pool was ranked, whatever commit that
-shipment ended at. So does what `code.ask` keeps: the abstain it caches for a question
+shipment ended at and also when it ended while the page was read. So does what `code.ask` keeps: the abstain it caches for a question
 is found only until the next shipment ends, and an answer synthesized while a shipment
 was applied is not cached.
 

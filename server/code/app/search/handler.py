@@ -723,6 +723,10 @@ async def _serve_search_page(
         consumer=input.consumer,
         page_offset=offset,
     )
+    as_of = await across.after()
+    # by the marks that block was made from, after the page's own reads: a shipment that
+    # reached its end while the page was read is one applied since the pool was ranked
+    last = across.applied_after
     return (
         CodeSearchOutput(
             results=units,
@@ -730,12 +734,12 @@ async def _serve_search_page(
             has_more=has_more,
             route=route,
             as_of=paging.disclose(
-                await across.after(),
+                as_of,
                 page_commit=str(row["indexed_commit"] or ""),
                 offset=offset,
                 fallback="",
                 # a pool an earlier build ranked carries no shipment and is not judged by it
-                applied_since=payload.get("shipment", across.applied) != across.applied,
+                applied_since=payload.get("shipment", last) != last,
             ),
             retrieval_risk=calib.get("retrieval_risk") or "low",
             retrieval_confidence=float(calib.get("retrieval_confidence") or 0.0),

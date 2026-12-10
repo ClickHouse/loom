@@ -783,9 +783,11 @@ it (`AsOfAcross.also`) and reads them again as it makes the block, which is stal
 either namespace's marks moved: `code.verify_citations` reads its base namespace so.
 What a search keeps for a later call is kept under `index_shipment` as the marks read
 it: the memo's key holds it, and a ranked pool carries it for its later pages
-(`page_stale`). `code.ask` keeps its abstain under the head and that `index_shipment`,
-as one digest in the row's `indexed_commit`, and reads the marks once more before it
-stores an answer: one whose files were read while a shipment was applied is not stored.
+(`page_stale`), each of which compares it with the marks its own block is made from,
+after the page's reads. `code.ask` keeps its abstain under the head and that
+`index_shipment`, as one digest in the row's `indexed_commit`, and reads the marks once
+more before it stores an answer: one whose files were read while a shipment was applied
+is not stored.
 `git_head` and the published tip still name the commit before while the row names a
 batch, so a reader that would call the index settled or caught up from those two asks
 the row too (`shipment_unfinished` in `server/code/domain/index/state.py`): discovery of

@@ -213,12 +213,14 @@ class ShipmentWatch:
     it makes its freshness block. A shipment writes its rows between naming itself and
     moving the head, and it records itself as the last one applied at its end, so one
     that wrote any row between the two reads shows in one of them (`moved`). `unread`
-    is the marks that could not be read: nothing is known of the rows read after."""
+    is the marks that could not be read: nothing is known of the rows read after.
+    `later` keeps the marks of each block made from these, the last one last."""
 
     unfinished: bool = False
     head: str = ""
     applied: str = ""
     unread: bool = False
+    later: list[ShipmentWatch] = field(default_factory=list, compare=False, repr=False)
 
     def moved(self, later: ShipmentWatch) -> bool:
         """Whether a shipment was being applied at this read or at `later`, or was
@@ -360,6 +362,8 @@ async def index_as_of(
             if (now.head, now.applied) != (hit[0]["commit"], hit[2]):
                 hit, now = await _built_as_of(repo, org, ns)
         block, lag_failure = dict(hit[0]), hit[1]
+        if since is not None and now is not None:
+            since.later.append(now)  # what this block is made from, for the answer
         if lag_failure:  # each answer served from a failed lag read names it
             degradations.partial("git_mirror", "lag_unknown", lag_failure)
         if not block:
@@ -484,6 +488,14 @@ class AsOfAcross:
         later call that a shipment was applied in between: a complete snapshot of the
         head's own commit ends with the head where it was."""
         return self.watch.applied if self.watch is not None else None
+
+    @property
+    def applied_after(self) -> str | None:
+        """The shipment the entry had applied last by the marks `after` made its block
+        from; `applied` until then, and when that block read no marks. A shipment that
+        reached its end between the two reads shows here and not in `applied`."""
+        seen = self.watch.later if self.watch is not None else []
+        return seen[-1].applied if seen else self.applied
 
     async def also(self, ns: str) -> None:
         """Take the marks of another namespace of the org before the answer's first read

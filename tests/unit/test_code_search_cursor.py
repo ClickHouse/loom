@@ -628,6 +628,60 @@ def test_what_a_search_of_a_shipped_index_keeps_is_kept_under_its_last_shipment(
     assert "shipment" not in pools[0][1] and keyed == [""]
 
 
+def test_a_page_read_while_a_snapshot_of_the_head_reached_its_end_says_page_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A continuation takes the entry's marks, reads the pool and the bodies of its
+    page, and then makes its block. A complete snapshot of the head's own commit
+    reaches its end while the bodies are read. The marks taken before the read still
+    name the shipment the pool was ranked under, and the head never moves, so neither
+    tells the page from one no shipment touched. The page is held to the marks its
+    block is made from, after its reads: it says `page_stale`, beside a block that is
+    stale with the reason. A page no shipment was applied across says false."""
+    from server.code.app import common
+
+    entry = {"org": "o", "namespace": "n", "repo": "acme/x", "indexer": "external"}
+    for name, value in {
+        "code_self_service_enabled": False,
+        "code_repos_json": json.dumps([entry]),
+        "code_repo": "",
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    inp, head = _inp(top_k=2), "a" * 40
+    paged = inp.model_copy(update={"cursor": _fixture_search_cursor(inp, offset=2, commit=head)})
+    pool = {**_payload(6), "shipment": "batch-1"}
+    repo, _ = _drive(
+        monkeypatch, paged, {"payload": pool, "indexed_commit": head, "created_at": None}
+    )
+    monkeypatch.setattr(h, "index_as_of", common.index_as_of)  # the block as the server makes it
+    applied, ends = ["batch-1"], []
+    bodies = repo.chunks_by_keys
+
+    async def state(org: str, ns: str, keys: Any = None) -> dict[str, Any]:
+        return {"git_head": {"value": head}, "index_shipment": {"value": applied[0]}}
+
+    async def chunks_by_keys(org: str, ns: str, model: str, keys: Any) -> Any:
+        if ends:
+            applied[0] = ends.pop()  # the snapshot's end, on the process that applies it
+        return await bodies(org, ns, model, keys)
+
+    repo.state_rows = repo.all_state = state  # type: ignore[attr-defined]
+    repo.chunks_by_keys = chunks_by_keys  # type: ignore[method-assign]
+    common.invalidate_index_as_of("o", "n")
+    try:
+        page = asyncio.run(h.handle_code_search(paged))
+        assert (page.as_of["page_commit"], page.as_of["page_stale"]) == (head, False)
+        assert page.as_of["commit"] == head and "stale_reason" not in page.as_of
+
+        ends.append("batch-2")
+        page = asyncio.run(h.handle_code_search(paged))
+        assert [u.unit_id for u in page.results] == ["c2", "c3"]
+        assert (page.as_of["page_commit"], page.as_of["page_stale"]) == (head, True)
+        assert (page.as_of["commit"], page.as_of["stale_reason"]) == (head, "shipment_unfinished")
+    finally:
+        common.invalidate_index_as_of("o", "n")
+
+
 @pytest.mark.parametrize("budget", [None, 0, 3000, 20000])
 def test_missing_pool_row_falls_back_to_a_disclosed_research(
     monkeypatch: pytest.MonkeyPatch, budget: int | None
