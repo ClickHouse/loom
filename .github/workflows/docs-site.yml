@@ -15,6 +15,7 @@ on:
       - "scripts/docs_site/**"
       - "scripts/codegen/page_summary.py"
       - ".github/workflows/docs-site.yml"
+      - ".github/npm/**"
   workflow_dispatch:
 
 permissions:
@@ -38,9 +39,10 @@ jobs:
           node-version: "22.23.4"
           package-manager-cache: false
       - name: Install docs dependencies
-        working-directory: docs
         # npm 10, bundled with Node 22, misses the css-what override on svgo's and node-html-parser's copies.
-        run: npx --yes npm@11.21.3 ci --no-audit --no-fund
+        run: |
+          npm ci --prefix .github/npm --ignore-scripts --no-audit --no-fund
+          .github/npm/node_modules/.bin/npm ci --prefix docs --no-audit --no-fund
       - name: Run docs tests
         working-directory: docs
         run: npm test
