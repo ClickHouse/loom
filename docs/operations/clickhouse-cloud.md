@@ -181,13 +181,14 @@ leaves the overlay's `s3`. A replica without the bucket answers a new original's
 410, and in a user's erasure deletes its row but not its object.
 `loom knowledge migrate-originals` moves the older originals afterwards
 ([where originals are stored](../features/knowledge.md#where-originals-are-stored)).
-With `postgres.host` set, run the vector codes check below before adopting the overlay.
+Run the vector codes check below before adopting the overlay.
 
 ### Vector codes on a cell
 
-With `postgres.host` set, the overlay's `postgres.settingsFile` stores a cell's vectors
-coded and keeps its reads at full precision until they are measured. A ClickHouse-only
-deployment that takes the overlay keeps the defaults for all three values.
+The overlay stores a cell's vectors coded and keeps its reads at full precision until they
+are measured. It does so in both modes: the coded tables, the codes-first reads and the
+200 ms budget of a full-precision search are all in ClickHouse, whether or not Postgres
+holds live memory. A deployment without the overlay keeps the defaults.
 
 - `vector_codec_required: true` makes `loom migrate`, and so the boot migration, refuse
   before any statement while new vector tables would be created plain: a plain table is
@@ -196,9 +197,10 @@ deployment that takes the overlay keeps the defaults for all three values.
 - `namespace_scan_ceiling_rows: 25000` flags writes to a namespace whose full-precision
   search no longer fits 200 ms.
 
-Before the first install, enable `enable_quantized_codec` for the service and
-`allow_suspicious_codecs` for Loom's user, run the check query of
-[recommended settings](deployment.md#recommended-clickhouse-settings), then:
+Before the first install, turn on `enable_quantized_codec` (on ClickHouse Cloud, with a
+settings-profile override for the service) and `allow_suspicious_codecs` for Loom's user,
+run the check query of [recommended settings](deployment.md#recommended-clickhouse-settings),
+then:
 
 ```bash
 LOOM_VECTOR_CODEC_REQUIRED=true loom migrate --dry-run
@@ -209,26 +211,40 @@ or not a file is pending. The overlay assumes a coded install. On a deployment t
 already serves, run the same check first; on exit 1, either code its vector tables with
 `scripts/ops/vector_codec_rebuild.py` in a maintenance window
 ([recommended settings](deployment.md#recommended-clickhouse-settings)) or adopt the
-overlay with `--set postgres.settingsFile.vector_codec_required=false`. Otherwise the next
-release that carries a migration fails the boot migration on every new pod and the
-rollout stalls. A coded cell whose service loses the settings-profile override refuses the
-same way at its next migration; restoring the override clears it.
+overlay with `vector_codec_required: false` in the deployment's own values file, below.
+Otherwise the next release that carries a migration fails the boot migration on every new
+pod and the rollout stalls. A coded cell whose server loses the codec setting refuses the
+same way at its next migration; turning it back on clears it.
 
 The hold ends one cell at a time, when a run of `scripts/ops/vector_codes_recall.py`
 without `--org` exits 0 on that cell
-([measure codes-first recall](deployment.md#measure-codes-first-recall)). Then upgrade
-that cell alone with the ceiling the run's last line prints, in the cell's own values file
-or with the cell's usual `helm upgrade` plus:
+([measure codes-first recall](deployment.md#measure-codes-first-recall)). Then set both
+values, with the ceiling the run's last line prints, in a values file of that cell alone,
+for example `cell-a.yaml`:
 
-```bash
-  --set postgres.settingsFile.vector_search_quantized_codes=true \
-  --set postgres.settingsFile.namespace_scan_ceiling_rows=<ceiling>
+```yaml
+settingsFile:
+  vector_search_quantized_codes: true
+  namespace_scan_ceiling_rows: <ceiling>
 ```
 
-The shared overlay keeps the hold for every cell not yet measured. Change both only in the
-cell's Helm values, never with `loom settings set`. Run the tool again at each upgrade,
-and with `--org` and `--namespace` where a write reports `namespace_over_scan_ceiling`,
-raising the ceiling to what passed; when a read fails, set the switch back to `false`.
+and pass it after the overlay at this and every later upgrade of the cell:
+
+```bash
+helm upgrade loom deploy/helm/loom -f deploy/helm/loom/values-eks.yaml \
+  -f deploy/helm/loom/values-clickhouse-cloud.yaml \
+  -f deploy/helm/loom/values-cell.yaml -f cell-a.yaml \
+  --set publicBaseUrl=https://loom.example.com --set clickhouse.host=... \
+  --set postgres.host=... --set settingsFile.document_s3_bucket=...
+```
+
+A ClickHouse-only deployment leaves out the Cloud overlay and `postgres.host`. A one-off
+`--set` of either value is lost at the next upgrade that does not repeat it, and the
+overlay's hold comes back. The shared overlay keeps the hold for every cell not yet
+measured. Change both only in the cell's Helm values, never with `loom settings set`. Run
+the tool again at each upgrade, and with `--org` and `--namespace` where a write reports
+`namespace_over_scan_ceiling`, raising the ceiling to what passed; when a read fails, set
+the switch back to `false`.
 
 ## Rotating the password and the CA
 

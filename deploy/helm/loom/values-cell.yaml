@@ -25,17 +25,14 @@ settingsFile:
   # what the operator chose (docs/operations/clickhouse-cloud.md).
   self_signup: "off"
   self_signup_new_org: false
-
-postgres:
-  # With postgres.host only: a ClickHouse-only deployment keeps the defaults.
-  settingsFile:
-    # A plain vector table is coded only by a rebuild with every writer stopped.
-    vector_codec_required: true
-    # Full precision until scripts/ops/vector_codes_recall.py exits 0 on this cell.
-    vector_search_quantized_codes: false
-    # Full-precision search past 25,000 vector rows misses 200 ms; after the recall probe
-    # passes, its printed ceiling.
-    namespace_scan_ceiling_rows: 25000
+  # Vectors are stored coded in ClickHouse in both modes, and a plain vector table is
+  # coded only by a rebuild with every writer stopped.
+  vector_codec_required: true
+  # Full precision until scripts/ops/vector_codes_recall.py exits 0 on this deployment.
+  vector_search_quantized_codes: false
+  # Full-precision search past 25,000 vector rows misses 200 ms; after the recall probe
+  # passes, its printed ceiling.
+  namespace_scan_ceiling_rows: 25000
 
 workers:
   enabled: true

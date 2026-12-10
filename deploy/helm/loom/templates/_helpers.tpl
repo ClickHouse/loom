@@ -171,8 +171,8 @@ file stays valid when it is switched off. */}}
 {{- end }}
 {{- /* The analytics export's name key reaches the export pod only. */}}
 {{- $nameKey := "LOOM_ANALYTICS_EXPORT_NAME_KEY" }}
-{{- $nameKeyRefused := printf "set %s through analyticsExport.nameKeySecret, which only the export pod reads, not env, extraEnv, secrets.extra, settingsFile or postgres.settingsFile" $nameKey }}
-{{- if or (hasKey .Values.env $nameKey) (hasKey .Values.secrets.extra $nameKey) (hasKey (include "loom.settingsFileValues" . | fromYaml) "analytics_export_name_key") }}
+{{- $nameKeyRefused := printf "set %s through analyticsExport.nameKeySecret, which only the export pod reads, not env, extraEnv, secrets.extra or settingsFile" $nameKey }}
+{{- if or (hasKey .Values.env $nameKey) (hasKey .Values.secrets.extra $nameKey) (hasKey (.Values.settingsFile | default dict) "analytics_export_name_key") }}
 {{- fail $nameKeyRefused }}
 {{- end }}
 {{- range .Values.extraEnv }}
@@ -192,8 +192,8 @@ file stays valid when it is switched off. */}}
 {{- range .Values.extraEnv }}
 {{- if has .name $pgNames }}{{ fail (printf "set %s through postgres.*, not extraEnv, beside postgres.host" .name) }}{{ end }}
 {{- end }}
-{{- range $k, $_ := include "loom.settingsFileValues" $ | fromYaml }}
-{{- if has (printf "LOOM_%s" (upper $k)) $pgNames }}{{ fail (printf "set %s through postgres.*, not settingsFile or postgres.settingsFile, beside postgres.host" $k) }}{{ end }}
+{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- if has (printf "LOOM_%s" (upper $k)) $pgNames }}{{ fail (printf "set %s through postgres.*, not settingsFile, beside postgres.host" $k) }}{{ end }}
 {{- end }}
 {{- end }}
 {{- if $pg.connectionBudget }}
@@ -208,8 +208,8 @@ and an extraEnv entry, appended after the chart's own, would win over them. */}}
 {{- range .Values.extraEnv }}
 {{- if has .name $shape }}{{ fail (printf "set %s through %s, not extraEnv, while postgres.connectionBudget is set" .name $through) }}{{ end }}
 {{- end }}
-{{- range $k, $_ := include "loom.settingsFileValues" $ | fromYaml }}
-{{- if has (printf "LOOM_%s" (upper $k)) $shape }}{{ fail (printf "set %s through %s, not settingsFile or postgres.settingsFile, while postgres.connectionBudget is set" $k $through) }}{{ end }}
+{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- if has (printf "LOOM_%s" (upper $k)) $shape }}{{ fail (printf "set %s through %s, not settingsFile, while postgres.connectionBudget is set" $k $through) }}{{ end }}
 {{- end }}
 {{- end }}
 {{- /* cache.cloneMirrors false renders the mirror switches on the web pods only
@@ -227,8 +227,8 @@ too, and an extraEnv entry, appended last, would also win over the web pods' ent
 {{- range .Values.extraEnv }}
 {{- if has .name $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not extraEnv" .name) }}{{ end }}
 {{- end }}
-{{- range $k, $_ := include "loom.settingsFileValues" $ | fromYaml }}
-{{- if has (printf "LOOM_%s" (upper $k)) $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not settingsFile or postgres.settingsFile" $k) }}{{ end }}
+{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- if has (printf "LOOM_%s" (upper $k)) $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not settingsFile" $k) }}{{ end }}
 {{- end }}
 {{- end }}
 {{- /* The names the tls block renders (loom.tlsEnv), with the mount and the HTTPS probes
@@ -242,8 +242,8 @@ they need: set anywhere else, the probes would still use HTTP. */}}
 {{- range .Values.extraEnv }}
 {{- if has .name $tlsNames }}{{ fail (printf "set %s through tls.*, not extraEnv" .name) }}{{ end }}
 {{- end }}
-{{- range $k, $_ := include "loom.settingsFileValues" $ | fromYaml }}
-{{- if has (printf "LOOM_%s" (upper $k)) $tlsNames }}{{ fail (printf "set %s through tls.*, not settingsFile or postgres.settingsFile" $k) }}{{ end }}
+{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- if has (printf "LOOM_%s" (upper $k)) $tlsNames }}{{ fail (printf "set %s through tls.*, not settingsFile" $k) }}{{ end }}
 {{- end }}
 LOOM_DEPLOYMENT: "1"
 LOOM_CELL_PROBE_PORT: {{ include "loom.cellProbePort" . | quote }}
@@ -668,31 +668,16 @@ passes and runs an overdue worker instead of restarting its interval. */}}
 {{- end }}
 {{- end }}
 
-{{/* The settings file's entries, as YAML: settingsFile, and with postgres.host set those
-of postgres.settingsFile, where an overlay that also serves ClickHouse-only deployments
-keeps its Postgres-only values. A key in both is refused: one would silently win. */}}
-{{- define "loom.settingsFileValues" -}}
-{{- $entries := deepCopy (.Values.settingsFile | default dict) -}}
-{{- $pg := .Values.postgres | default dict -}}
-{{- if $pg.host -}}
-{{- range $k, $v := $pg.settingsFile | default dict -}}
-{{- if hasKey $entries $k }}{{ fail (printf "set %s in settingsFile or postgres.settingsFile, not both" $k) }}{{ end -}}
-{{- $_ := set $entries $k $v -}}
-{{- end -}}
-{{- end -}}
-{{- toYaml $entries -}}
-{{- end }}
-
 {{/* The settings file's `data`, for the release's ConfigMap and each hook Job's copy. */}}
 {{- define "loom.settingsFileData" -}}
 loom.yaml: |
   # yaml-language-server: $schema=https://raw.githubusercontent.com/ClickHouse/loom/main/schemas/loom-settings.schema.json
-  {{- dict "version" 1 "settings" (include "loom.settingsFileValues" . | fromYaml) | toYaml | nindent 2 }}
+  {{- dict "version" 1 "settings" (.Values.settingsFile | default dict) | toYaml | nindent 2 }}
 {{- end }}
 
 {{/* A hash of the settings file, so a change to it rolls the pods. */}}
 {{- define "loom.settingsFileChecksum" -}}
-{{- include "loom.settingsFileValues" . | fromYaml | toJson | sha256sum -}}
+{{- .Values.settingsFile | toJson | sha256sum -}}
 {{- end }}
 
 {{/* A claim's name in its string form, "" when none is set. Helm gives
@@ -932,7 +917,7 @@ for the workers. */}}
     turns one on: the env wins over the settings file, so a name settingsFile sets gets
     no entry here. With workers.enabled the web pods run no workers, and a "false" would
     only make them report the workers pods' tiers as off. */}}
-    {{- $settingsFile := include "loom.settingsFileValues" $ | fromYaml }}
+    {{- $settingsFile := $.Values.settingsFile | default dict }}
     {{- range $name := include "loom.compilerTierNames" $ | fromJsonArray }}
     {{- $own := or (hasKey $.Values.env $name) (hasKey $settingsFile (trimPrefix "LOOM_" $name | lower)) }}
     {{- range $.Values.extraEnv }}{{ if eq .name $name }}{{ $own = true }}{{ end }}{{ end }}

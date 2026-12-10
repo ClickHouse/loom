@@ -80,10 +80,6 @@ postgres:
   # workers Deployment while one still runs), which the upgrade's old pods can still open.
   # "" = the new web figure.
   previousConnections: ""
-  # Settings-file entries rendered only with host set, beside settingsFile: an overlay
-  # that also serves ClickHouse-only deployments keeps its Postgres-only values here. A
-  # key in both is refused.
-  settingsFile: {}
 
 # Private deployment-identity listener on the web and workers pods. 0 disables it; otherwise
 # a whole number from 1 to 65535, except the HTTP port 7777. Configure only here, including

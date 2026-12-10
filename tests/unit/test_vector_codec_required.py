@@ -75,25 +75,29 @@ def _sha(path: Path) -> str:
 
 
 def _ledger(journal: Path, case: str) -> dict[str, str]:
-    """The ledger rows of `case`. "baselined or renamed" replaces 001 and 002 by a
-    baseline that covers them and adds a file the ledger holds under an older number,
-    so every pending file is recorded without running."""
+    """The ledger rows of `case` for the journal as it is."""
     files = sorted(journal.glob("*.sql"))
     if case == "pending":
         return {}
     if case == "partly applied":
         return {files[0].name: _sha(files[0])}
-    if case == "nothing pending":
-        return {f.name: _sha(f) for f in files}
-    assert case == "baselined or renamed", case
+    assert case == "nothing pending", case
+    return {f.name: _sha(f) for f in files}
+
+
+def _baseline_and_renumber(journal: Path) -> dict[str, str]:
+    """Rewrite the journal: a baseline replaces 001 and 002, and a file the ledger holds
+    as 004 is renumbered to 005, so every pending file is recorded without running.
+    Returns the ledger rows."""
+    files = sorted(journal.glob("*.sql"))
     ledger = {f.name: _sha(f) for f in files}
     body = "".join(f.read_text() for f in files)
     (journal / "003_baseline.sql").write_text(f"-- loom: baseline covers 2\n{body}")
     for f in files:
         f.unlink()
-    extra = journal / "004_extra.sql"
+    extra = journal / "005_extra.sql"
     extra.write_text("SELECT 1;\n")
-    ledger["005_extra.sql"] = _sha(extra)
+    ledger["004_extra.sql"] = _sha(extra)
     return ledger
 
 
@@ -136,7 +140,10 @@ def test_a_plain_install_refuses_whatever_is_pending(
     """The flag asserts the install's layout, so it is also the check an operator runs
     before adopting it: `LOOM_VECTOR_CODEC_REQUIRED=true loom migrate --dry-run`."""
     settings_override(vector_codec_required=True)
-    ch = _Database("writable", _ledger(journal, ledger))
+    renamed = ledger == "baselined or renamed"
+    ch = _Database(
+        "writable", _baseline_and_renumber(journal) if renamed else _ledger(journal, ledger)
+    )
     rc = _main(monkeypatch, ch, journal, None, *(["--dry-run"] if dry else []))
     err = capsys.readouterr().err
     assert rc == 1
@@ -181,20 +188,23 @@ def test_a_coded_install_applies_every_vector_column_coded(
 
 @pytest.mark.parametrize(
     ("ledger", "recorded"),
-    [("nothing pending", set()), ("baselined or renamed", {"003_baseline.sql", "004_extra.sql"})],
+    [("nothing pending", set()), ("baselined or renamed", {"003_baseline.sql", "005_extra.sql"})],
 )
 def test_a_coded_install_with_no_statement_to_run_passes(
     monkeypatch, settings_override, capsys, journal: Path, ledger: str, recorded: set[str]
 ) -> None:
     settings_override(vector_codec_required=True)
-    ch = _Database("writable", _ledger(journal, ledger))
+    renamed = ledger == "baselined or renamed"
+    ch = _Database(
+        "writable", _baseline_and_renumber(journal) if renamed else _ledger(journal, ledger)
+    )
     assert _main(monkeypatch, ch, journal, 1024) == 0
     assert ch.commands == []
     assert {a[1][0][0] for a in ch.inserts} == recorded
     if recorded:
         out = capsys.readouterr().out
         assert "003_baseline.sql: baseline of a schema this database already has" in out
-        assert "004_extra.sql: already ran under an older name" in out
+        assert "005_extra.sql: already ran under an older name" in out
 
 
 @pytest.mark.parametrize(("codec", "width"), [("off", 1024), ("writable", None)])

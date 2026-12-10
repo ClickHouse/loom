@@ -4,8 +4,7 @@ overlays and over the EKS one alone, and check what it configures: with
 `cache.cloneMirrors` false the web pods clone no git mirror and every other Loom pod keeps
 the defaults; the settings file holds the cell's values, each a setting the build has (an
 unknown key would only be logged and ignored), with no bucket until the install names one,
-and the vector settings of a Postgres cell (the coded vector layout and the codes-first
-hold) only with `postgres.host`;
+and the coded vector layout and the codes-first hold, which no other overlay sets;
 without the value no pod renders the mirror switches; and the chart refuses the value
 without workers pods, and the switches set anywhere beside it.
 
@@ -49,8 +48,9 @@ CELL_SETTINGS = {
     "self_signup": "off",
     "self_signup_new_org": False,
 }
-# postgres.settingsFile: a ClickHouse-only deployment keeps the defaults.
-POSTGRES_CELL_SETTINGS = {
+# The coded vector layout and the codes-first hold: a multi-org deployment takes them in
+# both modes, every other deployment keeps the defaults.
+VECTOR_SETTINGS = {
     "vector_codec_required": True,
     "vector_search_quantized_codes": False,
     "namespace_scan_ceiling_rows": 25000,
@@ -98,22 +98,20 @@ def check_no_pod_has_mirror_switches(docs: list[dict[str, Any]], what: str) -> N
         assert not mirror_env(pod), (what, name, mirror_env(pod))
 
 
-def check_cell_settings(overlays: tuple[str, ...], *, postgres: bool) -> None:
+def check_cell_settings(overlays: tuple[str, ...]) -> None:
     settings = yaml.safe_load(cell_settings_file(overlays))["settings"]
-    for key, want in CELL_SETTINGS.items():
-        assert settings.get(key) == want, (key, settings.get(key))
-    for key, want in POSTGRES_CELL_SETTINGS.items():
-        assert settings.get(key) == (want if postgres else None), (overlays, key, settings.get(key))
+    for key, want in (CELL_SETTINGS | VECTOR_SETTINGS).items():
+        assert settings.get(key) == want, (overlays, key, settings.get(key))
     # The schema is generated from the Settings fields (make lint checks it is current).
     schema = json.loads((ROOT / "schemas" / "loom-settings.schema.json").read_text())
     unknown = set(settings) - set(schema["properties"]["settings"]["properties"])
     assert not unknown, f"no setting is named {sorted(unknown)}"
 
 
-def check_no_postgres_cell_settings(overlays: tuple[str, ...], what: str) -> None:
-    """Without the cell overlay no render sets the cell's vector values."""
+def check_no_vector_settings(overlays: tuple[str, ...], what: str) -> None:
+    """Without the cell overlay no render sets the vector layout or the hold."""
     settings = yaml.safe_load(cell_settings_file(overlays, bucket=""))["settings"] or {}
-    assert not set(settings) & set(POSTGRES_CELL_SETTINGS), (what, settings)
+    assert not set(settings) & set(VECTOR_SETTINGS), (what, settings)
 
 
 def check_bucket_left_to_the_install() -> None:
@@ -130,22 +128,14 @@ def refused(want: str, *args: str) -> None:
 
 
 def main() -> None:
-    cells = (
-        ("cell", CELL, True),
-        ("clickhouse-only cell", CLICKHOUSE_ONLY_CELL, False),
-    )
-    for what, overlays, postgres in cells:
+    for what, overlays in (("cell", CELL), ("clickhouse-only cell", CLICKHOUSE_ONLY_CELL)):
         docs = render(*overlays, *sets(bucket_set(), *EVERYTHING))
         check_only_web_pods_clone_no_mirror(docs, what)
-        check_cell_settings(overlays, postgres=postgres)
+        check_cell_settings(overlays)
     check_bucket_left_to_the_install()
-    check_no_postgres_cell_settings((), "defaults")
-    check_no_postgres_cell_settings(CLOUD, "cloud")
-    for key in POSTGRES_CELL_SETTINGS:
-        refused(
-            f"set {key} in settingsFile or postgres.settingsFile, not both",
-            *sets(f"settingsFile.{key}=1"),
-        )
+    check_no_vector_settings((), "defaults")
+    check_no_vector_settings(EKS, "eks")
+    check_no_vector_settings(CLOUD, "cloud")
     on = sets("cache.cloneMirrors=false", *EVERYTHING)
     check_only_web_pods_clone_no_mirror(render(*on), "the value alone")
     check_no_pod_has_mirror_switches(render(*sets(*EVERYTHING)), "defaults")
@@ -158,16 +148,11 @@ def main() -> None:
         refused(f"{want}, not secrets.extra", *sets(f"secrets.extra.{name}=true"))
         refused(f"{want}, not extraEnv", *sets(f"extraEnv[0].name={name}", "extraEnv[0].value=x"))
         field = name.removeprefix("LOOM_").lower()
-        not_there = "not settingsFile or postgres.settingsFile"
-        for values in ("settingsFile", "postgres.settingsFile"):
-            refused(
-                f"set {field} through cache.cloneMirrors, {not_there}",
-                *sets(f"{values}.{field}=true"),
-            )
-    print(
-        "cell values: only the workers pods clone git mirrors; the cell's settings exist, "
-        "the vector ones with postgres.host only"
-    )
+        refused(
+            f"set {field} through cache.cloneMirrors, not settingsFile",
+            *sets(f"settingsFile.{field}=true"),
+        )
+    print("cell values: only the workers pods clone git mirrors; the cell's settings exist")
 
 
 if __name__ == "__main__":

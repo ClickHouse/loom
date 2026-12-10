@@ -43,17 +43,13 @@ def test_a_cell_that_names_no_bucket_refuses_to_start(tmp_path: Path) -> None:
         Settings.model_validate(values)
 
 
-@pytest.mark.parametrize(
-    ("overlays", "postgres"),
-    [(helm_cell_values.CELL, True), (helm_cell_values.CLICKHOUSE_ONLY_CELL, False)],
-    ids=["postgres cell", "clickhouse-only cell"],
-)
-def test_only_a_postgres_cell_requires_codes_and_holds_codes_first_off(
-    tmp_path: Path, overlays: tuple[str, ...], postgres: bool
+@pytest.mark.parametrize("overlays", [helm_cell_values.CELL, helm_cell_values.CLICKHOUSE_ONLY_CELL])
+def test_a_cell_requires_codes_and_holds_codes_first_off_in_both_modes(
+    tmp_path: Path, overlays: tuple[str, ...]
 ) -> None:
     path = tmp_path / "loom.yaml"
     path.write_text(helm_cell_values.cell_settings_file(overlays))
     loaded = Settings.model_validate(read_settings_file(str(path), set(Settings.model_fields)))
-    assert loaded.vector_codec_required is postgres
-    assert loaded.vector_search_quantized_codes is not postgres
-    assert loaded.namespace_scan_ceiling_rows == (25_000 if postgres else 1_000_000)
+    assert loaded.vector_codec_required is True
+    assert loaded.vector_search_quantized_codes is False
+    assert loaded.namespace_scan_ceiling_rows == 25_000

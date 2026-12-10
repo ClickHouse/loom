@@ -79,10 +79,6 @@ settingsFile:
   memory_ask_recency_weight: 0.3
 ```
 
-With `postgres.host` set, the file also holds the entries of `postgres.settingsFile`,
-where an overlay that also serves ClickHouse-only deployments keeps its Postgres-only
-values; a key in both is refused.
-
 The chart always renders the settings file (an empty `settings` map when `settingsFile`
 is empty), mounts it at `/app/config/loom.yaml` on every pod and on the publish, reseal
 and rollback-check Jobs (each from its own copy, rendered with the Job), and rolls the
