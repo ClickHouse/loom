@@ -1501,6 +1501,26 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `created` | `bool` | Whether this call made the source. |
 | `changed` | `bool` | Whether this call wrote a row; false when the assignment was already as sent. |
 
+## `knowledge.source.worker_disconnect`
+
+Disconnect the caller's own worker accounts on one profile of a collection.
+
+`POST /v1/knowledge.source.worker_disconnect` · MCP `loom_knowledge_source_worker_disconnect` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the accounts are linked in. |
+| `worker_id` | `UUID` | required | Worker of the profile, as the accounts list names it. |
+| `profile_digest` | `str` | required | Digest of the profile. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: Loom reads through none of the caller's accounts on the profile; `denied`: the caller cannot disconnect here; `overloaded`: a writer holds an account row, so retry; `unavailable`: no source workers are provisioned. |
+| `accounts` | `int` | The caller's accounts found on the profile here, active or not. |
+| `credential` | `Literal['deleted', 'kept', 'pending', 'none']` | `deleted`: the worker deleted the stored token; `kept`: the credential is one an operator wrote, which stays with them; `pending`: the worker has not confirmed every account, so call again; `none`: no account was found. |
+| `copies` | `Literal['kept', 'none']` | `kept`: an active source reads through one of the accounts, and its stored copies are kept until the source is retired; `none` otherwise. |
+
 ## `knowledge.source.worker_enroll`
 
 Link the caller's own operator-provisioned worker account to an approved profile.

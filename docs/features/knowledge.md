@@ -554,6 +554,18 @@ the worker could not finish; start again). Loom passes the code to the worker an
 holds the token
 ([a person's own authorization](../architecture/mcp-source-worker-boundary.md#a-persons-own-authorization)).
 
+A member disconnects their own account on a profile with
+`knowledge.source.worker_disconnect`, or `loom knowledge source worker-disconnect
+--namespace <ns> --worker-id <id> --profile-digest <digest>`. Loom stops reading through
+the account at once, then asks the worker to delete the stored token, and answers what
+became of the credential: `deleted`; `kept`, for a credential an operator wrote, which
+the operator removes; `pending`, when the worker has not confirmed the deletion yet, so
+run it again; or `none`, when you have no account there. Sources that read through the
+account stop. Their stored copies are kept, stop being served once their access goes
+unconfirmed past the stale window, and are removed when the source is retired, so a
+disconnect deletes no document. Connecting again creates a new connection
+([worker account stores](../architecture/mcp-source-worker-boundary.md#worker-account-stores)).
+
 | Code                     | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `NAMESPACE_INACTIVE`     | `add`, `update`, `rotate` or `sync_now` names a namespace whose directory row is inactive, a collection the tree no longer holds, or a namespace deleted while the probe ran.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |

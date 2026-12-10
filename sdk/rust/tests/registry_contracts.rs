@@ -5049,6 +5049,31 @@ fn knowledge_source_worker_unlink() {
     assert!(encoded.is_object());
 }
 #[test]
+fn knowledge_source_worker_disconnect() {
+    let value: clickhouse_loom::WorkerDisconnectInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"worker_id\":\"sample\",\"profile_digest\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::WorkerDisconnectOutput =
+        serde_json::from_str("{\"status\":\"ok\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["accounts"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker_disconnect:accounts"
+    );
+    assert_eq!(
+        encoded["credential"],
+        serde_json::from_str::<serde_json::Value>("\"none\"").unwrap(),
+        "knowledge.source.worker_disconnect:credential"
+    );
+    assert_eq!(
+        encoded["copies"],
+        serde_json::from_str::<serde_json::Value>("\"none\"").unwrap(),
+        "knowledge.source.worker_disconnect:copies"
+    );
+}
+#[test]
 fn knowledge_source_worker_preview() {
     let value: clickhouse_loom::WorkerPreviewInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"worker_id\":\"sample\",\"profile_digest\":\"sample\",\"connection_id\":\"sample\",\"mode\":\"live\",\"selection\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

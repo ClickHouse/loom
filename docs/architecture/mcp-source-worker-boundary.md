@@ -761,10 +761,13 @@ their accounts and links in every namespace, and one of the owner removes the re
 ## Command line
 
 `loom knowledge source worker-profiles`, `worker-approve`, `worker-accounts`,
-`worker-enroll`, `worker-link`, `worker-unlink`, `worker-preview` and `worker-register`
-call these eight operations on a running server with the CLI's token, as an SDK caller does
-([CLI reference](../reference/cli.md)). Each prints the answer as JSON and exits 1 when
-its `status` is not `ok`. The preview and the registration read the selection from a
+`worker-enroll`, `worker-link`, `worker-unlink`, `worker-disconnect`, `worker-preview`
+and `worker-register` call these nine operations on a running server with the CLI's
+token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each prints the
+answer as JSON and exits 1 when its `status` is not `ok`. `worker-disconnect --namespace
+<ns> --worker-id <id> --profile-digest <digest>` prints one sentence for its `credential`
+word instead, one more when sources that read through the account keep stored copies,
+and also exits 1 for `pending`, so a script runs it again. The preview and the registration read the selection from a
 JSON file (`--selection-file`), and the registration reads the fingerprint and evidence
 from the preview's saved answer (`--preview-file`). The CLI sends no session protection
 declaration, so the server answers these commands `denied`, as it answers any caller
@@ -777,6 +780,43 @@ challenges and team reader links. Each row holds scoped identity, provenance, op
 bindings, generations and, for a challenge, its expiry; none holds a credential or an
 upstream endpoint. Issuing a challenge removes its connection's consumed and expired
 ones. Account revocation keeps its generation fence until erasure.
+
+A member ends their own accounts on one profile of a collection with
+`knowledge.source.worker_disconnect`, which names the worker and the profile digest and
+no connection or person: the accounts are read by the caller's own verified subject, so
+an earlier connection of the same person is reached too. The disconnect has two halves
+that fail apart, and Loom's comes first:
+
+- **What Loom writes.** In one authority transaction that holds the namespace's document
+  lock shared, each active account is locked, read again and revoked at the generation
+  that read found, with the caller's agent, session, actor and source class. From that
+  commit no live read, frame delivery or link check uses the account, whatever the
+  worker does. One call takes 32 accounts, active ones first. A collection an unfinished
+  erasure may reach answers `denied`: the erasure removes the accounts itself.
+- **What the worker deletes.** After the commit, and on no Postgres connection, Loom
+  sends the worker one `authorize_revoke` grant for each account found, active or
+  already revoked, all within 10 seconds. For a connection the person authorized, the
+  worker marks its binding record revoked and then deletes every version of its token
+  record ([credentials](mcp-source-worker.md#credentials)).
+- **What is kept.** A record an operator wrote is not deleted. No stored copy is deleted
+  and no source is retired: a source that read through the account stops at its next
+  turn or read, its copies stop being served once their access goes unconfirmed past the
+  stale window (`knowledge_source_acl_stale_seconds`), and they are removed when the
+  source is retired. A person who connects again gets a new connection.
+
+The answer's `credential` is one word for every account found: `deleted` when the worker
+confirmed each deletion; `kept` when a credential is an operator's record, the profile
+takes no person's authorization, or the routes file no longer names the worker or the
+profile (logged as `worker_credential_unreached` with the worker's id), so the operator
+removes it; `pending` when the worker did not confirm every account in time or an active
+account is left past the call's 32, so the caller calls again; `none` when the caller has
+no account there, which changes nothing. `copies` is `kept` when an active source of the
+collection reads through one of the accounts. A worker answer that is not exactly
+`{"status": "ok", "credential": "deleted" | "kept"}`, a refusal or a transport failure is
+`pending`, never `deleted`; `overloaded` is asked again with a fresh grant after a random
+wait of 100 to 300 ms until the 10 seconds end. A row lock another writer holds answers
+`overloaded`, and a caller who is no longer a member `denied`: an administrator's removal
+of a member does not delete that member's token, which the owner's deletion does.
 
 An account, its challenges and a reader link belong to an authenticated person, like a
 connected account: their `subject` column holds the canonical sign-in subject, which

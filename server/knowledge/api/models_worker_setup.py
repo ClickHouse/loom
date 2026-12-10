@@ -1,8 +1,8 @@
 """Source worker setup: for a collection administrator, the operator's provisioned
 profiles and the collection's approval of one; for a collection member, the approved
 profiles with their own account on each, linking that account, and linking it to a
-team worker source; for a collection writer, previewing and registering a worker source
-on that account."""
+team worker source, and disconnecting it; for a collection writer, previewing and
+registering a worker source on that account."""
 
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -300,6 +300,49 @@ class WorkerUnlinkOutput(BaseModel):
             " the name; `overloaded`: another write to the link landed first, so retry;"
             " `unavailable`: no source workers are provisioned."
         )
+    )
+
+
+class WorkerDisconnectInput(BaseModel):
+    """Disconnect the caller's own worker accounts on one profile of a collection.
+
+    Loom stops reading through them at once; the worker then deletes a token the caller
+    authorized. No stored copy is deleted."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+    org: _ScopeName = Field(description="Organization that owns the collection.")
+    namespace: _ScopeName = Field(description="Collection the accounts are linked in.")
+    worker_id: UUID = Field(description="Worker of the profile, as the accounts list names it.")
+    profile_digest: _ProfileDigest = Field(description="Digest of the profile.")
+
+
+class WorkerDisconnectOutput(BaseModel):
+    status: Literal["ok", "denied", "overloaded", "unavailable"] = Field(
+        description=(
+            "`ok`: Loom reads through none of the caller's accounts on the profile;"
+            " `denied`: the caller cannot disconnect here; `overloaded`: a writer holds an"
+            " account row, so retry; `unavailable`: no source workers are provisioned."
+        )
+    )
+    accounts: int = Field(
+        default=0,
+        description="The caller's accounts found on the profile here, active or not.",
+    )
+    credential: Literal["deleted", "kept", "pending", "none"] = Field(
+        default="none",
+        description=(
+            "`deleted`: the worker deleted the stored token; `kept`: the credential is one"
+            " an operator wrote, which stays with them; `pending`: the worker has not"
+            " confirmed every account, so call again; `none`: no account was found."
+        ),
+    )
+    copies: Literal["kept", "none"] = Field(
+        default="none",
+        description=(
+            "`kept`: an active source reads through one of the accounts, and its stored"
+            " copies are kept until the source is retired; `none` otherwise."
+        ),
     )
 
 

@@ -37,6 +37,10 @@ _BODIES = {
         "modes": ["live"],
         "expected_generation": "0",
     },
+    "knowledge.source.worker_disconnect": {
+        "worker_id": str(uuid.uuid4()),
+        "profile_digest": "a" * 64,
+    },
     "knowledge.source.worker_enroll": {
         "worker_id": str(uuid.uuid4()),
         "profile_digest": "a" * 64,
