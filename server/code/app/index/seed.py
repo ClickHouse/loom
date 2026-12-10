@@ -58,6 +58,8 @@ logger = logging.getLogger("loom.code_index.seed")
 FROM_KEY = "seed_from"
 CURSOR_KEY = "seed_cursor"
 CHOOSE, COPY, HEAL, EDGES, DEPENDENTS = "choose", "copy", "heal", "edges", "dependents"
+# The cursor while the build writes its head: the last step before the cursor clears.
+FINISH = "finish"
 # The base whose owed state the branch holds: set with the copy, cleared by the build's end
 # or by a give-up (which also removes that state).
 CARRIED_FROM_KEY = "seed_carried_from"
@@ -850,6 +852,9 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
         cfg.namespace,
         CURSOR_KEY,
         "",
+    # The head is written next: a cursor of `finish` with a head is this build publishing,
+    # not another build's finish (`id_seed.refresh`).
+    await repo.set_state(cfg.org, cfg.namespace, CURSOR_KEY, FINISH)
         detail=json.dumps({"built_from": base_ns, "at": int(time.time())}),
     )
     return {"done": files, "total": files, "stage": stage}

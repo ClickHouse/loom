@@ -52,7 +52,7 @@ async def refresh(repo: Any) -> None:
     loaded, and clears nothing; the map the read builds replaces the loaded one whole,
     never cleared first."""
     from server.code.app.index.seed import CURSOR_KEY as SEED_CURSOR_KEY
-    from server.code.app.index.seed import clear
+    from server.code.app.index.seed import FINISH, clear
 
     try:
         rows = await repo.state_values_for_keys([SEED_KEY, "git_head", SEED_CURSOR_KEY])
@@ -66,6 +66,9 @@ async def refresh(repo: Any) -> None:
         logger.warning("chunk id seeds not read: %s", e)
         return
     for org, ns in settled:
+        if rows[SEED_CURSOR_KEY][(org, ns)] == FINISH:
+            await repo.set_state(org, ns, SEED_CURSOR_KEY, "")
+            continue
         logger.info(
             "chunk id seed: %s/%s was finished by another build; its seed state goes", org, ns
         )

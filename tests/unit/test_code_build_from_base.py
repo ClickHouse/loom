@@ -445,6 +445,30 @@ class _EdgeRepo(_Repo):
             }
         )
         self.rows = rows  # path -> (row version, indexed commit)
+async def test_a_pass_keeps_the_seed_of_a_build_that_is_publishing() -> None:
+    """`_finish` sets the cursor to `finish` before `finish_first_index` writes the head, so
+    a refresh between the head and the cursor's clear drops the cursor and keeps the seed."""
+    from server.code.app.index import id_seed
+
+    head = "c" * 40
+    repo = _StateRepo(
+        {
+            "code-feat": {
+                seed.CURSOR_KEY: {"value": seed.FINISH, "detail": "{}"},
+                id_seed.SEED_KEY: {"value": "code-main"},
+                "git_head": {"value": head},
+            },
+        }
+    )
+    id_seed.reset()
+    await id_seed.refresh(repo)
+
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
+    assert await repo.get_state(_ORG, "code-feat", id_seed.SEED_KEY) == "code-main"
+    assert not await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY)
+    id_seed.reset()
+
+
         self.head = head
 
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
