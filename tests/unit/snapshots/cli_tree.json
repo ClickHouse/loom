@@ -17948,7 +17948,7 @@
         },
         {
          "dest": "attach",
-         "help": "Attach the prepared first cell: place its orgs, serve.",
+         "help": "Attach a prepared cell: place its orgs, serve.",
          "metavar": "attach"
         },
         {
