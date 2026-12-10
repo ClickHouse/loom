@@ -376,9 +376,9 @@ def test_list_prints_no_hash_for_a_sensitive_row(
     code, out, err = _run(capsys, "list")
     assert (code, err) == (0, "")
     assert out.split("\n") == [
-        f"deploy_window  process:release-bot      3d  2 pass, 1 fail  -  -  -  {LISTED}",
-        # The line of a row with no listed hash ends at its checks.
-        "pager_secret   human:alice@example.com  4h  0 pass, 0 fail  -  -  -",
+        f"deploy_window  process:release-bot      3d  2 pass, 1 fail  -  -  -  -  {LISTED}",
+        # The line of a row with no listed hash ends at its source column.
+        "pager_secret   human:alice@example.com  4h  0 pass, 0 fail  -  -  -  -",
         "2 pending",
         "",
     ]
@@ -434,9 +434,9 @@ def test_list_json_carries_the_citation_check(
     code, out, _ = _run(capsys, "list")
     assert out.split("\n")[:2] == [
         "returns_window  process:release-bot  3d  0 pass, 0 fail  -  "
-        f"1 found, 1 not_in_cited_revision  -  {LISTED}",
+        f"1 found, 1 not_in_cited_revision  -  -  {LISTED}",
         "deploy_window   process:release-bot  3d  0 pass, 0 fail  -  "
-        f"-                                 -  {LISTED}",
+        f"-                                 -  -  {LISTED}",
     ]
 
 
@@ -491,6 +491,84 @@ def test_show_prints_the_whole_value_and_the_hash_of_that_read(
     assert json.loads(out.partition("\n\n")[2]) == {"day": "Tuesday", "until": None}
 
 
+def _source(kind: str, state: str, *refs: str, source_class: str = "extracted") -> dict[str, Any]:
+    return {"source_class": source_class, "kind": kind, "refs": list(refs), "state": state}
+
+
+def test_show_prints_the_source_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` prints no source line under the time proposed, a reference
+    the server did not send, another word than the server's state, a class for a row
+    with none, or a line for an answer with no `source`."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    sources = {
+        "from_chat": _source("conversation", "readable", "thr-standup"),
+        "from_two": _source("contrast", "readable", "s-bad", "s-good", source_class="derived"),
+        "gone": _source("run", "unavailable"),
+        "nothing_kept": _source("observed", "none", source_class=""),
+        "unread": _source("learning", ""),
+        "typed": _source("manual", "not_recorded", source_class="asserted"),
+        "typed_bare": _source("manual", "not_recorded", source_class=""),
+        # A reference is printed on one line, whatever it holds.
+        "forged": _source("document", "readable", "docs/a.md\n  advice          accept"),
+    }
+    pending = [_proposal(key, source=source) for key, source in sources.items()]
+    pending.append(_proposal("older_server"))
+    rows = {f"id-of-{p['memory_key']}": _read(p["memory_key"]) for p in pending}
+    _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
+    printed = {}
+    for key in [*sources, "older_server"]:
+        _, out, _ = _run(capsys, "show", key)
+        head = _head(out)
+        assert head[2] == "  proposed        2027-01-12 09:00:00.000 (3d ago)"
+        printed[key] = head[3]
+    assert printed == {
+        "from_chat": "  source          conversation thr-standup (readable); class extracted",
+        "from_two": "  source          contrast s-bad, s-good (readable); class derived",
+        "gone": "  source          run (unavailable); class extracted",
+        "nothing_kept": "  source          observed (none)",
+        "unread": "  source          learning (not checked); class extracted",
+        "typed": "  source          not recorded; class asserted",
+        "typed_bare": "  source          not recorded",
+        "forged": "  source          document docs/a.md\\n  advice          accept (readable)"
+        "; class extracted",
+        # No `source` in the answer: the next line is the graded runs.
+        "older_server": "  graded runs     0 pass, 0 fail",
+    }
+
+
+def test_list_marks_an_unavailable_source(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the listing does not mark a proposal whose source cannot be read
+    between the checks and the hash, or marks any other state or a row with no
+    `source`."""
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(t=NOW).time)
+    pending = [
+        _proposal("gone", source=_source("conversation", "unavailable")),
+        _proposal("kept", source=_source("conversation", "readable", "thr-1")),
+        _proposal("unread", source=_source("run", "")),
+        _proposal("typed", source=_source("manual", "not_recorded")),
+        _proposal("older_server"),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(pending=pending))
+    code, out, err = _run(capsys, "list")
+    assert (code, err) == (0, "")
+    lines = out.split("\n")[:5]
+    assert [line.split()[0] for line in lines] == [
+        "gone",
+        "kept",
+        "unread",
+        "typed",
+        "older_server",
+    ]
+    assert [line.split("  ")[-1] for line in lines] == [LISTED] * 5
+    marks = [line.removesuffix(LISTED).rstrip().rsplit("  ", 1)[-1] for line in lines]
+    assert marks == ["unavailable", "-", "-", "-", "-"]
+    assert lines[0].endswith(f"-  -  unavailable  {LISTED}")
+
+
 def test_list_prints_the_advice_and_the_suite_state(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -507,9 +585,9 @@ def test_list_prints_the_advice_and_the_suite_state(
     # The advice and the suite state stand between the graded runs and the hash, which
     # stays last; between them the citations column is a dash for a row that cites nothing.
     assert out.split("\n") == [
-        f"deploy_window  process:release-bot  3d  2 pass, 0 fail  accept  -  satisfied  {LISTED}",
-        f"standup_time   process:release-bot  3d  0 pass, 3 fail  reject  -  failed     {LISTED}",
-        f"pager_rota     process:release-bot  3d  2 pass, 0 fail  -       -  -          {LISTED}",
+        f"deploy_window  process:release-bot  3d  2 pass, 0 fail  accept  -  satisfied  -  {LISTED}",
+        f"standup_time   process:release-bot  3d  0 pass, 3 fail  reject  -  failed     -  {LISTED}",
+        f"pager_rota     process:release-bot  3d  2 pass, 0 fail  -       -  -          -  {LISTED}",
         "3 pending",
         "",
     ]
@@ -601,7 +679,7 @@ def test_a_row_with_no_checks_prints_a_dash(
     _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
     _, out, _ = _run(capsys, "list")
     assert out.split("\n")[0] == (
-        f"deploy_window  process:release-bot  3d  0 pass, 0 fail  accept  -  -  {LISTED}"
+        f"deploy_window  process:release-bot  3d  0 pass, 0 fail  accept  -  -  -  {LISTED}"
     )
     _, out, _ = _run(capsys, "show", "deploy_window")
     assert _head(out)[4:] == [
@@ -627,7 +705,7 @@ def test_an_answer_without_the_fields_prints_dashes(monkeypatch: pytest.MonkeyPa
     listing = cli_proposals.render_list({"proposals": [row], "total": 1})
     # Five graded passes and `ready` advise nothing: the command derives no advice.
     assert listing.split("\n") == [
-        f"deploy_window  process:release-bot  3d  5 pass, 0 fail  -  -  -  {LISTED}",
+        f"deploy_window  process:release-bot  3d  5 pass, 0 fail  -  -  -  -  {LISTED}",
         "1 pending",
     ]
     shown = cli_proposals.render_show(row, _read("deploy_window"))
@@ -681,7 +759,7 @@ def test_a_title_with_a_control_character_is_printed_escaped(
     # An advice and a state this build has no word for are printed as sent, on one line.
     later = {"memory_key": "k", "advice": "wait\n", "checks": {"state": "queued\x1b[2J"}}
     [line, _] = cli_proposals.render_list({"proposals": [later], "total": 1}).split("\n")
-    assert line.split("  ")[-3:] == ["wait\\n", "-", "queued\\x1b[2J"]
+    assert line.split("  ")[-4:] == ["wait\\n", "-", "queued\\x1b[2J", "-"]
 
 
 def _citations(**more: Any) -> dict[str, Any]:
@@ -727,9 +805,9 @@ def test_the_counts_follow_the_advice(
     assert (code, err) == (0, "")
     assert out.split("\n")[:2] == [
         "returns_window  process:release-bot  3d  0 pass, 0 fail  accept  "
-        f"2 found, 1 not_in_cited_revision, 1 unchecked  -  {LISTED}",
+        f"2 found, 1 not_in_cited_revision, 1 unchecked  -  -  {LISTED}",
         "refund_days     process:release-bot  3d  0 pass, 0 fail  reject  "
-        f"3 found                                        -  {LISTED}",
+        f"3 found                                        -  -  {LISTED}",
     ]
 
 
@@ -808,7 +886,7 @@ def test_a_proposal_without_citations_prints_a_dash_and_no_citation_line(
     rows = {"id-of-deploy_window": _read("deploy_window")}
     _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
     _, out, _ = _run(capsys, "list")
-    line = f"deploy_window  process:release-bot  3d  0 pass, 0 fail  -  -  -  {LISTED}"
+    line = f"deploy_window  process:release-bot  3d  0 pass, 0 fail  -  -  -  -  {LISTED}"
     assert out.split("\n")[0] == line
     _, out, _ = _run(capsys, "show", "deploy_window")
     assert "citations" not in out and "note" not in out
@@ -830,7 +908,7 @@ def test_a_proposal_not_checked_on_the_page_says_so(
     _wired(monkeypatch, tmp_path, _Server(pending=pending, rows=rows))
     _, out, _ = _run(capsys, "list")
     assert out.split("\n")[0] == (
-        f"returns_window  process:release-bot  3d  0 pass, 0 fail  -  not checked  -  {LISTED}"
+        f"returns_window  process:release-bot  3d  0 pass, 0 fail  -  not checked  -  -  {LISTED}"
     )
     _, out, _ = _run(capsys, "show", "returns_window")
     assert _head(out)[4:] == [
@@ -848,7 +926,7 @@ def test_a_proposal_not_checked_on_the_page_says_so(
     listing = cli_proposals.render_list(
         {"proposals": [_proposal("k", citation_check=empty)], "total": 1}
     )
-    assert listing.split("\n")[0].split("  ")[-3] == "not checked"
+    assert listing.split("\n")[0].split("  ")[-4] == "not checked"
 
 
 def test_a_document_key_with_a_control_character_is_printed_escaped(

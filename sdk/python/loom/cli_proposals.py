@@ -14,12 +14,16 @@ who proposed it, how long ago, the graded runs that relied on it, the advice on 
 (`accept`, `reject`, or `-` for neither), its citations by verdict as the server checked
 them for the caller (`-` for a proposal that cites nothing, `not checked` for one the
 page's check did not read), the state of the checks of the regression suite that covers
-its key (`-` when the answer lists none) and its content hash. The listing serves no hash
-for a row marked `high`, so that row's line ends without one.
+its key (`-` when the answer lists none), `unavailable` when the source its writer stated
+cannot be read (`-` otherwise) and its content hash. The listing serves no hash for a row
+marked `high`, so that row's line ends without one.
 
 `show` prints each pending proposal under one key whole, as `memory.get_by_id` reads it,
 with the `content_sha256` the server answers for that read. An acceptance sends that
-hash. The command computes no hash. Above the hash it prints the advice with one line
+hash. The command computes no hash. Under the time it was proposed it prints the source
+its writer stated: the kind, the ids the caller can read, the state (`not checked` when
+the server could not read it, `not recorded` for a proposal with no source) and the class
+the server stamped on the row. Above the hash it prints the advice with one line
 for each reason, the citations (the count per verdict, the count per reason, one line for
 each cited document the caller can read, with its quotes that were not found when the
 proposal was written and its namespace when that is not the proposal's, and the server's
@@ -165,6 +169,27 @@ def _checks(row: Mapping[str, Any]) -> Mapping[str, Any]:
     return _mapping(row.get("checks"))
 
 
+def _source(row: Mapping[str, Any]) -> list[str]:
+    """The line for the source the proposal's writer stated, as the server answers it:
+    the kind, the ids when the caller can read them, the state and the row's class. No
+    line for an answer with no `source`."""
+    source = _mapping(row.get("source"))
+    if not source:
+        return []
+    stamped = f"; class {_line(source['source_class'])}" if source.get("source_class") else ""
+    state = source.get("state") or ""
+    if state == "not_recorded":
+        return [f"  source          not recorded{stamped}"]
+    refs = ", ".join(_line(ref) for ref in source.get("refs") or [])
+    named = f"{_line(source.get('kind'))} {refs}".rstrip()
+    return [f"  source          {named} ({_line(state) if state else 'not checked'}){stamped}"]
+
+
+def _source_mark(row: Mapping[str, Any]) -> str:
+    """`unavailable` for a proposal whose stated source cannot be read, else `-`."""
+    return "unavailable" if _mapping(row.get("source")).get("state") == "unavailable" else "-"
+
+
 # How many of the rows a proposal contradicted `show` names; the rest are counted.
 _CONTRADICTED_SHOWN = 5
 
@@ -257,8 +282,8 @@ def _evidence(row: Mapping[str, Any], namespace: object) -> list[str]:
 
 def render_list(answer: Mapping[str, Any]) -> str:
     """The listing as lines: key, proposer, age, graded runs, the server's advice, the
-    citations by verdict, the state of the suite's checks and the listed hash, then how
-    many are pending."""
+    citations by verdict, the state of the suite's checks, whether the stated source
+    cannot be read and the listed hash, then how many are pending."""
     rows = [r for r in answer.get("proposals") or [] if isinstance(r, Mapping)]
     if not rows:
         return "No pending proposals."
@@ -271,11 +296,12 @@ def render_list(answer: Mapping[str, Any]) -> str:
             _line(r.get("advice") or "-"),
             _citation_counts(r),
             _line(_checks(r).get("state") or "-"),
+            _source_mark(r),
             _line(r.get("content_sha256") or ""),
         )
         for r in rows
     ]
-    widths = [max(len(row[column]) for row in cells) for column in range(8)]
+    widths = [max(len(row[column]) for row in cells) for column in range(9)]
     lines = [
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
         for row in cells
@@ -286,15 +312,16 @@ def render_list(answer: Mapping[str, Any]) -> str:
 
 
 def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
-    """One proposal: who proposed it and when, its graded runs, the server's advice,
-    citation check, contradictions and checks, and the hash of this read, then the value
-    whole. A value that is not text is printed as JSON."""
+    """One proposal: who proposed it and when, the source its writer stated, its graded
+    runs, the server's advice, citation check, contradictions and checks, and the hash
+    of this read, then the value whole. A value that is not text is printed as JSON."""
     value = read.get("value")
     text = value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=False)
     head = [
         _line(row.get("memory_key")),
         f"  proposer        {_line(row.get('actor') or '-')}",
         f"  proposed        {_line(row.get('created_at'))} ({_age(row.get('created_at'))} ago)",
+        *_source(row),
         f"  graded runs     {_graded(row)}",
         *_evidence(row, read.get("namespace")),
         f"  content_sha256  {_line(read.get('content_sha256') or '-')}",

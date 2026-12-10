@@ -1665,8 +1665,13 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads behind `memory.proposals`: the count, the locate in either order and the
     preview fetch, with and without the prefix, tags and keys, under the whole namespace or
     a narrowed scope. The handlers case fills `count_only` and its stub locates no row,
-    which leaves the filtered locate and the fetch undriven."""
+    which leaves the filtered locate and the fetch undriven. Then the reads of the
+    sources a page states: the live threads, the kinds of the review candidates and the
+    sessions that hold a run."""
+    from server.knowledge.store import conversations
+    from server.memory.store import learnings
     from server.memory.store import proposals as store
+    from server.tasks.store import runs
 
     scope = (
         WHOLE_NAMESPACE
@@ -1687,6 +1692,9 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         oldest_first=c["order"] == "oldest",
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
+    await conversations.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
+    await learnings.candidate_kinds(ORG, NS, [_UUID], ch=ch)
+    await runs.sessions_with_runs(ch, ORG, NS, ["s1", "s2"])
 
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:

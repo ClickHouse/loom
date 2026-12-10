@@ -321,12 +321,29 @@ on every row from the token and the operation. The `source_class` values are in
 
 `memory.provenance` returns both, plus:
 
-- `source_trace` and a `source_kind` derived from it (`conversation`, `extracted`,
-  `observed`, `consolidated`, `app`, `manual`, `other`);
+- `source_trace` and a `source_kind` derived from it, with a `source_label` in words;
 - the `source_resource_id` the writer cited;
 - the conversation `thread_id` and `thread_exists` (false when the namespace does not
-  record transcripts, or the transcript is gone);
+  record transcripts, when the transcript is gone, and when the caller's read scope does
+  not read it: a token narrowed to one user or one session reads none);
 - the authored links (`memory.link`) touching the row.
+
+The first rule that matches the trace names the kind. The `source` of a listed
+[proposal](writing.md#proposals) names its `kind` by the same rules.
+
+| `source_trace`                                            | `source_kind`  |
+| --------------------------------------------------------- | -------------- |
+| empty                                                     | `manual`       |
+| `conversation:<thread>`                                   | `conversation` |
+| `learning:<candidate>`                                    | `learning`     |
+| `run:<run>`                                               | `run`          |
+| `contrast:<session><<session>`                            | `contrast`     |
+| `curated_doc://<address>#<heading>`                       | `document`     |
+| `extract:...`, `pipeline:set_from_messages`               | `extracted`    |
+| `observe...`                                              | `observed`     |
+| `consolidate...`, `memory.consolidate`, `profile.fold...` | `consolidated` |
+| any other `<scheme>://...`                                | `app`          |
+| anything else                                             | `other`        |
 
 Search hits carry `source_class` and `verified`, which the optional trust term
 (`LOOM_MEMORY_SEARCH_TRUST_WEIGHT`) reads.
