@@ -2,8 +2,8 @@
 by the plane's `IndexSpec`.
 
 A defect these fail on: a state statement that names another plane's state table, a
-cap or min-rows setting read at import instead of at call time, and a state statement
-sent while the index is turned off.
+cap setting read at import instead of at call time, and a state statement sent while
+the index is turned off.
 """
 
 from __future__ import annotations
@@ -32,13 +32,11 @@ def test_another_spec_renders_its_own_state_table() -> None:
         assert "loom.other_vector_state" in text, name
 
 
-def test_the_document_spec_reads_its_settings_when_called(
+def test_the_document_spec_reads_its_cap_when_called(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "knowledge_vector_index_max_namespaces_per_org", 7)
-    monkeypatch.setattr(settings, "knowledge_vector_index_min_chunks", 1234)
     assert DOCUMENT_INDEX.cap() == 7 and not state.disabled(DOCUMENT_INDEX)
-    assert DOCUMENT_INDEX.min_rows() == 1234
     monkeypatch.setattr(settings, "knowledge_vector_index_max_namespaces_per_org", 0)
     assert state.disabled(DOCUMENT_INDEX)
 

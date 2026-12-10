@@ -35,7 +35,7 @@ from typing import Any, Final, NamedTuple
 
 @dataclass(frozen=True)
 class IndexSpec:
-    """The names one plane's index goes by, and its two settings, which core reads
+    """The names one plane's index goes by, and its cap setting, which core reads
     through the spec at call time, as a LIVE setting is read."""
 
     # The index table and the state table, each `loom.`-qualified.
@@ -47,11 +47,9 @@ class IndexSpec:
     migration: int
     # The worker that builds the index, as its registry row names it.
     worker: str
-    # The plane's settings: the namespaces of one org that may hold an index (0 turns
-    # the index off for the deployment), and the rows a namespace holds before an
-    # index is worth building.
+    # The namespaces of one org that may hold an index (0 turns the index off for the
+    # deployment).
     cap: Callable[[], int]
-    min_rows: Callable[[], int]
 
     @property
     def index_name(self) -> str:

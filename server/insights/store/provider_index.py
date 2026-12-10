@@ -17,8 +17,8 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 
 # TRUNCATE is refused above the server's table-size limit unless the statement lifts
 # it; a publication runs under a drained fence and must not wait for an operator.
-TRUNCATE = "TRUNCATE TABLE loom.chunk_vectors SYNC SETTINGS max_table_size_to_drop = 0"
-_ROWS = "SELECT count() AS rows FROM loom.chunk_vectors"
+TRUNCATE = f"TRUNCATE TABLE {DOCUMENT_INDEX.index_table} SYNC SETTINGS max_table_size_to_drop = 0"
+_ROWS = f"SELECT count() AS rows FROM {DOCUMENT_INDEX.index_table}"
 
 
 async def reset_derived_index(dimensions: int, *, ch: _CHClient | None = None) -> None:

@@ -9,11 +9,10 @@ from server.core.vectors.index import build
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
 from server.knowledge.domain import vector_index as docs
-from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from server.workers import pass_context
 
-WORKER = DOCUMENT_INDEX.worker
+WORKER = docs.DOCUMENT_INDEX.worker
 
 
 def _model() -> str:
@@ -30,7 +29,7 @@ HOOKS = build.BuildHooks(
     set_cursor=pass_context.set_cursor,
 )
 DOCUMENTS = build.Plane(
-    DOCUMENT_INDEX,
+    docs.DOCUMENT_INDEX,
     repo,
     HOOKS,
     batch_rows=docs.FILL_BATCH_ROWS,

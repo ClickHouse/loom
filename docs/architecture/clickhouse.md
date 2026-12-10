@@ -944,11 +944,10 @@ table's partition metadata.
 
 The worker runs one index engine that any source table can use
 (`server/core/vectors/index/`). The engine takes an `IndexSpec`: a plane's index and
-state tables, the state table's migration, its worker and its two settings, read at
-call time (`knowledge_vector_index_max_namespaces_per_org` and
-`knowledge_vector_index_min_chunks` for documents). It renders every state statement
-for the spec's state table. The build reaches the plane through a `Plane`: the spec,
-an `IndexStore` with the statements on the source and index tables
+state tables, the state table's migration, its worker and its cap setting, read at
+call time (`knowledge_vector_index_max_namespaces_per_org` for documents). It renders
+every state statement for the spec's state table. The build reaches the plane through
+a `Plane`: the spec, an `IndexStore` with the statements on the source and index tables
 (`server/knowledge/store/vector_index.py` for documents), `BuildHooks` with the
 erasure steps, the embedder's model and the worker's pass context, and the plane's
 own rules: the rows of a fill statement, the spare keys of a search, the key's parse
