@@ -768,6 +768,23 @@ reads carries them. A namespace's readers get their own namespace's numbers from
 `sync.copies_expired_at` is within the last seven days), counted over the sources the
 list shows, beside `copy_counts.withheld_sources`.
 
+### What differs from a source read through the operator's worker
+
+An assigned source's copies are read by every reader of its namespace on the strength of
+the worker subject's reads, within the two time bounds
+([where an assigned source lives](#where-an-assigned-source-lives),
+[copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)). A
+source that is revoked or that nobody verifies loses its copies
+([a worker subject's turn](#a-worker-subjects-turn),
+[copies of a connection nobody verified](#copies-of-a-connection-nobody-verified)). An
+assigned source syncs under either storage authority
+([a worker subject's turn](#a-worker-subjects-turn)).
+
+A source read through the operator's source worker keeps owner-only copies, served on
+evidence of the owner's own access, and is refreshed only under the Postgres knowledge
+authority; its requirements, with the test that shows each, are in
+[requirements and their tests](mcp-source-worker-boundary.md#requirements-and-their-tests).
+
 ### Many sources in one org
 
 Three bounds decide how an org with thousands of assigned sources behaves:
