@@ -1380,6 +1380,45 @@ describe("Skills", () => {
     expect(within(dialog).queryByText(/other than you publishes this draft/)).toBeNull();
   });
 
+  const WAITS = "Waits for an administrator other than its author, signed in as a person.";
+  /** The cell of the State row. */
+  const stateCell = () => screen.getByText("State", { selector: "dt" }).nextElementSibling as HTMLElement;
+
+  // Fails if the State row prints the waiting line while the decision bar prints why the
+  // draft may have nobody to publish it, or the two print different sentences.
+  it("the State row and the bar say the same", async () => {
+    const reason =
+      "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; an administrator whose token carries the role can publish it now.";
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, state: "unpublished", no_publisher: "no_other_admin" });
+    at("/skills?skill=ns/deploy-notes");
+    render(<Skills />);
+    const decision = await screen.findByRole("region", { name: "Decision" });
+    expect(within(decision).getByText(reason)).toBeVisible();
+    expect(within(stateCell()).getByText(reason)).toBeVisible();
+    expect(screen.queryByText(WAITS)).toBeNull();
+    // Over a published skill too, where the row prints no waiting line.
+    cleanup();
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, no_publisher: "no_other_admin" });
+    render(<Skills />);
+    await screen.findByRole("region", { name: "Decision" });
+    expect(within(stateCell()).getByText(reason)).toBeVisible();
+  });
+
+  // Fails if a server that answers no code, or one this page has no words for, changes what
+  // the State row prints.
+  it("prints the waiting line when the server answers no code", async () => {
+    at("/skills?skill=ns/deploy-notes");
+    for (const answered of [{}, { no_publisher: "" }, { no_publisher: "a_later_code" }]) {
+      vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, state: "unpublished", ...answered });
+      render(<Skills />);
+      const decision = await screen.findByRole("region", { name: "Decision" });
+      expect(within(stateCell()).getByText(WAITS)).toBeVisible();
+      expect(screen.queryByText(/a_later_code/)).toBeNull();
+      expect(within(decision).queryByRole("button", { name: "Members…" })).toBeNull();
+      cleanup();
+    }
+  });
+
   /** `count` published skills of the header's namespace, named by their place from `from`. */
   const many = (count: number, from = 0): SkillRow[] =>
     Array.from({ length: count }, (_, i) => ({

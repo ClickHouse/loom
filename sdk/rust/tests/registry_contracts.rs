@@ -15129,6 +15129,11 @@ fn skill_get() {
         "skill.get:operations"
     );
     assert_eq!(
+        encoded["no_publisher"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.get:no_publisher"
+    );
+    assert_eq!(
         encoded["forked"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "skill.get:forked"
@@ -15224,6 +15229,11 @@ fn skill_save() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "skill.save:current"
     );
+    assert_eq!(
+        encoded["no_publisher"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.save:no_publisher"
+    );
 }
 #[test]
 fn skill_fork() {
@@ -15283,6 +15293,11 @@ fn skill_fork() {
         encoded["current"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "skill.fork:current"
+    );
+    assert_eq!(
+        encoded["no_publisher"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "skill.fork:no_publisher"
     );
     assert_eq!(
         encoded["forked_from"],

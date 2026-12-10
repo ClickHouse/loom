@@ -9,8 +9,8 @@
 seams of a save, a fork, a delete, a decision, a listing or a usage report that reach
 other stores: the fleet gate, the namespace kinds, the namespace's claim, the role
 gate, the alias directory, the namespaces the caller took up, the audit log, the
-request ledger, the namespace's retention, and the run ledger and the memory store a
-revision's evidence is read from. The role gate answers from the token's role claims, as
+request ledger, the namespace's retention, the count of the namespace's admin grants,
+and the run ledger and the memory store a revision's evidence is read from. The role gate answers from the token's role claims, as
 `tests/unit/test_reviewer_rule.py` does, and so does the check a fork or a save with
 evidence makes of another namespace (`authz.row_in_scope`).
 
@@ -50,6 +50,8 @@ from tests.unit.principals import NAMESPACE, ORG
 
 # The namespace a fork copies from.
 ORIGINAL = "platform"
+# An administrator of the namespace who saves no revision.
+OTHER_ADMIN = "second-admin@example.com"
 
 _LIST = (
     "namespace",
@@ -156,6 +158,13 @@ class Skills:
         self.memories_fail = False
         self.scopes_asked: list[str] = []
         self.claimed = False
+        # The subjects that hold a live admin grant on the namespace (one who saves
+        # nothing, so a draft has someone to publish it unless a test says otherwise),
+        # what each count of them was asked (the subjects it leaves out, and whether
+        # the namespace's claim was held), and whether the count fails.
+        self.admins: list[str] = [OTHER_ADMIN]
+        self.admins_asked: list[tuple[tuple[str, ...], bool]] = []
+        self.admins_fail = False
 
     def add(self, name: str, seq: int, act: str, revision: int, sha: str, **fields: Any) -> None:
         """A row another call, or a later build, wrote."""
@@ -463,6 +472,15 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     async def retention_days(org: str, namespace: str, **_: Any) -> int:
         return store.retention_days
 
+    async def count_active_admins(
+        org: str, namespace: str, *, excluding: Sequence[str] = (), ch: Any = None
+    ) -> int:
+        store.admins_asked.append((tuple(excluding), store.claimed))
+        if store.admins_fail:
+            raise RuntimeError("the grants read failed")
+        left_out = {subject.lower() for subject in excluding}
+        return sum(subject.lower() not in left_out for subject in store.admins)
+
     monkeypatch.setattr(skill_evidence.runs, "existing_run_ids", existing_run_ids)
     monkeypatch.setattr(skill_evidence.id_liveness, "live_or_merged", live_or_merged)
     monkeypatch.setattr(skill_fetches, "fetch_groups", store.fetch_groups)
@@ -476,6 +494,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     monkeypatch.setattr(authz.CachedGate, "admits", admits)
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(skills, "namespaces_to_search", to_search)
+    monkeypatch.setattr(skills.grants_repo, "count_active_admins", count_active_admins)
     monkeypatch.setattr(namespace_membership, "taken_up", taken_up)
     return store
 

@@ -194,6 +194,10 @@ export interface SkillDetail {
   /** Who saved the answered revision; empty when sign-in is off. */
   author?: string;
   contributors?: string[];
+  /** Why the answered draft may have nobody to publish it: `sign_in_off` or
+   *  `no_other_admin`. Empty when someone may, for a revision that is no draft, and from a
+   *  server that answers no such field; a later server may answer another code. */
+  no_publisher?: string;
   open_draft?: SkillOpenDraft | null;
   /** The operations and tools the answered revision named when it was saved, against the
    *  serving build. A stored name has no place in the text. */

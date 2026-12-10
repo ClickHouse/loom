@@ -16,7 +16,9 @@ The same files saved with other entries are a new revision while the latest one 
 still be published.
 
 A saved revision is a draft: its namespace's writers read it, and no session is served
-it.
+it. The answer of a save that wrote says when the grants name nobody who may publish
+the draft (`no_publisher`, `skills.no_publisher_of`), read after the claim is released;
+a read that fails leaves the answer without it.
 
 `save_files` is that write, for the files a caller sent (`handle_skill_save`) and for
 the files the server read from another namespace's skill (`skill.fork`, in
@@ -51,7 +53,7 @@ from server.identity.api.models_skills import (
 from server.identity.app import skill_evidence
 from server.identity.app.caller_home import is_memory_home
 from server.identity.app.namespace_kinds import kind_map
-from server.identity.app.skills import asks_to_be_listed, checked, notes
+from server.identity.app.skills import asks_to_be_listed, checked, no_publisher_of, notes
 from server.identity.domain.skill_decide import EVIDENCE, names_other_evidence
 from server.identity.domain.skill_drafts import (
     NOTE_CHARS_MAX,
@@ -258,7 +260,13 @@ async def save_files(
             org, namespace, files, report, operations, state, author, auth, note=note, origin=origin
         )
         await repo.insert_rows([row])
-    return answer(written=True, revision=state.next_revision, revision_state=DRAFT)
+    # After the claim is released: the hint reads grants and keeps no writer waiting.
+    return answer(
+        written=True,
+        revision=state.next_revision,
+        revision_state=DRAFT,
+        no_publisher=await no_publisher_of(org, namespace, row["contributors"]),
+    )
 
 
 async def handle_skill_save(input: SkillSaveInput) -> SkillSaveOutput:

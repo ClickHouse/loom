@@ -14849,6 +14849,7 @@ type SkillForkOutput struct {
 	Findings      *[]SkillNote              `json:"findings,omitempty"`
 	Operations    *[]SkillOperation         `json:"operations,omitempty"`
 	Current       Optional[SkillCurrent]    `json:"current,omitempty"`
+	NoPublisher   *string                   `json:"no_publisher,omitempty"`
 	ForkedFrom    Optional[SkillForkedFrom] `json:"forked_from,omitempty"`
 }
 
@@ -14904,6 +14905,7 @@ type SkillGetOutput struct {
 	Contributors    *[]string                   `json:"contributors,omitempty"`
 	OpenDraft       Optional[SkillOpenDraft]    `json:"open_draft,omitempty"`
 	Operations      *[]SkillOperation           `json:"operations,omitempty"`
+	NoPublisher     *string                     `json:"no_publisher,omitempty"`
 	Forked          *bool                       `json:"forked,omitempty"`
 	ForkedFrom      Optional[SkillForkedFrom]   `json:"forked_from,omitempty"`
 	History         *[]SkillHistoryEntry        `json:"history,omitempty"`
@@ -15028,6 +15030,7 @@ type SkillSaveOutput struct {
 	Findings      *[]SkillNote           `json:"findings,omitempty"`
 	Operations    *[]SkillOperation      `json:"operations,omitempty"`
 	Current       Optional[SkillCurrent] `json:"current,omitempty"`
+	NoPublisher   *string                `json:"no_publisher,omitempty"`
 }
 
 // SkillSource is a model used by Loom operations.
