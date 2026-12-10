@@ -8251,9 +8251,13 @@ async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluste
 _STAMP_SQL = "SELECT stamp FROM loom.namespace_write_stamps WHERE org = $1 AND namespace = $2"
 
 
-async def _blocked_by(holder: Any) -> None:
-    """Wait until another session waits on a lock `holder` holds."""
+async def _until_lock_waited(holder: Any, waiter: asyncio.Task[Any]) -> None:
+    """Wait until another session waits on a lock `holder` holds. `waiter` is the task
+    meant to wait: should it end first, its own error is raised."""
     for _ in range(200):
+        if waiter.done():
+            waiter.result()
+            raise AssertionError("the task ended without waiting on the held lock")
         # pg_stat_activity is read once per transaction unless its snapshot is cleared.
         await holder.execute("SELECT pg_stat_clear_snapshot()")
         if await holder.fetchval(
@@ -8388,7 +8392,7 @@ async def test_a_chunked_set_answers_only_once_its_stamp_committed(
     try:
         started = await pg_conn.fetchval("SELECT clock_timestamp()")
         written = asyncio.create_task(chunked(ns))
-        await _blocked_by(pg_conn)
+        await _until_lock_waited(pg_conn, written)
         await asyncio.sleep(0.5)  # well within the lock timeout
         assert not written.done()
     finally:
@@ -8507,22 +8511,23 @@ async def test_a_raise_that_waits_on_a_later_raise_keeps_the_later_stamp(
         async with pg.transaction() as conn:
             await write_stamps.raise_stamps(conn, [(org, ns)])
 
-    hold = pg_conn.transaction()
-    await hold.start()
+    raised: asyncio.Task[None] | None = None
     try:
-        await pg_conn.execute(
-            "UPDATE loom.namespace_write_stamps SET stamp = $3 WHERE org = $1 AND namespace = $2",
-            org,
-            ns,
-            later,
-        )
-        raised = asyncio.create_task(raise_one())
-        await _blocked_by(pg_conn)
-    finally:
-        await hold.commit()
-    try:
+        async with pg_conn.transaction():
+            await pg_conn.execute(
+                "UPDATE loom.namespace_write_stamps SET stamp = $3 "
+                "WHERE org = $1 AND namespace = $2",
+                org,
+                ns,
+                later,
+            )
+            raised = asyncio.create_task(raise_one())
+            await _until_lock_waited(pg_conn, raised)
         await raised
     finally:
+        if raised is not None and not raised.done():
+            raised.cancel()
+            await asyncio.gather(raised, return_exceptions=True)
         await pg.close_pool()
     assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == later
 

@@ -305,13 +305,13 @@ async def test_a_stamp_that_fails_fails_the_direct_write_with_503(
 @pytest.mark.parametrize(
     ("table", "row"),
     [
-        ("loom.memory", ROW),
-        ("loom.memory_embeddings", {**ROW, "scope": ""}),
-        ("loom.entity_edges", ROW),
-        ("loom.memory_records", {"org": "o", "namespace": ""}),
+        pytest.param("loom.memory", ROW, id="publication"),
+        pytest.param("loom.memory_embeddings", {**ROW, "scope": ""}, id="unshared-embedding"),
+        pytest.param("loom.entity_edges", ROW, id="table-not-stamped"),
+        pytest.param("loom.memory_records", {"org": "o", "namespace": ""}, id="no-namespace"),
     ],
 )
-async def test_a_publication_an_unplaned_table_or_a_row_with_no_namespace_raises_no_stamp(
+async def test_a_write_with_nothing_to_stamp_raises_no_stamp(
     conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]], table: str, row: Any
 ) -> None:
     await ch.insert(table, [row])
