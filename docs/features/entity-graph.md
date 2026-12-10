@@ -50,11 +50,11 @@ edges of the entities its writer declared, never its text.
    interjections, light verbs and two-character tokens are dropped, and so is text longer than 256 characters as written
    or once normalised (NFKC turns `ﬁ` into `fi`), on write and in an `entity_filter`; a point write refuses such a fact
    subject or object instead. Within a namespace, a new name that nearly matches a known one (another spelling of its
-   separators, a typo in a long word) resolves to it through `loom.entity_canonical_map`. Names whose numbers differ
-   (`release 1.11.0`, `release 1.1.10`) and two paths whose segments differ in a letter, digit or dot
-   (`app/decision.py`, `app/decisions.py`; `server.config.py`, `serverconfig.py`) stay two nodes however close their
-   spelling. A word that holds a slash or a dot is a path; a leading slash or a diff's `a/` or `b/` side does not make
-   a path different.
+   separators, a typo in a long word) resolves to it through `loom.entity_canonical_map`. Names whose digits differ or
+   are grouped another way (`release 1.11.0`, `release 1.1.10`; `2026-01-05`, `20260105`) and two paths whose segments
+   differ in a letter, digit or dot (`app/decision.py`, `app/decisions.py`; `server.config.py`, `serverconfig.py`) stay
+   two nodes however close their spelling. A word that holds a slash or a dot is a path; a leading slash or a diff's
+   `a/` or `b/` side does not make a path different.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a

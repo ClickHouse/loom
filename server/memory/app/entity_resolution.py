@@ -108,24 +108,23 @@ _DIFF_SIDE_RE = re.compile(r"^/*[ab]/")
 
 def _identifier_mismatch(a: str, b: str) -> bool:
     """Whether two canonical names are different identifiers that the character
-    ratio cannot tell apart: names whose numbers differ (`v1.11.0`, `v1.1.10`)
+    ratio cannot tell apart: names whose digit runs differ (`v1.11.0`, `v1.1.10`)
     or whose paths differ (`app/decision.py`, `app/decisions.py`). A word holding
-    a slash or a dot is a path: two such words in one place must be one path, so
-    the words around them keep their typo merges (`ci/cd pipline for node.js`),
-    and names of unequal word counts that both hold one are compared whole
-    (`my notes.txt`, `my_notes.txt`). Separators inside a segment other than a
-    dot, leading slashes and a diff's `a/` or `b/` side only spell one path
-    another way."""
+    a slash or a dot is a path. When the paths of both names are one path each, in
+    order, the other words keep their typo merges (`ci/cd pipline for node.js`);
+    otherwise the names are compared whole, as one path (`my notes.txt`,
+    `my_notes.txt`). Separators inside a segment other than a dot, leading
+    slashes and a diff's `a/` or `b/` side only spell one path another way."""
 
     if _DIGIT_RUN_RE.findall(a) != _DIGIT_RUN_RE.findall(b):
         return True
-    words_a, words_b = a.split(), b.split()
-    if len(words_a) != len(words_b):
-        return any(map(_is_path, words_a)) and any(map(_is_path, words_b)) and _paths_differ(a, b)
-    return any(
-        _is_path(x) and _is_path(y) and _paths_differ(x, y)
-        for x, y in zip(words_a, words_b, strict=True)
-    )
+    paths_a = [word for word in a.split() if _is_path(word)]
+    paths_b = [word for word in b.split() if _is_path(word)]
+    if not (paths_a and paths_b):
+        return False
+    if len(paths_a) == len(paths_b) and not any(map(_paths_differ, paths_a, paths_b)):
+        return False
+    return _paths_differ(a, b)
 
 
 def _is_path(word: str) -> bool:
@@ -143,9 +142,10 @@ def _segment_spellings(canon: str) -> set[tuple[str, ...]]:
 
 
 def _segments(text: str) -> tuple[str, ...]:
-    # A dot stays: `server.config.py` and `serverconfig.py` are two files.
+    # A dot inside a segment stays (`server.config.py` and `serverconfig.py` are two
+    # files); one that ends it closes an abbreviation (`u.s.` is `u.s`).
     return tuple(
-        ".".join(map(_compact_canonical, part.split(".")))
+        ".".join(map(_compact_canonical, part.split("."))).rstrip(".")
         for part in text.split("/")
         if _compact_canonical(part)
     )
@@ -526,7 +526,13 @@ async def resolve_entities_for_write(
         if not decision.mention_text:
             continue
         existing = by_mention.get(decision.mention_text) or {}
-        canonical = _redirected(decision, redirects)
+        canonical = redirects.get(decision.canonical_text, decision.canonical_text)
+        if canonical != decision.canonical_text and _identifier_mismatch(
+            decision.mention_text, canonical
+        ):
+            # `a/b/x.py` and `x.py` both spell `b/x.py` but are two files: the flip
+            # moves the cluster, and this mention keeps its canonical.
+            canonical = decision.canonical_text
         resolved[decision.mention_text] = canonical
         insert_rows.append(
             {
@@ -587,16 +593,6 @@ async def resolve_entities_for_write(
         except Exception:  # noqa: BLE001 — a failed map write must not fail the ingest
             pass
     return resolved
-
-
-def _redirected(decision: EntityResolutionDecision, redirects: dict[str, str]) -> str:
-    """The decision's canonical after a flip moved its cluster, unless the identifier
-    guard refuses the new one: two names that each spell the old canonical can still
-    be two files (`a/b/x.py` and `x.py` both spell `b/x.py`)."""
-    target = redirects.get(decision.canonical_text, decision.canonical_text)
-    return (
-        decision.canonical_text if _identifier_mismatch(decision.mention_text, target) else target
-    )
 
 
 async def lookup_canonical_entities(

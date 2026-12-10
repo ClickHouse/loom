@@ -161,6 +161,7 @@ def test_short_name_guard_allows_long_token_typos() -> None:
         ("meeting notes final.docx", "meeting notes finals.docx"),
         ("team meeting notes.txt", "team_meeting_note.txt"),
         ("server/memory/app/decision.py", "server memory app decisions.py"),
+        ("server/memory/app/.env", "server/memory/app/env"),
     ],
     ids=[
         "path-segment",
@@ -178,6 +179,7 @@ def test_short_name_guard_allows_long_token_typos() -> None:
         "spaced-file-name",
         "respelled-file-name",
         "slashes-for-spaces",
+        "dot-file",
     ],
 )
 def test_identifier_guard_keeps_different_paths_and_numbers_apart(mention, candidate) -> None:
@@ -204,6 +206,8 @@ def test_identifier_guard_keeps_different_paths_and_numbers_apart(mention, candi
         ("ci/cd pipline", "ci/cd pipeline"),
         ("client/server architecure", "client/server architecture"),
         ("ci/cd pipline for node.js", "ci/cd pipeline for node.js"),
+        ("ci/cd pipline for northwind", "ci/cd pipe line for northwind"),
+        ("u.s. department of energy", "u.s department of energy"),
     ],
     ids=[
         "diff-side",
@@ -218,6 +222,8 @@ def test_identifier_guard_keeps_different_paths_and_numbers_apart(mention, candi
         "slash-in-prose",
         "slash-in-prose-words",
         "slash-and-dot-in-prose",
+        "split-word-beside-path",
+        "abbreviation-dot",
     ],
 )
 def test_identifier_guard_allows_spelling_variants(mention, candidate) -> None:
