@@ -1490,9 +1490,9 @@ Postgres deployment with no router has none, and its org ops answer 503
   org's (`acme` while `Acme` is placed) is refused: by `place` with a 503, by the
   configuration commit, and by `org.create` with 409 `ORG_EXISTS`. `attach_place` takes
   neither, so a cell holding two spellings written before the router attaches with both, and
-  backfill records each, the one outside the rule with `legacy_name`. While a router replica
-  of the previous build still places by `hashtext(org)` alone, two spellings can still
-  commit together: the guarantee holds once every router replica runs this build.
+  backfill records each, the one outside the label rule with `legacy_name`. While a router
+  replica of the previous build still places by `hashtext(org)` alone, two spellings can
+  still commit together: the guarantee holds once every router replica runs this build.
 - **Create.** `org.create` runs on the first cell, which calls the router with its own
   credential. Under the name lock, the placement lock and the first cell's row lock, the
   router answers a row made by the same request (its SHA-256 over the length-prefixed name,
@@ -1521,12 +1521,13 @@ Postgres deployment with no router has none, and its org ops answer 503
 - **Configured orgs.** The configuration commit places each configured org, as before, and
   each exact org of the cell's end-user issuers once the cell serves and takes them all (it
   is open and its quota holds them), and writes a row (origin `config`, `legacy_name` for a
-  name outside the rule) for each of them placed on the cell that has none. An end-user org
-  that a placed org or another new name spells another way stays unplaced, and `place`
-  answers for it at its first sign-in. So JIT sign-in, tracker writes and end-user sign-in
-  serve on a fresh deployment before anyone calls `org.create`. A trailing-star end-user
-  pattern's orgs are created with `org.create`; with `LOOM_ORG_REGISTRY_REQUIRED` on, boot
-  refuses a pattern whose literal prefix cannot begin a name the rule accepts.
+  name outside the label rule or in the built-in list) for each of them placed on the cell
+  that has none. An end-user org that a placed org or another new name spells another way
+  stays unplaced, and `place` answers for it at its first sign-in. So JIT sign-in, tracker
+  writes and end-user sign-in serve on a fresh deployment before anyone calls
+  `org.create`. A trailing-star end-user pattern's orgs are created with `org.create`; with
+  `LOOM_ORG_REGISTRY_REQUIRED` on, boot refuses a pattern whose literal prefix cannot begin
+  a name the rule accepts.
 
 ### Reconciling after a restore or a claim
 
@@ -1554,10 +1555,10 @@ lease beyond the workers supervisor's, and it is a worker, not a CLI command, be
 holding the cell's router credential is refused past `recording` (`check_orgs`).
 
 1. It asks the router to write a row (origin `backfill`, `legacy_name` for a name outside
-   the rule) for each org placed on the cell with none, 500 a batch, audited when it
-   registers any; the router answers the feed's last seq of the cell's orgs after the
-   commit. Attach placed every org its scan found, and every later write placed its org
-   before writing, so the placements are complete.
+   the label rule or in the built-in list) for each org placed on the cell with none, 500 a
+   batch, audited when it registers any; the router answers the feed's last seq of the
+   cell's orgs after the commit. Attach placed every org its scan found, and every later
+   write placed its org before writing, so the placements are complete.
 2. With `LOOM_ORG_REGISTRY_REQUIRED` on, it reads the heartbeats itself (in the workers
    child only its own `instances.read_live` fills what `every_live_replica_at` reads), and
    once every live replica runs the gate and the sync worker has applied that seq, it writes
