@@ -273,6 +273,14 @@ def _register_worker_links(ssub: Any) -> None:
         "--reader", default=None, help="Any verified spelling of the reader; default: yourself"
     )
     p_unlink.set_defaults(func=_cmd_worker_unlink)
+    p_disconnect = _worker_parser(
+        ssub,
+        "worker-disconnect",
+        "Disconnect your own worker accounts on a profile; stored copies are kept",
+    )
+    _common(p_disconnect, _COLLECTION)
+    _profile(p_disconnect)
+    p_disconnect.set_defaults(func=_cmd_worker_disconnect)
 
 
 def _common(
@@ -716,6 +724,40 @@ def _cmd_worker_link(args: argparse.Namespace) -> int:
 def _cmd_worker_unlink(args: argparse.Namespace) -> int:
     body = {"name": args.name, **({} if args.reader is None else {"reader": args.reader})}
     return _call(args, "knowledge.source.worker_unlink", body, has_status=True)
+
+
+# What each `credential` word of a disconnect means for the person who asked.
+_DISCONNECTED = {
+    "none": "You have no account on this profile here; nothing changed.",
+    "deleted": "Disconnected. The stored token was deleted.",
+    "kept": "Disconnected. The credential stays with your operator: ask them to delete it.",
+    "pending": (
+        "Loom has stopped reading. The worker has not confirmed the deletion yet:"
+        " run the command again."
+    ),
+}
+_COPIES_KEPT = (
+    "Sources that read through this account have stopped; their stored copies are kept,"
+    " are not served, and are removed when the source is retired."
+)
+
+
+def _cmd_worker_disconnect(args: argparse.Namespace) -> int:
+    body = {"worker_id": args.worker_id, "profile_digest": args.profile_digest}
+    answered: dict[str, Any] = {}
+
+    def show(out: dict[str, Any]) -> None:
+        answered.update(out)
+        # A status other than `ok` is printed by `_call`, as for the other worker commands.
+        if out.get("status") != "ok":
+            return
+        print(_DISCONNECTED.get(str(out.get("credential")), json.dumps(out, sort_keys=True)))
+        if out.get("copies") == "kept":
+            print(_COPIES_KEPT)
+
+    code = _call(args, "knowledge.source.worker_disconnect", body, has_status=True, show=show)
+    # The worker's half is not done: a script must not read that as success.
+    return 1 if code == 0 and answered.get("credential") == "pending" else code
 
 
 def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:

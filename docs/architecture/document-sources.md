@@ -1464,7 +1464,10 @@ the public fallback. No reranking provider receives the provisional pools.
   Worker pass summaries exclude mirrored turns' completed-source counts, document
   figures and cut flags. A failed mirrored turn contributes only `SYNC_FAILED` and
   counts as failed in the pass's per-org tally of turns, for every cause, a refused
-  credential included; returned turn details remain private. `ops.incidents`'
+  credential included, but one: a worker copy's turn whose owner disconnected the worker
+  account is left out of the tally and of the errors
+  ([stored copies and refresh](mcp-source-worker-boundary.md#stored-copies-and-refresh));
+  returned turn details remain private. `ops.incidents`'
   `sources` counts no mirrored source. Mirrored per-file failures emit no log record,
   since the number of records would disclose a document figure.
   A sync turn enters its private diagnostic scope before taking its source lease or
