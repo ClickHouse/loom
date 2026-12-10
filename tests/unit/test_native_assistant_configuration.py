@@ -168,6 +168,24 @@ def test_a_model_on_the_operators_own_server_is_ready_at_no_cost(configured, mon
     assert cost_accumulator.turn_cost_usd(price, input_tokens=1000, output_tokens=1000) == 0
 
 
+@pytest.mark.parametrize("policy", ("required", "keyless"))
+def test_a_local_model_off_the_required_gateways_hosts_is_not_ready(
+    configured, monkeypatch, policy
+):
+    # Each send would be refused at the host check, so readiness says so first, ahead of
+    # the price a keyless route also lacks.
+    monkeypatch.setattr(settings, "assistant_provider", "local")
+    monkeypatch.setattr(settings, "assistant_model", "routed-model-alias")
+    monkeypatch.setattr(settings, "inference_gateway_hosts", "gateway.example")
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
+    monkeypatch.setattr(type(settings), "gateway_required", lambda _: True)
+    monkeypatch.setattr(service.gateway, "keyless", lambda: policy == "keyless")
+    assert service.assistant_state() == (False, "local_requires_gateway_host")
+    monkeypatch.setattr(settings, "local_llm_base_url", "https://gateway.example/v1")
+    monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
+    assert service.assistant_state() == (True, "")
+
+
 @pytest.mark.parametrize("route", ("workload_bearer", "gateway_host"))
 def test_a_local_model_behind_a_gateway_needs_its_price_reference(configured, monkeypatch, route):
     # A Chat-Completions-only gateway bills per token: no ceiling holds at $0.
