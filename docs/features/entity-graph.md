@@ -51,9 +51,9 @@ edges of the entities its writer declared, never its text.
    or once normalised (NFKC turns `ﬁ` into `fi`), on write and in an `entity_filter`; a point write refuses such a fact
    subject or object instead. Within a namespace, a new name that nearly matches a known one (another spelling of its
    separators, a typo in a long word) resolves to it through `loom.entity_canonical_map`. Names whose numbers differ
-   (`release 1.11.0`, `release 1.1.10`) and two paths that differ once normalised (`app/decision.py`,
-   `app/decisions.py`) stay two nodes however close their spelling; a leading slash or a diff's `a/` or `b/` side does
-   not make a path different.
+   (`release 1.11.0`, `release 1.1.10`) and two file paths whose segments differ in a letter, digit or dot
+   (`app/decision.py`, `app/decisions.py`; `server.config.py`, `serverconfig.py`) stay two nodes however close their
+   spelling; a leading slash or a diff's `a/` or `b/` side does not make a path different.
 2. **Edges.** Every pair of a memory's entities becomes one observation row, at most 100 pairs per memory.
 3. **Triples.** An extracted fact's relations become triples, at most 8 per memory. Verbs are normalised to
    `lower_snake`. `namespace.register_ontology` (admin) registers preferred entity types, verbs and attributes with a

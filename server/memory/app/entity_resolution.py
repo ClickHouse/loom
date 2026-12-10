@@ -121,9 +121,12 @@ def _identifier_mismatch(a: str, b: str) -> bool:
 
 
 def _is_path(canon: str) -> bool:
-    """A name holding a slash, or one word holding a dot (a file name, a dotted
-    symbol); a dot in a longer name is prose (`node.js runtime`, `u.s. army`)."""
-    return "/" in canon or ("." in canon and " " not in canon)
+    """One word holding a slash or a dot (`app/decision.py`, `config.json`), or a
+    longer name holding both (`program files/northwind/config.json`); a slash or a
+    dot alone in a longer name is prose (`ci/cd pipeline`, `node.js runtime`)."""
+    if " " in canon:
+        return "/" in canon and "." in canon
+    return "/" in canon or "." in canon
 
 
 def _segment_spellings(canon: str) -> set[tuple[str, ...]]:

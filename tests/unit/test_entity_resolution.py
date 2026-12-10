@@ -193,6 +193,8 @@ def test_identifier_guard_keeps_different_paths_and_numbers_apart(mention, candi
         ("node.js runtime enviroment", "node.js runtime environment"),
         ("slot-26", "slot 26"),
         ("type-check", "typecheck"),
+        ("ci/cd pipline", "ci/cd pipeline"),
+        ("client/server architecure", "client/server architecture"),
     ],
     ids=[
         "diff-side",
@@ -204,6 +206,8 @@ def test_identifier_guard_keeps_different_paths_and_numbers_apart(mention, candi
         "dotted-prose-typo",
         "number-separator",
         "separator",
+        "slash-in-prose",
+        "slash-in-prose-words",
     ],
 )
 def test_identifier_guard_allows_spelling_variants(mention, candidate) -> None:
