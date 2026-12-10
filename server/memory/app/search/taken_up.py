@@ -43,6 +43,7 @@ from server.memory.app import scan_ceiling
 from server.memory.app.search import pg_validation, vector_legs, verdict
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.guidance import _memory_evidence
+from server.memory.app.search.review_filter import head_passes
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.domain.search_sql import reads_whole_namespace
 from server.memory.store.reads import guidance_heads
@@ -372,7 +373,8 @@ async def _writers(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> di
     holds the body the hit read. A hit is left out when its leg read no row identity, when
     its row is gone, expired, redacted, graded high or of a status a search does not
     serve, and when the row holds another body, or is another revision of a hit whose
-    vector row carries no hash."""
+    vector row carries no hash. Under `reviewed_only` a hit whose row does not pass the
+    review rule is left out too, judged on the same read."""
     keys: dict[int, IdentityKey] = {
         i: (input.org, *pg_validation.doc_key(h, input.namespace))
         for i, h in enumerate(hits)
@@ -381,7 +383,11 @@ async def _writers(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> di
     heads = await guidance_heads(sorted(set(keys.values())))
     accepted = input.model_copy(update=_ACCEPTED_ONLY)
     _, served = _memory_evidence(accepted, hits, keys, heads, parked=False)
-    return {i: str(row.get("actor") or "") for i, row in served.items()}
+    return {
+        i: str(row.get("actor") or "")
+        for i, row in served.items()
+        if not input.reviewed_only or head_passes(row)
+    }
 
 
 def _answered(

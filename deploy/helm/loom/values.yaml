@@ -234,6 +234,14 @@ ingress:
   #    paths: [{ path: /, pathType: Prefix }]
   tls: []
 
+# Org hosts (LOOM_ORG_HOST_SUFFIX): with `suffix` set (`orgs.example.com`), a request to
+# `<org>.orgs.example.com` acts in that org alone, and the ingress routes `*.<suffix>` to
+# the server. `tlsSecret` names the Secret of a wildcard certificate for `*.<suffix>`.
+# Roll the build out to every pod before setting the suffix, then add the wildcard DNS name.
+orgHost:
+  suffix: ""
+  tlsSecret: ""
+
 serviceAccount:
   create: true
   name: ""

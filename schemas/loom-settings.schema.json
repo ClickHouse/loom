@@ -5737,7 +5737,7 @@
         "memory_search_quality_pool_multiplier": {
           "default": 3,
           "type": "integer",
-          "description": "Pool widening factor for a quality-filtered search (loom_search, context.pack), applied before junk is dropped."
+          "description": "Pool widening factor for a quality-filtered search (loom_search, context.pack) and for a `reviewed_only` search, applied before junk or unreviewed rows are dropped."
         },
         "memory_search_query_rewrite_threshold": {
           "default": 0.38,
@@ -6411,7 +6411,7 @@
         "org_host_suffix": {
           "default": "",
           "type": "string",
-          "description": "The parent host of org hosts (`orgs.example.com`): the router sends `<org>.orgs.example.com` to the cell the org is placed on, once that cell's fingerprint carries the same suffix; read by the router. \"\" = no org hosts."
+          "description": "The parent host of org hosts (`orgs.example.com`): a request to `<org>.orgs.example.com` acts in that org alone. The router sends it to the cell the org is placed on, once that cell's fingerprint carries the same suffix; a server with no router takes the org from the host. Needs auth on every transport and LOOM_PUBLIC_BASE_URL outside the suffix. \"\" = no org hosts."
         },
         "org_owner_claim_ttl_hours": {
           "default": 72,

@@ -267,8 +267,13 @@ async def _floor_and_computed_evidence(
     #   1. Deterministic date-difference — correct for date-diff shapes;
     #      suppresses the single-predicate span aggregate when it fires.
     #   2. Derived aggregate (count / sum / single-predicate span).
-    temporal_diff = await _maybe_temporal_diff(ctx)
-    derived_aggregate = None if temporal_diff else await _maybe_derived_aggregate(ctx)
+    # Under `reviewed_only` neither runs: a computed row is no memory row, and one placed
+    # in the window would hold a reviewed row's place until the last guard dropped it.
+    computes = not getattr(input, "reviewed_only", False)
+    temporal_diff = await _maybe_temporal_diff(ctx) if computes else None
+    derived_aggregate = (
+        await _maybe_derived_aggregate(ctx) if computes and not temporal_diff else None
+    )
     _clock.mark("computed")
     if temporal_diff and not any(getattr(h, "source", "") == "computed" for h in final_hits):
         final_hits.insert(

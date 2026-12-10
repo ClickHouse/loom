@@ -360,7 +360,7 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
     # "collection" comes from the reserved prefix this gate runs on, not from a lookup.
     words = f"principal {auth.subject!r} cannot access the collection {org}/{namespace}"
     noted = authz.wielding_admits(auth)  # it passes any collection wielded
-    bare = PermissionError(authz.unwielded_note(words, noted))
+    bare = PermissionError(authz.unwielded_note(words, noted, auth))
     # Another org's caller, and someone else's personal collection (which takes no grant),
     # get the short refusal: the advice below could not work for them.
     if not authz.may_act_in_org(auth, org):
@@ -399,5 +399,6 @@ async def check(auth: AuthorizationClaims, required_role: Role, org: str, namesp
             f"{words}: {', and '.join(notes)}; collection.list (or the dashboard's Library) "
             "lists the ones you can read",
             noted,
+            auth,
         )
     )
