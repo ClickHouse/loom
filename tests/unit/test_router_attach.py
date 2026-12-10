@@ -204,8 +204,6 @@ class _Conn:
                 for n in a[0]
                 if o.lower() == n.lower()
             ]
-        if sql == directory._HOSTS:
-            return [{"host": r["host"]} for r in self.s.cells.values()]
         if sql.startswith("INSERT INTO loom_router.org_directory"):
             new = [
                 o

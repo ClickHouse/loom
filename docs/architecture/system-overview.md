@@ -110,8 +110,10 @@ HTTP answers with a status and a `detail` body, MCP with a result that carries `
 `build_router()` in `server/transport/http.py` adds one `POST /v1/<op>` route per op.
 `BodyLimitMiddleware` refuses oversized bodies with 413. `LOOM_MAX_REQUEST_BYTES`
 (32 MiB) sets the global cap; 0 disables only that cap. Fixed cell administration
-caps remain. Each request then passes these phases in order (`_make_endpoint`).
-A refusal ends the request.
+caps remain. The same middleware admits each request to the process's pools of
+requests, held calls and body bytes, and answers 429 `SERVER_BUSY` past one
+([process admission](failure-and-recovery.md#process-admission)). Each request then
+passes these phases in order (`_make_endpoint`). A refusal ends the request.
 
 Refusals and handled operation errors retain the request id, schema version and any trace or rate-limit
 headers already established by admission. The error response also keeps its own

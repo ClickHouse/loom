@@ -108,20 +108,24 @@ async def _is_admin(auth: AuthInfo | None, org: str, namespace: str, caller: str
 
 
 async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: str) -> None:
-    """Insert an admin grant row for `subject` on `(org, namespace)`.
+    """Insert the admin grant of the namespace `subject` created, or restored a snapshot
+    into, on `(org, namespace)`: for `subject`, or a delegated token's creator
+    (`registration.admin_grantee`), granted by that grantee, as `grant_self_admin` does. A
+    restore into a namespace that exists writes it again.
 
     Idempotent — re-inserting replaces the prior row on RMT merge.
     """
     now = datetime.now(UTC).replace(tzinfo=None)
+    grantee = registration.admin_grantee(namespace, subject)
     await grants_repo.insert_rows(
         [
             {
                 "org": org,
                 "namespace": namespace,
-                "subject": subject,
+                "subject": grantee,
                 "role": "admin",
                 "granted_at": now,
-                "granted_by": subject,
+                "granted_by": grantee,
                 "revoked_at": None,
                 "version": time.time_ns(),
             }
@@ -497,9 +501,10 @@ async def handle_namespace_register(
     caller = resolve_subject()
     refuse_unwritable_name(input.namespace)
 
-    # Create-or-update. Fresh row ⇒ caller becomes admin; existing row ⇒
-    # only an admin may update it. The whole stored row is read, so every setting the
-    # call omits (and the login fields the form never carries) is written forward.
+    # Create-or-update. Fresh row ⇒ caller (a delegated token: its creator) becomes
+    # admin; existing row ⇒ only an admin may update it. The whole stored row is read, so
+    # every setting the call omits (and the login fields the form never carries) is
+    # written forward.
     # Held from the read to the write: a release or a password set rewrites the row too.
     async with account_change(input.org, input.namespace):
         existing = await namespaces_repo.fetch_row(input.org, input.namespace, ch=ch)

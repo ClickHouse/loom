@@ -684,7 +684,8 @@ class TrackerSourceAddOutput(BaseModel):
     contract: dict[str, Any] = Field(default_factory=dict)
     # Roles the credential holds; the read-only check reads their grants too.
     roles: list[str] = Field(default_factory=list)
-    # `admin` when the caller becomes the namespaces' first admin; "" with auth off.
+    # `admin` when the caller (a delegated token: the account that created it) becomes the
+    # namespaces' first admin; "" with auth off.
     my_role: str = ""
     # A dry run says what it would write and writes nothing;
     # view_templates = table → a CREATE OR REPLACE VIEW draft for each
