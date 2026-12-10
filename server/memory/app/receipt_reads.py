@@ -1,12 +1,15 @@
-"""The reads of one item's served receipts that other planes call: each takes the client
-and runs the statement of `server/memory/store/receipt_reads.py`."""
+"""The reads of the served receipts that other modules call, each run by its statement
+of `server/memory/store/receipt_reads.py`: two of one item, which take the client, and
+the readers of every memory key of a namespace."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, time, timedelta
 from typing import Any
 
+from server.core.datetimes import naive_utc_now
+from server.memory.app.served_reads import RECALL_OPS
 from server.memory.domain.read_receipts import RevisionCounts, ServedPair
 from server.memory.store import receipt_reads
 
@@ -44,4 +47,30 @@ async def revision_counts(
     numbered from 1 in the order given."""
     return await receipt_reads.revision_counts(
         ch, org, ns, kind, key, since=since, until=until, groups=groups
+    )
+
+
+async def broad_readers(
+    org: str,
+    namespace: str,
+    *,
+    window_days: int,
+    min_readers: int,
+    min_days: int,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the namespace's memory keys that at least `min_readers` readers
+    were served in the last `window_days` UTC dates, today among them, or that were
+    served on at least `min_days` of those dates: each with its `item_key`, `readers`,
+    `sessions` and `days`. The reads counted are the recall operations', the ones a
+    served day is written for."""
+    first_day = naive_utc_now().date() - timedelta(days=window_days - 1)
+    return await receipt_reads.broad_readers(
+        org,
+        namespace,
+        since=datetime.combine(first_day, time.min),
+        recall_ops=RECALL_OPS,
+        min_readers=min_readers,
+        min_days=min_days,
+        limit=limit,
     )
