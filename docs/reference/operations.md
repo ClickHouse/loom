@@ -324,7 +324,7 @@ Fields for every `cost` op: [operations/cost.md](operations/cost.md).
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
 | [`cost.agent_summary`](operations/cost.md#costagent_summary) | The coding agent's own spend (loom.agent_turn_usage) over a date window — the series `cost.summary` does not cover, which prices what LOOM spends upstream. | viewer | read | yes |  |
-| [`cost.budget_status`](operations/cost.md#costbudget_status) | This namespace's upstream spend in the last 24 h against its cap. | viewer | read | yes |  |
+| [`cost.budget_status`](operations/cost.md#costbudget_status) | This namespace's daily upstream spend against its cap. | viewer | read | yes |  |
 | [`cost.record_turns`](operations/cost.md#costrecord_turns) | The coding agent's own spend for one session, a batch of turns per call. | writer | idempotent | no |  |
 | [`cost.summary`](operations/cost.md#costsummary) | Cost rollup over a date window. | viewer | read | hidden |  |
 

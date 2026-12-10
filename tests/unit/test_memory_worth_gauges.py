@@ -267,6 +267,8 @@ def test_storage_probe_reads_how_far_the_sli_rollup_trails(monkeypatch) -> None:
                 return _Res([(3,)])
             if sql == otel_probes._COST_MISSED_SQL:
                 return _Res([(2,)])
+            if sql == otel_probes._SPEND_MISSED_SQL:  # an aggregate: always one row
+                return _Res([(0,)])
             if "loom_telemetry.sli_minute" in sql:
                 return _Res(self.lag_rows)
             return _Res([])
