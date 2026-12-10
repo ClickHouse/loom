@@ -9,11 +9,17 @@ what a merge would do. Both heads are pinned in the answer, and `divergence` giv
 merge-base and ahead/behind counts from the shared git mirror when this process holds it.
 `heads_stable` is false when either head, or the head of an overlap row, moved during the
 reads, when that side was partway through publishing a commit before or after them, or when
-the rows the answer is built from were not the rows the read captured: definitions whose
-`code_symbols` or `code_chunks` rows changed under the read, or name a commit the head does
-not contain (another commit's either way, whatever version its writer stamped it with), or
-whose rows on a path with a live file row are all tombstones (a publish between its chunk
-tombstones and its file row), or files the head's tree does not hold at the manifest's paths.
+the rows the answer is built from were not the rows the read captured. That leg is the whole
+of what each side's definitions were taken from, asked a second time after the diff and
+compared read by read: `definition_capture`'s digest of the live `code_chunks` and
+`code_symbols` rows, with the commits they name; the `code_symbols` rows `diff_definitions`
+paired and compared; and the `definition_fingerprints` it weighed their text by. A publish
+that changed a listed definition between those reads moves at least one of the three, and no
+one digest standing in for another is trusted. It is also false for definitions that name a
+commit the head does not contain (another commit's, either way, whatever version its writer
+stamped it with), for a path whose definition rows are all tombstones while its file row is
+live (a publish between its chunk tombstones and its file row), and for files the head's
+tree does not hold at the manifest's paths.
 A file the index declines to hold — a binary, a path outside the configured prefixes — is
 not a publish. Where the serving process holds no mirror of the repository, or one that has
 not fetched the head, the tree and ancestry legs are left out and the rest stands; a head the
@@ -51,6 +57,7 @@ from server.code.domain.index.branch_diff import (
     FileDiff,
     Fingerprints,
     Manifest,
+    definitions_read_digest,
     diff_definitions,
     diff_files,
     same_blob,
@@ -118,6 +125,11 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
         )
         changes, moved = diff_definitions(head_symbols, base_symbols, head_fps, base_fps)
         span_attrs(sp, paths=len(read_paths), definitions=len(changes))
+    # the two reads the diff's definitions came from, digested for `_settled` to re-ask
+    reads = {
+        ns: definitions_read_digest(head_symbols, head_fps),
+        against: definitions_read_digest(base_symbols, base_fps),
+    }
     overlaps: list[BranchDiffOverlap] = []
     skipped: list[dict[str, str]] = []
     overlaps_stable = True
@@ -142,8 +154,10 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
             input.path_prefix,
             manifests={ns: head_files, against: base_files},
             captures={
-                ns: _Captured(head_capture[0], head_capture[1], tuple(read_paths)),
-                against: _Captured(base_capture[0], base_capture[1], tuple(read_paths)),
+                ns: _Captured(head_capture[0], head_capture[1], tuple(read_paths), reads[ns]),
+                against: _Captured(
+                    base_capture[0], base_capture[1], tuple(read_paths), reads[against]
+                ),
             },
         )
     )
@@ -295,15 +309,21 @@ def _holds_tree(
 
 class _Captured(NamedTuple):
     """What a side's definition read was founded on: a digest of the live rows per path (a
-    path with no row has none), the paths it asked about, and every commit those rows name.
-    The digest is read again after the reads, for every path asked about, because a row that
-    moved in between is another commit's; the commits are asked of git against the head,
-    because a row that names a commit the head does not contain was another commit's before
-    the read began. Neither question is put to a clock."""
+    path with no row has none), every commit those rows name, the paths it asked about, and
+    a digest of the definitions the diff itself was built from — the `code_symbols` rows it
+    paired and the `definition_fingerprints` it weighed their text by (see
+    `definitions_read_digest`). All of it is read again after the reads, over the same
+    paths: the capture's digest and the diff's own, because a row that moved in between is
+    another commit's, and a publish can change what a path lists without moving a row the
+    capture digests — a definition retied to another chunk that capture already counted
+    leaves it identical. The commits are asked of git against the head, because a row that
+    names a commit the head does not contain was another commit's before the read began.
+    None of the questions is put to a clock."""
 
     rows: dict[str, str]
     commits: tuple[str, ...]
     paths: tuple[str, ...]
+    definitions: dict[str, str]
 
 
 async def _commits_outside(org: str, ns: str, head: str, commits: tuple[str, ...]) -> set[str]:
@@ -329,6 +349,22 @@ async def _commits_outside(org: str, ns: str, head: str, commits: tuple[str, ...
         return set()
 
 
+async def _definition_reads(
+    repo: CodeRepo, org: str, ns: str, paths: tuple[str, ...], model: str
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The three reads a side's definitions were built from, asked again: the capture and
+    the commits it names, and the digest of the symbol rows and fingerprints the diff
+    compared (see `definitions_read_digest`). The three run together, over exactly `paths`,
+    so the second read is bounded by the first and cannot reach a row the diff did not."""
+    want = sorted(paths)
+    (digests, commits), symbols, fingerprints = await asyncio.gather(
+        repo.definition_capture(org, ns, want, model, _TIER),
+        repo.live_symbols_for_paths(org, ns, want, _TIER),
+        repo.definition_fingerprints(org, ns, want, model),
+    )
+    return digests, definitions_read_digest(symbols, fingerprints)
+
+
 async def _settled(
     repo: CodeRepo,
     org: str,
@@ -351,8 +387,11 @@ async def _settled(
     That count reads one writer's clock against another's, so it is the first exclusion and
     not the fence: a previous build whose clock trails the head's is invisible to it. The
     fence is what the read itself captured. `captures` is what each side's definitions were
-    read from: a digest of the live rows, read again here, so a row that moved while the
-    read ran is another commit's however its writer stamped it; and the commits those rows
+    read from — the capture's digest of the live chunk and symbol rows, the symbol rows the
+    diff paired, and the fingerprints it weighed their text by — asked again here as the
+    same three reads over the same paths (`_definition_reads`), so a publish that landed
+    between any of them is not read as a pair that held still, whatever it changed and
+    whatever clock its writer stamped it with; and the commits those rows
     name, asked of git against the head, so a row that had already landed before the read
     began — N-1's shape, it writes a round's chunks before its file rows — is another
     commit's too. A retirement is neither: its rows have left the set the digest and the
@@ -383,13 +422,11 @@ async def _settled(
         model = _chunk_model()
         sides = [(n, held) for n, held in captures.items() if held.paths]
         fresh = await asyncio.gather(
-            *(
-                repo.definition_capture(org, n, sorted(held.paths), model, _TIER)
-                for n, held in sides
-            )
+            *(_definition_reads(repo, org, n, held.paths, model) for n, held in sides)
         )
         if any(
-            digests != held.rows for (digests, _c), (_n, held) in zip(fresh, sides, strict=True)
+            digests != held.rows or definitions != held.definitions
+            for (digests, definitions), (_n, held) in zip(fresh, sides, strict=True)
         ):
             return False
         outside = await asyncio.gather(
@@ -690,7 +727,11 @@ async def _overlap_with(
         base.prefix,
         manifests={sibling: theirs},
         paths=set(wanted),
-        captures={sibling: _Captured(capture[0], capture[1], tuple(differing))},
+        captures={
+            sibling: _Captured(
+                capture[0], capture[1], tuple(differing), definitions_read_digest(symbols, fps)
+            )
+        },
     )
     return head, shared_changes(here, there), held
 

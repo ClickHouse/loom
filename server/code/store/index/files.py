@@ -627,8 +627,14 @@ class FilesMixin(CodeRepoBase):
 
         A chunk row here is one `definition_capture` counts: `content_hash != ''` and tagged
         with a definition, so a path with no definition chunk before a publish is judged by
-        the chunks a publish would have retired. The file row's `chunk_count` selects the
-        paths whose file declares definitions: a file that indexes none says `0` there and is
+        the chunks a publish would have retired. `chunk_count` counts every chunk the live
+        file row's publication wrote — a header, an import block, a constant that declares
+        nothing — so it stays above zero after a publish that replaced a path's last
+        definition with code that declares none, and that settled path would read as a
+        retirement for good. `symbol_count` is the column that answers what this asks: the
+        definitions the row's own publication found, written into that row after the chunks
+        and the symbols it describes. A publish in progress reads the definitions of the
+        row it has not yet replaced; a settled file that declares none reads `0` and is
         left alone, as a path no live file row holds is.
 
         Two reads per 500 paths, and both are ranges of a key: the chunk rows under
@@ -665,7 +671,7 @@ class FilesMixin(CodeRepoBase):
                 FROM loom.code_files FINAL
                 WHERE org = {org:String} AND namespace = {ns:String}
                   AND path IN {paths:Array(String)}
-                  AND tombstoned_at IS NULL AND chunk_count > 0
+                  AND tombstoned_at IS NULL AND symbol_count > 0
                 """,
                 {"org": org, "ns": ns, "paths": suspects},
             )

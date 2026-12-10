@@ -6,6 +6,7 @@ reads, this module decides what differs.
 
 from __future__ import annotations
 
+import hashlib
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
@@ -96,6 +97,43 @@ def _pair_group(
 
 def _fingerprint(fps: Fingerprints | None, path: str, row: dict[str, Any]) -> str:
     return (fps or {}).get((path, str(row.get("symbol_id") or "")), "")
+
+
+def definitions_read_digest(
+    symbols: dict[str, list[dict[str, Any]]], fingerprints: Fingerprints
+) -> dict[str, str]:
+    """Per path, one hash over the definitions a read returned and the fingerprints it
+    weighed them by: each symbol row's identity, kind, span and signature, and each
+    definition's text hash. `code.branch.diff` reads `live_symbols_for_paths` and
+    `definition_fingerprints` together, builds the diff from both, and digests them with
+    this, so the check after the read can ask the same two reads again and compare what
+    the diff was built from rather than a digest standing in for it: a second read of the
+    same rows digests equal, and a publish that changed a listed definition between the
+    two does not — whether it moved a row's span, replaced its text or retied the
+    definition to another chunk the capture had already counted. A path neither read
+    returned is absent, on both reads alike."""
+    lines: dict[str, list[str]] = defaultdict(list)
+    for path, rows in symbols.items():
+        for r in rows:
+            lines[path].append(
+                "|".join(
+                    (
+                        str(r.get("symbol_id") or ""),
+                        str(r.get("qualified_name") or ""),
+                        str(r.get("kind") or ""),
+                        str(r.get("start_line") or ""),
+                        str(r.get("end_line") or ""),
+                        str(r.get("signature") or ""),
+                    )
+                )
+            )
+    for (path, symbol_id), fingerprint in fingerprints.items():
+        lines[path].append(f"~{symbol_id}|{fingerprint}")
+    return {
+        path: hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()
+        for path, rows in lines.items()
+        if rows
+    }
 
 
 def _reasons(

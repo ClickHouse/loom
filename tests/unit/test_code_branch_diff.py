@@ -148,8 +148,11 @@ class FakeRepo:
 
     async def definition_capture(self, org, ns, paths, model="", tier="treesitter"):
         """What a definition read of `paths` is founded on: the digest of the live rows (each
-        symbol's identity and span, each definition's text hash), and every commit those
-        rows name. The store reads it with the definitions and again after them."""
+        symbol's identity, kind, span and signature) and every commit those rows name. The
+        store reads it with the definitions and again after them. As in the store, the
+        digest is over the rows' own identity: the chunk rows it sees are keyed by their id
+        and text hash, never by the definition they carry, so the tie between a definition
+        and its text is the fingerprints' read, not this one."""
         self.reads.append(f"capture:{ns}")
         out: dict[str, str] = {}
         commits: set[str] = set()
@@ -160,14 +163,10 @@ class FakeRepo:
                 f"{r['start_line']}-{r['end_line']}|{r['signature']}"
                 for r in rows
             )
-            fps = sorted(f"{k[1]}={v}" for k, v in self.fps.get(ns, {}).items() if k[0] == p)
             commits.update(r["indexed_commit"] for r in rows if r["indexed_commit"])
-            if not syms and not fps:
+            if not syms:
                 continue
-            out[p] = (
-                f"{len(syms)}:{hashlib.sha256(';'.join(syms).encode()).hexdigest()}:"
-                f"{len(fps)}:{hashlib.sha256(';'.join(fps).encode()).hexdigest()}"
-            )
+            out[p] = f"{len(syms)}:{hashlib.sha256(';'.join(syms).encode()).hexdigest()}"
         return out, tuple(sorted(commits))
 
     async def file_manifest(self, org, ns, *, prefix="", paths=None, limit=0, deleted=False):
@@ -337,6 +336,28 @@ def test_files_are_judged_by_blob_and_fall_back_to_the_content_hash() -> None:
     base = {"a": blob("a0"), "b": blob("b0"), "r": blob("r")}
     d = diff_files(head, base)
     assert (d.added, d.removed, d.changed) == (["n"], ["r"], ["a"])
+
+
+def test_two_reads_of_the_same_definitions_digest_equal_and_a_moved_span_does_not() -> None:
+    from server.code.domain.index.branch_diff import definitions_read_digest
+
+    rows = [sym("f.py", "f", 1, 3, "def f(a)"), sym("f.py", "g", 5, 7, "def g()")]
+    fps = {("f.py", rows[0]["symbol_id"]): "a0", ("f.py", rows[1]["symbol_id"]): "b0"}
+    assert definitions_read_digest({"f.py": rows}, fps) == definitions_read_digest(
+        {"f.py": list(rows)}, dict(fps)
+    )
+    moved = [dict(rows[0], start_line=2, end_line=4), rows[1]]
+    assert (
+        definitions_read_digest({"f.py": rows}, fps)["f.py"]
+        != (definitions_read_digest({"f.py": moved}, fps)["f.py"])
+    )
+    retied = {**fps, ("f.py", rows[0]["symbol_id"]): "a1"}
+    assert (
+        definitions_read_digest({"f.py": rows}, fps)["f.py"]
+        != (definitions_read_digest({"f.py": rows}, retied)["f.py"])
+    )
+    # a path neither read returned is absent on both
+    assert definitions_read_digest({"f.py": []}, {}) == {}
 
 
 def test_a_definition_that_only_moved_is_counted_not_listed() -> None:
@@ -742,6 +763,63 @@ async def test_a_publish_that_retired_a_live_paths_definitions_is_not_settled(wo
     out = await branch_diff.handle_code_branch_diff(call())
     assert out.head.git_head == H[FEATURE] and "lib.py" in out.files_changed
     assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_publish_that_retied_a_definition_after_the_reads_is_not_settled(world) -> None:
+    """A publish keeps every chunk's id and text hash and every symbol row, and changes only
+    which text a listed definition is read from: the capture's digest of the live rows is
+    equal either side of the read, and the fingerprint the diff weighed the definition by
+    is not. The check after the read asks the same reads the diff was built from, so the
+    tie is seen, and the answer is not called stable."""
+    fake, _ = world
+    original = fake.definition_fingerprints
+    retied = False
+
+    async def retie(org, ns, paths, model=""):
+        nonlocal retied
+        out = await original(org, ns, paths, model)
+        if ns == TRUNK and not retied:
+            retied = True
+            # the definition's text now comes from another chunk; no row the capture
+            # digests moved, and none names a commit the head does not hold
+            fake.fps.setdefault(TRUNK, {})[("lib.py", "lib.py:grow:def grow()")] = "c0ffee"
+        return out
+
+    fake.definition_fingerprints = retie
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert retied
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_the_check_after_the_read_asks_the_three_reads_the_diff_was_built_from(
+    world,
+) -> None:
+    """The fence re-reads the capture, the symbol rows and the fingerprints, over exactly
+    the paths the diff read them for: a publish that landed in any of the three is not
+    read as a pair that held still."""
+    fake, _ = world
+    asked: list[tuple[str, str, tuple[str, ...]]] = []
+    for kind, name in (
+        ("capture", "definition_capture"),
+        ("symbols", "live_symbols_for_paths"),
+        ("fingerprints", "definition_fingerprints"),
+    ):
+        original = getattr(fake, name)
+
+        def record(org, ns, paths, *rest, _kind=kind, _original=original):
+            asked.append((_kind, ns, tuple(sorted(paths))))
+            return _original(org, ns, paths, *rest)
+
+        setattr(fake, name, record)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.heads_stable
+    for kind in ("capture", "symbols", "fingerprints"):
+        for ns in (FEATURE, TRUNK):
+            assert len([a for a in asked if a[0] == kind and a[1] == ns]) == 2, (kind, ns)
+    paths = sorted(out.files_added + out.files_removed + out.files_changed)
+    assert {p for k, _, ps in asked if k == "symbols" for p in ps} == set(paths)
 
 
 @pytest.mark.asyncio
