@@ -6,6 +6,7 @@ import {
   copiesExpired,
   detailsHidden,
   credentialLabel,
+  cutLine,
   emptySourceForm,
   evidenceWords,
   folderIds,
@@ -77,17 +78,87 @@ describe("syncBadge", () => {
   });
 
   it("reads an ok turn cut short as incomplete, one with another note as synced with a note", () => {
-    const cut = "pass bound reached";
-    expect(syncBadge(sync({ status: "ok", error: cut }))).toMatchObject({ text: "Incomplete", tone: "warn" });
-    expect(syncBadge(sync({ status: "ok", error: "listing: incomplete search" })).text).toBe("Incomplete");
-    expect(syncBadge(sync({ status: "ok", error: "listing: an item listed nothing; item 1: http_404" })).text).toBe(
-      "Incomplete",
-    );
+    const cut = sync({ status: "ok", error: "pass bound reached", cut_reason: "documents" });
+    expect(syncBadge(cut)).toEqual({
+      text: "Incomplete",
+      tone: "warn",
+      tip: "Stopped at the per-pass document limit; continues at the next sync pass.",
+    });
+    // A turn that left no note is still incomplete when the server names a bound.
+    expect(syncBadge(sync({ status: "ok", cut_reason: "reader_bound" })).text).toBe("Incomplete");
     expect(syncBadge(sync({ status: "ok", error: "item 2: http_404" }))).toMatchObject({
       text: "Synced with a note",
       tone: "warn",
     });
     expect(syncBadge(sync({ status: "no_transcript" }))).toMatchObject({ text: "no_transcript", tone: "warn" });
+  });
+
+  it("each word has its sentence", () => {
+    const line = (cut_reason: string) => cutLine(sync({ status: "ok", cut_reason }));
+    expect(line("documents")).toBe("Stopped at the per-pass document limit; continues at the next sync pass.");
+    expect(line("time")).toBe("Stopped at the per-pass time limit; continues at the next sync pass.");
+    expect(line("rate_limited")).toBe("Stopped by the source's rate limit; continues at the next sync pass.");
+    expect(line("reader_bound")).toBe(
+      "Stopped at the reader's own limit before the end of the listing; continues at the next sync pass.",
+    );
+    // A word a later server sends is shown as it is.
+    expect(line("quota")).toBe("Stopped early (quota); continues at the next sync pass.");
+    expect(cutLine(sync({ status: "ok" }))).toBe("");
+    expect(cutLine(sync({ status: "ok", cut_reason: "" }))).toBe("");
+    // The three continuations: the end of a rate limit's back-off, an assigned source
+    // cut any other way, any other source.
+    const limited = sync({ status: "failed", cut_reason: "rate_limited", next_due_at: "2026-03-01T12:30:00+00:00" });
+    expect(cutLine(limited, "worker")).toBe("Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.");
+    const partial = sync({ status: "importing", cut_reason: "reader_bound" });
+    // A partial listing is due at once, so the server answers the time of the list call:
+    // that is no time the turn goes on at.
+    expect(cutLine({ ...partial, next_due_at: "2026-03-01T12:30:00+00:00" }, "worker")).toBe(
+      "Stopped at the reader's own limit before the end of the listing; continues at its worker's next turn.",
+    );
+    expect(cutLine(partial, "worker")).toBe(
+      "Stopped at the reader's own limit before the end of the listing; continues at its worker's next turn.",
+    );
+    expect(cutLine(partial, "shared")).toBe(
+      "Stopped at the reader's own limit before the end of the listing; continues at the next sync pass.",
+    );
+  });
+
+  it("no text of the error decides the badge", () => {
+    for (const error of ["pass bound reached", "listing: incomplete search", "listing: an item listed nothing"]) {
+      expect(syncBadge(sync({ status: "ok", error }))).toEqual({
+        text: "Synced with a note",
+        tone: "warn",
+        tip: `The last sync noted: ${error}.`,
+      });
+    }
+  });
+
+  it("says what stopped a turn on the statuses that keep their badge", () => {
+    const partial = sync({ status: "importing", cut_reason: "reader_bound" });
+    expect(syncBadge(partial, "worker")).toEqual({
+      text: "Importing",
+      tone: "muted",
+      tip: "Stopped at the reader's own limit before the end of the listing; continues at its worker's next turn.",
+    });
+    expect(syncBadge(sync({ status: "rate_limited", error: "rate_limited" }))).toEqual({
+      text: "Rate limited",
+      tone: "warn",
+      tip: "Stopped by the source's rate limit; continues at the next sync pass.",
+    });
+    const limited = sync({
+      status: "failed",
+      reason: "rate_limited",
+      cut_reason: "rate_limited",
+      next_due_at: "2026-03-01T12:30:00+00:00",
+    });
+    expect(syncBadge(limited, "worker")).toEqual({
+      text: "Sync failed",
+      tone: "danger",
+      tip: "Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.",
+    });
+    // A turn that failed for another cause keeps its tip, whatever the server sends.
+    const failed = sync({ status: "failed", reason: "timeout", cut_reason: "reader_bound" });
+    expect(syncBadge(failed, "worker").tip).toBe("Retried by itself.");
   });
 
   // An assigned source's statuses: each says who acts next, and calls an MCP server
