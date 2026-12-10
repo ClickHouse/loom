@@ -10743,6 +10743,7 @@ type MemorySearchInput struct {
 	ExcludeKeys                   *[]string          `json:"exclude_keys,omitempty"`
 	KindsFirst                    *[]string          `json:"kinds_first,omitempty"`
 	QualityFilter                 *bool              `json:"quality_filter,omitempty"`
+	ReviewedOnly                  *bool              `json:"reviewed_only,omitempty"`
 	ReadScope                     *string            `json:"read_scope,omitempty"`
 	EntityFilter                  *[]string          `json:"entity_filter,omitempty"`
 	Category                      *string            `json:"category,omitempty"`
@@ -10879,6 +10880,7 @@ type MemorySearchTraceInput struct {
 	ExcludeKeys                   *[]string          `json:"exclude_keys,omitempty"`
 	KindsFirst                    *[]string          `json:"kinds_first,omitempty"`
 	QualityFilter                 *bool              `json:"quality_filter,omitempty"`
+	ReviewedOnly                  *bool              `json:"reviewed_only,omitempty"`
 	ReadScope                     *string            `json:"read_scope,omitempty"`
 	EntityFilter                  *[]string          `json:"entity_filter,omitempty"`
 	Category                      *string            `json:"category,omitempty"`

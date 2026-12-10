@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from server.core.datetimes import to_naive_utc_second
 from server.memory.domain import trust
+from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # A rule's id names it in the audit subject and on a command line.
 # not a setting: an id stored under one pattern must stay addressable under the next
@@ -308,6 +309,13 @@ def verified_by_another(row: Any) -> bool:
         and by.startswith(trust.HUMAN_PREFIX)
         and by != (row.actor or "")
     )
+
+
+def served_reviewed(row: Any) -> bool:
+    """Whether a search that keeps reviewed rows only serves `row`, a memory row's current
+    head: it is live, of a status a default search serves, and `verified_by_another`
+    (which a head with no stored content hash never is)."""
+    return row.tombstoned_at is None and row.status in SERVED_STATUSES and verified_by_another(row)
 
 
 def matches(conditions: CopyRuleConditions, row: Any, now: datetime) -> bool:

@@ -733,6 +733,8 @@ def test_memory_search_records_a_miss_only_of_a_namespace_wide_read(
     output._record_gap_miss(q(tags=["billing"]), out(True, "abstain"))
     output._record_gap_miss(q(agent="planner"), out(True, "abstain"))
     output._record_gap_miss(q(legs=["memory"]), out(True, "abstain"))  # the Memories page
+    # Rows nobody reviewed may answer the query: the namespace has no gap.
+    output._record_gap_miss(q(reviewed_only=True), out(True, "abstain"))
     output._record_gap_miss(q(), out(True, "abstain", pending_extraction=2))
     output._record_gap_miss(q(), out(True, "abstain", namespaces_skipped=["x"]))
     output._record_gap_miss(q(), out(True, "abstain", stale_dropped=1))

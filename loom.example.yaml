@@ -4921,8 +4921,9 @@ settings:
   # to top_k. [live]
   # memory_search_max_pool_top_k: 150
 
-  # Pool widening factor for a quality-filtered search (loom_search, context.pack),
-  # applied before junk is dropped. [live]
+  # Pool widening factor for a quality-filtered search (loom_search, context.pack) and
+  # for a `reviewed_only` search, applied before junk or unreviewed rows are dropped.
+  # [live]
   # memory_search_quality_pool_multiplier: 3
 
   # Boost for any preference-typed/tagged row on any query; 0.0 makes it intent-gated
