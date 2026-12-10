@@ -735,6 +735,21 @@ class AuthSettings(BaseModel):
     # Global request-body cap, bytes, enforced by ASGI middleware before parsing
     # (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain.
     max_request_bytes: int = 32 * 1024 * 1024
+    # What one server process takes at once (server/core/admission.py); past a limit a
+    # request gets 429 SERVER_BUSY, nothing run. 0 turns a limit off (but see the upload
+    # bytes). Requests in flight that are not held calls or uploads:
+    max_in_flight_requests: Annotated[int, LIVE] = Field(default=512, ge=0)
+    # Held calls in flight: task.watch, assistant answers, knowledge.download and
+    # task.pull / task.updates long-polls; a long-poll past it waits as a request.
+    max_in_flight_held: Annotated[int, LIVE] = Field(default=1024, ge=0)
+    # Bytes of JSON request bodies in memory at once, counted at their parsed size; one
+    # body that needs more gets 413.
+    max_in_flight_body_bytes: Annotated[int, LIVE] = Field(default=256 * 1024 * 1024, ge=0)
+    # Bytes of knowledge.upload bodies in memory at once, counted at their peak (4x on
+    # a ClickHouse server, 5x on chDB). 0 = one knowledge_upload_max_bytes file's peak.
+    max_in_flight_upload_bytes: Annotated[int, LIVE] = Field(default=0, ge=0)
+    # knowledge.upload calls reading or storing their body at once.
+    max_in_flight_uploads: Annotated[int, LIVE] = Field(default=4, ge=0)
     # Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP.
     # 0 sends no header.
     hsts_max_age_seconds: int = Field(default=31_536_000, ge=0)

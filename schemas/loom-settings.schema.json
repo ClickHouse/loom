@@ -4216,6 +4216,36 @@
           "type": "string",
           "description": "The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none."
         },
+        "max_in_flight_body_bytes": {
+          "default": 268435456,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Bytes of JSON request bodies in memory at once, counted at their parsed size; one body that needs more gets 413."
+        },
+        "max_in_flight_held": {
+          "default": 1024,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Held calls in flight: task.watch, assistant answers, knowledge.download and task.pull / task.updates long-polls; a long-poll past it waits as a request."
+        },
+        "max_in_flight_requests": {
+          "default": 512,
+          "minimum": 0,
+          "type": "integer",
+          "description": "What one server process takes at once (server/core/admission.py); past a limit a request gets 429 SERVER_BUSY, nothing run. 0 turns a limit off (but see the upload bytes). Requests in flight that are not held calls or uploads:"
+        },
+        "max_in_flight_upload_bytes": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Bytes of knowledge.upload bodies in memory at once, counted at their peak (4x on a ClickHouse server, 5x on chDB). 0 = one knowledge_upload_max_bytes file's peak."
+        },
+        "max_in_flight_uploads": {
+          "default": 4,
+          "minimum": 0,
+          "type": "integer",
+          "description": "knowledge.upload calls reading or storing their body at once."
+        },
         "max_request_bytes": {
           "default": 33554432,
           "type": "integer",

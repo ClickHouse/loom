@@ -1022,6 +1022,27 @@ settings:
   # remain. [restart]
   # max_request_bytes: 33554432
 
+  # What one server process takes at once (server/core/admission.py); past a limit a
+  # request gets 429 SERVER_BUSY, nothing run. 0 turns a limit off (but see the upload
+  # bytes). Requests in flight that are not held calls or uploads: [live]
+  # max_in_flight_requests: 512
+
+  # Held calls in flight: task.watch, assistant answers, knowledge.download and
+  # task.pull / task.updates long-polls; a long-poll past it waits as a request. [live]
+  # max_in_flight_held: 1024
+
+  # Bytes of JSON request bodies in memory at once, counted at their parsed size; one
+  # body that needs more gets 413. [live]
+  # max_in_flight_body_bytes: 268435456
+
+  # Bytes of knowledge.upload bodies in memory at once, counted at their peak (4x on a
+  # ClickHouse server, 5x on chDB). 0 = one knowledge_upload_max_bytes file's peak.
+  # [live]
+  # max_in_flight_upload_bytes: 0
+
+  # knowledge.upload calls reading or storing their body at once. [live]
+  # max_in_flight_uploads: 4
+
   # Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP. 0
   # sends no header. [restart]
   # hsts_max_age_seconds: 31536000

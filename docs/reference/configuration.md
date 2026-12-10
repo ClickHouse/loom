@@ -160,6 +160,11 @@ Authentication, tokens and identity providers.
 | `LOOM_RESTRICTED_AUDIT_INLINE` | `bool` | `True` |  | Wait for the `namespace.restricted_access` audit row of each admitted restricted read before answering; false writes it beside the answer, lost if the process dies first. |
 | `LOOM_CORS_ORIGINS` | `str` | `''` |  | Comma-separated origin list. "*" allows all (acceptable when auth_required=True). Empty disables CORS entirely. |
 | `LOOM_MAX_REQUEST_BYTES` | `int` | `33554432` |  | Global request-body cap, bytes, enforced by ASGI middleware before parsing (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain. |
+| `LOOM_MAX_IN_FLIGHT_REQUESTS` | `int` | `512` | live | What one server process takes at once (server/core/admission.py); past a limit a request gets 429 SERVER_BUSY, nothing run. 0 turns a limit off (but see the upload bytes). Requests in flight that are not held calls or uploads: |
+| `LOOM_MAX_IN_FLIGHT_HELD` | `int` | `1024` | live | Held calls in flight: task.watch, assistant answers, knowledge.download and task.pull / task.updates long-polls; a long-poll past it waits as a request. |
+| `LOOM_MAX_IN_FLIGHT_BODY_BYTES` | `int` | `268435456` | live | Bytes of JSON request bodies in memory at once, counted at their parsed size; one body that needs more gets 413. |
+| `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` | `int` | `0` | live | Bytes of knowledge.upload bodies in memory at once, counted at their peak (4x on a ClickHouse server, 5x on chDB). 0 = one knowledge_upload_max_bytes file's peak. |
+| `LOOM_MAX_IN_FLIGHT_UPLOADS` | `int` | `4` | live | knowledge.upload calls reading or storing their body at once. |
 | `LOOM_HSTS_MAX_AGE_SECONDS` | `int` | `31536000` |  | Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP. 0 sends no header. |
 | `LOOM_POLICY_MODE` | `'off' \| 'shadow' \| 'enforce'` | `'off'` |  | History policy over the agent trace: "off" reads/writes nothing; "shadow" records verdicts in loom.policy_decisions without blocking; "enforce" denies (403 POLICY_FORBIDDEN) and records them too. In enforce, writes fail closed on evaluation errors; reads never do. |
 | `LOOM_POLICY_MAX_WINDOW_SECONDS` | `int` | `86400` |  | Cap on any rule's look-back window, in seconds. |

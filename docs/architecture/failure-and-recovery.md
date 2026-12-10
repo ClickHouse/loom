@@ -421,18 +421,65 @@ a batch or time budget per pass (for example `embedding_worker` embeds up to 100
 and the deadline above. A pass that routinely hits its deadline means the workers
 container needs more CPU or the provider more quota.
 
+### Process admission
+
+Each server process caps what it takes at once (`server/core/admission.py`, applied to
+every request by `server/transport/body_limit.py`). A request over a cap gets 429
+`SERVER_BUSY` with a jittered `Retry-After` of 1 to 3 s and runs nothing, so every SDK
+resends it for any op, as it resends any 429. Health checks take nothing.
+
+| Pool         | Setting (default)                                                                             | Counts                                                                                                                                                                                                                        |
+| ------------ | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Requests     | `LOOM_MAX_IN_FLIGHT_REQUESTS` (512)                                                           | Every request that is not held, an upload or a `POST /mcp`, until its last byte is sent; on `/mcp`, each JSON-RPC entry of a batch for its own run                                                                            |
+| Held calls   | `LOOM_MAX_IN_FLIGHT_HELD` (1024)                                                              | `task.watch`, assistant answers and `knowledge.download` for as long as they stream; `task.pull` and `task.updates` with `wait_seconds` above 0, once their input validates; an MCP call waiting out its namespace rate limit |
+| Body bytes   | `LOOM_MAX_IN_FLIGHT_BODY_BYTES` (256 MiB)                                                     | A JSON body's bytes as they arrive (a chunked one in 1 MiB steps), then its parsed size before it is parsed                                                                                                                   |
+| Upload bytes | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` (0: one `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` file at its peak) | `knowledge.upload` bodies at 4x their size on a ClickHouse server, 5x on chDB                                                                                                                                                 |
+| Uploads      | `LOOM_MAX_IN_FLIGHT_UPLOADS` (4; 1 on Loom Lite)                                              | `knowledge.upload` calls reading or storing a body                                                                                                                                                                            |
+
+- **Held calls have their own pool** because they last: a long-poll waits up to 30 s and
+  a stream up to 10 minutes, re-reading ClickHouse every few seconds. In the request pool,
+  agents waiting on their inboxes would refuse every other op. When the held pool is full
+  a long-poll keeps its request slot and waits there, as long-polls did before the pool
+  existed; it is never refused or cut to an immediate answer, which would turn each
+  client's inbox loop into back-to-back calls. A stream past the pool gets 429.
+- **A JSON body reserves its parsed size.** The parsed objects and the validated model
+  outweigh the wire for small values (over 100x for a list of empty items), so before
+  parsing the transport tops the reservation up to 3x the wire plus 320 bytes per JSON
+  value, counted from the body's `,`, `[`, `{` and `:` bytes. Both constants are measured
+  by `tests/unit/test_admission.py`. A body whose reservation exceeds the whole pool gets
+  413 `PAYLOAD_TOO_LARGE`: at the defaults, a body with more than about 800,000 values.
+  The op transports, the assistant route, OAuth client registration and SCIM reserve it;
+  the admin routes' small bodies, which FastAPI parses itself, count their wire bytes only.
+- **Uploads have their own byte pool**, so concurrent uploads can refuse only other
+  uploads. The peak factors are measured on the process's resident high-water mark by
+  `tests/integration/test_upload_peak_memory.py`. A file larger than the pool allows gets
+  413; at the default the pool admits one full-size file per process, or several smaller.
+- **Bytes are reserved when the route first reads the body**, which an op route and an
+  upload do after verifying the bearer; `POST /mcp` reads its body first, to know whether
+  its methods need a token. A body that stalls keeps its reservation; the bundled proxy
+  buffers request bodies, and Loom Lite listens on loopback.
+- **A request made inside an admitted one** (an assistant's tool call through the
+  in-process transport) takes no slot, reserves no bytes and takes no tenant slot, so an
+  answer admitted once is not refused at a later tool call. Its rate limits still apply.
+- **Memory.** At startup the server warns, and still starts, when the two byte pools exceed
+  half of a process's share of memory: the cgroup limit (else MemTotal) over the web
+  workers, or on chDB half of it, the other half being the engine's. The pools bound
+  request bodies, not what a handler builds from them.
+- **Telemetry.** `loom.admission.in_use` (by pool) and `loom.admission.refused_total` (by
+  reason: the pool, or `too_large` for a 413).
+
 ### Batch sizes and queues
 
-| Path                              | Bound                                                                                                      |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Request body                      | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it                                                            |
-| `memory.bulk_set`                 | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200) |
-| `memory.bulk_get`                 | Up to 1000 keys                                                                                            |
-| `memory.set_from_messages`        | Up to 400 messages                                                                                         |
-| Embedding requests                | Up to 100 inputs per provider request (OpenAI, Gemini)                                                     |
-| `agent_events` emitter            | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                      |
-| Events stream (budget violations) | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                |
-| Worker status rows                | Flushed every 15 s or 200 rows                                                                             |
+| Path                              | Bound                                                                                                                         |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Request body                      | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it, or above the body pool once parsed ([process admission](#process-admission)) |
+| `memory.bulk_set`                 | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200)                    |
+| `memory.bulk_get`                 | Up to 1000 keys                                                                                                               |
+| `memory.set_from_messages`        | Up to 400 messages                                                                                                            |
+| Embedding requests                | Up to 100 inputs per provider request (OpenAI, Gemini)                                                                        |
+| `agent_events` emitter            | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                                         |
+| Events stream (budget violations) | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                                   |
+| Worker status rows                | Flushed every 15 s or 200 rows                                                                                                |
 
 ### Vector cost
 

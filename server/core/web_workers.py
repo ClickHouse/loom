@@ -157,6 +157,22 @@ def cpu_limit(
     return max(1, cpus if quota == math.inf else min(cpus, math.floor(quota)))
 
 
+def memory_limit(
+    *, proc_cgroup: str | None = None, meminfo: str | None = None, root: Path = CGROUP_ROOT
+) -> float:
+    """Bytes this process may use: the tightest cgroup memory limit, else MemTotal
+    (infinite where neither can be read)."""
+    if proc_cgroup is None:
+        proc_cgroup = _read(Path("/proc/self/cgroup")) or ""
+    if meminfo is None:
+        meminfo = _read(Path("/proc/meminfo")) or ""
+    return min(
+        _min_limit(_cgroup_dirs(proc_cgroup, root, ""), _v2_mem),
+        _min_limit(_cgroup_dirs(proc_cgroup, root, "memory"), _v1_mem),
+        _meminfo_bytes(meminfo, "MemTotal"),
+    )
+
+
 def default_workers(
     *,
     cpus: int | None = None,

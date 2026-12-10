@@ -22,7 +22,7 @@ from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
-from server.core import llm_free, request_work
+from server.core import admission, llm_free, request_work
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -131,6 +131,10 @@ async def _ratelimit_retry_once(
     wait = float(rl.retry_after_s or 0.0)
     if wait <= 0 or wait > float(_settings.mcp_ratelimit_retry_max_wait_s):
         return rl
+    # Wait in the held pool when it has room: sleeping calls must not fill the request pool.
+    running = admission.current()
+    if running is not None:
+        running.hold()
     await asyncio.sleep(wait)
     return gates.rate_limit(op, auth, target, traffic_class)
 
@@ -431,6 +435,7 @@ async def _call_tool(
     if isinstance(validated, dict):
         return validated  # misspelled-argument refusal, or VALIDATION_FAILED
     input_obj = validated
+    admission.hold_long_poll(op, input_obj)
 
     target = await _authorize_call(req_id, op, input_obj, arguments, auth, request_id)
     if isinstance(target, dict):

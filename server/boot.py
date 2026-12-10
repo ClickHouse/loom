@@ -349,6 +349,35 @@ def require_identity_settings() -> None:
     cell.require_settings()
 
 
+def warn_body_pools(memory: float | None = None) -> bool:
+    """Warn, and still start, when the request-body pools could take more than half of
+    this process's memory: the limit over the web workers on a server, half of it on chDB,
+    whose engine shares the process. Both pools count peak bytes (`server.core.admission`);
+    what a handler builds from a body is not counted. True when it warned."""
+    from server.core import admission, web_workers
+
+    if memory is None:
+        memory = web_workers.memory_limit()
+    if settings.storage == "chdb":
+        share = memory / 2
+    else:
+        share = memory / max(1, settings.web_workers)
+    upload = settings.max_in_flight_upload_bytes or (
+        admission.upload_factor() * settings.knowledge_upload_max_bytes
+    )
+    pools = settings.max_in_flight_body_bytes + upload
+    if pools <= share / 2:
+        return False
+    logging.getLogger(__name__).warning(
+        "request bodies may hold %d MiB (LOOM_MAX_IN_FLIGHT_BODY_BYTES + "
+        "LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES), over half of this process's %d MiB of memory; "
+        "lower them or give the process more memory",
+        pools // admission.MIB,
+        share // admission.MIB,
+    )
+    return True
+
+
 async def require_session_protection(ch: Any) -> None:
     """Persist an on switch before startup can admit clients or start workers."""
     from server.knowledge.app.session_admission import reassert_local_switch

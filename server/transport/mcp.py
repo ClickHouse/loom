@@ -41,7 +41,8 @@ from typing import Any
 from fastapi import APIRouter, FastAPI, Request, Response
 
 from server.auth.context import caller_org
-from server.core import request_tail, request_work
+from server.core import admission, request_tail, request_work
+from server.core.admission import ServerBusyError
 from server.core.errors import classified
 from server.observability import invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER
@@ -73,6 +74,7 @@ from server.transport.mcp_config import (
     METHOD_NOT_FOUND,
     PARSE_ERROR,
     SERVER_INFO,
+    TOOL_EXEC_FAILED,
     UNSUPPORTED_PROTOCOL_VERSION,
     _err,
     _ok,
@@ -105,7 +107,7 @@ from server.transport.mcp_primer import (
     _resources_descriptor,
     inlines_profile,
 )
-from server.transport.mcp_refusals import classify_tool_errors
+from server.transport.mcp_refusals import classify_tool_errors, refusal_result
 from server.transport.mcp_schemas import plugin_profile
 from server.transport.mcp_tools import (
     _tools_descriptor,
@@ -475,6 +477,43 @@ async def _dispatch_batch(
     return responses
 
 
+async def _parsed_body(request: Request) -> Any:
+    """The body as JSON, its parsed size reserved first: past the process's body pool an
+    HTTP 429 or 413 answers before any entry, since a frame would need the entries' ids,
+    which means parsing the body the process has just refused to hold. ValueError when
+    the body cannot be read or is not JSON."""
+    try:
+        body = await request.body()
+    except Exception as e:  # any body read failure answers PARSE_ERROR
+        raise ValueError("the body could not be read") from e
+    admission.reserve_json(body)
+    return admission.parse_json(body)
+
+
+async def _admitted_entry(
+    req: Any, run: Callable[[Any], Awaitable[dict[str, Any] | None]]
+) -> dict[str, Any] | None:
+    """One entry with a request slot of its own (`admission.entry`). A full pool answers
+    inside the batch, so the other entries keep their answers."""
+    try:
+        with admission.entry():
+            return await run(req)
+    except ServerBusyError as e:
+        return _busy_answer(req, e)
+
+
+def _busy_answer(req: Any, e: ServerBusyError) -> dict[str, Any] | None:
+    """An entry the process could not admit: a tool result for a `tools/call`, which MCP
+    hosts show the model, a JSON-RPC error frame for any other method, nothing for a
+    notification."""
+    if not isinstance(req, dict) or "id" not in req:
+        return None
+    if req.get("method") == "tools/call":
+        return classify_tool_errors(_ok(req["id"], refusal_result(e)))
+    body = {**e.to_detail(), "status": e.status_code}
+    return classify_tool_errors(_err(req["id"], TOOL_EXEC_FAILED, e.message, body))
+
+
 def attach(app: FastAPI) -> None:
     router = APIRouter()
 
@@ -492,8 +531,8 @@ def attach(app: FastAPI) -> None:
             response.headers["Mcp-Session-Id"] = session_id
 
         try:
-            payload = await request.json()
-        except Exception:  # noqa: BLE001 — any body read failure answers PARSE_ERROR
+            payload = await _parsed_body(request)
+        except ValueError:
             return _err(_TRANSPORT_ERROR_ID, PARSE_ERROR, "Body is not valid JSON")
 
         # `MCP-Protocol-Version` (2025-06-18+): a version this transport does
@@ -588,7 +627,10 @@ def attach(app: FastAPI) -> None:
             )
 
         _dispatch = partial(
-            _gate_and_observe, headers=request.headers, dispatch=_dispatch_one, auth=auth
+            _gate_and_observe,
+            headers=request.headers,
+            dispatch=partial(_admitted_entry, run=_dispatch_one),
+            auth=auth,
         )
 
         if isinstance(payload, list):
