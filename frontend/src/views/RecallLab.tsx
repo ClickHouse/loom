@@ -495,7 +495,8 @@ interface TakenUp {
   hits: SearchHit[];
   skipped: string[];
   degraded: string[];
-  /** The deployment's default scope read every namespace: the hits are home rows. */
+  /** The deployment's default scope read every namespace: the hits are home rows, and
+   *  `skipped` names the ones past its fan-out limit. */
   everywhere: boolean;
 }
 
@@ -539,8 +540,9 @@ function takenUpRow(hit: SearchHit, i: number): TableRowType {
 
 /** The hits of the namespaces the caller took up, under each namespace in the order of its
  *  first hit, then what the read left out. Each hit passed its own namespace's verdict, so
- *  the region shows whatever the home verdict is. */
-function TakenUpHits({ answer }: { answer: TakenUp }) {
+ *  the region shows whatever the home verdict is. `scoresShown` says the scores table is on
+ *  the page: only then can the region point at it. */
+function TakenUpHits({ answer, scoresShown }: { answer: TakenUp; scoresShown: boolean }) {
   const headingId = useId();
   const groups = new Map<string, SearchHit[]>();
   for (const hit of answer.hits) {
@@ -567,15 +569,17 @@ function TakenUpHits({ answer }: { answer: TakenUp }) {
       ))}
       {answer.hits.length === 0 && (
         <p className="text-sm text-text-muted">
-          {answer.everywhere
+          {answer.everywhere && scoresShown
             ? "This deployment searches every namespace you read by default: their hits are in the table above."
             : "No match in the namespaces you took up."}
         </p>
       )}
       {answer.skipped.length > 0 && (
         <p className="mt-2 text-xs text-text-muted">
-          Not searched: {answer.skipped.join(", ")}. The search reads the first three namespaces you took up; switch to
-          one to search it.
+          Not searched: {answer.skipped.join(", ")}.{" "}
+          {answer.everywhere
+            ? "This deployment's search stops at its namespace limit; switch to one to search it."
+            : "The search reads the first three namespaces you took up; switch to one to search it."}
         </p>
       )}
       {answer.degraded.length > 0 && (
@@ -1055,7 +1059,7 @@ export function RecallLab() {
             </>
           )}
           {scope === "taken_up" && takenUp && rows != null && !loading && error == null && (
-            <TakenUpHits answer={takenUp} />
+            <TakenUpHits answer={takenUp} scoresShown={scoresTable !== null} />
           )}
         </Tabs.Content>
       </Tabs>

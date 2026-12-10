@@ -364,6 +364,47 @@ describe("Recall Lab: the scope picker", () => {
     expect(within(box).queryByText("No match in the namespaces you took up.")).toBeNull();
   });
 
+  // Fails when the region points at a scores table that is not on the page: one the home
+  // verdict keeps folded, or one with no row.
+  it("a deployment that searches every namespace points at the table only while it shows", async () => {
+    searchMemory.mockResolvedValue(
+      answer({ results: [hit("deploy/day", { namespace: "team" })], abstain: true, retrieval_work: {} }),
+    );
+    const first = render(<RecallLab />);
+    await pick(SECOND);
+    ask();
+    expect(within(await region()).getByText("No match in the namespaces you took up.")).toBeInTheDocument();
+    expect(screen.queryByText(/their hits are in the table above/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Show 1 anyway" }));
+    await scores();
+    expect(within(await region()).getByText(/their hits are in the table above/)).toBeInTheDocument();
+    first.unmount();
+
+    searchMemory.mockResolvedValue(answer({ results: [], retrieval_work: {} }));
+    render(<RecallLab />);
+    await pick(SECOND);
+    ask();
+    expect(within(await region()).getByText("No match in the namespaces you took up.")).toBeInTheDocument();
+    expect(screen.getByText("No candidates")).toBeInTheDocument();
+    expect(screen.queryByText(/their hits are in the table above/)).toBeNull();
+  });
+
+  // Fails when the namespaces past the deployment's fan-out limit are explained by the
+  // limit of three taken-up namespaces, which that deployment's search does not apply.
+  it("a deployment that searches every namespace names the ones past its limit", async () => {
+    searchMemory.mockResolvedValue(answer({ namespaces_skipped: ["ninth"], retrieval_work: {} }));
+    render(<RecallLab />);
+    await pick(SECOND);
+    ask();
+    const box = await region();
+    expect(
+      within(box).getByText(
+        "Not searched: ninth. This deployment's search stops at its namespace limit; switch to one to search it.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(box).queryByText(/first three namespaces you took up/)).toBeNull();
+  });
+
   // Fails when the picker keeps the second value, no second request without the scope is
   // sent, or the server's message is not shown.
   it("a refused value shows the reason and returns to this namespace", async () => {
