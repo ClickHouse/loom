@@ -696,9 +696,10 @@ describe("The decision bar", () => {
     expect(live(members)).toBe(true);
     expect(await axeViolations(container)).toEqual([]);
     await user.click(members);
-    expect(await screen.findByRole("dialog", { name: /Members of ns/ })).toBeInTheDocument();
-    // The accessibility scan and the first load of the dialog can take longer than the default.
-  }, 15_000);
+    // The dialog is loaded on first use, and that load and the accessibility scan can take
+    // longer than the defaults.
+    expect(await screen.findByRole("dialog", { name: /Members of ns/ }, { timeout: 10_000 })).toBeInTheDocument();
+  }, 20_000);
 
   // Fails if a writer, who cannot grant a role, loses the control or finds it live, or is
   // told nothing of why it does nothing.
