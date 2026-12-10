@@ -21,7 +21,6 @@ import {
   type RunStatus,
 } from "../api";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
-import { useUrlParam } from "../lib/useUrlParam";
 import { NOT_ANSWERED } from "../lib/pastTimeWords";
 import {
   Chip,
@@ -657,11 +656,14 @@ export function Runs() {
     setDetail(null);
     setViewParam("run", null);
   };
-  // Back or Forward to an entry of this page: the run it names, or none.
+  // Back or Forward to an entry of this page: the run it names, or none, and the page
+  // drawn again, so the list is the one the entry's `served_key` names.
+  const [, setMoves] = useState(0);
   useEffect(() => {
     const sync = () => {
       openerRef.current = null;
       setOpened(linkedRun);
+      setMoves((n) => n + 1);
     };
     window.addEventListener("popstate", sync);
     return () => window.removeEventListener("popstate", sync);
@@ -699,7 +701,8 @@ export function Runs() {
   // this page, or Back or Forward between two of its entries. The list is the one the
   // address names, from its first page and unfolded as a link opens it, and the open run
   // is the one the address names, or none.
-  const linkedKey = useUrlParam("served_key") ?? "";
+  useStore((s) => s.navSeq); // a navigation to this page while it is open draws it again
+  const linkedKey = urlParam("served_key") ?? "";
   if (linkedKey !== servedKey) {
     setServedKey(linkedKey);
     setPage(0);
