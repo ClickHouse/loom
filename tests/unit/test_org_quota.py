@@ -17,6 +17,7 @@ from server.identity.store import org_usage
 from server.identity.workers import org_usage_measure
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
+from tests.unit.schema_ddl import columns
 
 T0 = 1_000_000.0
 
@@ -284,5 +285,7 @@ async def test_a_pass_writes_every_counted_org_and_the_ones_it_emptied(
         ("same", 3, 0),
     ]
     assert {r["version"] for r in ch.inserted} == {int(T0 * 1000)}
+    # Every row carries every column: FINAL keeps the newest row whole.
+    assert all(set(r) == set(columns("org_usage")) for r in ch.inserted)
     assert len(ch.sql) == 3
     assert all("select_sequential_consistency = 1" in s for s in ch.sql)
