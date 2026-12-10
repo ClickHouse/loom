@@ -658,6 +658,25 @@ class SymbolsMixin(CodeRepoBase):
         # the query names the FRESH paths; every other asked path is stale
         return set(asked) - fresh
 
+    async def paths_written_after(self, org: str, ns: str, watermark_key: str) -> list[str]:
+        """The live paths whose `code_files` row the fast tier wrote after `watermark_key`
+        was last set, every live path while it is unset or cleared: the files
+        `scip_stale_paths` reads stale against that watermark by their rows' age."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path
+            FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              -- max() over no row is 1970, as the stale read takes a missing key
+              AND created_at > (
+                  SELECT max(updated_at) FROM loom.code_index_state FINAL
+                  WHERE org = {org:String} AND namespace = {ns:String}
+                    AND state_key = {key:String} AND state_value != '')
+            """,
+            {"org": org, "ns": ns, "key": watermark_key},
+        )
+        return [str(r["path"]) for r in rows]
+
     async def scip_stale_marks(
         self, org: str, ns: str, tier: str | None = None, *, value: str = ""
     ) -> set[str]:

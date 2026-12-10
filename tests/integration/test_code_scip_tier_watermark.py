@@ -5,7 +5,9 @@ is not read fresh either."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,7 @@ from server.code.app.index.output_mask import Unmasked
 from server.code.app.index.scip_delta import ScipDelta, ScipFile, ScipSymbol, apply_delta
 from server.code.store.index import CodeRepo
 from server.code.store.index import base as store_base
+from server.code.workers import scip_apply
 from server.code.workers import scip_go_delta as go_worker
 from server.core.ch import get_client
 from tests.integration._resources import unique_org
@@ -215,3 +218,106 @@ async def test_a_retry_that_skips_the_document_of_a_marked_file_keeps_it_stale(
     assert await repo.get_state(org, ns, "scip_commit_go_retry") == ""
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
     assert await repo.scip_stale_marks(org, ns, "go", value=C2) == {GO_A}
+
+
+@pytest.mark.asyncio
+async def test_the_files_written_after_a_watermark_are_all_while_it_is_unset_or_cleared(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, ns = unique_org("scip-written-after"), "code-written-after"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(180))
+    _fast_tier_writes(ch_client, org, ns, [GO_B], _ago(60))
+    assert sorted(await repo.paths_written_after(org, ns, "scip_commit_go")) == [GO_A, GO_B]
+    await _tiers_ran(repo, org, ns, _ago(120), ["scip_commit_go"], monkeypatch)
+    assert await repo.paths_written_after(org, ns, "scip_commit_go") == [GO_B]
+    await _tiers_ran(repo, org, ns, _ago(30), ["scip_commit_go"], monkeypatch, commit="")
+    assert sorted(await repo.paths_written_after(org, ns, "scip_commit_go")) == [GO_A, GO_B]
+    ch_client.insert(  # the fast tier deletes `b/y.go`
+        "loom.code_files",
+        [[org, ns, GO_B, _ago(20).replace(tzinfo=UTC), _ago(20).replace(tzinfo=UTC)]],
+        column_names=["org", "namespace", "path", "created_at", "tombstoned_at"],
+    )
+    assert await repo.paths_written_after(org, ns, "scip_commit_go") == [GO_A]
+
+
+async def _upload(repo: CodeRepo, org: str, ns: str, commit: str, path: str) -> None:
+    """The batch the Go producer uploads for a module it built (`run_go_monorepo_delta.sh`
+    in upload mode): the module's full index at `commit`, staged as `code.scip_ingest`
+    stages it."""
+    payload = ScipDelta(commit=commit, files=[_go_file(path)]).model_dump_json()
+    batch = uuid.uuid4().hex
+    digest = hashlib.sha256(payload.encode()).hexdigest()
+    await repo.insert_scip_part(org, ns, batch, 0, payload, digest)
+    await repo.upsert_scip_batch(org, ns, batch, commit_sha=commit, total_parts=1, producer="go")
+
+
+async def _apply_uploads(org: str, monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
+    """A `code_scip_apply` pass over the batches `org` staged, writing at `at`."""
+    pending = CodeRepo.pending_scip_batches
+
+    async def own(self: CodeRepo, **kw: Any) -> list[Any]:
+        return [b for b in await pending(self, **kw) if b["org"] == org]
+
+    result = scip_apply.CodeScipApplyResult()
+    with monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "pending_scip_batches", own)
+        patch.setattr(store_base, "_now", lambda: at)
+        await scip_apply._run(result)
+    assert not result.errors
+
+
+async def _go_partial_upload(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, org: str, ns: str
+) -> CodeRepo:
+    """A namespace that runs only Go, uploaded at `1`: the branch moves to `2`, changing a
+    file in module `a` and one in module `b`, and the producer's run at `2` uploads `b`
+    alone, as `a` fails to build."""
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(180))
+    await _upload(repo, org, ns, C1, GO_A)
+    await _upload(repo, org, ns, C1, GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
+    _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(60))
+    await _upload(repo, org, ns, C2, GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    assert await repo.get_state(org, ns, "scip_commit_go") == C2
+    return repo
+
+
+@pytest.mark.asyncio
+async def test_a_go_module_a_partial_upload_left_out_reads_stale_until_its_batch_applies(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, ns = unique_org("scip-go-upload"), "code-go-upload"
+    repo = await _go_partial_upload(ch_client, monkeypatch, org, ns)
+    # `b`'s batch moved the watermark past `a`'s change without applying it
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}
+    assert await repo.scip_stale_marks(org, ns, "go", value=C2) == {GO_A}
+    # the producer's next run builds `a`
+    await _upload(repo, org, ns, C2, GO_A)
+    await _apply_uploads(org, monkeypatch, _ago(20))
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+
+
+@pytest.mark.asyncio
+async def test_a_go_upload_of_every_module_leaves_no_file_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each module's batch marks the changed files of the modules whose batches have not
+    applied yet, and their batches end those marks."""
+    org, ns = unique_org("scip-go-upload-all"), "code-go-upload-all"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(180))
+    await _upload(repo, org, ns, C1, GO_A)
+    await _upload(repo, org, ns, C1, GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(60))
+    await _upload(repo, org, ns, C2, GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    await _upload(repo, org, ns, C2, GO_A)
+    await _apply_uploads(org, monkeypatch, _ago(29))
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
+    assert await repo.scip_stale_marks(org, ns, "go") == set()

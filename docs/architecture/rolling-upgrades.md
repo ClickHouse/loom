@@ -4188,7 +4188,11 @@ full stop covers it.
      reads the file as it reads every Go file. Neither build's worker writes such a mark
      or ends one: a file N marked whose change was reverted while the base build ran the
      module's retry reads stale on N until a delta applies it, and a module the base
-     build moves past is not marked. A rollback leaves the marks, which read stale as
+     build moves past is not marked. N's `code_scip_apply` also marks, at the batch's
+     commit, each changed Go file with compiler rows that an uploaded Go batch does not
+     hold, before the batch moves `scip_commit_go`. N-1's apply worker writes none, so on
+     N a changed file of a module the producer did not upload while N-1 applied the
+     batches reads as current until the module's batch applies. A rollback leaves the marks, which read stale as
      above. `tests/integration/test_code_scip_tier_watermark.py` checks N's writes
      and ends; the mixed-version gate does not check this rule.
 

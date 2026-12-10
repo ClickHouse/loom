@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import pydantic
 
@@ -20,6 +21,10 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError, caller_text
 from server.workers import pass_context
 from server.workers.status import record_pass
+
+if TYPE_CHECKING:
+    from server.code.app.index.scip_delta import ScipDelta
+    from server.code.store.index import CodeRepo
 
 logger = logging.getLogger("loom.workers.code_scip_apply")
 
@@ -106,9 +111,11 @@ async def _run(result: CodeScipApplyResult) -> None:
                 raise ValidationError(f"the batch is not a SCIP delta (at {where})") from e
             if delta.delta_version not in DELTA_VERSIONS:
                 raise ValidationError(f"unsupported delta_version {delta.delta_version}")
-            stats = await apply_delta(
-                repo, org, ns, delta, tier=tier_for(str(batch.get("producer") or ""))
-            )
+            producer = str(batch.get("producer") or "")
+            tier = tier_for(producer)
+            stats = await apply_delta(repo, org, ns, delta, tier=tier)
+            if tier == "go":
+                await _mark_unlisted(repo, org, ns, delta, tier, watermark_key_for(producer))
             await repo.upsert_scip_batch(
                 org,
                 ns,
@@ -128,7 +135,6 @@ async def _run(result: CodeScipApplyResult) -> None:
             # delta window. "scip_commit" stays the C++ key (the freshness
             # gauge and delta worker read it); python batches advance
             # "scip_commit_py".
-            producer = str(batch.get("producer") or "")
             await repo.set_state(org, ns, watermark_key_for(producer), commit, detail=batch_id)
             result.batches_applied += 1
             result.files += stats.files
@@ -156,6 +162,33 @@ async def _run(result: CodeScipApplyResult) -> None:
                 )
             except Exception as mark_err:  # noqa: BLE001 — the batch stays pending; the rest apply
                 logger.warning("code_scip_apply: marking %s failed: %s", batch_id, mark_err)
+
+
+async def _mark_unlisted(
+    repo: CodeRepo, org: str, ns: str, delta: ScipDelta, tier: str, watermark_key: str
+) -> None:
+    """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
+    so the watermark a batch moves vouches only for the files it lists. Before it moves,
+    mark stale (`SCIP_STALE_PREFIX`, at the batch's commit) each of the tier's files that
+    reads stale against it by age (`paths_written_after`), holds compiler rows and is not
+    in the batch: a file of a module the producer could not build, or of one whose batch
+    has not applied yet. A delta that applies the file ends the mark (`apply_delta`), and
+    a mark in force stands. The reads see the watermark and marks the batches before
+    this one have just written: an older watermark would mark the files they applied."""
+    from server.code.domain.index.compiler_tiers import owns_path
+    from server.code.domain.index.state import SCIP_STALE_PREFIX
+    from server.core.ch import own_write_reads
+
+    listed = {f.path for f in delta.files} | {*delta.deleted_files, *delta.skipped_files}
+    with own_write_reads():
+        written = await repo.paths_written_after(org, ns, watermark_key)
+        unlisted = [p for p in written if owns_path(tier, p) and p not in listed]
+        to_mark = await repo.scip_covered_paths(org, ns, unlisted)
+        if to_mark:
+            to_mark -= await repo.scip_stale_marks(org, ns, tier)
+    if to_mark:
+        marks = {f"{SCIP_STALE_PREFIX}{tier}:{p}": delta.commit for p in sorted(to_mark)}
+        await repo.set_states(org, ns, marks)
 
 
 def _fixed_str(v: object) -> str:

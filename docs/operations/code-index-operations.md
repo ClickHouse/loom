@@ -1640,10 +1640,14 @@ held module keeps owed is not retried, so once its dependency can be fetched, th
 it left marked stay so until each changes again or a full run of the tier applies it.
 The next pass runs in full once the watermark is gone:
 `DELETE FROM loom.code_index_state WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_go'`.
-Deleting the marks instead would let the module's old edges read as current. Only the
-worker writes these marks: a Go producer that uploads under `entry-lock --tier go`
-moves `scip_commit_go` with each module's batch, and a module it could not build is not
-marked.
+Deleting the marks instead would let the module's old edges read as current. A Go
+producer that uploads (`run_go_monorepo_delta.sh` in upload mode, under
+`entry-lock --tier go`) sends a batch per module it builds, and each batch moves
+`scip_commit_go`. Before it moves, `code_scip_apply` marks stale, at the batch's commit,
+each Go file that holds compiler rows, changed since the watermark's last write and is
+not in the batch: a file of a module the producer could not build, or of one whose batch
+has not applied yet. The mark ends when a delta applies the file, so a module whose
+dependency cannot be fetched keeps its changed files marked until an upload builds it.
 Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to
