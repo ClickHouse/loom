@@ -5263,7 +5263,7 @@ impl crate::Client {
     pub async fn org_create(
         &self,
         request: crate::OrgCreateInput,
-    ) -> Result<crate::Org, crate::Error> {
+    ) -> Result<crate::OrgClaimed, crate::Error> {
         self.org_create_with_options(request, crate::CallOptions::default())
             .await
             .map(|result| result.data)
@@ -5274,7 +5274,7 @@ impl crate::Client {
         &self,
         request: crate::OrgCreateInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgClaimed>, crate::CallFailure> {
         self.call("org.create", &request, options).await
     }
     /// Call `org.get`.
@@ -5314,7 +5314,7 @@ impl crate::Client {
     pub async fn org_update(
         &self,
         request: crate::OrgUpdateInput,
-    ) -> Result<crate::Org, crate::Error> {
+    ) -> Result<crate::OrgClaimed, crate::Error> {
         self.org_update_with_options(request, crate::CallOptions::default())
             .await
             .map(|result| result.data)
@@ -5325,7 +5325,7 @@ impl crate::Client {
         &self,
         request: crate::OrgUpdateInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgClaimed>, crate::CallFailure> {
         self.call("org.update", &request, options).await
     }
     /// Call `org.set_model_calls`.

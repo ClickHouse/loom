@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `org.create`
 
-Create an active org on the first cell.
+Create an active org, on the first cell under a router, with a one-time owner claim.
 
 `POST /v1/org.create` · not served over MCP · role `platform_admin` · idempotent · audited
 
@@ -25,11 +25,16 @@ Create an active org on the first cell.
 | `state` | `str` | `active`. |
 | `display_name` | `str` | The name shown for the org. |
 | `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
-| `origin` | `str` | What made the row: `admin` (org.create), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
-| `cell` | `str` | The cell the org is placed on. |
+| `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
+| `cell` | `str` | The cell the org is placed on; empty with no router. |
 | `version` | `int` | The row's version, which org.update names. |
 | `created_at` | `str` | When the row was written (ISO 8601). |
 | `updated_at` | `str` | When the row last changed (ISO 8601). |
+| `owner_claim_version` | `int` | How many owner claims were issued for the org; 0 for none. |
+| `owner_claim_expires_at` | `str \| None` | When the unredeemed owner claim expires (ISO 8601); null when none is live. |
+| `claimed_at` | `str \| None` | When the last owner claim was redeemed (ISO 8601); null while unclaimed. |
+| `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
+| `claim_url` | `str` | Where the owner posts the claim. |
 
 ## `org.get`
 
@@ -45,11 +50,14 @@ Create an active org on the first cell.
 | `state` | `str` | `active`. |
 | `display_name` | `str` | The name shown for the org. |
 | `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
-| `origin` | `str` | What made the row: `admin` (org.create), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
-| `cell` | `str` | The cell the org is placed on. |
+| `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
+| `cell` | `str` | The cell the org is placed on; empty with no router. |
 | `version` | `int` | The row's version, which org.update names. |
 | `created_at` | `str` | When the row was written (ISO 8601). |
 | `updated_at` | `str` | When the row last changed (ISO 8601). |
+| `owner_claim_version` | `int` | How many owner claims were issued for the org; 0 for none. |
+| `owner_claim_expires_at` | `str \| None` | When the unredeemed owner claim expires (ISO 8601); null when none is live. |
+| `claimed_at` | `str \| None` | When the last owner claim was redeemed (ISO 8601); null while unclaimed. |
 
 ## `org.list`
 
@@ -61,7 +69,8 @@ Create an active org on the first cell.
 | `limit` | `int` | `100` | Rows per page. |
 | `state` | `str \| None` | `None` | Only orgs in this state. |
 | `cell` | `str \| None` | `None` | Only orgs on this cell. |
-| `origin` | `Literal['admin', 'backfill', 'config'] \| None` | `None` | Only orgs of this origin. |
+| `origin` | `Literal['admin', 'backfill', 'config', 'self_service'] \| None` | `None` | Only orgs of this origin. |
+| `unclaimed_before` | `str` | `''` | Only orgs a create made whose owner claim expired unredeemed before this time (ISO 8601 with a time zone); empty filters none. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -113,7 +122,7 @@ Switch the org's model calls off or on.
 
 ## `org.update`
 
-Rename an org's display name, at its version.
+At its version: rename an org's display name, reissue its owner claim, or revoke an org admin a claim made, ending its org admin tokens in the org.
 
 `POST /v1/org.update` · not served over MCP · role `platform_admin` · idempotent · audited
 
@@ -121,7 +130,9 @@ Rename an org's display name, at its version.
 | --- | --- | --- | --- |
 | `name` | `str` | required | The org's name. |
 | `version` | `int` | required | The version org.get or org.list answered: a row changed since answers 409 `PRECONDITION_FAILED`. |
-| `display_name` | `str` | required | The new display name. |
+| `display_name` | `str \| None` | `None` | The new display name; null leaves it. |
+| `reissue_owner_claim` | `bool` | `False` | Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. |
+| `remove_org_admin` | `str` | `''` | A subject an owner claim made org admin: revoked, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writer. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -129,10 +140,15 @@ Rename an org's display name, at its version.
 | `state` | `str` | `active`. |
 | `display_name` | `str` | The name shown for the org. |
 | `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
-| `origin` | `str` | What made the row: `admin` (org.create), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
-| `cell` | `str` | The cell the org is placed on. |
+| `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
+| `cell` | `str` | The cell the org is placed on; empty with no router. |
 | `version` | `int` | The row's version, which org.update names. |
 | `created_at` | `str` | When the row was written (ISO 8601). |
 | `updated_at` | `str` | When the row last changed (ISO 8601). |
+| `owner_claim_version` | `int` | How many owner claims were issued for the org; 0 for none. |
+| `owner_claim_expires_at` | `str \| None` | When the unredeemed owner claim expires (ISO 8601); null when none is live. |
+| `claimed_at` | `str \| None` | When the last owner claim was redeemed (ISO 8601); null while unclaimed. |
+| `owner_claim` | `str` | The one-time owner claim its owner posts at `claim_url` to become org admin. |
+| `claim_url` | `str` | Where the owner posts the claim. |
 
 <!-- prettier-ignore-end -->

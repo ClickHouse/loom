@@ -1,5 +1,6 @@
 """The `org.*` operations: a platform admin creates, reads, lists and renames the platform's
-orgs in the router's org directory. Wire models are in models_org.py."""
+orgs in the org directory: the router's, or with no router under the ClickHouse authority
+the deployment's own. Wire models are in models_org.py."""
 
 from __future__ import annotations
 
@@ -7,6 +8,7 @@ from typing import Any
 
 from server.identity.api.models_org import (
     Org,
+    OrgClaimed,
     OrgCreateInput,
     OrgGetInput,
     OrgListInput,
@@ -34,15 +36,17 @@ def _op(name: str, inp: Any, out: Any, handler: Any, **kw: Any) -> Operation:
 
 OPERATIONS: list[Operation] = [
     # The directory answers a resent create with the org it made, at any age, so the
-    # replay cache keeps no copy filed under the caller's org.
+    # replay cache keeps no copy filed under the caller's org. Its answer carries the owner
+    # claim, a secret.
     _op(
         "org.create",
         OrgCreateInput,
-        Org,
+        OrgClaimed,
         h.handle_create,
         idempotent=True,
         replays=False,
         audit=True,
+        retains_no_payload=True,
     ),
     _op("org.get", OrgGetInput, Org, h.handle_get, idempotent=True),
     _op("org.list", OrgListInput, OrgListOutput, h.handle_list, idempotent=True),
@@ -50,10 +54,11 @@ OPERATIONS: list[Operation] = [
     _op(
         "org.update",
         OrgUpdateInput,
-        Org,
+        OrgClaimed,
         h.handle_update,
         idempotent=True,
         replays=False,
         audit=True,
+        retains_no_payload=True,
     ),
 ]

@@ -1397,8 +1397,10 @@ The router's directory is the platform's one registry of orgs, because it alread
 every placement: `loom_router.org_directory` holds a row per org beside its placement
 (router migration `006_org_directory.sql`), and only the router writes it
 (`server/router/orgs.py`). Each cell keeps a replica, its `loom.orgs`, which only its
-`org_directory_sync` worker writes. With no router there is no directory, and the org ops
-answer 503 `ORG_REGISTRY_UNAVAILABLE`.
+`org_directory_sync` worker writes. With no router under the ClickHouse authority, the
+default, the deployment keeps a directory of its own ([with no router](#with-no-router)); a
+Postgres deployment with no router has none, and its org ops answer 503
+`ORG_REGISTRY_UNAVAILABLE`.
 
 - **The feed.** `loom_router.org_feed` holds one row per org, its `seq` the last change's.
   Deferred constraint triggers on `placements` and `org_directory` write it at commit, under
@@ -1469,12 +1471,14 @@ reads its feed again from seq 0. On that reload a directory row at or above the 
 version is applied, and a cell row above the directory's (a change the restore rewound) is
 posted back whole through the carry, under the name lock, as a version above both. The carry
 refuses an org the restored directory does not place on the cell; `loom doctor` names such a
-row. At the feed's end the cell posts `reconciled` with the generation it read under, and
-the router sets the cell's `reconciled_generation` to it only while it is still the cell's
-`mutation_generation`: a claim that commits meanwhile costs one more reload. Until they are
-equal, `org.update` and backfill for the cell's orgs answer 409 `DIRECTORY_RECONCILING`, so
-nothing is written over a rewound row before the cell has compared versions. A claim costs
-its cell one reload.
+row. A cell of the build before owner claims posts no claim columns: its carry keeps the
+directory's `claimed_at` and claim version and drops a live claim, since the restore may
+have rewound its redeem, and a platform admin reissues it. At the feed's end the cell posts
+`reconciled` with the generation it read under, and the router sets the cell's
+`reconciled_generation` to it only while it is still the cell's `mutation_generation`: a
+claim that commits meanwhile costs one more reload. Until they are equal, `org.update` and
+backfill for the cell's orgs answer 409 `DIRECTORY_RECONCILING`, so nothing is written over
+a rewound row before the cell has compared versions. A claim costs its cell one reload.
 
 ### Backfill and the required registry
 
@@ -1509,6 +1513,132 @@ holding the cell's router credential is refused past `recording` (`check_orgs`).
 `loom doctor` names a held org with no row, `required_at` without `backfilled_at`, a live
 process below the gate once required, and a registered org the router does not place on the
 cell.
+
+### Owner claims
+
+`org.create` and a verified self-service sign-up answer a one-time owner claim, which is how
+an org gets its first org admin. Backfilled and configured orgs get none, nor does an org
+created before owner claims: a platform admin issues one with
+`org.update(reissue_owner_claim)`.
+
+- **The claim.** S is an HMAC under a key the first cell derives from its root secret, over
+  the length-prefixed org, its create request's hash and its claim version
+  (`server/core/org_admins.py`). The directory stores only `owner_claim_sha256`, a SHA-256
+  over S, the org and, for a sign-up's own claim, the verified email (router migration
+  `007_org_owner_claim.sql`), with its expiry (`LOOM_ORG_OWNER_CLAIM_TTL_HOURS`) and claim
+  version. S is 32 bytes of key material, so the hash cannot be tested against candidate
+  emails, and the directory holds no email. A reissued claim covers no email. A replayed
+  create recomputes S and answers it while the org is unclaimed and unexpired, and none once
+  it is claimed or expired. A platform admin's replay also answers the claim the admin
+  reissued, and after a rotation of the first cell's root secret, when the recomputed S no
+  longer matches, it reissues the claim. A sign-up's replay never answers a reissued claim
+  and never reissues. The sync worker copies the claim columns into `loom.orgs`.
+- **The landing.** The owner posts the org, S and, for a sign-up's own claim, the email to
+  `/org/claim` on the org's cell: in a form, never in a URL, where logs and history would
+  keep it. The landing checks the post against the cell's copy and that the cell holds the
+  org, writes nothing, sets no cookie, and answers a page that names the org and carries the
+  claim in a same-origin redeem form. Every org with a claim is placed on the first cell in
+  this release, whose host is the shared host: a reissue for an org on another cell answers
+  409 `PRECONDITION_FAILED`.
+- **The redeem** spends the claim at the router first: the cell posts `claimed` with the
+  claim version and hash, and under the name lock the router sets `claimed_at`, clears the
+  hash and expiry and moves the version, only if the org is unclaimed, the claim is
+  unexpired and still the one at that version (else 409 `OWNER_CLAIM_SPENT`, nothing
+  written). Only then does the cell write the owner's `loom.org_admins` row and its account.
+  Two redeems of one claim cannot both pass the compare-and-set, and a later feed apply
+  cannot make it redeemable again, because the directory no longer holds it. The account
+  lives in ClickHouse and the admin row in Postgres, so the two are not one transaction: the
+  admin row goes first, and if the account then fails the redeem revokes the row again and
+  answers 503 saying the claim is spent. A reissued claim's redeem under the same name
+  writes both, which an account written first would have refused as a taken name. Sign-up
+  refuses a name with a live admin row, as it refuses a granted one. A router that cannot be
+  reached spends nothing. A directory restore that rewound a redeem is carried back from the
+  cell's newer row before anything is written for the org (above).
+- **The owner's identity** comes through the deployment's one sign-in method. Under
+  `oauth_login_provider='oidc'` the redeem starts a platform IdP sign-in with the claim
+  sealed in its round trip, and at the callback refuses an email that already reaches an
+  account, spending nothing: sign-in by a verified email lands in exactly one org and fails
+  closed across two. So the owner redeems with an email that has not signed in to the
+  platform yet. Otherwise the callback makes an SSO account (no password) in the org, named
+  as JIT names one, and the owner's later sign-ins resolve to it; a sign-up's own claim
+  needs the email it was made for. The name is the email's, so an account of it in the org,
+  active or not, refuses the redeem and spends nothing. Under `'password'` the owner chooses
+  an account name (its subject and first namespace, under self-signup's rules) and a
+  password, and signs in on the shared host as any password account does; under `'oidc'` a
+  password redeem answers 404 `PASSWORD_LOGIN_SSO`. Either way the redeem checks that the
+  name is free, and for a password account that no other password account of the org has its
+  email, under the name, account and email claims a sign-up holds, so a sign-up of the same
+  name cannot pass the same checks meanwhile.
+- **The role.** Sign-in reads the token org's `loom.org_admins` row for the subject: a live
+  row gives `org_admin` in place of `writer`, and a platform admin keeps `platform_admin`. A
+  refresh keeps `org_admin` only while the row is live. A password sign-in's token never
+  refreshes, so `org.update(remove_org_admin=<subject>)` revokes the row on the first cell
+  and writes a cutoff on the org and the subject (`revocation.org_admin_key`). A token that
+  carries `org_admin` in that org and was issued to the subject, or minted from a token of
+  it, before the cutoff is refused; the subject signs in again as a writer. Only that org's
+  tokens end: a subject name is unique only within an org, and an account of the same name
+  in another org is another person's. A reissue on a claimed org leaves it unclaimed with a
+  new admin claim, whose redeem adds one more org admin. `org.list(unclaimed_before=<time>)`
+  lists the created orgs whose claim expired unredeemed before it; deleting one is
+  `org.delete`'s, a release later.
+
+### Self-service sign-up
+
+With `LOOM_SELF_SIGNUP_NEW_ORG` on (off by default; under the Postgres authority boot
+refuses it with no router), the first cell, or with no router every process, serves an org
+sign-up of its own (`server/identity/app/org_signup.py`). It mints no token and makes no
+account, so it skips self-signup's gate and is served under both sign-in methods, whatever
+`LOOM_SELF_SIGNUP` is; the owner's account is made only at the claim's redeem. Its routes
+answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email.
+
+- `POST /v1/auth/org-signup` names an org, a display name and an email. The cell checks the
+  name rule and the reserved names, answers `ORG_EXISTS` for a name already placed, and mails
+  a link. Nothing is written to the directory and the name is not held: of two pending
+  sign-ups for one name, the first verified POST wins and the second answers `ORG_EXISTS`.
+- The link is the org, the display name, the email, a 24-hour expiry and a nonce, sealed
+  under the root secret, so a proxy or access log of the URL holds no email. Its
+  `GET /org/signup/verify` changes nothing (mail scanners open links) and answers a page
+  whose form posts the link back. Only that POST acts, and only the POST that creates the org
+  shows its claim. A directory row with this link's request hash (the name, the display
+  name, the origin `self_service` and the nonce, never the email) is a replay, which answers
+  the org without the claim and counts no limit, so whoever reads the link in a log after
+  its owner confirmed it gets no claim. Under `'oidc'` an email that already reaches an
+  account is refused before anything is created, since its owner could not redeem the claim.
+- Limits reuse `loom.auth_attempts`, whose keys are stored only as HMACs. Every per-email
+  limit counts the mailbox: the address after NFKC, trimming and lowercasing, with the
+  domain as its IDNA A-label, a `+tag` dropped, and dots dropped at a provider whose
+  mailboxes ignore them. The link send counts the address (self-signup's 20 an hour) and the
+  mailbox (10 an hour). A verified POST checks the 24-hour limits without recording, admits
+  the address, then admits the mailbox (`LOOM_SELF_SIGNUP_ORGS_PER_IDENTITY`) and the mail
+  domain (`LOOM_SELF_SIGNUP_ORGS_PER_DOMAIN`, not for `LOOM_SELF_SIGNUP_SHARED_EMAIL_DOMAINS`)
+  together; a refusal answers 429 and leaves the link usable. There is no platform-wide
+  limit, which a few addresses could fill for everyone: each create counts
+  `loom.signup.orgs_created`, and `LOOM_SELF_SIGNUP_NEW_ORG=false` stops new sign-ups at
+  once.
+
+### With no router
+
+With `LOOM_CELL` unset under the ClickHouse authority, on a ClickHouse server or embedded,
+owner claims and the org sign-up work as above, from ClickHouse tables of the deployment's
+own (migration `175_local_org_directory.sql`). Nothing in them gates a request: an org with
+no row still serves as the claim its tokens carry.
+
+- **The directory** is `loom.org_directory`, a row per org with the router directory's
+  columns and no cell (`server/auth/local_orgs.py`). Each write reads the org's row and
+  writes its next version under the org's lease, so the create, the reissue and the spend
+  are each one compare-and-set across replicas, and two redeems of one claim never both
+  pass. The org ops serve on every process. `org.create` of an org already in use (a table
+  the first attach would scan holds a row of it, registered or not, or the configuration
+  names it) registers it, which is how such an org gets its owner claim; a sign-up answers
+  `ORG_EXISTS` for it. An org named only in minted tokens that have written nothing holds no
+  row, so a sign-up can take its name: a platform admin's `org.create` registers it first.
+  `org.list` lists the rows.
+- **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem writes the
+  row, sign-in reads it by key, and `remove_org_admin` revokes it and writes the same cutoff
+  as on a cell. A refused account write revokes the row again, as on a cell.
+- Moving to a router leaves both tables behind: the cell's owner claims start from the
+  router's directory, and a platform admin reissues a claim for an org whose admins should
+  carry over.
 
 ## Attaching a cell
 
@@ -1660,7 +1790,7 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   `loom.orgs`, whose rows include deleted and suspended orgs and show no data on the cell)
   by skip scans on an `org`-led btree index, then the ClickHouse tables, each flushed and
   synced first, with the configured orgs of both fingerprints. Log tables
-  (`cell_scan.LOG_TABLES`) are not read: a log row keeps the org a caller typed before any
+  (`cell_ch.LOG_TABLES`) are not read: a log row keeps the org a caller typed before any
   check, so placing a log-only org would let anyone pin an org name to the cell;
   `loom doctor --stray-orgs` names such orgs. An org longer than `cell.ORG_MAX_BYTES`
   refuses, naming it, before any tenancy row is written; a name no request can carry is

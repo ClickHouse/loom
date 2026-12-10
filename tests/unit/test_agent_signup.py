@@ -124,7 +124,7 @@ async def test_every_process_counts_the_same_attempts(auth_attempts: Any) -> Non
         assert await ss._agent_signups.allow("1.2.3.4")
     elsewhere = Attempts("signup.agent", ss.AGENT_SIGNUPS_PER_HOUR, 3600)
     assert not await elsewhere.allow("1.2.3.4")
-    assert await ss._human_signups.allow("1.2.3.4")
+    assert await ss.human_signups.allow("1.2.3.4")
 
 
 # ---- the route ----
