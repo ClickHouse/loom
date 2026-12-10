@@ -263,6 +263,13 @@ returns the stored preview, so a preview takes a new key each time, or none.
 text it replaced answers only reads of the past. Use it when the fact changed or was
 wrong all along.
 
+A save of the text drops a fact's citation. On a fact that
+[cites a document](#citing-a-document-on-a-proposal), `memory.update` or
+`memory.update_by_id` with a `value`, changed or not, writes the new version without the
+stored references and without `source_resource_id`: the person who saves the text stands
+behind it without the old source. An edit that names only tags, concepts or relations
+keeps the citation.
+
 `memory.amend` corrects a period that is over and leaves the current text alone. "The
 on-call owner from 5 to 15 January was B, not A" is an amend: `value` is recorded for
 the half-open span `[valid_from, valid_to)`, the head stays the key's newest version,
@@ -1029,6 +1036,10 @@ does not run under the Postgres memory authority; the run prints it as not run.
 pending and how long the oldest has waited, the accepted facts with a harm report or a
 failed graded run (`flagged`), the served facts whose linked code or source document
 changed (`stale`), and [what to pin and what to unpin](#what-to-pin-and-what-to-unpin).
+The `stale` list includes a fact whose
+[cited document](../../architecture/curator.md#a-cited-document) holds another title or
+text (`source_changed`) or was deleted (`source_gone`); saving the fact's text takes it
+off the list.
 It answers with counts, ids and keys, never a value, and changes nothing.
 
 Each `flagged` or `stale` finding names `memory.update_by_id` with the fact's id and, as `if_match_sha256`,

@@ -108,7 +108,7 @@ class CuratorFinding(BaseModel):
     # The fact's key.
     memory_key: str
     # Why the fact is listed: `harm_reported`, `graded_fails`, `stale_link`,
-    # `source_changed`, `served_often`, `unused_pin` or `over_budget_pin`.
+    # `source_changed`, `source_gone`, `served_often`, `unused_pin` or `over_budget_pin`.
     code: str
     # The code in words, the same on every surface.
     title: str
@@ -127,7 +127,9 @@ class CuratorFinding(BaseModel):
     # For `served_often`: the distinct pairs of reader and session among those reads
     # that named a session; 0 when none did. Null whenever `readers` is.
     sessions: int | None = None
-    # What the finding points at: for `stale_link` the linked file and definition.
+    # What the finding points at: for `stale_link` the linked file and definition; for
+    # a fact whose cited document changed (`source_changed`) or has no live head
+    # (`source_gone`), `document:` and the document's address.
     ref: str = ""
     # The write that applies the finding. For a flagged or stale fact and for a pin
     # candidate it carries the content hash memory.get serves for the fact, and leaves
@@ -158,6 +160,11 @@ class CuratorFindings(BaseModel):
     # days, each with null `readers`, and none listed for its readers alone. Null when
     # nothing is left out, and whenever `unavailable` is set.
     partial: CuratorCode | None = None
+    # On `stale` alone, why no fact is listed for its cited document: `too_large` when
+    # more facts cite a document than the section reads, `unavailable` when the cited
+    # documents could not be read. `items` then holds the other stale facts. "" when
+    # those facts were judged.
+    citing_unavailable: str = ""
 
 
 class CuratorOpinion(BaseModel):

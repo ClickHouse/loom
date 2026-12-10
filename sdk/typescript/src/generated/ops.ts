@@ -3061,6 +3061,7 @@ export interface CuratorFindings {
   items?: CuratorFinding[];
   unavailable?: string;
   partial?: CuratorCode | null;
+  citing_unavailable?: string;
 }
 
 export interface CuratorFinding {

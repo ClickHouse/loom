@@ -216,6 +216,7 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.known_documents",
         "knowledge.app.document_reads.ordinary_source_uris",
         "knowledge.app.document_reads.run_checked_list",
+        "knowledge.app.document_state.head_states",
         "knowledge.app.download_routes._download",
         "knowledge.app.hit_documents.fill",
         "knowledge.app.inspect._Inspect.extraction",

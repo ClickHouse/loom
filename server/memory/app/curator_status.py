@@ -1,9 +1,11 @@
 """`curator.status`: what in a namespace needs a person, computed on every call from
 rows Loom already holds. The proposal queue in counts, the accepted facts with a harm
 report or a failed graded run, and the served facts whose linked code or source document
-changed; each finding names `memory.update_by_id`, guarded by the fact's current content
-hash, for a person to run under their own name. The primer measures the guide and the
-pinned facts against the startup context's budgets, and two more lists name the facts
+changed, those whose cited document holds another title or text or is gone included
+(`curator_citing`); each finding names `memory.update_by_id`, guarded by the fact's
+current content hash, for a person to run under their own name. The primer measures the
+guide and the pinned facts against the startup context's budgets, and two more lists
+name the facts
 served day after day or to several readers (`memory.pin`), each with its days, readers
 and sessions as counts, and the pins nobody labels as used (`memory.unpin`). The
 sections are read side by side, then one read cites the live
@@ -64,6 +66,7 @@ from server.memory.api.models_curator import (
 from server.memory.app import curator_draft_status, curator_opinions, stewardship
 from server.memory.app import curator_gates as gates
 from server.memory.app.code_link_reads import stale_links
+from server.memory.app.curator_citing import CitingFinding, stale_citing
 from server.memory.app.finding_evidence import revisions_for
 from server.memory.app.receipt_reads import broad_readers
 from server.memory.app.search import pg_validation
@@ -109,11 +112,13 @@ class _Listed:
 @dataclass(frozen=True, slots=True)
 class _Section:
     """The facts a section lists, cut to its limit, or why it lists none. `partial` is
-    the code of what a listed section leaves out."""
+    the code of what a listed section leaves out, and `citing_unavailable` why the
+    `stale` section lists no fact for its cited document."""
 
     listed: tuple[_Listed, ...] = ()
     unavailable: str = ""
     partial: str = ""
+    citing_unavailable: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,8 +130,8 @@ class _Pin:
 
 
 # The calls a process computes at once; a call past them waits its turn. A call that
-# names no section holds 24 ClickHouse connections at its widest: two such calls leave
-# the other operations 16 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`), and
+# names no section holds 25 ClickHouse connections at its widest: two such calls leave
+# the other operations 14 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`), and
 # three ask for more than that pool holds, so a statement past it waits and is refused
 # once it has waited `ch_pool_wait_ms`. The bound is on the calls that are computing: a
 # call that raises gives its turn back while the statements gathered beside the failed
@@ -432,11 +437,15 @@ async def _flagged(org: str, ns: str, limit: int) -> _Section:
 
 async def _stale(org: str, ns: str, limit: int) -> _Section:
     """Stale code links first, newest check first, then the facts tagged as having a
-    changed source, newest write first. `stale_links` lists only served facts, and only
-    links into repositories the caller may read."""
-    links, tagged = await asyncio.gather(
+    changed source, newest write first, then the facts whose cited document changed or
+    is gone, newest write first, less those the tag already lists. `stale_links` lists
+    only served facts, and only links into repositories the caller may read. The facts
+    of the third kind are all listed or none: where they were not all judged the
+    section says why and keeps the other two kinds."""
+    links, tagged, (citing, citing_unavailable) = await asyncio.gather(
         stale_links(org, ns, limit=limit),
         store.rows_tagged(org, ns, SOURCE_CHANGED_TAG, statuses=SERVED_STATUSES, limit=limit),
+        _citing(org, ns),
     )
     listed = [
         _Listed(
@@ -447,7 +456,21 @@ async def _stale(org: str, ns: str, limit: int) -> _Section:
         for a in links
     ]
     listed += [_Listed(str(r["id"]), codes.SOURCE_CHANGED) for r in tagged]
-    return _Section(tuple(listed[:limit]))
+    by_tag = {str(r["id"]) for r in tagged}
+    listed += [_Listed(f.memory_id, f.code, ref=f.ref) for f in citing if f.memory_id not in by_tag]
+    return _Section(tuple(listed[:limit]), citing_unavailable=citing_unavailable)
+
+
+async def _citing(org: str, ns: str) -> tuple[list[CitingFinding], str]:
+    """The facts whose cited document changed or is gone, and '' when every such fact
+    was judged. With more of them than the scan cap, or a read that failed, none is
+    listed and the code says which: a part of the list would read as all of it."""
+    try:
+        findings, cut = await stale_citing(org, ns, store.SCAN_CAP)
+    except Exception as e:  # noqa: BLE001 — a failed citing read is said, never shown as nothing stale
+        degradations.partial("curator.status", "citing_unread", e)
+        return [], codes.CITING_UNAVAILABLE
+    return ([], codes.TOO_LARGE) if cut else (findings, "")
 
 
 async def _pin(org: str, ns: str, limit: int) -> _Section:
@@ -645,7 +668,12 @@ def _findings(
         if section.partial
         else None
     )
-    return CuratorFindings(items=items, unavailable=section.unavailable, partial=partial)
+    return CuratorFindings(
+        items=items,
+        unavailable=section.unavailable,
+        partial=partial,
+        citing_unavailable=section.citing_unavailable,
+    )
 
 
 def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApply | None:

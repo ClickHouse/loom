@@ -3,7 +3,10 @@ with a harm report, the keys its failed graded runs relied on, its facts under a
 its pinned facts, the facts served on several days and the `used` labels of its pins.
 Every statement of a section names one (org, namespace) and returns no value and no
 content hash. One reads the value column, of the pinned rows alone, and returns the
-length of the text the startup context prints for each. The handler reads the hash a
+length of the text the startup context prints for each. Two more locate the
+namespace-wide facts that cite a document or are a definition taken from one, and read
+from the stored citations of the first kind the documents they name, each with the
+document hash it cited. The handler reads the hash a
 finding cites with `finding_evidence.revisions_for`. Two statements are the scheduled
 pass's: the namespaces whose mode lets it read them, and one namespace's mode. The last
 two are the model step's: the pending proposals a model may be asked about, with the
@@ -98,6 +101,47 @@ _LIVE = (
 _SHOWN_CHARS_SQL = """
     SELECT toString(memory_id) AS id,
            lengthUTF8(if(JSONType(value) = 'String', JSONExtractString(value), value)) AS chars
+    FROM loom.memory
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
+    LIMIT 1 BY memory_id, version
+    LIMIT {lim:UInt32}
+"""
+
+# The served facts of the namespace-wide scope that can go stale with a document: those
+# graded `cited`, and the definitions that name a source. No value and no `evidence` is
+# read under FINAL.
+_CITING_ROWS_SQL = """
+    SELECT toString(memory_id) AS id, version, grounding, memory_type, source_resource_id
+    FROM loom.memory FINAL
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND tombstoned_at IS NULL AND status IN {statuses:Array(String)}
+      AND user_id = '-' AND session_id = '-'
+      AND (grounding = 'cited' OR (memory_type = 'definition' AND source_resource_id != ''))
+    ORDER BY version DESC, memory_id
+    LIMIT {lim:UInt32}
+"""
+
+# The references a `cited` row stores that a document head can be compared with: of kind
+# `document`, holding the document row's hash, to a document of the row's own namespace
+# (a reference that names no namespace names the row's). Each as its key and that hash,
+# in stored order; no other field of a reference leaves the statement. The column is
+# read as untrusted text: a value over `max_bytes` or of another shape gives no
+# reference. The rows are named by id and version and read without FINAL, as
+# `_SHOWN_CHARS_SQL` reads its rows.
+_CITED_EVIDENCE_SQL = """
+    WITH arrayFilter(
+             r -> r.kind = 'document' AND r.doc_sha256 != ''
+                  AND r.namespace IN ('', {ns:String}),
+             JSONExtract(
+                 if(length(evidence) <= {max_bytes:UInt32}, evidence, ''),
+                 'citations',
+                 'Array(Tuple(kind String, namespace String, key String, doc_sha256 String))'
+             )
+         ) AS judged
+    SELECT toString(memory_id) AS id,
+           arrayMap(r -> r.key, judged) AS keys,
+           arrayMap(r -> r.doc_sha256, judged) AS hashes
     FROM loom.memory
     WHERE org = {org:String} AND namespace = {ns:String}
       AND (memory_id, version) IN {pairs:Array(Tuple(UUID, UInt64))}
@@ -294,6 +338,51 @@ async def shown_chars(
         "pairs",
     )
     return {str(r["id"]): int(r["chars"]) for r in found}
+
+
+async def citing_rows(
+    org: str,
+    namespace: str,
+    *,
+    statuses: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the namespace-wide live rows, with a status of `statuses`, that
+    are graded `cited` or are a definition naming a source, the last written first:
+    each with its `id`, live `version`, `grounding`, `memory_type` and
+    `source_resource_id`."""
+    return await (ch or _default_client()).query_all(
+        _CITING_ROWS_SQL,
+        params={"org": org, "ns": namespace, "statuses": list(statuses), "lim": int(limit)},
+    )
+
+
+async def cited_evidence(
+    org: str,
+    namespace: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    max_bytes: int,
+    ch: _CHClient | None = None,
+) -> dict[str, list[tuple[str, str]]]:
+    """The documents of the namespace each row cites with a document hash, by id: each
+    as (key, hash), in stored order. `rows` name a version each (`id`, `version`), as
+    `citing_rows` lists them; a version the table no longer holds has no entry, and a
+    stored value longer than `max_bytes` holds no citation."""
+    pairs = sorted({(str(r["id"]), int(r["version"])) for r in rows})
+    if not pairs:
+        return {}
+    found = await query_all_sliced(
+        ch or _default_client(),
+        _CITED_EVIDENCE_SQL,
+        {"org": org, "ns": namespace, "pairs": pairs, "max_bytes": max_bytes, "lim": len(pairs)},
+        "pairs",
+    )
+    return {
+        str(r["id"]): list(zip(map(str, r["keys"]), map(str, r["hashes"]), strict=True))
+        for r in found
+    }
 
 
 async def unpinned_ids(

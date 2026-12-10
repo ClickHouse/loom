@@ -1,0 +1,84 @@
+"""The facts of a namespace whose cited document changed or is gone.
+
+Two kinds of served, namespace-wide fact are judged, the last written first:
+
+- a fact graded `cited` whose stored references name a shared document of the fact's own
+  namespace with the document row's hash: the first such reference, in stored order,
+  whose hash is not the one the document's live head stores (`curator.citation_state`);
+- a definition, not graded `cited`, whose `source_resource_id` is the address of a
+  shared document of the namespace: the document's head is deleted, or was written
+  after the definition's row. Both versions are nanosecond write stamps. A value that
+  is no document's address is not judged.
+
+Three reads: the facts, located without their value or evidence; the documents the
+`cited` ones name, extracted from their stored references in the statement; and the
+heads of the distinct documents, without a title or text. A namespace with no such
+fact issues the first read alone. Nothing is written, and a failed read is raised: the
+caller decides what to show.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from server.knowledge.app.document_state import HeadState, head_states
+from server.knowledge.domain.citation_pointer import MAX_STORED_BYTES
+from server.memory.domain import curator as codes
+from server.memory.domain.grounding import CITED
+from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.store import curator as store
+
+
+@dataclass(frozen=True, slots=True)
+class CitingFinding:
+    """A fact whose source document changed or is gone: the code, and the document."""
+
+    memory_id: str
+    code: str
+    ref: str
+
+
+def _definition_state(version: int, head: HeadState | None) -> str:
+    """What a definition written at `version` reads as against its source's head; ''
+    when the source names no shared document or the definition is the newer row."""
+    if head is None:
+        return ""
+    if head.deleted:
+        return codes.SOURCE_GONE
+    return codes.SOURCE_CHANGED if head.version > version else ""
+
+
+async def stale_citing(org: str, namespace: str, cap: int) -> tuple[list[CitingFinding], bool]:
+    """The namespace's facts whose cited document changed or is gone, the last written
+    first, and whether more than `cap` facts were there to judge: the findings are then
+    those of the newest `cap` and are not the whole list. Raises what a read raises."""
+    rows = await store.citing_rows(org, namespace, statuses=SERVED_STATUSES, limit=cap + 1)
+    cut = len(rows) > cap
+    rows = rows[:cap]
+    cited = await store.cited_evidence(
+        org,
+        namespace,
+        [r for r in rows if r["grounding"] == CITED],
+        max_bytes=MAX_STORED_BYTES,
+    )
+    keys = {key for refs in cited.values() for key, _ in refs}
+    keys |= {str(r["source_resource_id"]) for r in rows if r["grounding"] != CITED}
+    heads = await head_states(org, namespace, keys) if keys else {}
+    findings = []
+    for row in rows:
+        memory_id = str(row["id"])
+        if row["grounding"] != CITED:
+            key = str(row["source_resource_id"])
+            code = _definition_state(int(row["version"]), heads.get(key))
+            if code:
+                findings.append(CitingFinding(memory_id, code, codes.document_ref(key)))
+            continue
+        for key, doc_sha256 in cited.get(memory_id, ()):
+            head = heads.get(key)
+            live = None if head is None or head.deleted else head.content_sha256
+            code = codes.citation_state(doc_sha256, live)
+            if code:
+                # A fact is listed once, for its first reference that is stale.
+                findings.append(CitingFinding(memory_id, code, codes.document_ref(key)))
+                break
+    return findings, cut

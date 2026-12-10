@@ -505,19 +505,27 @@ async def revision_heads(
 
 
 class DocumentHead(NamedTuple):
-    """A live document's row version, its stored `content_sha256` ('' on a row stored
-    without one) and the user it belongs to ('-' for the namespace's own)."""
+    """A document's row version, its stored `content_sha256` ('' on a row stored
+    without one), the user it belongs to ('-' for the namespace's own) and whether the
+    head is a deleted one, which only a read that asks for deleted heads returns."""
 
     version: int
     content_sha256: str
     user_id: str
+    deleted: bool = False
 
 
 async def document_heads(
-    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    deleted: bool = False,
+    ch: _CHClient | None = None,
 ) -> dict[str, DocumentHead]:
     """Each source's live document as a `DocumentHead`, read without its title or text;
-    a source with no live document is absent.
+    a source with no live document is absent. With `deleted`, a source whose head is
+    deleted is returned too, marked, and only a source with no row is absent.
 
     Under the Postgres authority the newer of the source's head and its latest
     ClickHouse row answers, as in `revision_heads`, so a commit ClickHouse does not
@@ -534,13 +542,15 @@ async def document_heads(
         " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
         " WHERE org = {org:String} AND namespace = {ns:String}"
         " AND source_uri IN {uris:Array(String)}"
-        + ("" if authority else " AND superseded_at IS NULL")
+        + ("" if authority or deleted else " AND superseded_at IS NULL")
         + " LIMIT {n:UInt32}",
         params={"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)},
     )
     newest = {
-        str(r["source_uri"]): (
-            DocumentHead(int(r["version"]), hash_text(r["content_sha256"]), str(r["user_id"])),
+        str(r["source_uri"]): DocumentHead(
+            int(r["version"]),
+            hash_text(r["content_sha256"]),
+            str(r["user_id"]),
             bool(r["deleted"]),
         )
         for r in rows
@@ -549,16 +559,15 @@ async def document_heads(
         from server.knowledge.store import pg_documents
 
         heads = await pg_documents.head_hashes(
-            org, namespace, {u: newest[u][0].version if u in newest else 0 for u in source_uris}
+            org, namespace, {u: newest[u].version if u in newest else 0 for u in source_uris}
         )
         for uri, head in heads.items():
             # At one version ClickHouse's copy answers, as in `get_many_by_uris`.
-            if uri not in newest or newest[uri][0].version < head.version:
-                newest[uri] = (
-                    DocumentHead(head.version, head.content_sha256, head.user_id),
-                    head.deleted,
+            if uri not in newest or newest[uri].version < head.version:
+                newest[uri] = DocumentHead(
+                    head.version, head.content_sha256, head.user_id, head.deleted
                 )
-    return {uri: head for uri, (head, deleted) in newest.items() if not deleted}
+    return {uri: head for uri, head in newest.items() if deleted or not head.deleted}
 
 
 async def committed_lists(org: str, namespace: str, source_uris: list[str]) -> dict[str, str]:
