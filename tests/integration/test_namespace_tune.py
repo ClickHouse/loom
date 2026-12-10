@@ -313,10 +313,12 @@ async def test_selected_drafts_apply_and_a_repeat_changes_nothing(
         assert ns.stored_categories(ch_client) == ["billing"]
 
         admin = mint_test_token(org=ORG, namespaces=[ns.ns], roles=["admin"], subject="auditor")
-        r = await c.post(
-            "/v1/audit.list",
-            json={**ns.base, "limit": 100},
-            headers={"Authorization": f"Bearer {admin}"},
+        r = await past_rate_limit(
+            lambda: c.post(
+                "/v1/audit.list",
+                json={**ns.base, "limit": 100},
+                headers={"Authorization": f"Bearer {admin}"},
+            )
         )
         assert r.status_code == 200, r.text[:300]
         rows = [x for x in r.json()["rows"] if x["event_type"] == "namespace.tune_apply"]
@@ -407,7 +409,7 @@ async def test_apply_rewrites_no_stored_memory_or_document(
         def stored() -> tuple[list[tuple[Any, ...]], list[tuple[Any, ...]], list[tuple[Any, ...]]]:
             documents = ch_client.query(
                 "SELECT namespace, source_uri, version, content_sha256, superseded_at"
-                " FROM loom.documents WHERE org = {org:String}"
+                " FROM loom.documents FINAL WHERE org = {org:String}"
                 " ORDER BY namespace, source_uri, version",
                 parameters={"org": org},
             ).result_rows
