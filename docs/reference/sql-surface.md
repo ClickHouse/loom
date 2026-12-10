@@ -124,9 +124,10 @@ A view runs the caller's filter on the rows it returns, so a filter on `ts`, `da
 `thread_id`, `memory_key` or `run_id` narrows the answer, not what is read. Every read of
 `sql_v1_memories`, `sql_v1_memory_history`, `sql_v1_conversations` and `sql_v1_runs` reads the
 grant's whole scope: the history sorts every version in it, the conversations view groups
-every turn in it, content included, and the runs view reads every run row of the granted
-namespaces, which the run ledger stores next to each other, and no other namespace's. These
-grow with what the scope stores, and a wide scope can exceed
+every turn in it, content included, and the runs view reads the run rows of the granted
+namespaces, which the run ledger stores next to each other, with the rows that share a
+granule with them, never the whole ledger. These grow with what the scope stores, and a
+wide scope can exceed
 the read caps below. Each read of a ledger view reads the grant's whole scope over the
 window: at most from the start of the month the window opens in, usually close to the
 window itself. A wider grant (`*` namespaces, `--all`) reads more. The SQL user's read caps
@@ -284,8 +285,9 @@ loom sql-access revoke --user acme_bi
   fewer views or a narrower scope than the command named, never a view or a namespace it
   did not name. A view the user keeps is read over the new scope from the scope write on,
   as it is when the command succeeds. When the views read back are not the ones
-  named, because another `grant` of the same user ran meanwhile, the command exits 2: run
-  it again. When a step after a new password fails, `grant` says so; run it again with
+  named, because another `grant` of the same user ran meanwhile, the command takes away
+  the views it did not name and exits 2: run it again. When a step after a new password
+  fails, `grant` says so; run it again with
   `--rotate --views` and the names it prints.
 - `list` prints each scope row with the user's views in a fourth column. The column reads
   `views not read` when ClickHouse refuses the command the read of `system.grants`, and is
@@ -328,7 +330,8 @@ hand ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules)). A user
 created keeps `loom_sql_surface` and its five views until this build grants it.
 
 A deployment that granted `LOOM_CH_USER` the five views by name, and not the database,
-grants it the sixth and the read of the grants before the first `--views runs`:
+grants it the read of the grants before the next `grant` of a user that exists (a rescope
+or a rotation reads the user's views), and the sixth view before the first `--views runs`:
 
 ```sql
 GRANT SELECT ON loom.sql_v1_runs TO <user> WITH GRANT OPTION;

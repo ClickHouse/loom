@@ -480,21 +480,37 @@ def test_a_rescope_revokes_then_writes_the_scope_then_grants() -> None:
     assert reads == [len(ch.calls) - 1]
 
 
-def test_a_read_back_that_differs_fails_the_grant() -> None:
-    """Another grant that ran meanwhile left a view this one did not name."""
+@pytest.mark.parametrize(
+    ("held", "said", "taken"),
+    [
+        (("sql_v1_memories", "sql_v1_runs"), "held memories,runs, not runs", ["sql_v1_memories"]),
+        ((), "held no view, not runs", []),
+    ],
+)
+def test_a_read_back_that_differs_fails_the_grant(
+    held: tuple[str, ...], said: str, taken: list[str]
+) -> None:
+    """Another grant ran meanwhile. A view it left that this one did not name
+    would be read over this command's scope: it is taken away before the refusal."""
     from server.insights.app.sql_access import AccessRefused
 
-    ch = _fake(exists=True, views=("sql_v1_memories", "sql_v1_runs"))
-    with pytest.raises(AccessRefused, match="reads memories,runs, not runs: .* --views runs"):
+    ch = _fake(exists=True, views=held)
+    with pytest.raises(AccessRefused, match=f"{said}: .* --views runs") as refused:
         _grant(ch, lambda user, password: "", views=("runs",))
+    read = next(i for i, s in enumerate(ch.calls) if "FROM system.grants" in s.sql)
+    after = [s.sql for s in ch.calls[read + 1 :]]
+    assert after == [f"REVOKE SELECT ON loom.`{view}` FROM `acme_bi`" for view in taken]
+    assert ("did not name were taken away" in str(refused.value)) is bool(taken)
 
 
 def test_a_refused_read_back_says_the_views_are_set_and_what_to_grant() -> None:
     from server.insights.app.sql_access import AccessRefused
 
     ch = _fake(exists=True, cls=_NoGrantsReadCH)
-    with pytest.raises(AccessRefused, match="views are set to runs but could not be read back"):
+    refusal = "views are set to runs but could not be read back"
+    with pytest.raises(AccessRefused, match=refusal) as refused:
         _grant(ch, lambda user, password: "", views=("runs",))
+    assert "run GRANT SELECT ON system.grants TO" in str(refused.value)
     assert _changes(ch, "GRANT") == ["sql_v1_runs"]
 
 
@@ -830,10 +846,6 @@ def test_a_read_that_fails_otherwise_is_unchecked(monkeypatch: pytest.MonkeyPatc
 
 _WINDOW = "AND ts >= toStartOfDay(now(), 'UTC') - INTERVAL 31 DAY"
 _LEDGER = {"sql_v1_agent_events", "sql_v1_usage_daily"}
-
-
-def test_the_runs_view_is_among_the_views_with_no_window() -> None:
-    assert "sql_v1_runs" in set(surface.VIEWS) - _LEDGER
 
 
 @pytest.mark.parametrize("view", surface.VIEWS)

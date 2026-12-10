@@ -879,7 +879,8 @@ class _HeldAtScopeWrite:
 
 async def test_two_grants_at_once_end_with_one_callers_views_or_fail(ch: Any) -> None:
     """Two grants of one user with different views: a caller whose views are not
-    the ones it named does not report success."""
+    the ones it named takes away the views it did not name and does not report
+    success."""
     org, user = unique_org("sqlrace"), _name("lead")
     scope = Scope(org, ("ns",))
 
@@ -895,7 +896,8 @@ async def test_two_grants_at_once_end_with_one_callers_views_or_fail(ch: Any) ->
     try:
         await sql_access.grant(user, scope, login_check=_login_check, ch=ch)
         # The second caller's whole grant lands after the first caller's revoke and
-        # before its grant: the user ends with both callers' views.
+        # before its grant: the first reads back both callers' views, and takes away
+        # the one it did not name before it refuses.
         held = _HeldAtScopeWrite(ch)
         first = asyncio.create_task(call(("runs",), held))
         await asyncio.wait_for(held.reached.wait(), timeout=60)
@@ -903,9 +905,10 @@ async def test_two_grants_at_once_end_with_one_callers_views_or_fail(ch: Any) ->
         held.release.set()
         outcome = await first
         assert second == ("sql_v1_memories",)
-        assert await _views_of(ch, user) == ("sql_v1_memories", "sql_v1_runs")
+        assert await _views_of(ch, user) == ("sql_v1_runs",)
         assert isinstance(outcome, sql_access.AccessRefused), outcome
-        assert "another grant changed its views" in str(outcome)
+        assert "held memories,runs, not runs: another grant changed its views" in str(outcome)
+        assert "the views this one did not name were taken away" in str(outcome)
         # Both free-running: when both report success, the views are one caller's set.
         results = await asyncio.gather(call(("runs",), ch), call(("agent_events",), ch))
         succeeded = [r for r in results if not isinstance(r, sql_access.AccessRefused)]

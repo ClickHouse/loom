@@ -6,7 +6,8 @@ namespace) pairs `loom.sql_access` grants it.
 Order keeps every step fail-closed: a new user exists, with no grant, before
 its scope rows are written, and gets its grants last; a rescope takes away
 the views the user no longer reads, then writes the rows that stay and go in
-one insert, then grants; a revocation takes the rows away before the user
+one insert, then grants, then reads the views back and takes away any that
+another grant gave meanwhile; a revocation takes the rows away before the user
 goes. A step that fails leaves fewer views or a narrower scope than the command
 named, never a view or a namespace it did not name.
 """
@@ -189,7 +190,8 @@ async def _set(
 ) -> None:
     """Give `user` exactly `scope` through exactly `wanted`: the views it loses
     go first, the views it reads are granted last, and an existing user's views
-    are read back, since another grant may have run meanwhile."""
+    are read back, since another grant may have run meanwhile: a view that one
+    left is taken away before the refusal."""
     if existing:
         dropped = tuple(view for view in surface.VIEWS if view not in wanted)
         await _on_views(surface.revoke_sql, user, dropped, ch)
@@ -210,9 +212,13 @@ async def _set(
             f"{_to_grant('SELECT ON system.grants')}"
         ) from e
     if after != wanted:
+        # A view another grant gave meanwhile would be read over this command's scope.
+        extra = tuple(view for view in after if view not in wanted)
+        await _on_views(surface.revoke_sql, user, extra, ch)
+        taken = "; the views this one did not name were taken away" if extra else ""
         raise AccessRefused(
-            f"{user} reads {surface.short_names(after) or 'no view'}, not {names}: another "
-            f"grant changed its views meanwhile; run grant again with --views {names}"
+            f"{user} held {surface.short_names(after) or 'no view'}, not {names}: another "
+            f"grant changed its views meanwhile{taken}; run grant again with --views {names}"
         )
 
 
