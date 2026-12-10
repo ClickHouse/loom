@@ -1,14 +1,15 @@
 """The vector copy of a search document goes into `loom.memory_vectors` before the
 document goes into `loom.memory_embeddings`, through a recording client.
 
-A defect these fail on: a document written with no index row to a namespace whose
-build names its model and width, a document written after its index insert failed, an
-index insert that builds its graph inside the write, an index row for a tombstone, an
-unserved status, an excluded type, a stub, another model or width, or a row the
-publication refused, an index insert that spans more than 100 partitions, an index
-turned on by a state nobody could read or by a method row with no build row, a state
-statement while the index is turned off, and an index row that does not carry its
-source row's `created_at`.
+A defect these fail on: a document written with no index row to a namespace whose build
+names its model and width, a document written after its index insert failed, an index
+insert that builds its graph inside the write, an index row for a tombstone, an unserved
+status, an excluded type, a stub, another model or width, or a row the publication
+refused, an index insert that spans more than 100 partitions, an index turned on by a
+state nobody could read or by a method row with no build row, a state statement while
+the index is turned off, an index row that does not carry its source row's `created_at`,
+and an index insert that follows a state older than the wait for the publication's
+locks.
 """
 
 from __future__ import annotations
@@ -193,6 +194,37 @@ async def test_each_orgs_state_is_read_before_the_publication_takes_its_locks(
     state_reads = [i for i, (_, sql, _) in enumerate(ch.calls) if sql == S.state]
     assert len(state_reads) == 3 and max(state_reads) < entered[0]
     assert len(ch.rows("loom.memory_vectors")) == 3
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "copies"),
+    [
+        (_state(), [{"namespace": "n", "slot": vi.METHOD, "value": vi.BRUTE_FORCE}], 0),
+        ([], _state(), 1),
+    ],
+    ids=["turned-off", "turned-on"],
+)
+async def test_a_state_change_while_the_locks_are_awaited_reaches_the_index_insert(
+    install: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    before: list[dict[str, Any]],
+    after: list[dict[str, Any]],
+    copies: int,
+) -> None:
+    """The publication's wait outlives the cache entry the pre-read made and the
+    namespace's method changes meanwhile: the index insert follows the new state."""
+    ch = install(_CH(before))
+
+    @asynccontextmanager
+    async def publication(_ch: Any, rows: Any, **_: Any):
+        index_state.reset_cache()  # the wait outlived the cache entry
+        ch.state = after
+        yield list(rows)
+
+    monkeypatch.setattr(refusals, "publication", publication)
+    await inserts.insert_embedding_rows([_row()], ch=ch)
+    assert len(ch.rows("loom.memory_vectors")) == copies
+    assert len(ch.rows("loom.memory_embeddings")) == 1
 
 
 async def test_a_failed_index_insert_fails_the_write_before_any_document(install: Any) -> None:

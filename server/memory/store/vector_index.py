@@ -237,7 +237,8 @@ async def read_targets(rows: Sequence[Mapping[str, Any]]) -> Targets:
     each org's cached state (`index_state.index_targets`), the orgs read concurrently.
     An org whose state cannot be read takes none: the build's walk copies its rows.
     With the index turned off for the deployment no statement is sent. A caller that
-    holds locks to write the batch reads these before it takes them."""
+    holds locks to write the batch reads these once before it takes them, to warm the
+    cache, and again inside them right before the index insert."""
     if index_state.disabled(MEMORY_INDEX):
         return {}
     orgs = sorted({str(r["org"]) for r in rows})

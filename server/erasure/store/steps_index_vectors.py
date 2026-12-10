@@ -29,7 +29,8 @@ from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import ns_list_predicate
 from server.erasure.store.predicates import ORG_NS, ORG_UID
 
-TABLE = "loom.chunk_vectors"
+CHUNK_TABLE = "loom.chunk_vectors"
+MEMORY_TABLE = "loom.memory_vectors"
 
 
 # Every namespace of the org that holds a row of the user.
@@ -54,8 +55,8 @@ MEMORY_DROP_PARTITION = (
     "SETTINGS max_partition_size_to_drop = 0"
 )
 _STATEMENTS = {
-    TABLE: (USER_NAMESPACES, DROP_PARTITION),
-    "loom.memory_vectors": (MEMORY_USER_NAMESPACES, MEMORY_DROP_PARTITION),
+    CHUNK_TABLE: (USER_NAMESPACES, DROP_PARTITION),
+    MEMORY_TABLE: (MEMORY_USER_NAMESPACES, MEMORY_DROP_PARTITION),
 }
 _PARTITIONS = (
     "SELECT _partition_id AS partition_id, count() AS n FROM {table} "
@@ -86,7 +87,7 @@ async def drop_partitions_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
-    table: str = TABLE,
+    table: str = CHUNK_TABLE,
     ch: _CHClient | None = None,
 ) -> int:
     """Every partition of `table` of the namespace, or of each namespace of a list."""
@@ -98,7 +99,7 @@ async def drop_partitions_by_namespace(
 
 
 async def namespaces_of_user(
-    org: str, user_id: str, *, table: str = TABLE, ch: _CHClient | None = None
+    org: str, user_id: str, *, table: str = CHUNK_TABLE, ch: _CHClient | None = None
 ) -> list[str]:
     """Every namespace of the org whose index in `table` holds a row of the user: the
     namespaces a user erasure drops. The other rows of their partitions leave too: they

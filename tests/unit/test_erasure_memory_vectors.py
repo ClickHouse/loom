@@ -1,12 +1,12 @@
 """The erasure of `loom.memory_vectors`: where the drop runs in each saga, the census row,
 and the namespaces a user erasure drops.
 
-A defect these fail on: a drop that runs before a step that removes the search
-documents it copies (a fill between them copies one back), a user drop that runs after
+A defect these fail on: a drop that runs before a step that removes the search documents
+it copies (a fill between them copies one back), a user drop that runs after
 `memory.retire` deleted the memory rows its namespace read needs, a census that never
-counts the table, and a user erasure that keeps the partition of a namespace whose only
-indexed copies of the user's memories are a summary or a shared copy under another
-identity.
+counts the table, a step module that keys a table by another name than its index spec
+does, and a user erasure that keeps the partition of a namespace whose only indexed
+copies of the user's memories are a summary or a shared copy under another identity.
 """
 
 from __future__ import annotations
@@ -18,6 +18,8 @@ import pytest
 from server.erasure.app import saga_steps
 from server.erasure.store import census
 from server.erasure.store import steps_index_vectors as steps
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.memory.domain.vector_index import MEMORY_INDEX
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 _DELETES_DOCUMENTS = {
@@ -66,3 +68,10 @@ def test_a_user_drop_reads_the_namespaces_of_the_users_memory_rows(tmp_path: Pat
     setup = [ddl("memory_vectors"), ddl("memory"), *rows]
     found = run(setup, steps.MEMORY_USER_NAMESPACES, {"org": "o", "uid": "u"}, path=tmp_path)
     assert [r["namespace"] for r in found] == ["own", "shared", "summary"]
+
+
+def test_the_step_module_names_each_index_table_as_its_spec_does() -> None:
+    assert (steps.CHUNK_TABLE, steps.MEMORY_TABLE) == (
+        DOCUMENT_INDEX.index_table,
+        MEMORY_INDEX.index_table,
+    )

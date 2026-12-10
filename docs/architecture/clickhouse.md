@@ -1463,16 +1463,14 @@ no change in the index: the audit counts the copy dead.
 **Which namespaces get an index.** The worker `memory_vector_index` counts every
 namespace's `memory_embeddings` rows once an hour and gives the largest of each org by
 rows with no tombstone, at or above `memory_vector_index_min_rows` of them, an index, up
-to
-`memory_vector_index_max_namespaces_per_org` (0, the default, turns the index off and
+to `memory_vector_index_max_namespaces_per_org` (0, the default, turns the index off and
 drops every partition). A namespace keeps its index down to half the floor, so the
-choice does not flap. An erasure tombstones every version, so an erased namespace
-counts no row and comes back into no state. The selection writes nothing while a
-process below the index's migration is live: such a process writes search documents
-with no index row. A failed count is tried again an hour later, and the build runs
-either way. The
-partitions are bounded by the cap times the orgs times the two scopes, and the build's
-cache check sums the graphs of both index tables, which share ClickHouse's index cache.
+choice does not flap. An erasure tombstones every version, so an erased namespace counts
+no live row. The selection writes nothing while a process below the index's migration is
+live: such a process writes search documents with no index row. A failed count is tried
+again an hour later, and the build runs either way. The partitions are bounded by the
+cap times the orgs times the two scopes, and the build's cache check sums the graphs of
+both index tables, which share ClickHouse's index cache.
 
 ## Text indexes and lexical search
 
