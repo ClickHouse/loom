@@ -662,8 +662,8 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 
 # The modules that still ask for a mirror's name alone, each because what it does is a
 # mirror's own work: its registry, its retirement queue, its private events and spend, the
-# erasure steps that pair a name with the mirrors the registry holds, and the helpers
-# themselves. Any other module that reads a name's form reads both forms.
+# erasure steps that pair a name with the mirrors the registry holds, the request counter
+# that repeats a view's condition, and the helpers themselves. Any other module that reads a name's form reads both forms.
 _MIRROR_ONLY = {
     "server/core/naming.py",
     "server/core/schema/prechecks.py",  # migration 097's check
@@ -675,6 +675,7 @@ _MIRROR_ONLY = {
     "server/knowledge/app/source_access.py",  # the registry's own answers
     "server/knowledge/store/source_retirements.py",
     "server/observability/events.py",  # `write_private_event`
+    "server/observability/sli.py",  # the WHERE of the `sli_minute` view, which names mirrors
 }
 
 
