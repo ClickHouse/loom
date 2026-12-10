@@ -642,6 +642,41 @@ async def test_older_build_writes_zero(control_plane_url: str, ch_client: Any) -
     assert [(r["versions"], r["past_time"]) for r in item["revisions"]] == [(["3"], False)]
 
 
+async def test_a_cut_list_keeps_the_current_read_of_its_lowest_version(
+    client: httpx.AsyncClient,  # noqa: F811
+    me: dict[str, str],  # noqa: F811
+    ch_client: Any,
+) -> None:
+    """An item holds as many versions as an answer lists, and the lowest was read as a
+    current read and by a read about a past time: one receipt more than the answer
+    keeps. The answer is cut and lists every version, the lowest as a current read.
+    Fails when the cut keeps the version's past-time receipt and drops its current one,
+    so a version the run read as it stood reads `past_time`."""
+    from server.tasks.store.runs import RECEIPT_PAIRS
+
+    begun = await client.post(
+        "/v1/run.begin", json={**_scope(me), "agent": "writer", "goal": "read"}
+    )
+    assert begun.status_code == 200, begun.text
+    run = str(begun.json()["run_id"])
+    lowest = 1_780_000_000_000_000_000
+    row = [_now(), me["org"], me["namespace"], "memory", "read-often"]
+    receipts = [[*row, lowest + n, "", run, 0] for n in range(RECEIPT_PAIRS)]
+    receipts.append([*row, lowest, "", run, lowest])
+    ch_client.insert("loom.read_receipts", receipts, column_names=[*_COLUMNS, "as_of_ns"])
+
+    async def answer() -> dict[str, Any]:
+        r = await client.post("/v1/run.reliance", json={**_scope(me), "run_id": run})
+        assert r.status_code == 200, r.text
+        got: dict[str, Any] = r.json()
+        return got if got["items"] and got["truncated"] else {}
+
+    got = await eventually(answer, description=f"the receipts of {run} are listed")
+    [item] = got["items"]
+    listed = [(r["versions"], r["past_time"]) for r in item["revisions"]]
+    assert listed == [([str(lowest + n)], False) for n in range(RECEIPT_PAIRS - 1, -1, -1)]
+
+
 async def _served_of(
     client: httpx.AsyncClient,  # noqa: F811 — the fixture's value
     me: dict[str, str],  # noqa: F811

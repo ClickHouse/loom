@@ -659,7 +659,10 @@ async def receipted_items(
     inside the label's window. `keys` keeps the items of those keys alone."""
     # One row an item, so the cap never splits one, and a report holds no more keys than
     # the cap: a cut answer keeps every reported item's receipts. The triples are sorted
-    # before they are cut, or which of them survive would differ between two calls.
+    # before they are cut, or which of them survive would differ between two calls. Of
+    # one hash and version, the current read sorts before the read about a past time: a
+    # cut that kept the second alone would list a version the run read as it stood as
+    # `past_time`.
     # No time bound on the run's own label in the run's own namespace: a read can carry
     # the run's id before its row is written and after it closes. A label is a client's
     # own value, so in a namespace that does not hold the run's row it takes only the
@@ -687,7 +690,7 @@ async def receipted_items(
         SELECT namespace, kind, item_key, max(ts) AS last_served,
                arraySlice(
                    arrayReverseSort(
-                       p -> (p.2, p.1, p.3),
+                       p -> (p.2, p.1, NOT p.3),
                        groupUniqArray((content_sha256, version, as_of_ns != 0))
                    ),
                    1, {{pairs:UInt32}}

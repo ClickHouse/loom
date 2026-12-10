@@ -196,10 +196,11 @@ this list from the receipts, so the two can differ.
 
 The answer holds at most 500 recorded items, over every namespace the call names
 together, and the 32 highest recorded pairs of content hash and version of each. A
-version read with and without its hash is two pairs, and a receipt that names no
-revision is one, so an item past its 32 pairs can list fewer than 32 versions, or every
-version the record holds. Past either bound `truncated` is true; every reported item of
-the run's namespace is kept, then the items served most recently.
+version read with and without its hash is two pairs, so is one read both as a current
+read and about a past time, and a receipt that names no revision is one, so an item
+past its 32 pairs can list fewer than 32 versions, or every version the record holds.
+Past either bound `truncated` is true; every reported item of the run's namespace is
+kept, then the items served most recently.
 
 Those bounds are on the answer, not on the read. The read's cost grows with the receipts
 the named namespaces keep and with the receipts that carry the run's id. An id that one

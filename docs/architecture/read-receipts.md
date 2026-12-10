@@ -565,7 +565,7 @@ gives the answer's states and limits.
 
 ```sql
 SELECT namespace, kind, item_key, max(ts) AS last_served,
-       arraySlice(arrayReverseSort(p -> (p.2, p.1, p.3),
+       arraySlice(arrayReverseSort(p -> (p.2, p.1, NOT p.3),
                                    groupUniqArray((content_sha256, version, as_of_ns != 0))),
                   1, {pairs:UInt32}) AS seen
 FROM loom.read_receipts
@@ -608,7 +608,10 @@ LIMIT {lim:UInt32}
   report reads as not recorded only when the run has no receipt of the item.
 - **The pairs are sorted before they are cut.** An item keeps its 32 highest pairs by
   version. An aggregate that stops at the first pairs it meets can keep a different set
-  from one run of the statement to the next, and can drop the newest revision.
+  from one run of the statement to the next, and can drop the newest revision. A pair
+  read both as a current read and about a past time is two entries, and the current
+  read sorts first: a cut between them keeps it, so a version the run read as it stood
+  is never listed as `past_time`.
 - **No time bound on the run's own id**, although a statement written by hand should
   carry one. A run's labels can be older than its row: a header names any id, and
   `run.begin` can take that id later. A lower bound from the run's start would answer
