@@ -3,8 +3,8 @@ directory gets its first org admin: the router's on a cell, or with no router un
 ClickHouse authority the deployment's own (`local_orgs`).
 
 org.create and a verified self-service sign-up answer a one-time claim. Its owner posts it
-to `/org/claim` on the org's cell (the first cell in this release), which checks it against
-the cell's copy of the org's row, writes nothing and answers a page with the redeem form.
+to `/org/claim` at the host of the org's cell, which checks it against the cell's copy of
+the org's row, writes nothing and answers a page with the redeem form.
 The redeem spends the claim in the directory first (`claimed`, a compare-and-set under the
 org's name lock or lease), and only then makes the owner's account and its `loom.org_admins`
 row, so two redeems of one claim never both make one. The owner's identity comes through the
@@ -29,7 +29,6 @@ from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
     LoomServerError,
-    PreconditionFailedError,
     WrongCellError,
 )
 from server.settings import settings
@@ -126,6 +125,8 @@ class _Router:
             "nonce": nonce,
             "owner_claim_sha256": claim_hash.hex(),
             "owner_claim_ttl_s": claim_ttl_s,
+            # Every URL this build hands out for the org names its cell's host.
+            "any_cell": True,
         }
         return await ask_directory(name, "org create", "POST", "/create", json=body)
 
@@ -252,17 +253,10 @@ async def reissue(
     name: str, version: int, actor: str, *, row: dict[str, Any] | None = None
 ) -> tuple[dict[str, Any], str]:
     """A new claim for org `name` at directory `version`, with no email, which leaves the
-    org unclaimed: its redeem adds an org admin. The row and the claim. Only for an org on
-    this cell, the first, which alone serves the claim landing in this release, or with no
-    router."""
+    org unclaimed: its redeem adds an org admin. The row and the claim. The first cell
+    makes it for an org on any cell: the org's cell only compares its hash."""
     if row is None:
         row = await directory_row(name)
-    if row["cell"] != settings.cell:
-        raise PreconditionFailedError(
-            f"org {name!r} is placed on cell {row['cell']!r}: its owner claim can only be "
-            "redeemed on the first cell, which does not hold it",
-            reason="cell",
-        )
     digest = bytes.fromhex(row["request_hash"] or "")
     claim_version = row["owner_claim_version"] + 1
     claim = org_admins.secret(name, digest, claim_version)
@@ -562,7 +556,7 @@ async def _redeem(
         subject={"org": org, "namespace": namespace},
     )
     if password_hash:
-        done = "<p>Sign in with your account name or email and your password.</p>"
+        done = "<p>Sign in at this address with your account name or email and your password.</p>"
     else:
         done = '<p><a href="/me?sign_in=sso">Sign in</a> with your identity provider.</p>'
     return _page(f"<h2>Org {html.escape(org)} is yours</h2>{done}")

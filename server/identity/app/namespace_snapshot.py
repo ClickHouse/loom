@@ -14,7 +14,7 @@ from typing import Any
 from uuid import uuid4
 
 from server.auth.grant_claims import account_change, grant_change, to_its_end_within_claims
-from server.core import grant_cache, instances, pg
+from server.core import grant_cache, instances, org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
@@ -41,6 +41,7 @@ from server.identity.store import retention as retention_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
 from server.memory.app.provenance import require_capture_resolver_support, writer_actor
+from server.memory.store.write_fence import live_heads_added
 from server.observability import audit
 from server.settings import settings
 
@@ -511,6 +512,11 @@ async def _prepare_restore(
     if captured:
         await require_capture_resolver_support()
     await blacklist_guard.enforce_rows(rows)
+    org = run.scope[0]
+    if org_quota.counted() and org_quota.limit(org, org_quota.MEMORIES) > 0:
+        # Check the whole restore before setup. Each batch checks its actual additions
+        # again under the memory write fences, including on resume.
+        org_quota.check(org, org_quota.MEMORIES, live_heads_added(rows, {}).get(org, 0))
     await memory_snapshot.refuse_held(rows, ch=run.ch)
 
     async with account_change(*run.scope):

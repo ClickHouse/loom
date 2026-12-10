@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 
+from server.core import org_quota
 from server.core.errors import ValidationError
 from server.memory.api.models_admin import MemoryConsolidateInput
 from server.memory.app import consolidate
@@ -2028,3 +2029,16 @@ async def test_a_failed_ledger_insert_leaves_the_consolidation_written(
     assert (out.clusters_failed, len(out.consolidated)) == (0, 1)
     assert _runs(ch) == []
     assert len([r for r in _memory_rows(ch) if r["tombstoned_at"] is not None]) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("org_over_its_memories_limit")
+async def test_an_org_over_its_limit_may_consolidate_two_memories_into_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the summary's write is not marked as retiring the members.
+    ch = await _merge(monkeypatch, "dog")
+    [summary] = [r for r in _memory_rows(ch) if r["tombstoned_at"] is None]
+    assert summary["memory_key"] == "dog"
+    assert len([r for r in _memory_rows(ch) if r["tombstoned_at"] is not None]) == 2
+    assert org_quota.usage("o", org_quota.MEMORIES) == 2

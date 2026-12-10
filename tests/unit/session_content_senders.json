@@ -17,6 +17,10 @@
       "category": "reference",
       "reason": "Sends only a validated identifier of at most 256 characters, scoped identity and fixed call-graph bounds. Secret redaction runs before sending; an identifier changed by redaction is refused. No prompt or transcript is sent."
     },
+    "integrations/claude-code-plugin/hooks/loom-review-notice.mjs:conflicts.list:be6c1f7212d10da1e559:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace and fixed count-only flag."
+    },
     "integrations/claude-code-plugin/hooks/loom-session-start.mjs:<dynamic>:7cced0ded5a09a82695e:1": {
       "category": "delivery",
       "reason": "Forwards a supplied operation or callable; its producers in this client are scanned separately."
@@ -96,6 +100,10 @@
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs:code.callers:1ceea9354e14995739e0:1": {
       "category": "reference",
       "reason": "Sends only a validated identifier of at most 256 characters, scoped identity and fixed call-graph bounds. Secret redaction runs before sending; an identifier changed by redaction is refused. No prompt or transcript is sent."
+    },
+    "integrations/codex-plugin/hooks/loom-review-notice.mjs:conflicts.list:be6c1f7212d10da1e559:1": {
+      "category": "scope",
+      "reason": "Sends the organization, namespace and fixed count-only flag."
     },
     "integrations/codex-plugin/hooks/loom-session-start.mjs:<dynamic>:7cced0ded5a09a82695e:1": {
       "category": "delivery",
@@ -407,6 +415,7 @@
     "integrations/claude-code-plugin/hooks/loom-flush.mjs": "a7634c8a3115aa98f0d7f5d098469cc3a87af4018fb2737c1a90fd27fc19c6e0",
     "integrations/claude-code-plugin/hooks/loom-namespace-health.mjs": "5f2bd718a88587c5f66b9823317bc77c18ce6a124f0602368b254d2c8c733ddb",
     "integrations/claude-code-plugin/hooks/loom-prompt-pack.mjs": "a461f7f338889ae1deec9d315f4ff5bf35ddcc4fb702c4b1715d611b5561c616",
+    "integrations/claude-code-plugin/hooks/loom-review-notice.mjs": "9f71448a656987d22de5451ebda60aa426f2013bbb49dff46061e1a1e942cfe1",
     "integrations/claude-code-plugin/hooks/loom-session-start.mjs": "553183ac12221dc80e71f0a41e15528c025fde7851813bed0aaa0dc488a53e70",
     "integrations/claude-code-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
     "integrations/claude-code-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",
@@ -426,6 +435,7 @@
     "integrations/codex-plugin/hooks/loom-flush.mjs": "a7634c8a3115aa98f0d7f5d098469cc3a87af4018fb2737c1a90fd27fc19c6e0",
     "integrations/codex-plugin/hooks/loom-namespace-health.mjs": "5f2bd718a88587c5f66b9823317bc77c18ce6a124f0602368b254d2c8c733ddb",
     "integrations/codex-plugin/hooks/loom-prompt-pack.mjs": "a461f7f338889ae1deec9d315f4ff5bf35ddcc4fb702c4b1715d611b5561c616",
+    "integrations/codex-plugin/hooks/loom-review-notice.mjs": "9f71448a656987d22de5451ebda60aa426f2013bbb49dff46061e1a1e942cfe1",
     "integrations/codex-plugin/hooks/loom-session-start.mjs": "553183ac12221dc80e71f0a41e15528c025fde7851813bed0aaa0dc488a53e70",
     "integrations/codex-plugin/lib/collections-line.mjs": "4415df00d8af1cbb64f5bc25fa1ba1176433b122c1ae35f809b3981f4439c8c9",
     "integrations/codex-plugin/lib/command-cost.mjs": "a04b9b673c566170a71e6ff8a73fe798d151a25f49e9d37a4b457cd26a459b36",

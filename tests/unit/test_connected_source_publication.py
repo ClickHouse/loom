@@ -162,7 +162,13 @@ class _World(_AuthorityWorld):
 
     async def insert_document(self, row: dict[str, Any], **kw: Any) -> None:
         self.assert_storage_leases()
-        assert kw == {"over": 0, "retire_older": True, "built_from": "", "chunked": True}
+        assert kw == {
+            "over": 0,
+            "sources_added": 1,
+            "retire_older": True,
+            "built_from": "",
+            "chunked": True,
+        }
         self.events.append("head-start")
         self.document_entered.set()
         if self.pause_document:

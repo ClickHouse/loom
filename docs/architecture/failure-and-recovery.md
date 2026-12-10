@@ -256,8 +256,10 @@ to the Postgres authority, which lands with `loom authority migrate --apply`, no
 in this build ([authority migration](authority-migration.md#status)). Under the Postgres
 authority with a router, a deployment also grows by cells: each cell is a whole deployment
 with its own Postgres and ClickHouse, and a later cell places its own configured, JIT and
-end-user orgs ([cells](cells.md#a-later-cells-attach)); created orgs stay on the first
-cell.
+end-user orgs ([cells](cells.md#a-later-cells-attach)). Created orgs go to the open cell
+with the most room among the first cell and the later cells that, like it, sign in with
+passwords, and stay on the first cell when it signs in through an IdP
+([where new orgs go](cells.md#where-new-orgs-go)).
 
 ### Web tier
 
@@ -615,8 +617,9 @@ The metrics are described in [monitoring](../operations/monitoring.md).
   Postgres authority, after which cells apply, needs `loom authority migrate --apply`,
   which this build does not have ([authority migration](authority-migration.md#status)).
 - **The first cell takes every created org** (`org.create`, self-service sign-up) under the
-  Postgres authority with a router, so it is limited with headroom, never closed, and no
-  org moves between cells once placed
+  Postgres authority with a router when it signs in through an IdP, or every later cell
+  does, so there it is limited with headroom, never closed. Otherwise created orgs go to
+  the open password cells by room. No org moves between cells once placed
   ([connection budget](../operations/postgres.md#when-a-cell-nears-its-budget)).
 
 ## Knowledge restore

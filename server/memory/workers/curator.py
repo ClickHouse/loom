@@ -37,7 +37,7 @@ from datetime import datetime
 from itertools import groupby
 from typing import Any
 
-from server.core import org_registry
+from server.core import org_quota, org_registry
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now
 from server.core.leases import LeaseBusy, cluster_lease
@@ -377,6 +377,14 @@ async def _pass(due: _Due, counts_ready: bool) -> bool:
     return True
 
 
+def _memory_room(org: str) -> bool:
+    """Whether the org may take a new memory: a drafted answer becomes one once accepted,
+    so an org at its memories limit spends no draft call and its questions stay
+    draftable for a later pass."""
+    room = org_quota.headroom(org, org_quota.MEMORIES)
+    return room is None or room > 0
+
+
 async def _recorded_pass(
     org: str, namespace: str, mode: str, started_s: int, counts_ready: bool
 ) -> None:
@@ -408,7 +416,12 @@ async def _recorded_pass(
         if work is not None and outcome == codes.OUTCOME_OK:
             walked = await _walk(org, namespace, began)
             outcome = (walked.ended if walked else "") or outcome
-        if work is not None and walked is not None and outcome == codes.OUTCOME_OK:
+        if (
+            work is not None
+            and walked is not None
+            and outcome == codes.OUTCOME_OK
+            and _memory_room(org)
+        ):
             await _draft(org, namespace, began, started_s, walked, work)
             if work.mode_changed:
                 outcome = codes.OUTCOME_MODE_CHANGED

@@ -23,7 +23,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 ### Captured-memory provenance
 
-Migration `177_captured_conflict_provenance.sql` adds captured provenance.
+Migration `178_captured_conflict_provenance.sql` adds captured provenance.
 
 A captured service-account token is issued only when every live replica advertises the
 resolver capability and its namespace uses `manual_review` as the general conflict
@@ -41,7 +41,7 @@ the live resolver gate.
 
 ### Recoverable namespace restore
 
-Migration `178_namespace_restore_progress.sql` adds the restore journal and mutation marker.
+Migration `179_namespace_restore_progress.sql` adds the restore journal and mutation marker.
 
 A restore checks the fleet for the batch protocol before preparing a target and
 before writing each batch. Builds without the protocol can still finish requests

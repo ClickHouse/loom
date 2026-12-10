@@ -33,6 +33,12 @@ settingsFile:
   # Full-precision search past 25,000 vector rows misses 200 ms; after the recall probe
   # passes, its printed ceiling.
   namespace_scan_ceiling_rows: 25000
+  # The journal keeps metadata only past the horizon, about half its size at a cell's
+  # write rate; needs Postgres 17+ and two kept ClickHouse backups (clickhouse-cloud.md).
+  # Under the ClickHouse authority its passes are idle.
+  pg_payload_clear_enabled: true
+  # The ClickHouse service's backup frequency: never set below it.
+  ch_backup_interval_minutes: 1440
 
 workers:
   enabled: true

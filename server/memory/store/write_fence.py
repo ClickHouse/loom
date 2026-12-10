@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequenc
 from contextlib import asynccontextmanager
 from typing import Any
 
-from server.core import lease_writes
+from server.core import lease_writes, org_quota
 from server.core.ch import write_limit_s
 from server.core.repo_base import _CHClient
 from server.memory.domain.admission import admit
@@ -24,6 +24,29 @@ def _lease_client(ch: _CHClient) -> _CHClient:
 
 def _admission_wait_s() -> float:
     return write_limit_s()
+
+
+def live_heads_added(
+    rows: Sequence[Mapping[str, Any]], current: Mapping[IdentityKey, MemoryRow]
+) -> dict[str, int]:
+    """org → the live heads the rows add over `current`, the heads read for their keys:
+    each key's newest row written live over no head or a tombstoned one counts 1, written
+    as a tombstone over a live head -1, and a row below its key's head nothing."""
+    newest: dict[IdentityKey, Mapping[str, Any]] = {}
+    for r in rows:
+        key = identity_key(r)
+        if key not in newest or int(r["version"]) > int(newest[key]["version"]):
+            newest[key] = r
+    added: dict[str, int] = {}
+    for key, r in newest.items():
+        head = current.get(key)
+        if head is not None and int(head.version) > int(r["version"]):
+            continue
+        was = head is not None and head.tombstoned_at is None
+        now = r.get("tombstoned_at") is None
+        if was != now:
+            added[key[0]] = added.get(key[0], 0) + (1 if now else -1)
+    return added
 
 
 def lease_name(key: IdentityKey) -> str:
@@ -79,10 +102,27 @@ async def checked_write(
             ):
                 raise AdmissionContendedError("the memory changed while it was read")
         await refusals.check_clickhouse(ch, guarded_rows)
+        # The org's limit, from this read: new heads count as admitted before the insert,
+        # deletes once it is in.
+        added = live_heads_added(rows, current)
+        for org, n in added.items():
+            org_quota.check(org, org_quota.MEMORIES, n)
+        for org, n in added.items():
+            if n > 0:
+                org_quota.record(org, org_quota.MEMORIES, n)
         if before_send is not None:
-            await before_send()
+            try:
+                await before_send()
+            except BaseException:  # No insert was admitted, even if the hook was cancelled.
+                for org, n in added.items():
+                    if n > 0:
+                        org_quota.record(org, org_quota.MEMORIES, -n)
+                raise
         mark(True)
         if refuse_values:
             await refusals.record_clickhouse(ch, rows)
         yield
         mark(False)
+        for org, n in added.items():
+            if n < 0:
+                org_quota.record(org, org_quota.MEMORIES, n)

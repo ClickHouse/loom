@@ -18,7 +18,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import pg
+from server.core import org_quota, pg
 from server.core.ch_params import fits
 from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -1224,16 +1224,18 @@ async def handle_memory_consolidate(
                 return
 
             try:
-                canonical_row = await _write_canonical(
-                    ch,
-                    input,
-                    embedder,
-                    cluster,
-                    canonical_key=canonical_key,
-                    canonical_value=canonical_value,
-                    now_naive=now_naive,
-                    claimed=claimed,
-                )
+                # The members are tombstoned next: the summary adds no head to the count.
+                with org_quota.retiring(len(cluster)):
+                    canonical_row = await _write_canonical(
+                        ch,
+                        input,
+                        embedder,
+                        cluster,
+                        canonical_key=canonical_key,
+                        canonical_value=canonical_value,
+                        now_naive=now_naive,
+                        claimed=claimed,
+                    )
             except _Unmerged as e:  # the next pass merges what the rows hold then
                 log.warning("memory.consolidate: cluster %s not merged: %s", merged_keys, e.drop)
                 if isinstance(e, _ChecksRequired):
