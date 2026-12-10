@@ -33,7 +33,7 @@ _worker_failure_lock = threading.Lock()
 # per worker, for the most recent completed pass.
 _worker_partial_failures: dict[str, int] = {}
 # When each worker's repair walk over loom.memory began (Unix seconds), set at every step
-# (`server/memory/workers/repair_walk.py`); the gauge reports its age, so a stalled walk shows.
+# (`server/memory/workers/repair_walk.py`); a stalled walk shows as a growing age.
 _repair_walk_started: dict[str, float] = {}
 
 

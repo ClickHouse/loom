@@ -581,18 +581,18 @@ async def _reconcile(
     drain picks it up. `find_embedding_stubs` only sees `embedding_dim = 0` rows; a
     memory with no sibling row is invisible to it, so nothing would ever embed it and it
     would stay unsearchable while the embed gauge reads 0. Never raises."""
-    # This is the repair, not the path: a writer that stores a memory without its
-    # vector queues the stub itself (`queue_for_embedding`), and this scan covers a
-    # write that failed between its memory insert and its stub and left the key with
-    # no live embedding row or, among the memories of the window, with a served row of
-    # other text. It takes a head only once it is older than the grace (`in_flight_cutoff`): a
-    # younger one may be a write between its two inserts, and a stub over that
-    # writer's vector is filled without its conflict mark. Under the Postgres
-    # authority a head whose search document a delivery still owes is left to that
-    # delivery at any age (`keys_owed_document`). The stub is the one a
-    # writer queues, under the model this embedder fills it with, and the writer's
-    # rule decides each key (`queue_heads_for_embedding`): a head the scan returned
-    # whose served slot holds its text by now gets none.
+    # This is the repair, not the path: a writer that stores a memory without its vector
+    # queues the stub itself (`queue_for_embedding`), and this scan covers a write that
+    # failed between its memory insert and its stub and left the key with no live
+    # embedding row or, among the memories of the window, with a served row of other
+    # text. It takes a head only once it is older than the grace (`in_flight_cutoff`): a
+    # younger one may be a write between its two inserts, and a stub over that writer's
+    # vector is filled without its conflict mark. Under the Postgres authority a head
+    # whose search document a delivery still owes is left to that delivery at any age
+    # (`keys_owed_document`). The stub is the one a writer queues, under the model this
+    # embedder fills it with, and the writer's rule decides each key
+    # (`queue_heads_for_embedding`): a head the scan returned whose served slot holds
+    # its text by now gets none.
     try:
         reconciled = await _queue_orphans(cfg, embedder.model_name, refused)
         if reconciled:
