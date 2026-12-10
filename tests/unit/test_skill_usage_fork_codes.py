@@ -277,6 +277,10 @@ async def test_lineage_is_that_of_the_served_revision(store: Skills) -> None:
     await _fork(store, 1, publish=False)
 
     assert await _stale() == [CHANGED]
+    # The draft's row is asked for the evidence it names, never for the lineage: a
+    # reader below writer, who is told of no draft, asks the served revision's row alone.
+    assert store.origins_asked[-1] == [(NAME, 1), (NAME, 3)]
+    assert await _stale(VIEWER) == [CHANGED]
     assert store.origins_asked[-1] == [(NAME, 1)]
 
     _publish(store)
@@ -324,9 +328,11 @@ async def test_an_import_from_elsewhere_ends_the_fork_codes(store: Skills) -> No
     assert len(store.last_asked) == 1
 
 
-async def test_a_namespace_without_an_import_adds_no_statement(store: Skills) -> None:
+async def test_a_namespace_without_an_import_reads_no_lineage_and_no_original(
+    store: Skills,
+) -> None:
     """Fails when a namespace that holds no imported save pays the read of an `origin`
-    or of an original."""
+    for a lineage, or of an original."""
     store.original(V1)
     store.add("own-notes", 1, "save", 1, "c" * 64)
     store.add("own-notes", 2, "publish", 1, "c" * 64)
@@ -335,7 +341,11 @@ async def test_a_namespace_without_an_import_adds_no_statement(store: Skills) ->
     answer = await _report()
 
     assert [s["stale"] for s in answer["skills"]] == [[]]
-    assert store.origins_asked == [] and store.last_asked == []
+    # The one row a writer's report asks for is the open draft's, for its evidence.
+    assert store.origins_asked == [[("own-notes", 3)]] and store.last_asked == []
+    # A reader below writer is told of no draft: its report asks for no row.
+    assert [s["stale"] for s in (await _report(VIEWER))["skills"]] == [[]]
+    assert len(store.origins_asked) == 1 and store.last_asked == []
 
 
 async def test_an_original_read_without_its_deciding_rows_is_gone_never_an_older_revision(

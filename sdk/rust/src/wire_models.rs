@@ -70435,6 +70435,16 @@ pub struct SkillOpenDraft {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SkillEvidenceEntry {
+    pub position: Integer,
+    pub kind: String,
+    pub namespace: String,
+    pub id: String,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SkillHistoryEntry {
     pub act: String,
     pub revision: Integer,
@@ -70518,6 +70528,12 @@ pub struct SkillGetOutput {
     pub forked: bool,
     #[serde(default = "default_skill_get_output_forked_from")]
     pub forked_from: Option<SkillForkedFrom>,
+    #[serde(default = "default_skill_get_output_evidence_count")]
+    pub evidence_count: Integer,
+    #[serde(default = "default_skill_get_output_evidence")]
+    pub evidence: Vec<SkillEvidenceEntry>,
+    #[serde(default = "default_skill_get_output_evidence_withheld")]
+    pub evidence_withheld: bool,
     #[serde(default = "default_skill_get_output_history")]
     pub history: Vec<SkillHistoryEntry>,
     #[serde(default = "default_skill_get_output_recorded_at")]
@@ -70591,6 +70607,12 @@ pub struct SkillGetInput {
         deserialize_with = "present_nullable"
     )]
     pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_evidence: Option<bool>,
 }
 impl SkillGetInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -70604,6 +70626,7 @@ impl SkillGetInput {
             revision: None,
             history: None,
             known_as_of: None,
+            include_evidence: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -70640,6 +70663,10 @@ impl SkillGetInput {
     }
     pub fn known_as_of_null(mut self) -> Self {
         self.known_as_of = Some(None);
+        self
+    }
+    pub fn include_evidence(mut self, include_evidence: bool) -> Self {
+        self.include_evidence = Some(include_evidence);
         self
     }
     pub async fn send(
@@ -86760,6 +86787,15 @@ fn default_skill_get_output_forked() -> bool {
 }
 fn default_skill_get_output_forked_from() -> Option<SkillForkedFrom> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_skill_get_output_evidence_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_get_output_evidence() -> Vec<SkillEvidenceEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_get_output_evidence_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_skill_history_entry_actor() -> String {
     serde_json::from_str("\"\"").expect("schema default")

@@ -72,7 +72,7 @@ async def _next_hold_restamps(ch: Any, tables: list[str]) -> dict[str, int]:
     """Seconds until each table's next hold restamp may start: on the lightweight path
     an hour after the last one (a full list starts it early), else its rewrite run."""
     states = await retention_state.table_states(ch)
-    lightweight = await retention_state.lightweight_updates(ch)
+    lightweight = await retention_state.lightweight_tables(ch)
     now = naive_utc_now()
     out = {}
     for table in tables:
@@ -148,7 +148,7 @@ async def applies_by(ch: Any, org: str, *, lowers: bool, lengthens: bool) -> dat
     if not tables:
         return latest.replace(tzinfo=UTC)
     states = await retention_state.table_states(ch)
-    lightweight = await retention_state.lightweight_updates(ch)
+    lightweight = await retention_state.lightweight_tables(ch)
     backlog = await _org_backlog(ch, org, tables)
     delay = timedelta(seconds=retention_state.eligibility_delay_s())
     for table in tables:

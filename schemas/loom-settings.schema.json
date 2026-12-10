@@ -7111,7 +7111,7 @@
           "default": 604800,
           "minimum": 86400,
           "type": "integer",
-          "description": "Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, or every table without lightweight updates); one such run does the daily and the hold work together."
+          "description": "Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, a table without the block-number columns, or every table where lightweight updates are off); one such run does the daily and the hold work together."
         },
         "retention_restamp_statements_per_run": {
           "default": 50,
