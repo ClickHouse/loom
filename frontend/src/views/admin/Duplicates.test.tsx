@@ -511,6 +511,14 @@ describe("Near-duplicates to merge", () => {
     expect(await mergeButton(2)).toBeEnabled();
     expect(toast).not.toHaveBeenCalled();
 
+    // A declined confirmation sends nothing, so the failure's reason stays.
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    await userEvent.click(await mergeButton(2));
+    await waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(2));
+    expect(await mergeButton(2)).toBeEnabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/writer role required on team/);
+    expect(api.consolidateApply).toHaveBeenCalledTimes(1);
+
     // A cluster the server could not write keeps its reason on its card.
     vi.mocked(api.consolidateApply).mockImplementationOnce(async (_s, _a, clusters) => ({
       clusters: [answerOf(clusters[0]), answerOf(clusters[1], "failed", "key_taken")],

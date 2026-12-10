@@ -139,7 +139,6 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
     const mine = run.current;
     // Held from the click, so no preview and no other agent starts under the confirmation.
     setMerging(true);
-    setMergeError(null);
     const answered: Record<string, ConsolidationApplyResult> = {};
     try {
       // It deletes the merged memories, so it asks as a deletion does.
@@ -150,6 +149,8 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
         danger: true,
       });
       if (!ok || run.current !== mine) return;
+      // Only now: a declined confirmation sends nothing, so an earlier failure's reason stays.
+      setMergeError(null);
       let pending = chosen;
       while (pending.length > 0) {
         const batch = pending.slice(0, CONSOLIDATE_APPLY_MAX);
