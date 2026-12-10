@@ -161,10 +161,10 @@ holds a token or lacks its audience answers `denied`.
 A read and an enrollment of an `oauth` record load the token record after the binding
 record. The profile must carry an authorization block and have the record's audience,
 else the answer is `denied` and the token record is not read. A token record that is
-missing, deleted, destroyed or past its `expires_at` answers `reconnect`. The bearer is
-the stored access token with that audience, under the same checks as an operator's
-token: a resource id or a reply that holds it is refused. The check before each upstream
-request reads the binding record alone.
+missing, deleted or destroyed answers `reconnect`, and so does one past its `expires_at`
+that holds no refresh token. The bearer is the stored access token with that audience,
+under the same checks as an operator's token: a resource id or a reply that holds it is
+refused. The check before each upstream request reads the binding record alone.
 
 A token record that holds a refresh token and has 60 seconds or less to its `expires_at`
 is refreshed at the profile's reviewed token endpoint before it is used. A grant that
@@ -176,10 +176,10 @@ passes the check of the first token is stored and used. A grant the endpoint ref
 token, so that load and every later one answer `reconnect` and none presents the refused
 token again. Any other failure of the endpoint writes nothing: a token that has not
 expired is used and an expired one answers `unavailable`. A refresh whose write the
-mount refuses uses the record another replica stored, and answers `reconnect` when the
-record is gone. Each process runs one refresh a connection at a time, apart from the
-read that started it, so a token the endpoint rotated is stored even when that read has
-ended.
+mount refuses uses the record another replica stored, and answers `reconnect` when that
+record has expired or is gone. Each process runs one refresh a connection at a time,
+apart from the read that started it, so a token the endpoint rotated is stored even when
+that read has ended.
 
 Every record write names the version it replaces, so a path that already holds a record,
 of any binding, is never overwritten by a create, and of two writers over one version of

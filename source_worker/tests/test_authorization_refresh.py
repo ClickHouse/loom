@@ -282,6 +282,25 @@ async def test_an_unreachable_endpoint_uses_a_valid_token_and_answers_unavailabl
     assert worker.mount.snapshot() == before
 
 
+async def test_an_endpoint_that_never_answers_ends_the_refresh_at_its_bound(
+    worker: _Worker, session: type[_Session], clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    replica = worker.replica()
+    binding = await _connected(worker, replica)
+    before = worker.mount.snapshot()
+    monkeypatch.setattr(authorization, "_REFRESH_SECONDS", 0.05)
+    # Never set: the endpoint holds every refresh request.
+    worker.endpoint.gate = asyncio.Event()
+    clock.now += _LIFE - 10
+    async with asyncio.timeout(5):
+        await _read(replica, worker, binding)
+    assert session.bearers == [MCPBearer(_ACCESS, _AUDIENCE)]
+    clock.now += 10
+    async with asyncio.timeout(5):
+        assert await _code(replica, worker, binding) == "unavailable"
+    assert worker.mount.snapshot() == before
+
+
 async def test_a_refresh_does_not_change_the_generation(worker: _Worker, clock: _Clock) -> None:
     replica = worker.replica()
     binding = await _connected(worker, replica)

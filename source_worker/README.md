@@ -580,9 +580,10 @@ it ends the authorizations in flight and no stored connection.
 A read and an enrollment of an `oauth` record load its token record after the
 binding record, and use the stored access token with the record's audience. The
 profile must carry an authorization block and have that audience, else the
-answer is `denied`; a token record that is missing, deleted, destroyed or past
-its `expires_at` answers `reconnect`. The recheck before each upstream request
-reads the binding record alone.
+answer is `denied`; a token record that is missing, deleted or destroyed
+answers `reconnect`, and so does one past its `expires_at` that holds no
+`refresh_token`. The recheck before each upstream request reads the binding
+record alone.
 
 **The refresh.** A read, an access check and an enrollment refresh a token
 record they load when it holds a `refresh_token` and has 60 seconds or less to
@@ -592,8 +593,8 @@ its `expires_at`, or is past it. The worker sends one `POST` to the block's
 address rule and reply check of the finish, within 10 seconds. A grant that
 names another organization or profile than the binding record is `denied`
 before the token record is loaded, a read and an enrollment alike, so no other
-profile's endpoint is sent the refresh token. It rewrites the
-token record alone, over the version it read, and never the binding record, so
+profile's endpoint is sent the refresh token. A refresh rewrites the token
+record alone, over the version the load read, and never the binding record, so
 the connection's generation, the Loom account and its sources stay as they are.
 There are three outcomes:
 
