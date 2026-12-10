@@ -222,6 +222,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:knowledge-vector-index",
         "process:knowledge-write",
         "process:loom",
+        "process:memory-redact",
+        "process:memory-refusals",
         "process:namespace_reminder",
         "process:period_digest",
         "process:proposal_policy",
