@@ -5,6 +5,7 @@ map when the call-graph read fails, and abstains when no card matches."""
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -271,6 +272,75 @@ def test_continuous_index_advances_fail_without_caching_an_unstable_map(
     recovered, _ = _handle(monkeypatch, repo)
     assert recovered.commit_sha == repo.head and repo.head in recovered.map
     assert len(hc._MAP_CACHE) == 1
+
+
+class _ShippedRepo(_Repo):
+    """The store of an entry another Loom instance indexes: the head and the row that
+    names an unfinished shipment come from one read."""
+
+    unfinished = ""
+
+    async def state_rows(self, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+        assert keys == ["git_head", "index_shipment_unfinished"]
+        self.head_reads += 1
+        return {
+            "git_head": {"value": self.head},
+            "index_shipment_unfinished": {"value": self.unfinished},
+        }
+
+
+@pytest.fixture
+def shipped(monkeypatch: pytest.MonkeyPatch) -> _ShippedRepo:
+    entry = {"org": "o", "namespace": "n", "repo": "acme/x", "indexer": "external"}
+    for name, value in {
+        "code_intel_enabled": True,
+        "code_self_service_enabled": False,
+        "code_repos_json": json.dumps([entry]),
+        "code_repo": "",
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    return _ShippedRepo([_summary("src/half")])
+
+
+def test_a_map_of_a_half_applied_shipment_is_not_the_repaired_indexs_map(
+    shipped: _ShippedRepo,
+) -> None:
+    """A shipment fails part way, and a complete snapshot of the commit the index is at
+    repairs it: the head never moves. The map is cached by the head, so a render over
+    the half-applied rows, kept there, would be served for the repaired index. While
+    the entry's state names the shipment the map is rendered on every call and not
+    kept; with no shipment unfinished the cache works as it did."""
+    repo = shipped
+    repo.unfinished = "batch-2"
+    assert "src/half" in _render(repo) and len(hc._MAP_CACHE) == 0
+    assert "src/half" in _render(repo) and len(repo.summary_reads) == 2  # rendered again
+
+    repo.unfinished, repo.summaries = "", [_summary("src/whole")]  # repaired, at the same head
+    whole = _render(repo)
+    assert "src/whole" in whole and "src/half" not in whole
+    assert len(hc._MAP_CACHE) == 1 and len(repo.summary_reads) == 3
+    assert _render(repo) == whole and len(repo.summary_reads) == 3  # from the cache
+
+    # the next shipment begins: the map kept under the head is not served over its rows
+    repo.unfinished, repo.summaries = "batch-3", [_summary("src/next")]
+    assert "src/next" in _render(repo) and len(repo.summary_reads) == 4
+    assert len(hc._MAP_CACHE) == 1  # and that render is not kept in its place
+
+
+def test_a_shipment_that_begins_while_the_map_is_rendered_is_not_kept(
+    shipped: _ShippedRepo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The state names a shipment before its first row of the index is written, so the
+    read after the render finds it: the map is served and not kept."""
+    repo = shipped
+    top_summaries = repo.top_summaries
+
+    async def begins(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        repo.unfinished = "batch-2"
+        return await top_summaries(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "top_summaries", begins)
+    assert "src/half" in _render(repo) and len(hc._MAP_CACHE) == 0
 
 
 def test_map_render_attempts_defaults_to_three() -> None:

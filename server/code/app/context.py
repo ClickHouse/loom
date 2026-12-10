@@ -25,8 +25,10 @@ from server.code.app.common import (
 )
 from server.code.app.index_status import _s, _ts_or_empty
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
+from server.code.domain.index.repos import externally_indexed, repo_for_namespace
+from server.code.domain.index.state import SHIPMENT_UNFINISHED_KEY, shipment_unfinished
 from server.code.store.index import CodeRepo
-from server.core.ch import current_query_tag, set_query_tag
+from server.core.ch import current_query_tag, sequential_reads, set_query_tag
 from server.core.errors import OverloadedError
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
@@ -260,14 +262,34 @@ async def handle_code_map(input: CodeMapInput) -> CodeMapOutput:
     )
 
 
+async def _map_head(repo: CodeRepo, org: str, ns: str) -> tuple[str, bool]:
+    """(the namespace's indexed head, whether its rows are not that commit's alone). The
+    rows are of two commits while the state of an entry another Loom instance indexes
+    names a shipment that is not applied to its end (`shipment_unfinished`): that
+    shipment's rounds are live, and the head moves only at its end, or never, when a
+    complete snapshot of the same commit repairs the index. For such an entry the head
+    and that row are one sequentially consistent read, since another process applies
+    its shipments; any other entry's head is the point read it was."""
+    if not externally_indexed(repo_for_namespace(org, ns)):
+        return await repo.get_state(org, ns, "git_head"), False
+    with sequential_reads():
+        rows = await repo.state_rows(org, ns, ["git_head", SHIPMENT_UNFINISHED_KEY])
+    head = str((rows.get("git_head") or {}).get("value") or "")
+    return head, shipment_unfinished(rows, external=True)
+
+
 async def _render_map(
     repo: CodeRepo, org: str, ns: str, module_prefix: str, token_budget: int
 ) -> _MapArtifact:
+    """The map at the indexed head, from the cache when it holds one for that head. A
+    render over the rows of a half-applied shipment is neither taken from that cache
+    nor put in it: kept under the head, it would be served for the index a later
+    shipment repaired."""
     set_query_tag(current_query_tag() or "code.map")
     for _ in range(settings.code_map_render_attempts):
-        head = await repo.get_state(org, ns, "git_head")
+        head, mixed = await _map_head(repo, org, ns)
         key = (org, ns, module_prefix, token_budget, head)
-        cached = _MAP_CACHE.get(key)
+        cached = None if mixed else _MAP_CACHE.get(key)
         if cached is not None:
             return cached
         # Each attempt's notes are its own: only the served attempt's reach the response.
@@ -275,12 +297,13 @@ async def _render_map(
             text = await _build_map_text(repo, org, ns, module_prefix, token_budget)
             kept = degradations.keepable()
         # Detect a completed index advance, not a snapshot of its progressive writes.
-        if await repo.get_state(org, ns, "git_head") != head:
+        after, mixed_after = await _map_head(repo, org, ns)
+        if after != head:
             continue
         artifact = _MapArtifact(text=text, commit_sha=head)
-        if kept:
+        if kept and not (mixed or mixed_after):
             _MAP_CACHE.put(key, artifact)
-        else:  # a map a read left smaller is served, not kept
+        elif not kept:  # a map a read left smaller is served, not kept
             degradations.restore(noted)
         return artifact
     raise OverloadedError("Repository index changed while rendering the map; retry shortly.")
