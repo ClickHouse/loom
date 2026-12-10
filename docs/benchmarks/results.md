@@ -1784,7 +1784,10 @@ longer. The ClickHouse authority on the same build is the control.
 - **Waits**: Postgres logs each lock wait that passes 200 ms (`log_lock_waits`,
   `deadlock_timeout` 200 ms); the gate reads those on `memory_current` and
   `scope_generations`, by the relation a CONTEXT line names or, for a wait queued behind
-  another waiter's tuple lock, by the table's OID.
+  another waiter's tuple lock, by the table's OID. Each run records the server's logging
+  settings and waits once on an advisory lock of its own; the report refuses a run logged
+  with other settings and a log that lacks that wait or a UTC `%m [%p]` stamp, and counts
+  the lines it read.
 - **Bulk returns**: the passes a `memory.bulk_set` call made through its verdicts after its
   first, under Postgres; a ClickHouse-only batch writes once.
 - **Saturation**: each run counts the statements ClickHouse refused for memory in its window
@@ -1800,37 +1803,40 @@ workers on the first process, and fresh stores for each run of 90 seconds. No ru
 statement refused for memory. Times in ms, every figure in
 [`bench/results/write_contention.json`](../../bench/results/write_contention.json):
 
-| Authority  | Processes | User ids | Requests a second | Most load | ClickHouse memory refusals | Forgets    | Most 503s (op) | `memory.set` p50 / p99 | 503 codes                                  | Gated waits over 200 ms | Commit hold p50 / p99 | Bulk commit hold p50 / p99 | Send fence hold p50 / p99 | Send head hold p50 / p99 | Commits rolled back (single / bulk) | Rolled back on                  | Bulk returns to verdicts | Gate   |
-| ---------- | --------- | -------- | ----------------- | --------- | -------------------------- | ---------- | -------------- | ---------------------- | ------------------------------------------ | ----------------------- | --------------------- | -------------------------- | ------------------------- | ------------------------ | ----------------------------------- | ------------------------------- | ------------------------ | ------ |
-| Postgres   | 2         | spread   | 31.0              | 24.4      | 0                          | 128 of 128 | bulk_set 7.69% | 120.9 / 1448.3         | ADMISSION_CONTENDED 4                      | 0                       | 9.6 / 263.7           | 24.9 / 566.1               | 148.6 / 655.8             | 127.4 / 395.3            | 75 of 867 / 51 of 99                | AdmissionMoved 126              | 14 of 52                 | fails  |
-| Postgres   | 2         | `'-'`    | 30.4              | 15.9      | 0                          | 106 of 107 | bulk_set 1.2%  | 168.8 / 2022.3         | ADMISSION_CONTENDED 2                      | 0                       | 9.0 / 188.5           | 22.8 / 261.3               | 147.7 / 426.9             | 127.3 / 339.1            | 274 of 1093 / 59 of 141             | AdmissionMoved 333              | 9 of 83                  | fails  |
-| Postgres   | 4         | spread   | 36.7              | 18.9      | 0                          | 138 of 138 | pin 2.86%      | 96.0 / 1015.9          | ADMISSION_CONTENDED 4, PROJECTION_BEHIND 2 | 0                       | 4.5 / 233.2           | 16.1 / 376.7               | 138.7 / 454.9             | 122.8 / 273.7            | 138 of 1113 / 90 of 171             | AdmissionMoved 228              | 15 of 83                 | fails  |
-| Postgres   | 4         | `'-'`    | 37.5              | 20.1      | 0                          | 149 of 150 | bulk_set 1.37% | 223.0 / 2638.8         | ADMISSION_CONTENDED 3                      | 0                       | 4.7 / 122.3           | 15.5 / 199.8               | 139.5 / 355.5             | 123.2 / 247.9            | 635 of 1606 / 83 of 155             | AdmissionMoved 717, HeadMoved 1 | 10 of 73                 | fails  |
-| ClickHouse | 2         | spread   | 30.5              | 16.2      | 0                          | 112 of 113 | none           | 415.4 / 1525.2         | none                                       | –                       | –                     | –                          | 177.1 / 509.2             | –                        | –                                   | –                               | –                        | passes |
-| ClickHouse | 2         | `'-'`    | 27.8              | 17.6      | 0                          | 110 of 110 | none           | 450.7 / 1259.5         | none                                       | –                       | –                     | –                          | 181.3 / 458.1             | –                        | –                                   | –                               | –                        | passes |
-| ClickHouse | 4         | spread   | 34.1              | 17.9      | 0                          | 119 of 120 | none           | 384.9 / 1196.9         | none                                       | –                       | –                     | –                          | 172.0 / 369.0             | –                        | –                                   | –                               | –                        | passes |
-| ClickHouse | 4         | `'-'`    | 34.0              | 16.8      | 0                          | 134 of 137 | none           | 403.0 / 1201.6         | none                                       | –                       | –                     | –                          | 176.0 / 372.0             | –                        | –                                   | –                               | –                        | passes |
+| Authority  | Processes | User ids | Requests a second | Most load | ClickHouse memory refusals | Forgets    | Most 503s (op)  | `memory.set` p50 / p99 | 503 codes                                                         | Gated waits over 200 ms | Postgres log lines read | Commit hold p50 / p99 | Bulk commit hold p50 / p99 | Send fence hold p50 / p99 | Send head hold p50 / p99 | Commits rolled back (single / bulk) | Rolled back on     | Bulk returns to verdicts | Gate   |
+| ---------- | --------- | -------- | ----------------- | --------- | -------------------------- | ---------- | --------------- | ---------------------- | ----------------------------------------------------------------- | ----------------------- | ----------------------- | --------------------- | -------------------------- | ------------------------- | ------------------------ | ----------------------------------- | ------------------ | ------------------------ | ------ |
+| Postgres   | 2         | spread   | 28.3              | 13.9      | 0                          | 134 of 135 | bulk_set 10.34% | 110.5 / 1801.5         | ADMISSION_CONTENDED 8, PROJECTION_BEHIND 1                        | 0                       | 10                      | 6.9 / 288.3           | 38.7 / 377.2               | 148.3 / 620.9             | 126.8 / 350.4            | 92 of 867 / 62 of 114               | AdmissionMoved 154 | 12 of 58                 | fails  |
+| Postgres   | 2         | `'-'`    | 29.4              | 17.0      | 0                          | 123 of 124 | bulk_set 1.32%  | 159.3 / 2146.4         | ADMISSION_CONTENDED 2, PROJECTION_BEHIND 1                        | 0                       | 10                      | 7.9 / 174.6           | 27.4 / 191.0               | 148.5 / 484.6             | 127.4 / 369.3            | 284 of 1056 / 44 of 119             | AdmissionMoved 328 | 6 of 76                  | fails  |
+| Postgres   | 4         | spread   | 36.0              | 33.0      | 0                          | 138 of 138 | bulk_set 15.52% | 121.7 / 1317.6         | ADMISSION_CONTENDED 8, PROJECTION_BEHIND 4, PUBLICATION_PENDING 1 | 0                       | 5                       | 6.0 / 248.9           | 17.0 / 214.0               | 148.8 / 572.1             | 127.5 / 305.2            | 105 of 1062 / 83 of 133             | AdmissionMoved 188 | 15 of 58                 | fails  |
+| Postgres   | 4         | `'-'`    | 35.5              | 24.2      | 0                          | 132 of 133 | bulk_set 5.8%   | 164.9 / 2950.7         | ADMISSION_CONTENDED 10                                            | 0                       | 10                      | 4.9 / 121.2           | 14.8 / 132.1               | 139.8 / 332.5             | 123.6 / 247.1            | 575 of 1540 / 107 of 172            | AdmissionMoved 682 | 15 of 69                 | fails  |
+| ClickHouse | 2         | spread   | 18.0              | 33.5      | 0                          | 87 of 88   | search 0.32%    | 501.7 / 2102.8         | BACKEND_UNAVAILABLE 2                                             | –                       | –                       | –                     | –                          | 190.3 / 624.5             | –                        | –                                   | –                  | –                        | passes |
+| ClickHouse | 2         | `'-'`    | 30.3              | 24.8      | 0                          | 116 of 122 | none            | 428.2 / 1251.0         | none                                                              | –                       | –                       | –                     | –                          | 182.6 / 436.5             | –                        | –                                   | –                  | –                        | passes |
+| ClickHouse | 4         | spread   | 29.8              | 43.3      | 0                          | 119 of 119 | none            | 405.8 / 1732.4         | none                                                              | –                       | –                       | –                     | –                          | 178.9 / 604.9             | –                        | –                                   | –                  | –                        | passes |
+| ClickHouse | 4         | `'-'`    | 26.5              | 42.2      | 0                          | 115 of 118 | none            | 526.0 / 1555.6         | none                                                              | –                       | –                       | –                     | –                          | 207.9 / 454.5             | –                        | –                                   | –                  | –                        | passes |
 
 **The gate fails under the Postgres authority** at both process counts and in both profiles:
-every run answered two to four writes `ADMISSION_CONTENDED` and passed 1% 503s on
-`memory.bulk_set` or `memory.pin`, with one to four 503s in 52 to 83 calls. No lock wait
-passed 200 ms on `memory_current` or `scope_generations` in any run, counting waits queued
-behind another waiter: commit holds reached 122 to 264 ms at p99. Every rolled-back commit
-but one raised `AdmissionMoved`, the gap rule. A commit whose namespace moved since its
-capture reads the rows committed in between, and a row another process committed cannot be
-ruled out on this process's copy of the vectors, so the commit rolls back, waits for that
-row to reach ClickHouse and reaches its verdict again (`server/memory/app/pg_admission.py`);
-a write still moving at `LOOM_PG_ADMISSION_DEADLINE_MS` (3,000 ms) answers
-`ADMISSION_CONTENDED`. With the writes spread over user ids 13% of the commits rolled back
-at 2 processes and 18% at 4; with every user id at `'-'`, 27% and 41%. Locking heads before
-advancing the generation would shorten a wait these runs did not see; it would not change
-what fails.
+every run answered two to ten writes `ADMISSION_CONTENDED` and passed 1% 503s on
+`memory.bulk_set`, with one to nine 503s in 58 to 76 calls, and one run on `memory.pin` too.
+No lock wait passed 200 ms on `memory_current` or `scope_generations` in any run, counting
+waits queued behind another waiter: commit holds reached 121 to 288 ms at p99. Each report
+read 5 to 10 log lines of its window, the run's own advisory-lock wait among them, and three
+runs logged one more wait, on an advisory lock. Every rolled-back commit raised
+`AdmissionMoved`, the gap rule. A commit whose namespace moved since its capture reads the
+rows committed in between, and a row another process committed cannot be ruled out on this
+process's copy of the vectors, so the commit rolls back, waits for that row to reach
+ClickHouse and reaches its verdict again (`server/memory/app/pg_admission.py`); a write
+still moving at `LOOM_PG_ADMISSION_DEADLINE_MS` (3,000 ms) answers `ADMISSION_CONTENDED`.
+With the writes spread over user ids 16% of the commits rolled back at 2 processes and at 4;
+with every user id at `'-'`, 28% and 40%. Locking heads before advancing the generation
+would shorten a wait these runs did not see; it would not change what fails.
 
-**The ClickHouse control passes**: no 5xx in any run, `memory.set` at 1.2 to 1.5 s p99, each
-slowed send holding its fence 172 to 181 ms at p50, and 110 to 134 forgets a run. Its writes
-take no namespace-wide lock and reach no verdict again at commit: same-key writes wait on
-the key's fence, and a write takes one stripe of each refusal scope (a forget every stripe
-of its user's), so the slowed send holds back only the writes that share a stripe with it.
+**The ClickHouse control passes**: `memory.set` at 1.3 to 2.1 s p99, each slowed send
+holding its fence 179 to 208 ms at p50, and 87 to 119 forgets a run. Its only 5xx answers
+were two 503s `BACKEND_UNAVAILABLE` in the 2-process run with the writes spread: a session
+protection proof timed out while the host's 1-minute load reached 33.5. Its writes take no
+namespace-wide lock and reach no verdict again at commit: same-key writes wait on the key's
+fence, and a write takes one stripe of each refusal scope (a forget every stripe of its
+user's), so the slowed send holds back only the writes that share a stripe with it.
 
 ```bash
 # Postgres: log_lock_waits=on, deadlock_timeout=200ms, log_timezone=UTC and the default

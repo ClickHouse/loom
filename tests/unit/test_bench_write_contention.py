@@ -1,10 +1,12 @@
-"""The namespace write-contention harness (`bench/write_contention.py`): its reading of the
-Postgres log and its gate, on fixed inputs."""
+"""The namespace write-contention harness (`bench/write_contention.py`): its probes, its
+reading of the Postgres log and its gate, on fixed inputs."""
 
 from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -12,10 +14,27 @@ from typing import Any
 import pytest
 
 from bench import write_contention as wc
+from server.core import lease_writes, pg
+from server.memory.app import bulk_set
+from server.memory.store import pg_memory, refusals
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC).timestamp()
 WINDOW = [T0, T0 + 60]
 OIDS = {"memory_current": 16400, "scope_generations": 16412}
+PG_LOG_SETTINGS = {
+    "log_lock_waits": "on",
+    "deadlock_timeout": "200ms",
+    "log_line_prefix": "%m [%p] ",
+}
+CHECKPOINT = "2026-01-01 00:00:10.000 UTC [100] LOG:  checkpoint starting: time\n"
+# The wait `run` makes on its own advisory lock, which the report requires and leaves out.
+CANARY = (
+    "2026-01-01 00:00:59.200 UTC [140] LOG:  process 140 still waiting for ExclusiveLock on "
+    f"advisory lock [16384,0,{wc.CANARY_LOCK},1] after 200.1 ms\n"
+    "2026-01-01 00:00:59.300 UTC [140] ERROR:  canceling statement due to lock timeout\n"
+)
+# A log of the window with no wait of the run's writes in it.
+QUIET = CHECKPOINT + CANARY
 
 LOG = """\
 2025-12-31 23:59:59.900 UTC [120] LOG:  process 120 still waiting for ShareLock on transaction 2400 after 200.0 ms
@@ -50,6 +69,21 @@ def test_a_log_in_another_time_zone_is_refused() -> None:
         wc.in_window([LOG.splitlines()[2].replace(" UTC ", " CET ")], WINDOW)
 
 
+@pytest.mark.parametrize(
+    "lines",
+    [
+        # `docker logs -t` puts its own stamp first.
+        ["2026-01-01T00:00:00.200000000Z " + line for line in LOG.splitlines()],
+        # log_line_prefix '%t [%p] ': no fraction of a second.
+        [line.replace(".200 UTC", " UTC") for line in LOG.splitlines()[2:4]],
+        [],
+    ],
+)
+def test_a_log_with_no_stamped_line_is_refused(lines: list[str]) -> None:
+    with pytest.raises(SystemExit, match="%m"):
+        wc.in_window(lines, WINDOW)
+
+
 def _report(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -59,6 +93,8 @@ def _report(
     authority: str = "postgres",
     status: dict[str, int] | None = None,
     refusals: int | None = 0,
+    log_settings: dict[str, str] | None = None,
+    pg_probes: bool | None = None,
 ) -> dict[str, Any]:
     run = {
         "authority": authority,
@@ -70,6 +106,11 @@ def _report(
         "clickhouse_memory_refusals": refusals,
         "deletes": {"tombstoned": 3, "missed": 1, "failed": 0},
         "relation_oids": OIDS if authority == "postgres" else {},
+        "pg_log_settings": log_settings
+        if log_settings is not None
+        else PG_LOG_SETTINGS
+        if authority == "postgres"
+        else {},
         "ops": {
             "memory.set": {
                 "calls": 200,
@@ -88,6 +129,9 @@ def _report(
         {"t": T0 + 5, "kind": "bulk_call", "passes": 2, "ok": True},
         {"t": T0 - 5, "kind": "commit", "hold_ms": 900.0, "error": "AdmissionMoved"},  # load
     ]
+    # Only a Postgres transaction times a commit or a send's heads.
+    if not (authority == "postgres" if pg_probes is None else pg_probes):
+        probes = [p for p in probes if p["kind"] not in wc.PG_PROBES]
     (tmp_path / "run.json").write_text(json.dumps(run))
     (tmp_path / "probe.jsonl").write_text("\n".join(json.dumps(p) for p in probes))
     pg_log = None
@@ -103,7 +147,9 @@ def _report(
 
 
 def test_a_run_under_the_bars_passes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    out = _report(tmp_path, capsys, "", {"PROJECTION_BEHIND": 1})
+    out = _report(tmp_path, capsys, QUIET, {"PROJECTION_BEHIND": 1})
+    assert out["pg_log_lines_read"] == 3
+    assert out["lock_waits_over_200ms"] == {}
     assert out["share_503_pct"] == {"memory.set": 0.5, "memory.get": 0.0}
     # Only the run's window counts: the load's commit is left out.
     assert out["commits_rolled_back"]["commit"] == {
@@ -120,9 +166,9 @@ def test_a_run_under_the_bars_passes(tmp_path: Path, capsys: pytest.CaptureFixtu
 def test_a_contended_write_or_a_long_wait_on_a_gated_table_fails(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    out = _report(tmp_path, capsys, "", {"ADMISSION_CONTENDED": 1})
+    out = _report(tmp_path, capsys, QUIET, {"ADMISSION_CONTENDED": 1})
     assert out["gate"]["no_admission_contended"] is False and out["gate"]["passed"] is False
-    out = _report(tmp_path, capsys, LOG, {})
+    out = _report(tmp_path, capsys, LOG + CANARY, {})
     assert out["lock_waits_over_200ms"] == {
         "scope_generations": 2,
         "ExclusiveLock on advisory lock [16384,1,2,2]": 1,
@@ -137,6 +183,13 @@ def test_a_postgres_run_without_its_log_gives_no_pass(
 ) -> None:
     out = _report(tmp_path, capsys, None, {})
     assert out["gate"]["no_gated_lock_wait"] is False and out["gate"]["passed"] is False
+
+
+def test_a_postgres_log_without_the_runs_own_wait_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit, match="own advisory lock"):
+        _report(tmp_path, capsys, CHECKPOINT, {})
 
 
 @pytest.mark.parametrize(
@@ -155,7 +208,7 @@ def test_another_failure_or_a_saturated_clickhouse_gives_no_pass(
     refusals: int | None,
     failed: str,
 ) -> None:
-    out = _report(tmp_path, capsys, "", {}, status=status, refusals=refusals)
+    out = _report(tmp_path, capsys, QUIET, {}, status=status, refusals=refusals)
     assert out["gate"][failed] is False and out["gate"]["passed"] is False
 
 
@@ -163,9 +216,95 @@ def test_a_clickhouse_only_run_is_judged_on_its_answers(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     out = _report(tmp_path, capsys, None, {}, authority="clickhouse")
-    assert out["lock_waits_over_200ms"] == {}
+    assert out["lock_waits_over_200ms"] == {} and out["pg_log_lines_read"] is None
     assert out["bulk_returns_to_verdicts"] is None
     assert out["send_fence_hold_ms"]["n"] == 1
     assert "no_gated_lock_wait" not in out["gate"] and out["gate"]["passed"] is True
     out = _report(tmp_path, capsys, None, {"ADMISSION_CONTENDED": 1}, authority="clickhouse")
     assert out["gate"]["passed"] is False
+
+
+@pytest.mark.parametrize(
+    "log_settings",
+    [
+        {**PG_LOG_SETTINGS, "log_lock_waits": "off"},
+        {**PG_LOG_SETTINGS, "deadlock_timeout": "1s"},
+        {**PG_LOG_SETTINGS, "log_line_prefix": "%t "},
+        {},  # a run that did not record them
+    ],
+)
+def test_a_postgres_run_logged_in_a_way_the_report_cannot_read_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], log_settings: dict[str, str]
+) -> None:
+    with pytest.raises(SystemExit, match="the run's Postgres had"):
+        _report(tmp_path, capsys, QUIET, {}, log_settings=log_settings)
+
+
+@pytest.mark.parametrize(("authority", "pg_probes"), [("postgres", False), ("clickhouse", True)])
+def test_a_run_labelled_with_another_authority_than_its_servers_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], authority: str, pg_probes: bool
+) -> None:
+    with pytest.raises(SystemExit, match="LOOM_STORAGE_AUTHORITY"):
+        _report(tmp_path, capsys, QUIET, {}, authority=authority, pg_probes=pg_probes)
+
+
+class Refused(Exception):
+    pass
+
+
+async def test_the_probes_time_a_rolled_back_commit_and_a_send_with_its_fence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Stand-ins that call each other the way the real ones do, through the module
+    # attributes the probes replace.
+    @asynccontextmanager
+    async def transaction() -> AsyncIterator[str]:
+        yield "conn"
+
+    @asynccontextmanager
+    async def fenced_many(*args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        yield lambda uncertain: None
+
+    async def lock_postgres(*args: Any, **kwargs: Any) -> None:
+        pass
+
+    async def heads_on_connection(*args: Any, **kwargs: Any) -> dict[Any, Any]:
+        return {}
+
+    async def commit_versions(*args: Any, **kwargs: Any) -> None:
+        async with pg.transaction() as conn:
+            await refusals.lock_postgres(conn, [])
+            raise Refused
+
+    @asynccontextmanager
+    async def publication(*args: Any, embeddings: bool = False) -> AsyncIterator[list[Any]]:
+        async with lease_writes.fenced_many([]), pg.transaction() as conn:
+            await refusals.lock_postgres(conn, [])
+            if embeddings:
+                await pg_memory.heads_on_connection(conn, [], lock=True)
+            yield []
+
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
+    monkeypatch.setattr(refusals, "lock_postgres", lock_postgres)
+    monkeypatch.setattr(refusals, "publication", publication)
+    monkeypatch.setattr(pg_memory, "heads_on_connection", heads_on_connection)
+    monkeypatch.setattr(pg_memory, "commit_versions", commit_versions)
+    # Not called here: set so that the end of the test puts them back.
+    monkeypatch.setattr(bulk_set, "_bulk_set_once", bulk_set._bulk_set_once)
+    monkeypatch.setattr(bulk_set, "_write_batch", bulk_set._write_batch)
+    path = tmp_path / "p.jsonl"
+    with path.open("a") as out:
+        wc.install_probes(out)
+        with pytest.raises(Refused):
+            await pg_memory.commit_versions([], [])
+        async with refusals.publication(None, [], embeddings=True):
+            pass
+        async with refusals.publication(None, []):  # a send with no vectors: not timed
+            pass
+    records = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [(r["kind"], r["error"]) for r in records] == [
+        ("commit", "Refused"),
+        ("send", None),
+        ("send_fence", None),
+    ]

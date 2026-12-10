@@ -391,8 +391,10 @@ Latency, throughput and storage at scale.
   search-document sends hold their fence and heads, and count each `memory.bulk_set`
   call's passes through its verdicts; the report reads the probe and Postgres log lines of
   the run's window, adds the lock waits past 200 ms and ClickHouse's memory refusals, and
-  judges the release gate. Free with the fake providers; it refuses a ClickHouse holding
-  other orgs' memory ([results](../docs/benchmarks/results.md#namespace-write-contention)).
+  judges the release gate, refusing a Postgres log it cannot read. Free with the fake
+  providers; `load`, `run` and `slow-send` refuse a ClickHouse holding memory of an org
+  the harness does not write to
+  ([results](../docs/benchmarks/results.md#namespace-write-contention)).
 - **`scale_load.py`** — memory at scale: loads synthetic memories straight into
   ClickHouse (`loom.memory`, `loom.memory_versions`, `loom.memory_embeddings`) and
   copies them into the Postgres authority's heads and revisions, in one namespace or

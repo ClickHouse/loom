@@ -20,20 +20,25 @@ fake embedder and LLM.
 - `load` seeds ~2,000 memories in `org00/main` and 20 in each other namespace.
 - `run` drives the profile for `--seconds` and writes every answer's status and 5xx
   code to `--out`, with the deletes that tombstoned a key, the host's 1-minute load and
-  the statements ClickHouse refused for memory in the run's window.
-- `report` reads a run and the probe lines and Postgres log lines of the run's window
-  (the log needs `log_lock_waits = on`, `deadlock_timeout = 200ms` and a
-  `log_line_prefix` starting `%m` in UTC), and prints the gate: every op under 1% 503s,
-  no other 5xx or dropped connection, no `ADMISSION_CONTENDED`, no statement ClickHouse
-  refused, and under Postgres no lock wait over 200 ms on `memory_current` or
-  `scope_generations`.
+  the statements ClickHouse refused for memory in the run's window. Under Postgres it
+  waits once on an advisory lock of its own past `deadlock_timeout`, so the window's log
+  holds a wait the report must find.
+- `report` reads a run and the probe lines and Postgres log lines of the run's window,
+  and prints the gate: every op under 1% 503s, no other 5xx or dropped connection, no
+  `ADMISSION_CONTENDED`, no statement ClickHouse refused, and under Postgres no lock
+  wait over 200 ms on `memory_current` or `scope_generations`. It refuses a Postgres run
+  whose server did not log with `log_lock_waits = on`, `deadlock_timeout = 200ms` and a
+  `log_line_prefix` starting `%m [%p]` (`run` records them), a log with no line stamped
+  that way or stamped outside UTC, a log without the run's own wait, and a run whose
+  probes timed no Postgres transaction under Postgres or some under ClickHouse-only.
 
 Under ClickHouse-only (`LOOM_STORAGE_AUTHORITY=clickhouse`) the same profile runs with no
 Postgres: the slowed insert holds the search document's KeeperMap fence alone, and the
 gate has no lock-wait bar.
 
-Each command refuses a ClickHouse holding memory of an org outside `org00`..`org04`, the
-orgs it writes to: point it only at servers and stores of your own.
+`load`, `run` and `slow-send` refuse a ClickHouse holding memory of an org other than
+`org00` to `org04`, the orgs the harness writes to: point it only at servers and stores
+of your own.
 
     PYTHONPATH=$PWD .venv/bin/python bench/write_contention.py serve --port 7961 \\
         --probe /tmp/probe_7961.jsonl
@@ -63,7 +68,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import httpx
 
@@ -86,7 +91,13 @@ OPS = {
     "working_memory.get": 3,
 }
 GATED_RELATIONS = ("memory_current", "scope_generations")
-OWN_ORG_PREFIX = "org0"
+# What the report parses: each wait past 200 ms, on a line led by `%m [%p]`.
+PG_LOG_SETTINGS = {"log_lock_waits": "on", "deadlock_timeout": "200ms"}
+PG_LOG_PREFIX = "%m [%p]"
+# Probe records that only a Postgres transaction writes.
+PG_PROBES = ("commit", "bulk_commit", "send")
+# The advisory lock `run` waits on once in the window, so its log holds a wait to find.
+CANARY_LOCK = 7_000_001
 
 # --- probes, inside a server process ---------------------------------------------------
 
@@ -95,13 +106,12 @@ _held: ContextVar[dict[str, float] | None] = ContextVar("contention_held", defau
 _passes: ContextVar[list[int] | None] = ContextVar("contention_passes", default=None)
 
 
-def install_probes(path: str) -> None:
-    """Wrap the commit, the send and the batch's verdict passes to time them."""
+def install_probes(out: TextIO) -> None:
+    """Wrap the commit, the send and the batch's verdict passes to time them, one JSON
+    line to `out` each."""
     from server.core import lease_writes, pg
     from server.memory.app import bulk_set
     from server.memory.store import pg_memory, refusals
-
-    out = open(path, "a", buffering=1)  # open for the process's life
 
     def emit(**record: Any) -> None:
         out.write(json.dumps({"t": round(time.time(), 3), **record}) + "\n")
@@ -221,7 +231,7 @@ def install_probes(path: str) -> None:
 def serve(args: argparse.Namespace) -> None:
     import uvicorn
 
-    install_probes(args.probe)
+    install_probes(open(args.probe, "a", buffering=1))  # open for the process's life
     uvicorn.run("server.main:app", host="127.0.0.1", port=args.port, loop="asyncio")
 
 
@@ -244,8 +254,8 @@ async def own_stores(ch: Any) -> None:
     """Refuse a ClickHouse that holds memory of an org the harness does not write to: it
     slows every vector insert on the server and writes to orgs `org00`..`org04`."""
     row = await ch.query_one(
-        "SELECT count() AS n FROM loom.memory WHERE NOT startsWith(org, {p:String})",
-        {"p": OWN_ORG_PREFIX},
+        "SELECT count() AS n FROM loom.memory WHERE org NOT IN {orgs:Array(String)}",
+        {"orgs": list(ORGS)},
     )
     if row and row["n"]:
         raise SystemExit(
@@ -256,7 +266,9 @@ async def own_stores(ch: Any) -> None:
 
 async def _slow_send(args: argparse.Namespace) -> None:
     async with _clickhouse() as ch:
-        await own_stores(ch)
+        # Removing the probe's own database is safe on any store.
+        if args.ms > 0:
+            await own_stores(ch)
         await ch.execute("DROP TABLE IF EXISTS contention_probe.slow_send")
         if args.ms <= 0:
             await ch.execute("DROP DATABASE IF EXISTS contention_probe")
@@ -270,21 +282,47 @@ async def _slow_send(args: argparse.Namespace) -> None:
         )
 
 
-async def _relation_oids() -> dict[str, int]:
-    """The gated tables' OIDs: a wait queued on another waiter's tuple lock names its
-    relation only by OID."""
+async def _postgres_facts() -> tuple[dict[str, int], dict[str, str]]:
+    """The gated tables' OIDs, since a wait queued on another waiter's tuple lock names its
+    relation only by OID, and the settings the server logs its lock waits with."""
     import asyncpg
 
     from server.settings import settings
 
     conn = await asyncpg.connect(settings.pg_dsn)
     try:
-        return {
+        oids = {
             name: await conn.fetchval("SELECT $1::text::regclass::oid", f"loom.{name}")
             for name in GATED_RELATIONS
         }
+        log_settings = {
+            name: await conn.fetchval("SELECT current_setting($1)", name)
+            for name in [*PG_LOG_SETTINGS, "log_line_prefix"]
+        }
     finally:
         await conn.close()
+    return oids, log_settings
+
+
+async def _logged_wait() -> None:
+    """Wait 300 ms on an advisory lock another connection holds: Postgres logs the wait
+    at 200 ms, and a report that does not find it read no log of this run."""
+    import asyncpg
+
+    from server.settings import settings
+
+    holder = await asyncpg.connect(settings.pg_dsn)
+    waiter = await asyncpg.connect(settings.pg_dsn)
+    try:
+        await holder.execute("SELECT pg_advisory_lock($1)", CANARY_LOCK)
+        await waiter.execute("SET lock_timeout = '300ms'")
+        try:
+            await waiter.execute("SELECT pg_advisory_lock($1)", CANARY_LOCK)
+        except asyncpg.LockNotAvailableError:
+            pass
+    finally:
+        await waiter.close()
+        await holder.close()
 
 
 async def _memory_refusals(started: float, ended: float) -> int | None:
@@ -325,10 +363,10 @@ class Clients:
             r = await self.http.post(f"http://127.0.0.1:{port}/v1/{op}", json=body)
         except httpx.TransportError as e:
             # A connection a loaded server dropped is a failed answer, not a lost run.
-            self.latency.setdefault(op, []).append((time.perf_counter() - started) * 1000)
             self.status.setdefault(op, Counter())["transport"] += 1
             return {"detail": type(e).__name__}
-        self.latency.setdefault(op, []).append((time.perf_counter() - started) * 1000)
+        finally:
+            self.latency.setdefault(op, []).append((time.perf_counter() - started) * 1000)
         self.status.setdefault(op, Counter())[str(r.status_code)] += 1
         try:
             out = r.json()
@@ -422,7 +460,7 @@ async def _run(args: argparse.Namespace) -> None:
     deletes: Counter[str] = Counter()
     async with _clickhouse() as ch:
         await own_stores(ch)
-    oids = await _relation_oids() if pg.enabled() else {}
+    oids, pg_log_settings = await _postgres_facts() if pg.enabled() else ({}, {})
     started = time.time()
     stop = started + args.seconds
 
@@ -479,8 +517,8 @@ async def _run(args: argparse.Namespace) -> None:
             if op == "memory.set" and key.startswith("mixed/") and "detail" not in answer:
                 written.append((org, ns, who, key))
             elif op == "memory.delete":
-                tombstoned = "tombstoned" if answer.get("tombstoned") else "missed"
-                deletes["failed" if "detail" in answer else tombstoned] += 1
+                outcome = "tombstoned" if answer.get("tombstoned") else "missed"
+                deletes["failed" if "detail" in answer else outcome] += 1
 
     loads: list[float] = []
 
@@ -491,6 +529,8 @@ async def _run(args: argparse.Namespace) -> None:
             await asyncio.sleep(5)
 
     await asyncio.gather(sample_load(), *(client() for _ in range(args.clients)))
+    if pg.enabled():
+        await _logged_wait()
     ended = time.time()
     calls = sum(len(v) for v in clients.latency.values())
     out = {
@@ -506,6 +546,7 @@ async def _run(args: argparse.Namespace) -> None:
         "clickhouse_memory_refusals": await _memory_refusals(started, ended),
         "deletes": {k: deletes[k] for k in ("tombstoned", "missed", "failed")},
         "relation_oids": oids,
+        "pg_log_settings": pg_log_settings,
         "ops": clients.summary(),
     }
     Path(args.out).write_text(json.dumps(out, indent=1))
@@ -523,16 +564,23 @@ _RELATION_OID = re.compile(r"of relation (\d+)")
 
 def in_window(lines: list[str], window: list[float]) -> list[str]:
     """The log lines of the run's window, read from each entry's `%m` stamp; a line with
-    no stamp continues the entry before it."""
-    kept, keep = [], False
+    no stamp continues the entry before it. A log with no stamped line is refused: read
+    as one, it would hide every wait."""
+    kept, keep, stamped = [], False, False
     for line in lines:
         if m := _STAMP.match(line):
+            stamped = True
             if m[2] != "UTC":
                 raise SystemExit(f"the Postgres log is in {m[2]}: set log_timezone = UTC")
             stamp = datetime.strptime(m[1], "%Y-%m-%d %H:%M:%S.%f").replace(tzinfo=UTC)
             keep = window[0] <= stamp.timestamp() <= window[1]
         if keep:
             kept.append(line)
+    if not stamped:
+        raise SystemExit(
+            "no line of the Postgres log starts with a `%m` stamp: pass the server's own "
+            "output (`docker logs` without -t) with log_line_prefix starting '%m [%p]'"
+        )
     return kept
 
 
@@ -549,7 +597,8 @@ def lock_waits(lines: list[str], oids: dict[str, int]) -> list[dict[str, Any]]:
     for line in lines:
         if m := _WAITING.search(line):
             oid = _RELATION_OID.search(m[2])
-            last = {"lock": m[2], "relation": oid and names.get(oid[1]), "ms": float(m[3])}
+            relation = names.get(oid[1]) if oid else None
+            last = {"lock": m[2], "relation": relation, "ms": float(m[3])}
             waits.append(last)
             open_by_pid[m[1]] = last
         elif m := _ACQUIRED.search(line):
@@ -580,6 +629,20 @@ def _rolled_back(probes: list[dict[str, Any]], kind: str) -> dict[str, Any]:
     return {"of": len(commits), "by_error": dict(errors.most_common())}
 
 
+def _check_pg_logging(log_settings: dict[str, str]) -> None:
+    """Refuse a run whose Postgres logged its lock waits in a way the report cannot read."""
+    for name, want in PG_LOG_SETTINGS.items():
+        if log_settings.get(name) != want:
+            raise SystemExit(
+                f"the run's Postgres had {name} = {log_settings.get(name)}: set {want}"
+            )
+    prefix = log_settings.get("log_line_prefix")
+    if not (prefix or "").startswith(PG_LOG_PREFIX):
+        raise SystemExit(
+            f"the run's Postgres had log_line_prefix = {prefix!r}: start it with '{PG_LOG_PREFIX}'"
+        )
+
+
 def report(args: argparse.Namespace) -> None:
     run = json.loads(Path(args.run).read_text())
     start, end = run["window"]
@@ -590,10 +653,27 @@ def report(args: argparse.Namespace) -> None:
         if start <= (record := json.loads(line))["t"] <= end
     ]
     postgres = run["authority"] == "postgres"
-    waits = []
+    # `run` labels the authority from its own environment: the probes show the servers'.
+    if postgres != any(p["kind"] in PG_PROBES for p in probes):
+        raise SystemExit(
+            f"the run is labelled {run['authority']}, but its servers' probes timed "
+            f"{'no Postgres transaction' if postgres else 'Postgres transactions'}: run "
+            "`run` with the servers' LOOM_STORAGE_AUTHORITY"
+        )
+    if postgres:
+        _check_pg_logging(run.get("pg_log_settings", {}))
+    waits: list[dict[str, Any]] = []
+    lines: list[str] | None = None
     if args.pg_log:
         lines = in_window(Path(args.pg_log).read_text().splitlines(), run["window"])
+        canary = re.compile(rf"advisory lock \[\d+,0,{CANARY_LOCK},1\]")
         waits = lock_waits(lines, run["relation_oids"])
+        if postgres and not any(canary.search(w["lock"]) for w in waits):
+            raise SystemExit(
+                "the Postgres log holds no wait of the run's own advisory lock: it is not "
+                "the log of the run's Postgres, or it did not log lock waits"
+            )
+        waits = [w for w in waits if not canary.search(w["lock"])]
     ops = run["ops"]
     shares = {op: round(100 * o["status"].get("503", 0) / o["calls"], 2) for op, o in ops.items()}
     statuses = [s for o in ops.values() for s, n in o["status"].items() if n]
@@ -612,6 +692,7 @@ def report(args: argparse.Namespace) -> None:
         "share_503_pct": shares,
         "codes_5xx": {op: o["codes_5xx"] for op, o in ops.items() if o["codes_5xx"]},
         "admission_contended": contended,
+        "pg_log_lines_read": None if lines is None else len(lines),
         "lock_waits_over_200ms": dict(Counter(str(w["relation"] or w["lock"]) for w in waits)),
         "gated_lock_wait_ms": _spread([w["ms"] for w in gated]),
         "commit_hold_ms": _spread([p["hold_ms"] for p in probes if p["kind"] == "commit"]),
