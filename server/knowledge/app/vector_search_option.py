@@ -30,6 +30,9 @@ from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError
 from server.core.naming import is_reserved_name
 from server.core.schema import preflight, vector_index_ddl
+from server.core.vectors.index import build as index_build
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.identity.app.registration import namespace_retention_days
 from server.knowledge.api.models_vector_search import (
@@ -40,10 +43,10 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import vector_index_read, vector_index_state
-from server.knowledge.domain import vector_index as vi
+from server.knowledge.app import vector_index_read
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_index as repo
 from server.memory.app.provenance import writer_actor
 from server.settings import settings
@@ -63,24 +66,26 @@ async def _read[T](what: str, reading: Awaitable[T]) -> T | None:
 
 async def _facts(org: str, namespace: str, *, chunks_live: int, memory_bytes: int) -> rules.Facts:
     """What decides whether `hnsw` may be set for the namespace now."""
-    rows = await vector_index_state.state_rows(org, fresh=True)
+    rows = await index_state.state_rows(DOCUMENT_INDEX, org, fresh=True)
     retention = settings.retention_chunks_days > 0 or (
         await namespace_retention_days(org, namespace) > 0
     )
     version = await _read("ClickHouse version", repo.oldest_clickhouse_version())
     return rules.Facts(
         namespace_is_reserved=is_reserved_name(namespace),
-        max_namespaces=settings.knowledge_vector_index_max_namespaces_per_org,
-        min_chunks=settings.knowledge_vector_index_min_chunks,
-        fleet_ready=await fleet_at(get_client(), vi.VECTOR_INDEX_MIGRATION),
+        max_namespaces=index_state.cap(DOCUMENT_INDEX),
+        min_chunks=index_state.min_rows(DOCUMENT_INDEX),
+        fleet_ready=await fleet_at(get_client(), DOCUMENT_INDEX.migration),
         clickhouse_version=version,
         clickhouse_release=preflight.version_key(version or "")[:2],
         chunks_live=chunks_live,
         retention=retention,
         indexed_elsewhere=None if rows is None else len(vi.indexed_namespaces(rows) - {namespace}),
         memory_bytes=memory_bytes,
-        other_graph_bytes=await _read("index graphs", repo.other_graph_bytes(org, namespace)),
-        cache_bytes=await _read("index cache", repo.index_cache_bytes()),
+        other_graph_bytes=await _read(
+            "index graphs", index_state.other_graph_bytes(DOCUMENT_INDEX, org, namespace)
+        ),
+        cache_bytes=await _read("index cache", index_build.index_cache_bytes()),
     )
 
 
@@ -98,14 +103,14 @@ async def _index(
     """The status fields of a namespace whose method is `hnsw`: what the build holds,
     and whether a search reads it. `width` is the serving embedder's, the width of a
     search's query vector: an index declared for another width is read by no search."""
-    disabled = vector_index_state.disabled()
+    disabled = index_state.disabled(DOCUMENT_INDEX)
     parts = await repo.parts(org, namespace, model=str(index.detail.get("model") or model))
     skip, below_age_ms = "", None
     if not disabled:
         skip = await vector_index_read.default_search_skip(
             org, namespace, model=model, width=width, ch=get_client()
         )
-        verified = await vector_index_state.verified_states(org)
+        verified = await index_state.verified_states(DOCUMENT_INDEX, org)
         below_age_ms = None if verified is None else verified.below_age_ms
     reason = rules.not_serving(
         index, skip, disabled=disabled, fleet_ready=fleet_ready, below_age_ms=below_age_ms
@@ -133,7 +138,7 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
     """The status object of a namespace whose state rows are `index`."""
     embedder = get_embedder()
     model = embedder.model_name
-    dims = await repo.declared_width() or settings.embedding_dim
+    dims = await index_state.declared_width(DOCUMENT_INDEX) or settings.embedding_dim
     chunks_live = await repo.live_chunks(org, namespace, model=model)
     cost = reference.estimate(
         chunks=chunks_live, dims=dims, quantization=vector_index_ddl.quantization(dims)
@@ -145,7 +150,7 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
     status: dict[str, Any] = {
         "method": vi.HNSW if indexed else vi.BRUTE_FORCE,
         "state": rules.state(
-            index, model=model, width=embedder.dim, disabled=vector_index_state.disabled()
+            index, model=model, width=embedder.dim, disabled=index_state.disabled(DOCUMENT_INDEX)
         ),
         "serving": False,
         "embedding_model": str(index.detail.get("model") or model) if indexed else model,
@@ -173,7 +178,7 @@ async def _status(org: str, namespace: str, index: vi.IndexState) -> dict[str, A
 async def _held(org: str, namespace: str) -> vi.IndexState:
     """The namespace's state rows, read now: a row another replica wrote is in them."""
     with own_write_reads():
-        return await repo.build_state(org, namespace)
+        return await index_state.build_state(DOCUMENT_INDEX, org, namespace)
 
 
 async def handle_vector_search_status(input: VectorSearchStatusInput) -> VectorSearchStatusOutput:
@@ -196,9 +201,11 @@ async def handle_vector_search_set(input: VectorSearchSetInput) -> VectorSearchS
         if status["refusal"]:
             raise PreconditionFailedError(status["refusal"], reason="not_eligible")
         # The reset first: no pass may find the method `hnsw` beside a `ready` row.
-        await vector_index_state.request_reset(org, [namespace], vi.RESET_SET, actor=actor)
+        await index_state.request_reset(DOCUMENT_INDEX, org, [namespace], vi.RESET_SET, actor=actor)
     if not again:
-        await repo.write_method(org, namespace, input.method, actor=actor)
-    vector_index_state.forget(org)  # the answer and this process's next search read the rows
+        await index_state.write_method(DOCUMENT_INDEX, org, namespace, input.method, actor=actor)
+    index_state.forget(
+        DOCUMENT_INDEX, org
+    )  # the answer and this process's next search read the rows
     index = await _held(org, namespace)
     return VectorSearchSetOutput(**await _status(org, namespace, index), changed=True)

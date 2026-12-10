@@ -337,7 +337,6 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/app/pg_delivery.py": "writer",
     "server/knowledge/app/restore_reconcile.py": "listed",
     "server/knowledge/app/search.py": "listed",
-    "server/knowledge/app/vector_index_build.py": "text",
     "server/knowledge/app/vector_index_read.py": "listed",
     "server/knowledge/app/writes.py": "listed",
     "server/knowledge/domain/access_list.py": "text",
