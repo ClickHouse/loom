@@ -469,6 +469,39 @@ caller-shaped caps, as `run.reliance` does: an item read too often for one call 
 fewer run namespaces or send a shorter window. A failed read fails the call; no answer
 carries a zero for a count that was not read.
 
+## What each client records
+
+What a run holds depends on the client that opened it: how the run is opened, which
+reads carry it, what it reports as relied on, and who grades it. The third column is a
+summary; [what is listed](#what-is-listed) is the reference for which reads carry a run.
+
+| Client                                              | How a run is opened                                                                                                                                                                                                                                                  | Which reads carry the run                                                                                                                                                                                                                    | What the run reports as relied on                                                                                                                                                                                                                                     | Who grades                                                                                                               |
+| --------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| The Python SDK's run scope (`agent.run.scope(...)`) | The scope begins the run on entry and completes it on exit.                                                                                                                                                                                                          | Every call made inside the scope.                                                                                                                                                                                                            | The keys its `memory.ask` answers cited, and the keys the application names with `used(...)`.                                                                                                                                                                         | Nobody on its own: the application or a pipeline calls `run.grade`.                                                      |
+| The TypeScript, Rust, Go and Ruby SDKs              | The application calls `run.begin` and `run.complete`.                                                                                                                                                                                                                | The calls of a client, or a single call, bound to the run id.                                                                                                                                                                                | What the application sends as `memories_used`.                                                                                                                                                                                                                        | The application or a pipeline.                                                                                           |
+| The Java and .NET SDKs                              | The application opens and closes the run over HTTP; these clients hold no run method.                                                                                                                                                                                | The calls of a client bound to the run id.                                                                                                                                                                                                   | What the HTTP call to `run.complete` sends as `memories_used`.                                                                                                                                                                                                        | The application or a pipeline.                                                                                           |
+| A coding-agent plugin                               | A hook opens one run for a session over HTTP at the first prompt, under an id built from the session id (or the id `run.begin` answers instead), with the session id as the run's `session_id` and the prompt as its goal. A hook completes it at the session's end. | The two `context.pack` requests of the hooks, which name the run id and the session id in their body: the primer at the session's start and the prompt recall. The reads the model makes over MCP are filed under the MCP session's own run. | Nothing: the hook completes the run with `outcome: "none"` and no `memories_used`, and sends the keys the session's Loom tools served as `recalled_keys`.                                                                                                             | Nobody: no hook grades. A pipeline that started the session can ([grade runs from CI](../guides/grade-runs-from-ci.md)). |
+| A bare MCP client                                   | The session's own run opens at its first run-scoped call ([MCP sessions](#mcp-sessions)). A run the agent opens with `run.begin` is another row.                                                                                                                     | The session's reads, under the session's run.                                                                                                                                                                                                | The session's run reports nothing. A run the agent opened reports what the agent sends to `run.complete`; `run.reliance` on it lists the session's reads inside its window, and an item's served revisions count those reads under `session_runs`, not under the run. | Whoever calls `run.grade`.                                                                                               |
+
+Whether a key a run reports has a read record under the run's own id follows from the
+row:
+
+- **A run of the Python run scope.** Every call inside the scope carries the run, so a
+  reported key the scope read is recorded under the run's id wherever the read writes a
+  receipt, and reads `reported`.
+- **A run opened in an MCP session.** The session's reads are recorded under the
+  session's run, which the run's row names. `run.reliance` reads both ids, so a reported
+  key the session read while the run was open reads `reported`
+  ([a run opened in an MCP session](#a-run-opened-in-an-mcp-session)).
+- **A run opened over HTTP by a client that reads over MCP**, as a coding-agent plugin
+  does. The reads the model makes are recorded under the session's run, which the run's
+  row does not name, so a reported key reads `not_recorded` unless a hook's
+  `context.pack` served it.
+
+`not_recorded` is therefore the ordinary state of a key the model read over MCP under a
+run a hook opened. A report that compares what a run reported with what it was served
+must not count that state as a mismatch.
+
 ## Taking back a run's credit
 
 `run.retract_credit` cancels the `used`, `evidence` and `harm` events that a run's
@@ -640,7 +673,9 @@ passes or a reviewer rejects the pull request. `run.grade` takes `grade` (`pass`
 `ci`, `reviewer`, … free text), a `reason` and a `ref` (a URL, a finding key, a check run
 id), addressed to one `run_id` or to every closed run of a `session_id` (for example
 `pr_1234`). A regrade replaces the verdict; the same verdict from the same source changes
-nothing. Active runs are skipped.
+nothing. Active runs are skipped. A pipeline that starts a session grades the session's
+runs by `session_id` once its own check has run:
+[grade runs from CI](../guides/grade-runs-from-ci.md).
 
 Every memory in a graded run's `memories_used` is counted against the grade. Those
 counts are what `memory.proposals` shows beside each fact on trial (a
@@ -652,7 +687,7 @@ sets `proposal_policy.mode` to `auto`, failed counts can reject a proposal. Acce
 requires an independent human administrator using `memory.proposal_decide` with the hash
 of the reviewed content. See [writing memory](memory/writing.md).
 
-`run.list(grade="ungraded")` lists the closed runs still owed a verdict.
+`run.list(grade="ungraded")` lists the runs that hold no grade, the open ones included.
 
 ## A run its client never completes
 

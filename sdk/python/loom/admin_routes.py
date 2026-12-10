@@ -273,6 +273,12 @@ class AdminRoutes:
             "POST", "/v1/admin/sso.unlink", json=body or {}
         )
 
+    async def tenant_quota_set(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/tenant_quota.set` (platform_admin). Set or clear an org's own limit on what it holds (docs/architecture/org-quotas.md)."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/tenant_quota.set", json=body or {}
+        )
+
     async def token_mint(self, body: dict[str, Any] | None = None) -> Any:
         """`POST /v1/admin/token.mint` (org_admin). Mint a Loom JWT."""
         return await self._agent.transport.request_json(

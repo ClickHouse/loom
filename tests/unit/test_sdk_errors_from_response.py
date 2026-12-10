@@ -183,6 +183,9 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "ORG_EXISTS": PreconditionFailed,
     "CELL_FULL": PreconditionFailed,
     "OWNER_CLAIM_SPENT": PreconditionFailed,
+    # An org at its limit on what it holds: 409s with no SDK class, mapped by status.
+    "QUOTA_EXCEEDED": PreconditionFailed,
+    "REPO_QUOTA": PreconditionFailed,
     "DIRECTORY_RECONCILING": PreconditionFailed,  # its Retry-After says when to ask again
     "ORG_REGISTRY_UNAVAILABLE": BackendUnavailable,  # no directory here: never retried
     "TENANCY_REFUSED": BackendUnavailable,  # a 503 with no SDK class, never retried

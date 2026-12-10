@@ -61,3 +61,19 @@ def test_a_cell_requires_codes_and_holds_codes_first_off_in_both_modes(
     assert loaded.vector_codec_required is True
     assert loaded.vector_search_quantized_codes is False
     assert loaded.namespace_scan_ceiling_rows == 25_000
+
+
+@pytest.mark.parametrize(
+    "overlays",
+    [helm_cell_values.CELL, helm_cell_values.CLICKHOUSE_ONLY_CELL],
+    ids=["postgres cell", "clickhouse-only cell"],
+)
+def test_the_overlay_clears_payloads_at_a_daily_backup_with_the_derived_horizon(
+    tmp_path: Path, overlays: tuple[str, ...]
+) -> None:
+    path = tmp_path / "loom.yaml"
+    path.write_text(helm_cell_values.cell_settings_file(overlays))
+    loaded = Settings.model_validate(read_settings_file(str(path), set(Settings.model_fields)))
+    assert loaded.pg_payload_clear_enabled is True
+    assert loaded.ch_backup_interval_minutes == 1440
+    assert loaded.pg_payload_restore_horizon_minutes == 0

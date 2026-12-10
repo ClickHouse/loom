@@ -417,7 +417,7 @@ Raised in `server/memory/app/ops.py`.
 
 #### `CELL_FULL`
 
-HTTP 409, raised as `server.core.errors.CellFullError`. 409 — `org.create` found the cell it places new orgs on closed, not attached, or at its placement limit (`loom cell limit`). Category `configuration`, retryable: no.
+HTTP 409, raised as `server.core.errors.CellFullError`. 409 — `org.create` found every cell it may place the new org on closed, not attached, or at its placement limit (`loom cell limit`); the message names each cell and why. Category `configuration`, retryable: no.
 
 #### `CELL_NOT_READY`
 
@@ -845,9 +845,13 @@ Raised in `server/router/orgs.py`.
 
 #### `ORG_REGISTRY_UNAVAILABLE`
 
-HTTP 503, raised as `server.core.errors.OrgRegistryUnavailableError`. 503 — the org ops need the router's org directory, which only the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority). Category `configuration`, retryable: no.
+HTTP 503, raised as `server.core.errors.OrgRegistryUnavailableError`. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its `remove_org_admin`. Category `configuration`, retryable: no.
 
 #### `ORG_SIGNUP_DISABLED`
+
+Raised in `server/identity/app/org_signup.py`.
+
+#### `ORG_SIGNUP_NEEDS_QUOTA`
 
 Raised in `server/identity/app/org_signup.py`.
 
@@ -927,6 +931,10 @@ HTTP 503, raised as `server.memory.app.pg_admission.ProjectionBehindError`. 503 
 
 HTTP 503, raised as `server.core.pg_lease.PublicationPending`. 503: the write is committed and the delivery worker publishes its rows; it is not to be made again. Category `dependency`, retryable: no.
 
+#### `QUOTA_EXCEEDED`
+
+HTTP 409, raised as `server.core.errors.QuotaExceededError`. 409 — the write would take its org past its limit on what it holds: `unit` (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the count taken at `measured_at` (UTC; null… Category `capacity`, retryable: no.
+
 #### `RATE_LIMITED`
 
 HTTP 429, raised as `server.core.errors.RateLimitedError`. 429 — the caller is over one of its admission limits (for example the org's in-flight requests or its requests scanning memory vectors); `retry_after_s` is the hint the SDK's retry layer honours. Category `capacity`, retryable: yes. What to do: [common errors](#common-errors-and-what-to-do).
@@ -957,7 +965,7 @@ Raised in `server/code/app/repo_admin.py`.
 
 #### `REPO_QUOTA`
 
-Raised in `server/code/app/repo_admin.py`.
+HTTP 409, raised as `server.core.errors.RepoQuotaError`. 409 — the org holds as many repository indexes as its limit (`limit`): an org's own limit set through `/v1/admin/tenant_quota.set`, else `code_self_service_max_repos`. Category `capacity`, retryable: no.
 
 #### `REQUEST_INTERRUPTED`
 

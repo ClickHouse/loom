@@ -285,6 +285,7 @@ deployment, since it depends on the embedder.
 | `time() - loom.retention.restamp_oldest_change_time_seconds`  | above 172800 for 30 minutes (`LoomRetentionRestampBehind`)        | a retention change is not on the rows written before it                                                                 | [below](#retention-restamp-behind)                                                                                                                                                                                                                                                |
 | `loom.retention.hold_unapplied_namespaces`                    | above 0 for 10 minutes (`LoomRetentionHoldUnapplied`)             | a lengthened retention is missing from a table's TTL                                                                    | [below](#retention-restamp-behind)                                                                                                                                                                                                                                                |
 | `loom.retention.ttl_unapplied`                                | above 0 for 30 minutes (`LoomRetentionTtlUnapplied`)              | a table's planned retention TTL cannot be installed                                                                     | [below](#retention-restamp-behind)                                                                                                                                                                                                                                                |
+| `loom.org_usage.measure_age_s`                                | above 1800 for 15 minutes (`LoomOrgUsageStale`)                   | the org limits count from an old measure, so usage may pass them by more                                                | [below](#org-usage-measure-behind)                                                                                                                                                                                                                                                |
 | `loom.auth.agents_provisioned{outcome=made}` per `loom.trust` | above the control plane's normal rate (start at 50 in 10 minutes) | a trust names new agents faster than its fleet grows: a leaked issuer key or a runaway control plane                    | compare the trust's `auth.agent_provisioned` audit rows (`audit.list`) with the agents its control plane started; if they differ, `loom bot disable --name <trust>` and rotate the issuer's key                                                                                   |
 | `loom.auth.trust_agents_used_ratio`                           | above 0.8                                                         | the trust nears `--max-agents`, counted over its live agents (a released one gives its place back)                      | if `outcome=made` also rose faster than the fleet grows, follow the `outcome=made` row (disable the trust, rotate the key); otherwise raise it: `loom bot create --replace` with the trust's flags and a larger `--max-agents` (it ends the agents' tokens; each exchanges again) |
 | `loom.auth.agents_provisioned{outcome=at_cap}`                | increase above 0 over 10 minutes                                  | new agents of the trust are refused                                                                                     | if `outcome=made` also rose faster than the fleet grows, follow the `outcome=made` row (disable the trust, rotate the key); otherwise raise it: `loom bot create --replace` with the trust's flags and a larger `--max-agents` (it ends the agents' tokens; each exchanges again) |
@@ -346,6 +347,21 @@ minutes:
    no longer need it, or raise `max_query_size` on the server.
    `loom.retention.hold_entries` past 2,000 of a kind keeps that table on the clause
    that names each namespace until its restamps empty the list.
+
+### Org usage measure behind
+
+`loom.org_usage.measure_age_s` is the age of the last count of the orgs' live memories and
+sources a process read (before it read any, the time since it found a limit set), reported by
+every process while a memories or documents limit is set under the ClickHouse authority. It
+stays below `LOOM_ORG_USAGE_MEASURE_INTERVAL_S` plus `LOOM_ORG_USAGE_REFRESH_S`; while it grows,
+an org can pass its limit by the writes of that whole age
+([org quotas](../architecture/org-quotas.md#how-far-usage-can-pass-a-limit)).
+
+1. In `/v1/admin/workers.status`, `org_usage_measure`'s last pass. No recent pass: the
+   worker is off, failing or not holding the lease
+   ([troubleshooting](./troubleshooting.md#a-worker-fails-every-pass)).
+2. Passes that succeed while the age still grows: the processes cannot read
+   `loom.org_usage`; their log names the failed read (`org usage not read`).
 
 ### Server-fault SLO
 

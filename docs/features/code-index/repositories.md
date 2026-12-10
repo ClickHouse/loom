@@ -100,7 +100,9 @@ admins on every transport.
 Rules:
 
 - An org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) active self-service
-  entries, branches included (`REPO_QUOTA`). A branch already indexed, under any
+  entries, branches included, or the limit a platform admin set for it with
+  `/v1/admin/tenant_quota.set` (unit `code_repos`; [org quotas](../../architecture/org-quotas.md)).
+  An add past it answers 409 `REPO_QUOTA`. A branch already indexed, under any
   namespace, or whose namespace holds data or grants you do not administer, is refused
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`

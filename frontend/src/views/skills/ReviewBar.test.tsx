@@ -753,4 +753,37 @@ describe("The decision bar", () => {
     expect(decision.textContent).not.toContain("stay drafts");
     expect(within(decision).queryByRole("button", { name: "Members…" })).toBeNull();
   });
+
+  /** The original a fork of `ns/deploy-notes` records, with the hash of the text copied. */
+  const original = (sha: string) => ({ namespace: "platform", name: "deploy-notes", revision: 5, content_sha256: sha });
+
+  // Fails if a reviewer is not told that a forked draft was edited since, so publishes it
+  // as the original's text.
+  it("warns beside Publish when the draft changed since it was forked", async () => {
+    reads(() => ({ ...DRAFT, forked: true, forked_from: original("f".repeat(64)) }));
+    const { container } = render(<Skills />);
+    const decision = await bar();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    const warning = within(decision).getByText(/^Changed since it was forked from/);
+    expect(warning).toHaveTextContent(
+      "Changed since it was forked from platform/deploy-notes, revision 5. Review it as this namespace's own text.",
+    );
+    const publish = publishButton(decision) as HTMLElement;
+    expect(warning.compareDocumentPosition(publish) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if a fork that still holds the original's text, a fork whose original the server
+  // withholds, or a draft that is no fork carries the warning.
+  it("shows no warning for a draft that is the original's text", async () => {
+    for (const lineage of [{ forked: true, forked_from: original(DRAWN) }, { forked: true, forked_from: null }, {}]) {
+      reads(() => ({ ...DRAFT, ...lineage }));
+      const { unmount } = render(<Skills />);
+      const decision = await bar();
+      await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+      expect(within(decision).queryByText(/Changed since it was forked/)).toBeNull();
+      expect(within(decision).queryByText(/Review it as this namespace's own text/)).toBeNull();
+      unmount();
+    }
+  });
 });

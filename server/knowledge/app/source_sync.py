@@ -123,9 +123,9 @@ from server.code.domain.index.repos import (
     repo_members,
     require_registry_read,
 )
-from server.core import leases, org_registry
+from server.core import leases, org_quota, org_registry
 from server.core.ch import sequential_reads
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import OverloadedError, QuotaExceededError, ValidationError
 from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
@@ -315,6 +315,8 @@ class TurnResult:
     bound: int = 0
     # New files held back past the room.
     held: int = 0
+    # New files held back because the org holds its documents limit.
+    quota_held: int = 0
     # Why files were unconverted: reason -> count.
     reasons: dict[str, int] = field(default_factory=dict)
     # Files waiting on a failure that may pass: id -> [revision, passes, reason].
@@ -367,7 +369,12 @@ class TurnResult:
     def state_error(self) -> str:
         """The marks, then the held-back count and the notes, cut to 200 characters."""
         held = f"too_many_documents: {self.held} new files past {self.bound}" if self.held else ""
-        return "; ".join([*self.marks, *filter(None, [held, self.note])])[:200]
+        full = (
+            f"quota_exceeded: {self.quota_held} new files past the org's documents limit"
+            if self.quota_held
+            else ""
+        )
+        return "; ".join([*self.marks, *filter(None, [held, full, self.note])])[:200]
 
     def unconverted_for(self, reason: str) -> None:
         self.unconverted += 1
@@ -1250,6 +1257,10 @@ async def sync_item(
     if prior is None and turn.room <= 0:
         turn.held += 1  # past the source's bound: it waits for room, at no read
         return True
+    org_room = org_quota.headroom(src.org, org_quota.DOCUMENTS)
+    if prior is None and org_room is not None and org_room <= 0:
+        turn.quota_held += 1  # the org holds its limit: nothing fetched, at no read
+        return True
     # Before any fetch: an address another writer holds costs nothing.
     if not await _may_write(src, uri):
         turn.waits.pop(file_id, None)
@@ -1423,8 +1434,13 @@ async def _fetch_and_write(
             extra_metadata=extra or None,
             permissions=permissions,
         )
+    except QuotaExceededError:  # the org reached its limit since the item was checked
+        turn.quota_held += 1
+        return "skipped"
     except ValidationError as e:
         # The write refuses this file whatever the pass: it will not go through.
+        if e.extra.get("reason") == "too_large":  # more chunks than one source may hold
+            return give_up(f, turn, "too_large")
         return give_up(f, turn, f"write_refused:{e.to_detail().get('code') or 'invalid'}")
     except Exception as e:  # noqa: BLE001 — one file's write must not stop the others
         if not mirror_synced(src):

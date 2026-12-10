@@ -86,6 +86,19 @@ def no_blacklisted_values(monkeypatch):
     monkeypatch.setattr("server.memory.store.refusals.check_clickhouse", no_refusal)
 
 
+@pytest.fixture
+def org_over_its_memories_limit(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Org "o" holds three live memories under a limit of two, on the ClickHouse-only path."""
+    from server.core import org_quota, pg
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    org_quota.set_limit("o", org_quota.MEMORIES, 2)
+    org_quota.record("o", org_quota.MEMORIES, 3)
+    yield
+    org_quota.reset()
+
+
 @pytest.fixture(autouse=True)
 def auth_account_lifecycle(monkeypatch):
     """Direct auth unit calls receive the same mandatory implementation as HTTP/CLI."""

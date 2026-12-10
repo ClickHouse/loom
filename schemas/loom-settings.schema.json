@@ -6401,6 +6401,18 @@
           "type": "integer",
           "description": "Days the `procedure_plane` check of ops.health reads: it warns when ≥ `ops_procedure_plane_min_packs` packs flowed and none showed a procedure while procedures exist, or when success retention over ≥ `ops_procedure_plane_min_pairs` pairs is below `ops_procedure_plane_retention_warn`."
         },
+        "org_default_max_documents": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Live knowledge sources one org may hold, each at most knowledge_ingest_max_chunks chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it."
+        },
+        "org_default_max_memories": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Live memories one org may hold; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set."
+        },
         "org_host_suffix": {
           "default": "",
           "type": "string",
@@ -6422,6 +6434,18 @@
           "default": "",
           "type": "string",
           "description": "Comma-separated org names, beside the built-in list (www, api, admin, ...) and the cells' own host labels, that only a platform admin's org.create may take; read by the router. \"\" = the built-in list alone."
+        },
+        "org_usage_measure_interval_s": {
+          "default": 300,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between counts of every org's live memories and sources, with no router under the ClickHouse authority; counted only while a limit is set. At least 60."
+        },
+        "org_usage_refresh_s": {
+          "default": 30,
+          "minimum": 5,
+          "type": "integer",
+          "description": "Seconds between each process's reads of those counts, at least 5."
         },
         "orphan_vector_reconcile_enabled": {
           "default": true,

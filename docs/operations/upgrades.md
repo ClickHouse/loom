@@ -578,6 +578,20 @@ far it has got, and `is_done` is 1 once it has run.
         WHERE source_kind = 'mcp' OR kind = 'mcp' OR credential_mode = 'worker')
     ```
 
+21. Moving to a build whose first cell lets the router place created orgs on later cells:
+    every `loom router serve` replica runs it before any first cell's processes do. A first
+    cell of that build sends `any_cell` on every create, which a router of the build before
+    answers 400, so out of order every `org.create` and every verified self-service sign-up
+    on that first cell answers 400 until the last router replica runs it, and nothing is
+    written. Every later cell runs it before the first cell too: a later cell of the build
+    before refuses `org.update(remove_org_admin)` as not the first cell, while the first
+    cell of this build answers 409 and names the org's own cell, so out of order no cell
+    revokes an org admin of a created org placed on that later cell until it runs this
+    build. A first cell of the build before sends no `any_cell`, and the router keeps its
+    creates on the first cell. The next release treats every create as `any_cell` and
+    ignores the key, and requires every first cell on this build first; the release after it
+    drops the key ([where new orgs go](../architecture/cells.md#where-new-orgs-go)).
+
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
 [rolling upgrades](../architecture/rolling-upgrades.md).
@@ -912,7 +926,7 @@ A build that does not read an entry's `indexer` treats an entry of
 remote, and indexes the entry from its indexed commit once it has one, or reports its
 fetch tier failing where it cannot reach the remote. Remove such an entry before the
 rollback to avoid the clone (rule 152).
-Before rolling back to a build before `177_code_paths_staging.sql`, stop the apply of
+Before rolling back to a build before `178_code_paths_staging.sql`, stop the apply of
 shipped indexes with no shipment half applied: that build answers from the index without
 saying that one is. Set `LOOM_CODE_PATHS_APPLY_ENABLED=false` on every process, which
 stops the `code_paths_apply` worker and refuses uploads with `SHIPMENTS_OFF`. Then read

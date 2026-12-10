@@ -463,6 +463,48 @@ class WrongCellError(LoomServerError):
         super().__init__(message, org=org, cell=cell)
 
 
+class QuotaExceededError(LoomServerError):
+    """409 — the write would take its org past its limit on what it holds: `unit`
+    (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the
+    count taken at `measured_at` (UTC; null before the first). `adding` is what the write
+    adds. Nothing was written. Revisions of live memories and sources, deletes and erasure
+    stay open: delete what the org no longer needs, or ask a platform admin to raise the
+    org's limit (`/v1/admin/tenant_quota.set`)."""
+
+    code = "QUOTA_EXCEEDED"
+    status_code = 409
+
+    def __init__(
+        self, unit: str, limit: int, usage: int, adding: int, measured_at: str | None
+    ) -> None:
+        super().__init__(
+            f"this org holds {usage} live {unit}, and adding {adding} would pass its limit "
+            f"of {limit}: delete some, or ask a platform admin to raise the limit",
+            unit=unit,
+            limit=limit,
+            usage=usage,
+            adding=adding,
+            measured_at=measured_at,
+        )
+
+
+class RepoQuotaError(LoomServerError):
+    """409 — the org holds as many repository indexes as its limit (`limit`): an
+    org's own limit set through `/v1/admin/tenant_quota.set`, else
+    `code_self_service_max_repos`. Nothing was added; remove one (`code.repo.remove`) or ask
+    a platform admin to raise the limit."""
+
+    code = "REPO_QUOTA"
+    status_code = 409
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(
+            f"this org already holds {limit} repository indexes; remove one or ask a "
+            "platform admin to raise the limit",
+            limit=limit,
+        )
+
+
 class OrgSuspendedError(LoomServerError):
     """403 — the org a call acts in is not active in this cell's org registry: suspended,
     or in a state this build does not know (docs/architecture/cells.md, "The org
@@ -510,15 +552,12 @@ class OrgExistsError(LoomServerError):
 
 
 class CellFullError(LoomServerError):
-    """409 — `org.create` found the cell it places new orgs on closed, not attached, or at
-    its placement limit (`loom cell limit`). Nothing was written; an operator raises the
-    limit or opens the cell."""
+    """409 — `org.create` found every cell it may place the new org on closed, not attached,
+    or at its placement limit (`loom cell limit`); the message names each cell and why.
+    Nothing was written; an operator raises a limit, opens a cell or attaches one."""
 
     code = "CELL_FULL"
     status_code = 409
-
-    def __init__(self, message: str, cell: str) -> None:
-        super().__init__(message, cell=cell)
 
 
 class OwnerClaimSpentError(LoomServerError):
@@ -544,9 +583,10 @@ class DirectoryReconcilingError(LoomServerError):
 
 
 class OrgRegistryUnavailableError(LoomServerError):
-    """503 — the org ops need the router's org directory, which only the first cell of a
-    router serves (`LOOM_CELL` set, under the Postgres authority). Here an org is the
-    claim its tokens carry. Not retried: only the deployment's configuration changes it."""
+    """503 — the org ops need the router's org directory, which the first cell of a router
+    serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its
+    `remove_org_admin`. Here an org is the claim its tokens carry. Not retried: only the
+    deployment's configuration changes it."""
 
     code = "ORG_REGISTRY_UNAVAILABLE"
     status_code = 503
@@ -1034,6 +1074,9 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "ANALYSIS_UNAVAILABLE": ("configuration", False),
     "ORG_REGISTRY_UNAVAILABLE": ("configuration", False),
     "CELL_FULL": ("configuration", False),
+    # The org holds its limit: a delete or a raised limit ends it, not a resend.
+    "QUOTA_EXCEEDED": ("capacity", False),
+    "REPO_QUOTA": ("capacity", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),
