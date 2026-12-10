@@ -87,8 +87,10 @@ configuration** removes those overrides and restores this server's startup setti
 it does not reload an edited `.env` file. Changing the embedding space requires a rebuild.
 
 The dashboard's embedding choices are the hosted providers and the local models
-(`local`, `local:bge-base`, `local:minilm`), which run on the server with no key; the
-first check of a local model downloads its files. To keep the released stack's `local`
+(`local`, `local:bge-base`, `local:minilm`), which run on the server with no key. The
+image carries `local`; the first check of another local model downloads its files into
+`LOOM_LOCAL_EMBEDDING_MODEL_DIR`, which must be writable (under the Helm chart's
+read-only root filesystem, a directory under `/app/var`). To keep the released stack's `local`
 embedder and add a real LLM, change only the LLM: the embedding space is unchanged, so
 nothing is re-embedded.
 

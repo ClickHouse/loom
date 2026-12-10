@@ -252,13 +252,14 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
           </div>
         )}
         <p className="text-sm text-text-muted">
-          LLM and embedding models are configured separately. Bedrock uses the deployment's AWS credentials; no AWS
-          access keys are saved here. Other providers use API keys.
+          LLM and embedding models are configured separately. Bedrock uses the deployment's AWS credentials and local
+          models need no key; no AWS access keys are saved here. Other providers use API keys.
         </p>
         {configuration.embedding.provider === "local" && (
           <p className="text-sm text-text-muted">
             Enter local (bge-small, 384 dimensions), local:bge-base (768 dimensions, slower and larger) or local:minilm.
-            The model runs on this server with no key; the first check downloads it once.
+            The model runs on this server with no key. The image carries local; the first check of another model
+            downloads it into LOOM_LOCAL_EMBEDDING_MODEL_DIR, which must be writable.
           </p>
         )}
         {configuration.embedding.provider === "bedrock" && (

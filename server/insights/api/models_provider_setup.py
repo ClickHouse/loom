@@ -1,8 +1,7 @@
 """Validated input for the operator's model setup flow.
 
 These models describe onboarding, not the full set of development providers.
-Fake embeddings remain a backend option, never a setup choice. A saved configuration
-may name a local model, though saving one is refused for now (`provider_activation`).
+Fake embeddings remain a backend option, never a setup choice.
 """
 
 from typing import Annotated, Literal

@@ -91,6 +91,20 @@ async def test_a_local_embedder_is_saved_and_queues_a_rebuild(dependencies) -> N
 
 
 @pytest.mark.asyncio
+async def test_keeping_the_local_embedder_and_changing_the_llm_rebuilds_nothing(
+    dependencies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(activation, "provider_for", lambda _: "local")
+    monkeypatch.setattr(activation.settings, "embedding_model", "local")
+    monkeypatch.setattr(activation.settings, "embedding_dim", 384)
+    result = await activation.save_configuration(
+        setup_input(embedding={"provider": "local", "model": "local"})
+    )
+    assert result.state == "active"
+    activation.apply_configuration.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_revision_changed_during_validation_cannot_be_saved(
     dependencies, monkeypatch: pytest.MonkeyPatch
 ) -> None:
