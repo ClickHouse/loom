@@ -8,12 +8,12 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import object_store
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.scopes import ERASED
@@ -1101,41 +1101,70 @@ async def _listed(
 # The objects other users' uploads of the same bytes stored or are about to store.
 # A record is in before its object, so a read that starts after a listing holds the
 # record of every object listed. A record with no location (an older build's) keeps
-# nothing.
+# nothing. A record younger than the sweep's minimum age may belong to a write whose
+# catalog row is still to land: that age outlasts a write.
 _OTHERS_UPLOADS = (
-    "SELECT DISTINCT location FROM loom.blob_uploads"
+    "SELECT namespace, toString(sha256) AS sha, location,"
+    " max(created_at) > now64(3) - toIntervalSecond({age:UInt32}) AS young"
+    " FROM loom.blob_uploads"
     " WHERE org = {org:String} AND user_id != {uid:String}"
     " AND (namespace, toString(sha256)) IN {pairs:Array(Tuple(String, String))}"
     " AND location != ''"
+    " GROUP BY namespace, sha, location"
 )
+
+_Original = tuple[str, str]  # (namespace, sha)
+
+
+class _Upload(NamedTuple):
+    original: _Original
+    location: str
+    young: bool
 
 
 async def _others_uploads(
-    org: str, user_id: str, pairs: list[tuple[str, str]], ch: _CHClient
-) -> set[str]:
-    """The locations other users' upload records of `pairs` carry."""
-    rows = await ch.query_all(_OTHERS_UPLOADS, params={"org": org, "uid": user_id, "pairs": pairs})
-    return {str(r["location"]) for r in rows}
-
-
-async def _named(org: str, pairs: list[tuple[str, str]], ch: _CHClient) -> set[str]:
-    """The objects the catalog rows of `pairs` name."""
+    org: str, user_id: str, pairs: list[_Original], ch: _CHClient
+) -> list[_Upload]:
+    """The objects other users' upload records of `pairs` locate."""
     rows = await ch.query_all(
-        "SELECT DISTINCT location FROM loom.document_blobs"
+        _OTHERS_UPLOADS,
+        params={
+            "org": org,
+            "uid": user_id,
+            "pairs": pairs,
+            "age": settings.document_blob_min_age_seconds,
+        },
+    )
+    return [
+        _Upload((str(r["namespace"]), str(r["sha"])), str(r["location"]), bool(r["young"]))
+        for r in rows
+    ]
+
+
+async def _others_locations(
+    org: str, user_id: str, pairs: list[_Original], ch: _CHClient
+) -> set[str]:
+    return {u.location for u in await _others_uploads(org, user_id, pairs, ch)}
+
+
+async def _named(org: str, pairs: list[_Original], ch: _CHClient) -> set[tuple[_Original, str]]:
+    """The objects the catalog rows of `pairs` name, with their original."""
+    rows = await ch.query_all(
+        "SELECT DISTINCT namespace, toString(sha256) AS sha, location FROM loom.document_blobs"
         f" WHERE {_USERS_OWN_BLOBS} AND location != ''",
         params={"org": org, "pairs": pairs},
     )
-    return {str(r["location"]) for r in rows}
+    return {((str(r["namespace"]), str(r["sha"])), str(r["location"])) for r in rows}
 
 
 async def _erase_user_objects(
-    org: str, user_id: str, pairs: list[tuple[str, str]], bucket: str, ch: _CHClient
+    org: str, user_id: str, pairs: list[_Original], bucket: str, ch: _CHClient
 ) -> list[str]:
     """Delete every object holding bytes of the originals `pairs` names (each write
     of them, named by a row or not) but those another user's upload record locates,
     and check the store kept none it deleted. Returns the locations deleted."""
     prefixes, found = await _listed(org, pairs, bucket)
-    others = await _others_uploads(org, user_id, pairs, ch)  # after the listing it decides
+    others = await _others_locations(org, user_id, pairs, ch)  # after the listing it decides
     doomed = [
         k for keys in found for k in keys if object_store.Location(bucket, k).uri() not in others
     ]
@@ -1152,29 +1181,53 @@ async def _erase_user_objects(
     return [object_store.Location(bucket, k).uri() for k in doomed]
 
 
+async def _kept(
+    org: str, user_id: str, pairs: list[_Original], ch: _CHClient
+) -> dict[_Original, set[str]]:
+    """The locations the delete of `pairs`' catalog rows keeps, by original: each one
+    another user's upload record locates, where a row read here names it or the record
+    is young enough that its row may still land. The rows are read first: a row's
+    record is in before it."""
+    named = await _named(org, pairs, ch)
+    kept: dict[_Original, set[str]] = {}
+    for up in await _others_uploads(org, user_id, pairs, ch):
+        if up.young or (up.original, up.location) in named:
+            kept.setdefault(up.original, set()).add(up.location)
+    return kept
+
+
 async def _delete_user_rows(
-    org: str, user_id: str, pairs: list[tuple[str, str]], bucket: str, ch: _CHClient
+    org: str, user_id: str, pairs: list[_Original], bucket: str, ch: _CHClient
 ) -> int:
     """Delete the catalog rows of `pairs` but those naming an object another user's
     upload record locates, so that user's row stays while their document is still to
-    land. Both are read right before the mutation, the rows first: a row's record is in
-    before it. The kept locations are bound by value, as a replicated table refuses a
-    subquery in a mutation; they are locations the batch's rows name, one per row
-    version, however many records other users left."""
-    kept: set[str] = set()
-    if bucket and (named := await _named(org, pairs, ch)):
-        kept = named & await _others_uploads(org, user_id, pairs, ch)
+    land. The kept locations are read right before the mutation and bound by value, as
+    a replicated table refuses a subquery in a mutation. Old records bind only the
+    locations a row names, so the batch splits only where those and the young records
+    outgrow one parameter; each part is then read again right before its delete."""
+    kept = await _kept(org, user_id, pairs, ch) if bucket else {}
+
+    def widths(pair: _Original) -> tuple[int, int]:
+        return rendered_width(pair), sum(rendered_width(loc) for loc in kept.get(pair, ()))
+
+    parts = list(chunks_multi(pairs, widths=widths))
     where = _USERS_OWN_BLOBS + " AND location NOT IN {kept:Array(String)}"
-    # A mutation: a row from before a store switch holds its bytes in `data`.
-    return await count_then_mutate(
-        "loom.document_blobs",
-        count_where=where,
-        mutation="DELETE",
-        mutation_where=where,
-        params={"org": org, "pairs": pairs, "kept": sorted(kept)},
-        final=False,
-        ch=ch,
-    )
+    n = 0
+    for part in parts:
+        if bucket and len(parts) > 1:
+            kept = await _kept(org, user_id, part, ch)
+        keep = sorted({loc for pair in part for loc in kept.get(pair, ())})
+        # A mutation: a row from before a store switch holds its bytes in `data`.
+        n += await count_then_mutate(
+            "loom.document_blobs",
+            count_where=where,
+            mutation="DELETE",
+            mutation_where=where,
+            params={"org": org, "pairs": part, "kept": keep},
+            final=False,
+            ch=ch,
+        )
+    return n
 
 
 async def _clear_unnamed_user_objects(
@@ -1190,7 +1243,8 @@ async def _clear_unnamed_user_objects(
     if not keys:
         return []
     # Both reads after the listing they decide.
-    keep = await _named(org, pairs, ch) | await _others_uploads(org, user_id, pairs, ch)
+    keep = {loc for _, loc in await _named(org, pairs, ch)}
+    keep |= await _others_locations(org, user_id, pairs, ch)
     unnamed = [k for k in keys if object_store.Location(bucket, k).uri() not in keep]
     await object_store.delete(bucket, unnamed)
     return [object_store.Location(bucket, k).uri() for k in unnamed]

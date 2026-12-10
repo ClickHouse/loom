@@ -371,15 +371,18 @@ flowchart TD
   another user's upload record locates (an end user's upload records the object it stores
   before storing it) and the rows naming them, so another user's upload of the same bytes
   in flight while the step runs (its object stored, or its row in and its document not
-  yet) keeps both. The objects go first, then the rows, then what the prefixes still hold
-  that no row names and no other user's record locates, so the user's own upload of those
-  bytes whose row the deletion took loses its object too, and last any row left naming an
-  object the step deleted. Each batch of originals is read again right before it is
-  deleted, so an original that another writer's document has named since stays. A row
-  naming an object while no bucket is configured, or one outside the configured bucket and
-  prefix, fails the step rather than leaving the bytes. On either store, a user erasure
-  deletes the rows in as few mutations as its originals fit in (each binds as many as one
-  ClickHouse parameter carries). Moving originals from ClickHouse to the bucket
+  yet) keeps both. The step reads the rows, then the records, right before it deletes the
+  rows, and keeps a row it did not read when that user's record is younger than
+  `LOOM_DOCUMENT_BLOB_MIN_AGE_SECONDS`, which outlasts a write. The objects go first, then
+  the rows, then what the prefixes still hold that no row names and no other user's record
+  locates, so the user's own upload of those bytes whose row the deletion took loses its
+  object too, and last any row left naming an object the step deleted. Each batch of
+  originals is read again right before it is deleted, so an original that another writer's
+  document has named since stays. A row naming an object while no bucket is configured, or
+  one outside the configured bucket and prefix, fails the step rather than leaving the
+  bytes. On either store, a user erasure deletes the rows in as few mutations as its
+  originals and the locations it keeps fit in (each binds as many as one ClickHouse
+  parameter carries). Moving originals from ClickHouse to the bucket
   (`loom knowledge migrate-originals`) is fenced by this ledger: it does not move an
   original an unfinished erasure covers, and a move an erasure overtakes ends as that
   erasure decides
