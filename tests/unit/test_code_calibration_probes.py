@@ -297,6 +297,18 @@ def test_without_doc_refuses_a_doc_line_a_returned_template_literal_holds() -> N
     assert without_doc(text, doc) is None
 
 
+def test_without_doc_refuses_a_complete_doc_block_a_returned_template_literal_holds() -> None:
+    # A body returns the doc's complete block, delimiters and all, inside a template
+    # literal. The delimiters make the second block look like a doc, so matching one
+    # empties the literal and the positive is no longer the source. The chunk carries
+    # the unit's doc ahead of the declaration; a block anywhere but that position is
+    # body, and which of the two the text holds cannot be told, so the unit is refused.
+    block = f"/**\n * {_SUM}\n */"
+    source = f"{block}\nexport function total(): string {{\n  return `\n{block}\n`;\n}}\n"
+    text, doc = _chunked("a.ts", source)
+    assert without_doc(text, doc) is None
+
+
 def test_without_doc_refuses_a_later_doc_line_the_body_still_holds() -> None:
     # Only the doc's first line is gone from the body; a later line the body repeats
     # would leave part of the query in its own positive, so the unit is not a probe.

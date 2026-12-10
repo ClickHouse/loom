@@ -110,6 +110,10 @@ _OPENING_LINES = ('"""', "'''", "/**", "/*")
 _CLOSING_LINES = ('"""', "'''", "*/")
 # not a setting: a chunk carries a unit's doc ahead of the declaration and in the source
 _MAX_DOC_COPIES = 2
+# what a declaration's header ends with, on the line that opens its body
+_BODY_OPENS = (":", "{")
+# where a line stops reading as code: a trailing comment, not the header itself
+_INLINE_COMMENT = ("#", "//")
 
 
 def _own_text(line: str) -> str:
@@ -142,16 +146,37 @@ def _run_end(texts: list[str], doc: list[str], start: int) -> int:
     return i if k == len(doc) else -1
 
 
+def _opens_body(text: str) -> bool:
+    """Whether a line is the head of a declaration that opens its body: it ends in `:`
+    or `{` once a trailing comment is off."""
+    for marker in _INLINE_COMMENT:
+        cut = text.find(marker)
+        if cut > 0:
+            text = text[:cut]
+    return text.rstrip().endswith(_BODY_OPENS)
+
+
+def _header_only(texts: list[str], start: int, first: int) -> bool:
+    """Whether nothing but the declaration's header stands between `start` and a block
+    opening at `first`: at least one line, and the last of them the one that opens the
+    body. A block behind a line of the body is not a docstring."""
+    said = [text for text in texts[start:first] if text]
+    return bool(said) and _opens_body(said[-1])
+
+
 def without_doc(context_text: str, doc_comment: str) -> str | None:
     """`context_text` with its doc comment taken off, so a probe's positive does not
     contain its own query; None when that cannot be done without touching code.
 
-    A doc block comes off only where it stands as a comment block of its own: at the
-    head of the chunk's text, ahead of the declaration, or fenced, as a docstring is
-    inside its declaration. A doc line anywhere else is a line of the body that reads
-    like the doc — a string literal, a returned template — so nothing is taken from it,
-    and a body left holding any line of the doc makes the unit not a probe: the caller
-    draws another. Nothing is ever rewritten inside a string."""
+    Delimiters alone do not identify the doc: a body can hold the same complete block
+    inside a returned template literal. So a block comes off only where it stands at a
+    position the chunk carries the unit's doc at: at the head of the chunk's text, ahead
+    of the declaration, or behind nothing but the declaration's own header, where the
+    declaration's docstring stands. A block anywhere else is a line of the body that
+    reads like the doc, and which of the two the text holds cannot be told from the
+    text, so the match is ambiguous and the unit is not a probe. A body left holding
+    any line of the doc is likewise not a probe: the caller draws another. Nothing is
+    ever rewritten inside a string."""
     doc = [_own_text(line) for line in doc_comment.strip().splitlines() if _WORD.search(line)]
     if not doc:
         return context_text
@@ -162,6 +187,8 @@ def without_doc(context_text: str, doc_comment: str) -> str | None:
     texts = [_own_text(line) for line in lines]
     kept: list[str] = []
     copies = 0
+    # one past the last line of the copy already taken
+    taken = 0
     i = 0
     while i < len(lines):
         end = _run_end(texts, doc, i) if texts[i] == doc[0] else -1
@@ -175,11 +202,19 @@ def without_doc(context_text: str, doc_comment: str) -> str | None:
         if first and not texts[first - 1] and _opens(lines[first - 1]):
             first -= 1
             kept.pop()
-        # at the head of the chunk's text when only lines that say nothing precede it
-        anchored = not any(texts[:first]) or (_opens(lines[first]) and _closes(lines[last]))
-        if not anchored or copies == _MAX_DOC_COPIES:
+        # A doc block counts only where the chunk carries the unit's doc: at the head of
+        # its text, when only lines that say nothing precede it, or where the
+        # declaration's own docstring stands. Any other complete block repeats the doc
+        # inside the body, and which of the two the text holds cannot be told: refuse
+        # the match rather than take a line out of the body.
+        at_head = not any(texts[:first])
+        docstring = (
+            _opens(lines[first]) and _closes(lines[last]) and _header_only(texts, taken, first)
+        )
+        if not (at_head or docstring) or copies == _MAX_DOC_COPIES:
             return None
         copies += 1
+        taken = last + 1
         i = last + 1
     if any(line_text in line for line_text in doc for line in kept):
         return None
