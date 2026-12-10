@@ -526,9 +526,10 @@ async def resolve_entities_for_write(
         )
     # Re-point every row in a flipped canonical's cluster (including the old
     # canonical's own self-row) so later lookups — and later sessions of the
-    # SAME ingest — resolve through the new canonical. The map is
-    # ReplacingMergeTree(version): every persisted column is mirrored from
-    # the fetched row; only canonical_text/confidence/updated_at change.
+    # SAME ingest — resolve through the new canonical; a member the gate keeps
+    # apart from it becomes its own canonical instead. The map is
+    # ReplacingMergeTree(version): every persisted column is mirrored from the
+    # fetched row but canonical_text, confidence, strategy and updated_at.
     if redirects:
         decided = {d.mention_text for d in decisions if d.mention_text}
         for row in rows:

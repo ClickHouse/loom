@@ -502,7 +502,8 @@ _DIGIT_RUN_RE = re.compile(r"\d+")
 _ERROR_SEPARATORS_RE = re.compile(r"[-_ ]")
 _NUMBER_TAG_RE = re.compile(r"[-_]?[vr]?\d+")
 _ASCII_LETTER_RE = re.compile(r"[a-z]")
-# ponytail: a fixed list, so `node.js` reads as a file; a name typer replaces it.
+# ponytail: a fixed list, so a product named like a file (`<name>.sh`) reads as one; a
+# name typer replaces it.
 _FILE_EXTENSIONS = frozenset(
     "py pyi ipynb js mjs cjs jsx ts tsx go rs rb java kt scala c h cc cpp hpp cs php swift sh "
     "bash zsh sql lua pl md mdx rst txt json jsonl yaml yml toml ini cfg conf env xml html css "
@@ -518,32 +519,32 @@ def _has_file_extension(text: str) -> bool:
 
 def identifier_kind(text: str) -> str:
     """`url`, `commit`, `error`, `version` or `file` for an identifier-shaped canonical
-    name, else "". One slash and no file extension (`ci/cd`, `tcp/ip`) is not a file."""
+    name, else "". One slash and no file extension (`ci/cd`, `tcp/ip`) is not a file, nor
+    is a `.js` name without a slash (`node.js`, `d3.js`: libraries)."""
     if _URL_RE.match(text):
         return "url"
-    if text.startswith("commit:") or _SHA_RE.fullmatch(text):
+    facet = _CODE_FACET_NAME.match(text)
+    if (facet and text.startswith("commit:")) or _SHA_RE.fullmatch(text):
         return "commit"
-    if text.startswith("error:") or _ERROR_NAME_RE.fullmatch(text):
+    if (facet and text.startswith("error:")) or _ERROR_NAME_RE.fullmatch(text):
         return "error"
     if _VERSION_RE.fullmatch(text):
         return "version"
     if " " not in text and (
         text.count("/") >= 2
-        or text.startswith(("/", "./", "../", "~/"))
-        or _has_file_extension(text)
+        or text.startswith("/")
+        or (_has_file_extension(text) and ("/" in text or not text.endswith(".js")))
     ):
         return "file"
     return ""
 
 
 def identity_key(text: str) -> str:
-    """What two spellings of one identifier share: a diff's `a/`/`b/` prefix, leading
-    dots and slashes and one trailing slash dropped. Other separators stay significant."""
-    key = text.casefold()
-    if key.startswith(("a/", "b/")):
-        key = key[2:]
-    key = key.lstrip("./")
-    return key.removesuffix("/")
+    """What two spellings of one identifier share: a diff's `a/`/`b/` prefix (on a
+    path that keeps a slash), leading slashes and one trailing slash dropped. Other
+    separators stay significant."""
+    key = text[2:] if text.startswith(("a/", "b/")) and "/" in text[2:] else text
+    return key.lstrip("/").removesuffix("/")
 
 
 def _same_identifier(a: str, b: str, kind: str) -> bool:
@@ -558,10 +559,11 @@ def _same_identifier(a: str, b: str, kind: str) -> bool:
     if not short:
         return False
     if long_.startswith(short):
-        # A name cut at a length cap (`cella` for `cellar`), never a longer number
-        # (`shard-1`, `shard-12`) or a numbered sibling (`run`, `run-r2`, `run2`).
+        # A name cut at a length cap (`cella` for `cellar`), never a whole file name
+        # (`x.py`, `x.pyi`), a longer number (`shard-1`, `shard-12`) or a numbered
+        # sibling (`run`, `run-r2`, `run2`).
         rest = long_[len(short) :]
-        if "/" in rest or (short[-1].isdigit() and rest[0].isdigit()):
+        if _has_file_extension(short) or "/" in rest or (short[-1].isdigit() and rest[0].isdigit()):
             return False
         return not (_NUMBER_TAG_RE.fullmatch(rest) and short[-1] not in "-_")
     # The same file under a longer root: `components/x.tsx` in `src/components/x.tsx`.

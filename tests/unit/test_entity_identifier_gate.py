@@ -7,10 +7,12 @@ second landed on the first.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 import pytest
 
+from server.memory.app import entity_resolution
 from server.memory.app.entity_resolution import (
     choose_canonical_candidate,
     resolve_entities_for_write,
@@ -21,21 +23,11 @@ from server.memory.domain.graph_quality import (
     identifier_mismatch,
     identity_key,
 )
+from tests.unit.ch_fake import RecordingCH
 
-SHA = "3f2a9c1d4e5b6a7980c1d2e3f4a5b6c7d8e9f"
-
-
-class StubCH:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.rows = rows
-        self.inserted: list[dict[str, Any]] = []
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None):
-        return self.rows
-
-    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None):
-        assert table == "loom.entity_canonical_map"
-        self.inserted.extend(rows)
+SHA = "3f2a9c1d4e5b6a7980c1d2e3f4a5b6c7d8e9f012"
+CREATED = datetime(2026, 1, 2, 3, 4, 5)
+NOW = datetime(2026, 2, 3, 4, 5, 6)
 
 
 def _row(mention: str, canonical: str, evidence: int = 1) -> dict[str, Any]:
@@ -44,7 +36,30 @@ def _row(mention: str, canonical: str, evidence: int = 1) -> dict[str, Any]:
         "canonical_text": canonical,
         "confidence": 0.96,
         "evidence_count": evidence,
-        "created_at": None,
+        "created_at": CREATED,
+    }
+
+
+def _map_ch(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> RecordingCH:
+    monkeypatch.setattr(entity_resolution, "naive_utc_now", lambda: NOW)
+    return RecordingCH().on("FROM loom.entity_canonical_map FINAL", rows)
+
+
+def _written(
+    mention: str, canonical: str, confidence: float, strategy: str, evidence: int
+) -> dict[str, Any]:
+    """A map row the resolver writes, every column."""
+    return {
+        "org": "o",
+        "namespace": "n",
+        "mention_text": mention,
+        "canonical_text": canonical,
+        "confidence": confidence,
+        "strategy": strategy,
+        "evidence_count": evidence,
+        "created_at": CREATED,
+        "updated_at": NOW,
+        "tombstoned_at": None,
     }
 
 
@@ -56,14 +71,17 @@ def _row(mention: str, canonical: str, evidence: int = 1) -> dict[str, Any]:
         ("https://x.com/p q 1 f", "url"),
         ("a/server/x.py", "file"),
         ("/server/x.py", "file"),
-        ("~/notes", "file"),
+        ("src/x.js", "file"),
         ("v1.2.3", "version"),
         ("commit:abc123", "commit"),
-        (SHA + "def", "commit"),
+        (SHA, "commit"),
+        ("commit: see the log", ""),
+        ("error: the build failed", ""),
         ("ci/cd", ""),
         ("tcp/ip", ""),
         ("r/datascience", ""),
-        ("node.js", "file"),
+        ("node.js", ""),
+        ("d3.js", ""),
         ("socket.io", ""),
         ("example.com", ""),
         ("u.s", ""),
@@ -74,9 +92,11 @@ def test_identifier_kind(text: str, kind: str) -> None:
     assert identifier_kind(text) == kind
 
 
-def test_identity_key_drops_only_diff_prefix_leading_dots_and_trailing_slash() -> None:
+def test_identity_key_drops_only_diff_prefix_leading_slash_and_trailing_slash() -> None:
     assert identity_key("a/server/x.py") == identity_key("b/server/x.py") == "server/x.py"
-    assert identity_key("../server/x.py") == identity_key("/server/x.py") == "server/x.py"
+    assert identity_key("/server/x.py") == "server/x.py"
+    # A top-level `a/` directory is not a diff prefix.
+    assert identity_key("a/c.py") == "a/c.py"
     assert identity_key("docs/") == "docs"
     assert len({identity_key(t) for t in ("foo/bar.py", "foo_bar.py", "foobar.py")}) == 3
 
@@ -84,7 +104,7 @@ def test_identity_key_drops_only_diff_prefix_leading_dots_and_trailing_slash() -
 @pytest.mark.parametrize(
     ("mention", "candidate", "canonical", "strategy"),
     [
-        # Main merged these above 0.95; they name different things.
+        # The score gates alone merge these above 0.95; they name different things.
         (
             "server/memory/app/decisions.py",
             "server/memory/app/decision.py",
@@ -97,15 +117,20 @@ def test_identity_key_drops_only_diff_prefix_leading_dots_and_trailing_slash() -
         ("release-notes-1.4.md", "release-notes-1.5.md", "release-notes-1.4.md", "self"),
         ("windows 10", "windows 1.0", "windows 10", "self"),
         ("borealis-e11", "borealis-e1", "borealis-e11", "self"),
-        # Main already kept these apart.
+        ("server/x.py", "server/x.pyi", "server/x.py", "self"),
+        ("frontend/src/config.js", "frontend/src/config.json", "frontend/src/config.js", "self"),
+        ("data/train.json", "data/train.jsonl", "data/train.json", "self"),
+        ("/var/log/app.log", "/var/log/app.log.1", "/var/log/app.log", "self"),
+        # The score gates alone keep these apart too.
         ("shard-13", "shard-12", "shard-13", "self"),
         ("checkpoint-0047", "checkpoint-0044", "checkpoint-0047", "self"),
         ("run-2026-03-02.log", "run-2026-03-01.log", "run-2026-03-02.log", "self"),
         ("v1.2.3", "v1.2.4", "v1.2.3", "self"),
-        (f"commit:{SHA}def", f"commit:{SHA}dee", f"commit:{SHA}def", "self"),
+        (f"commit:{SHA}", f"commit:{SHA[:-1]}3", f"commit:{SHA}", "self"),
         ("server/x.py", "server/y.py", "server/x.py", "self"),
         ("ipv4", "ipv6", "ipv4", "self"),
         ("python 3.11", "python 3.12", "python 3.11", "self"),
+        ("c.py", "a/c.py", "c.py", "self"),
         # Spellings of one identifier merge at any score.
         ("a/server/x.py", "server/x.py", "server/x.py", "fuzzy"),
         ("/server/x.py", "server/x.py", "server/x.py", "fuzzy"),
@@ -116,6 +141,9 @@ def test_identity_key_drops_only_diff_prefix_leading_dots_and_trailing_slash() -
         ("white water rafting", "whitewater rafting", "whitewater rafting", "fuzzy"),
         ("naomi aldermann", "naomi alderman", "naomi alderman", "fuzzy"),
         ("ci/cd", "ci-cd", "ci-cd", "fuzzy"),
+        ("node js", "node.js", "node.js", "fuzzy"),
+        ("d3js", "d3.js", "d3.js", "fuzzy"),
+        ("error: the builds failed", "error: the build failed", "error: the build failed", "fuzzy"),
         # A name cut at a length cap is the same file; a longer number is not.
         (
             "/home/dev/project/src/widget.test.m",
@@ -166,71 +194,86 @@ def test_identity_merge_needs_the_same_kind_and_an_equal_key() -> None:
         "fuzzy",
         1.0,
     )
+    # A diff prefix on a directory without a file extension: two kinds, no identity
+    # merge, and the score (0.93) keeps them apart.
+    decision = choose_canonical_candidate("a/docs/api", ["docs/api"])
+    assert (decision.canonical_text, decision.strategy) == ("a/docs/api", "self")
 
 
 @pytest.mark.asyncio
-async def test_a_stored_refused_merge_heals_before_its_evidence_can_flip() -> None:
-    # Main stored shard-13 -> shard-12; a third observation of shard-13 would have
-    # flipped shard-12's whole cluster onto shard-13.
-    ch = StubCH(
+async def test_a_stored_refused_merge_heals_before_its_evidence_can_flip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A stored shard-13 -> shard-12 (written before the gate); a third observation of
+    # shard-13 would flip shard-12's whole cluster onto shard-13.
+    ch = _map_ch(
+        monkeypatch,
         [
             _row("shard-12", "shard-12", 1),
             _row("shard-13", "shard-12", 2),
             _row("shard 12", "shard-12"),
-        ]
+        ],
     )
     resolved = await resolve_entities_for_write(
         ch, org="o", namespace="n", entity_texts=["shard-13"]
     )
     assert resolved == {"shard-13": "shard-13"}
-    assert [(r["mention_text"], r["canonical_text"], r["strategy"]) for r in ch.inserted] == [
-        ("shard-13", "shard-13", "self")
+    assert ch.inserted("loom.entity_canonical_map") == [
+        _written("shard-13", "shard-13", 1.0, "self", 3)
     ]
-    assert ch.inserted[0]["evidence_count"] == 3
 
 
 @pytest.mark.asyncio
-async def test_a_redirect_leaves_refused_cluster_members_on_their_own() -> None:
-    # `server/x.py` was stored folded into the never-observed `a/server/x.py`; observing
-    # `server/x.py` re-points that cluster, except a member the gate keeps apart.
-    ch = StubCH(
+async def test_a_redirect_leaves_refused_cluster_members_on_their_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `b/server/x.py` and `server/y.py` were stored folded into the never-observed
+    # `a/server/x.py`; observing `/server/x.py` re-points that cluster, except a member
+    # the gate keeps apart.
+    ch = _map_ch(
+        monkeypatch,
         [
             _row("a/server/x.py", "a/server/x.py", 0),
             _row("b/server/x.py", "a/server/x.py"),
             _row("server/y.py", "a/server/x.py"),
-        ]
+        ],
     )
     resolved = await resolve_entities_for_write(
         ch, org="o", namespace="n", entity_texts=["/server/x.py"]
     )
     assert resolved == {"/server/x.py": "/server/x.py"}
-    assert {r["mention_text"]: (r["canonical_text"], r["strategy"]) for r in ch.inserted} == {
-        "/server/x.py": ("/server/x.py", "self"),
-        "a/server/x.py": ("/server/x.py", "fuzzy"),
-        "b/server/x.py": ("/server/x.py", "fuzzy"),
-        "server/y.py": ("server/y.py", "self"),
-    }
+    a_score = entity_resolution.entity_similarity("a/server/x.py", "/server/x.py")
+    b_score = entity_resolution.entity_similarity("b/server/x.py", "/server/x.py")
+    assert sorted(ch.inserted("loom.entity_canonical_map"), key=lambda r: r["mention_text"]) == [
+        {**_written("/server/x.py", "/server/x.py", 1.0, "self", 1), "created_at": NOW},
+        _written("a/server/x.py", "/server/x.py", a_score, "fuzzy", 0),
+        _written("b/server/x.py", "/server/x.py", b_score, "fuzzy", 1),
+        _written("server/y.py", "server/y.py", 1.0, "self", 1),
+    ]
 
 
 @pytest.mark.asyncio
-async def test_a_redirect_does_not_carry_a_batch_decision_past_the_gate() -> None:
+async def test_a_redirect_does_not_carry_a_batch_decision_past_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # In one write `t/x.test.m` keeps its stored cut-name mapping to `t/x.test.mjs`
     # while `src/t/x.test.mjs` flips that cluster onto itself; `t/x.test.m` must not
     # follow, because the cut-name and longer-root tolerances do not compose.
-    ch = StubCH(
+    ch = _map_ch(
+        monkeypatch,
         [
             _row("t/x.test.mjs", "t/x.test.mjs", 2),
             _row("t/x.test.m", "t/x.test.mjs", 1),
             _row("src/t/x.test.mjs", "t/x.test.mjs", 2),
-        ]
+        ],
     )
     resolved = await resolve_entities_for_write(
         ch, org="o", namespace="n", entity_texts=["t/x.test.m", "src/t/x.test.mjs"]
     )
     assert resolved == {"t/x.test.m": "t/x.test.m", "src/t/x.test.mjs": "src/t/x.test.mjs"}
-    by_mention = {r["mention_text"]: (r["canonical_text"], r["strategy"]) for r in ch.inserted}
-    assert by_mention == {
-        "src/t/x.test.mjs": ("src/t/x.test.mjs", "self"),
-        "t/x.test.m": ("t/x.test.m", "self"),
-        "t/x.test.mjs": ("src/t/x.test.mjs", "fuzzy"),
-    }
+    score = entity_resolution.entity_similarity("t/x.test.mjs", "src/t/x.test.mjs")
+    assert sorted(ch.inserted("loom.entity_canonical_map"), key=lambda r: r["mention_text"]) == [
+        _written("src/t/x.test.mjs", "src/t/x.test.mjs", 1.0, "self", 3),
+        _written("t/x.test.m", "t/x.test.m", 1.0, "self", 2),
+        _written("t/x.test.mjs", "src/t/x.test.mjs", score, "fuzzy", 2),
+    ]
