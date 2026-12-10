@@ -181,12 +181,18 @@
           "default": 24,
           "minimum": 1,
           "type": "integer",
-          "description": "Most recent sealed windows recounted every pass (at least 1)."
+          "description": "Most recent sealed windows recounted, at most once per `audit_verifier_interval_seconds` (at least 1)."
         },
         "audit_checkpoint_window_seconds": {
           "default": 3600,
           "type": "integer",
-          "description": "Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted every pass: a short recount is a deletion, which per-row hashes cannot see."
+          "description": "Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted at most once per `audit_verifier_interval_seconds`: a short recount is a deletion, which per-row hashes cannot see."
+        },
+        "audit_verifier_behind_interval_seconds": {
+          "default": 60,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between audit verifier passes while closed windows wait to be verified (a catch-up), instead of `audit_verifier_interval_seconds`."
         },
         "audit_verifier_enabled": {
           "default": true,
@@ -202,7 +208,13 @@
           "default": 500000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most audit rows one verifier pass checks; past it the newest go unchecked and the pass says so."
+          "description": "Most audit rows one verifier pass checks; the rest waits for the next pass, which comes after `audit_verifier_behind_interval_seconds`."
+        },
+        "audit_verify_span_windows": {
+          "default": 24,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most audit windows the verifier walks in one keyset read (a span); a merged part is read about once per span instead of once per window (at least 1)."
         },
         "auth_attempts_concurrency": {
           "default": 8,

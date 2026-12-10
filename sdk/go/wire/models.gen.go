@@ -10164,6 +10164,7 @@ type MemoryProposal struct {
 	CopiedFrom    *string                         `json:"copied_from,omitempty"`
 	CopyRule      *string                         `json:"copy_rule,omitempty"`
 	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
+	Source        Optional[ProposalSource]        `json:"source,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -10657,6 +10658,7 @@ type MemorySearchHit struct {
 	Similarity         float64               `json:"similarity"`
 	BelowThreshold     Optional[bool]        `json:"below_threshold,omitempty"`
 	Governed           Optional[bool]        `json:"governed,omitempty"`
+	Author             Optional[string]      `json:"author,omitempty"`
 	Tags               Optional[[]string]    `json:"tags,omitempty"`
 	ReinforcementCount Optional[int64]       `json:"reinforcement_count,omitempty"`
 	UsedCount          Optional[int64]       `json:"used_count,omitempty"`
@@ -10800,6 +10802,7 @@ type MemorySearchOutput struct {
 	Mirrored                  *bool                                `json:"mirrored,omitempty"`
 	Degraded                  *[]string                            `json:"degraded,omitempty"`
 	Results                   []MemorySearchHit                    `json:"results"`
+	TakenUpResults            *[]MemorySearchHit                   `json:"taken_up_results,omitempty"`
 	Coverage                  Optional[Coverage]                   `json:"coverage,omitempty"`
 	CodeNote                  *string                              `json:"code_note,omitempty"`
 	ReaderBlock               *string                              `json:"reader_block,omitempty"`
@@ -13513,6 +13516,14 @@ type ProposalPolicy struct {
 	MinPasses        *int64  `json:"min_passes,omitempty"`
 	MaxFails         *int64  `json:"max_fails,omitempty"`
 	RejectAfterFails *int64  `json:"reject_after_fails,omitempty"`
+}
+
+// ProposalSource is a model used by Loom operations.
+type ProposalSource struct {
+	SourceClass *string   `json:"source_class,omitempty"`
+	Kind        *string   `json:"kind,omitempty"`
+	Refs        *[]string `json:"refs,omitempty"`
+	State       *string   `json:"state,omitempty"`
 }
 
 // PushConfigureInput is a model used by Loom operations.

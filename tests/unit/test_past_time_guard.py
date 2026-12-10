@@ -144,6 +144,7 @@ def test_the_search_ops_take_both_time_fields() -> None:
     ("option", "value"),
     [
         ("namespace_scope", "all_mine"),
+        ("namespace_scope", "taken_up"),
         ("page", "p-1"),
         ("legs", ["sessions"]),
         ("bodies", "unit"),

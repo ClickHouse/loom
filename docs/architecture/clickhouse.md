@@ -1836,17 +1836,19 @@ per-namespace bounds ([skill packages](skills.md#a-save)), the archive gate of a
 fetch (an archive or a newer publish another replica acknowledged decides what
 `skill.get` serves; [skill packages](skills.md#reading-team-skills)), the order of a
 namespace's vector index resets and the state read of a write an erasure overtook
-([the state table](#the-index-row-is-written-first)), a knowledge delete's read after a
-restore and, under the Postgres authority, three more: the read that drops a knowledge head
-ClickHouse no longer holds, the erasure's read of the document ids it refuses afterwards
-([storage authority](storage-authority.md#knowledge-documents)) and the originals
-sweep's ClickHouse read after its read of the unpublished commits
+([the state table](#the-index-row-is-written-first)), the audit verifier's walk (a
+window it closes holds every row Postgres published before the pass;
+[audit](../features/observability/audit.md#the-verifier-worker)), a knowledge delete's
+read after a restore and, under the Postgres authority, three more: the read that drops
+a knowledge head ClickHouse no longer holds, the erasure's read of the document ids it
+refuses afterwards ([storage authority](storage-authority.md#knowledge-documents)) and
+the originals sweep's ClickHouse read after its read of the unpublished commits
 ([knowledge](../features/knowledge.md#replacing-editing-and-deleting)). They hold
 exactly on Cloud and a single server. A self-hosted replicated cluster must send every
 Loom process to one replica; `loom doctor`'s `replica_consistency` line warns while
 `loom.auth_attempts`, `loom.signing_keys`, `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills` or
-`loom.chunk_vector_state` has more than one.
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills`,
+`loom.chunk_vector_state` or `loom.audit_log` has more than one.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own

@@ -7603,6 +7603,7 @@ export interface MemorySearchHit {
   similarity: number;
   below_threshold?: boolean | null;
   governed?: boolean | null;
+  author?: string | null;
   tags?: string[] | null;
   reinforcement_count?: number | null;
   used_count?: number | null;
@@ -9692,6 +9693,7 @@ export interface MemoryProposal {
   copied_from?: string;
   copy_rule?: string;
   citation_check?: ProposalCitationCheck | null;
+  source?: ProposalSource | null;
 }
 
 export interface ProposalAdviceReason {
@@ -9707,6 +9709,13 @@ export interface ProposalChecks {
   failed: number;
   unavailable: number;
   required?: boolean;
+}
+
+export interface ProposalSource {
+  source_class?: string;
+  kind?: string;
+  refs?: string[];
+  state?: "readable" | "unavailable" | "none" | "not_recorded" | "";
 }
 
 export interface ProposalPolicy {
@@ -10028,7 +10037,7 @@ export interface MemorySearchInput {
   memory_type?: "semantic" | "procedural" | "preference" | "reflection" | "decision" | null;
   tags?: string[];
   scope?: "private" | "shared";
-  namespace_scope?: "this" | "all_mine" | null;
+  namespace_scope?: "this" | "all_mine" | "taken_up" | null;
   search_mode?: "semantic" | "lexical" | "hybrid" | "bm25_hybrid" | "related" | "graph" | "rrf" | "temporal";
   recipe?: "" | "fast" | "balanced" | "quality" | "verbatim" | "code" | "temporal" | "graph";
   alpha?: number;
@@ -10107,6 +10116,7 @@ export interface MemorySearchInput {
 
 export interface MemorySearchOutput {
   results: MemorySearchHit[];
+  taken_up_results?: MemorySearchHit[];
   coverage?: Coverage | null;
   code_note?: string;
   reader_block?: string;

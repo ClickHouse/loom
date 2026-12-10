@@ -774,13 +774,16 @@ ClickHouse retrieves and ranks; Postgres says what is current
   heap-only update. When a revision is pending, the search publishes what a stopped writer
   left, claiming its namespace's due deliveries through the same index, within
   `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces together, then answers 503
-  `PROJECTION_BEHIND`; a search that waited reads ClickHouse with sequential consistency.
-  Writes committed after the capture do not move the barrier: it promises coverage through
-  it, not a snapshot across the two stores. A `memory.delete_version` check waits the same
-  way for its own key's rows alone ([lifecycle](memory-architecture.md#lifecycle)): one
-  pass over the namespace's owed deliveries through the same index, each matched to its
-  revision by primary key, lists the key's owed revisions; the wait then reads and claims
-  only those, by primary key.
+  `PROJECTION_BEHIND`; a search that waited reads ClickHouse with sequential consistency. A
+  `memory.search` with `namespace_scope: taken_up` captures the addressed namespace alone: a
+  revision of a taken-up namespace that is not yet published is not found. A taken-up hit is
+  judged by the validation rule below and is dropped with no refill and no count in
+  `stale_dropped`. Writes committed after the capture do not move the barrier: it
+  promises coverage through it, not a snapshot across the two stores. A
+  `memory.delete_version` check waits the same way for its own key's rows alone
+  ([lifecycle](memory-architecture.md#lifecycle)): one pass over the namespace's owed
+  deliveries through the same index, each matched to its revision by primary key, lists the
+  key's owed revisions; the wait then reads and claims only those, by primary key.
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
   rejected, `high` nor redacted, and the revision its document was built from, the
@@ -1118,7 +1121,8 @@ The audit trail outlives the memory, and the erasure does not wait for ClickHous
 take it: the delivery pass publishes the outbox once no publisher of those rows can
 still land them, one namespace at a time, skipping a row already in `loom.audit_log`,
 and deletes what it published. A refused row is counted and retried, and parked after
-`LOOM_PG_DELIVERY_MAX_ATTEMPTS` (`postgres.parked_audits` in
+`LOOM_PG_DELIVERY_MAX_ATTEMPTS`, by the claim after its last one's bound, once its last
+send can no longer land (`postgres.parked_audits` in
 `/v1/health?include=postgres`); an unavailable ClickHouse, or a claim that ran out,
 counts nothing. The outbox holds keys and ids, never values, as `loom.audit_log`. A
 delivery claimed within the insert bound of the lease (or fence) it replaced sends its

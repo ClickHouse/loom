@@ -1474,6 +1474,17 @@ rule shared, revision 3"). Every other proposal has no such line, and neither ha
 proposal rewritten at the key of a run's proposal, whose text is its writer's. The list
 row shows none.
 
+The review has a **Source** row after it: where the proposal's writer said the text came
+from, in words ("A conversation", "A run", "Two sessions compared", "An imported
+document"), with the ids of the source when the reader can read it. A source that no
+longer exists and one the reader may not read show the same line, "Cannot be read: it no
+longer exists, or you may not read it.", and no id. A kind with nothing to look up reads
+"Nothing is kept to read.", and a proposal whose writer named no source reads "Not
+recorded. The writer named no source." Under it the row says "As its writer stated it"
+with the class the server stamped on the row: Loom does not verify that the text came
+from the source. A proposal whose source cannot be read carries the reason **Source
+cannot be read** among its chips, in the list and in the review; it changes no advice.
+
 When a listed proposal's key is covered by a regression suite, the tab has a **Suite
 checks** column beside **Graded runs**: the state of the suite's checks for each proposal's
 content, such as **4 of 4 passed**, **1 failed**, **No results yet** or **Results

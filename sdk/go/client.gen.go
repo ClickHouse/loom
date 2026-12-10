@@ -3344,6 +3344,9 @@ type ProposalCitationCheck = wire.ProposalCitationCheck
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy = wire.ProposalPolicy
 
+// ProposalSource is a model used by Loom operations.
+type ProposalSource = wire.ProposalSource
+
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput = wire.PushConfigureInput
 

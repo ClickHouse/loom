@@ -66,6 +66,10 @@ class WorkerSpec:
     # work arrives in bursts asks often while there is some and seldom while
     # there is none, instead of scanning its table at one cadence for both.
     idle_interval_seconds: float | None = None
+    # The sleep after a clean pass that left work it could not finish
+    # (`pass_context.mark_behind()`); None → `interval_seconds`. A worker that catches up
+    # in bounded passes runs the next one soon instead of an interval later.
+    behind_interval_seconds: float | None = None
 
     def deadline_seconds(self, git_fetch_timeout_s: float | None = None) -> float:
         """The pass deadline. `git_fetch_timeout_s` is the timeout the budgets are
@@ -123,6 +127,8 @@ class _Worker:
     also_requires: str | None = None
     # WorkerSpec.idle_interval_seconds from this settings field.
     idle_interval: str | None = None
+    # WorkerSpec.behind_interval_seconds from this settings field.
+    behind_interval: str | None = None
     # WorkerSpec.max_pass_seconds: float() of a settings field.
     max_pass_setting: str | None = None
     # Seconds added to `max_pass_setting`: a harness timeout leaves the steps
@@ -174,6 +180,9 @@ def _spec_for(row: _Worker) -> WorkerSpec:
         idle_interval_seconds=(
             getattr(settings, row.idle_interval) if row.idle_interval is not None else None
         ),
+        behind_interval_seconds=(
+            getattr(settings, row.behind_interval) if row.behind_interval is not None else None
+        ),
     )
 
 
@@ -195,6 +204,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.insights.workers.audit_verifier",
         "audit_verifier_enabled",
         "audit_verifier_interval_seconds",
+        behind_interval="audit_verifier_behind_interval_seconds",
     ),
     _Worker(
         "adoption_telemetry",

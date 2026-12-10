@@ -195,6 +195,32 @@ async def find_candidate(
         )
 
 
+async def candidate_kinds(
+    org: str,
+    namespace: str,
+    candidate_ids: list[str],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[str, str]:
+    """candidate id → `source_kind` of the candidates among `candidate_ids` the
+    namespace holds. The caller binds UUIDs, in a list that fits one parameter."""
+    if not candidate_ids:
+        return {}
+    ch = ch or _default_client()
+    # `AS cid`, not `AS candidate_id`: a same-named alias shadows the column in WHERE.
+    rows = await ch.query_all(
+        """
+        SELECT toString(candidate_id) AS cid, source_kind
+        FROM loom.learnings_queue FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND candidate_id IN {ids:Array(UUID)}
+        LIMIT {n:UInt32}
+        """,
+        params={"org": org, "ns": namespace, "ids": candidate_ids, "n": len(candidate_ids)},
+    )
+    return {str(r["cid"]): str(r.get("source_kind") or "") for r in rows}
+
+
 async def rule_promoted(
     org: str,
     namespace: str,

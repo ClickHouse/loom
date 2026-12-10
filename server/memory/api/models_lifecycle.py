@@ -454,8 +454,9 @@ class MemoryProvenanceOutput(BaseModel):
     found: bool
     # The row's raw `source_trace` as written; empty for a memory added manually.
     source_trace: str = ""
-    # conversation | extracted | observed | consolidated | app | manual | other
-    # (derived at read time from the source_trace convention)
+    # conversation | learning | run | contrast | document | extracted | observed |
+    # consolidated | app | manual | other (derived at read time from the source_trace
+    # convention, as the `source.kind` of `memory.proposals`)
     source_kind: str = ""
     # Stored at write time: who wrote the live version and
     # asserted | extracted | observed | derived | imported | external.
@@ -466,7 +467,8 @@ class MemoryProvenanceOutput(BaseModel):
     # The conversation thread id, set only when `source_trace` is `conversation:<id>`.
     thread_id: str = ""
     # Whether the source conversation transcript is still retained (recording
-    # may be off per-namespace, or the 180-day conversation TTL may have lapsed).
+    # may be off per-namespace, or the 180-day conversation TTL may have lapsed) where
+    # the caller's read scope reads it.
     thread_exists: bool = False
     # The retained thread's title; empty when the thread is gone or untitled.
     thread_title: str = ""
