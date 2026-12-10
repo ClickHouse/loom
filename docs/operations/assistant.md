@@ -44,10 +44,12 @@ route: while `LOOM_INFERENCE_GATEWAY_REQUIRED`, `LOOM_INFERENCE_TOKEN_URL` or
 `LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer` sends model calls through the gateway, the
 `assistant` readiness check reports `bedrock_requires_direct_route` or
 `vertex_requires_direct_route`. To use Bedrock or Vertex directly, unset those three
-settings; they cover every model call, not only the assistant's. To answer through the
-gateway instead, set `LOOM_ASSISTANT_PROVIDER` to `anthropic` or `openai`, or to `local`
-with `LOOM_LOCAL_LLM_BASE_URL` at a host `LOOM_INFERENCE_GATEWAY_HOSTS` lists; that local
-route is billed, so it needs `LOOM_ASSISTANT_PRICE_MODEL` unless its model is priced. See [Vertex AI setup](../getting-started/models-and-keys.md#vertex-ai)
+settings (and `LOOM_INFERENCE_TOKEN_AUDIENCE` with the token URL); they cover every model
+call, not only the assistant's. To answer through the gateway instead, set
+`LOOM_ASSISTANT_PROVIDER` to `anthropic` or `openai`, or to `local` with
+`LOOM_LOCAL_LLM_BASE_URL` at a host `LOOM_INFERENCE_GATEWAY_HOSTS` lists; readiness reports
+`local_requires_gateway_host` while it is at another host. That local route is billed, so
+it needs `LOOM_ASSISTANT_PRICE_MODEL` unless its model is priced. See [Vertex AI setup](../getting-started/models-and-keys.md#vertex-ai)
 for workload and local credentials.
 An unknown price or missing credential refuses an answer. With auth off, so does a
 revocation list or signing keyring this process has not read within

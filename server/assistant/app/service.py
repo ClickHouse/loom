@@ -55,6 +55,10 @@ def configuration_error() -> str:
         return "model_required"
     if settings.assistant_answer_ceiling_usd <= 0:
         return "budget_required"
+    if definition.provider == "local" and settings.off_gateway(settings.local_llm_base_url):
+        # The send refuses a host the required gateway does not list (refuse_off_gateway),
+        # and no price would change that, so this reason comes first.
+        return "local_requires_gateway_host"
     if not cost_accumulator.is_priced_for(definition.price_model, embedding=False):
         return "model_price_unknown"
     # Exempt: the fake route, and the `local` entry itself on a free local server; a zero
