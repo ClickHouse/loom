@@ -1760,7 +1760,7 @@ async def update_configuration(
         if new:
             _refuse_new_placements(found.row, new, refusal, taken, variants, set(end_users))
         return await _configuration_commit(
-            conn, found, current, pending, new, action, registered=named, taken=taken
+            conn, found, current, pending, new, action, registered=named
         )
 
     return await _control_transaction(locked, seconds=CONTROL_MAX_S)
@@ -1829,7 +1829,7 @@ def _refuse_new_placements(
     new configured orgs break the name rule (`taken`: the reserved names), or whose new
     configured orgs spell a placed org another way (`variants`). An end-user issuer's exact
     org is exempt from the rule, as at a first sign-in in `place()`; `register_orgs` marks
-    one that breaks it `legacy_name`."""
+    one outside it `legacy_name`."""
     if reason := refusal(row):
         raise OperatorRefused(reason)
     if reason := _quota_refusal(row, len(new)):
@@ -1852,11 +1852,10 @@ async def _configuration_commit(
     action: str,
     *,
     registered: list[str],
-    taken: frozenset[str],
 ) -> Attaching:
     """Write the cell's accepted pair and its new placements, then a directory row (origin
     `config`) for each of `registered` placed on the cell that has none, whether placed now
-    or earlier by attach; `taken` is the reserved names."""
+    or earlier by attach."""
     accepted_issuers = sorted(
         {
             issuer
@@ -1886,7 +1885,7 @@ async def _configuration_commit(
         accepted_issuers if found.row.state == "serving" else [],
         action,
     )
-    await register_orgs(conn, found.row.cell, registered, "config", taken)
+    await register_orgs(conn, found.row.cell, registered, "config")
     return _attaching(written, found.other)
 
 
@@ -1906,12 +1905,16 @@ _HOSTS = "SELECT host FROM loom_router.cells"
 
 
 async def register_orgs(
-    conn: Any, cell_name: str, orgs: list[str], origin: org_names.OrgOrigin, taken: frozenset[str]
+    conn: Any, cell_name: str, orgs: list[str], origin: org_names.OrgOrigin
 ) -> list[str]:
     """Write a directory row (active, `origin`) for each of `orgs` placed on `cell_name`
     that has none, under their name locks, which the caller holds; `legacy_name` for a name
-    outside the rule or in `taken`, the reserved names. One statement. The orgs written."""
+    outside the rule. One statement. The orgs written.
+
+    The legacy mark ignores the cells' host labels: they keep only new orgs from a name, so
+    a placed org's mark does not depend on whether a cell of its name registered first."""
     names = sorted(set(orgs))
+    reserved = org_names.reserved()
     # The legacy names as text[], a type the connection knows: a bool[] parameter costs
     # asyncpg's type introspection, three statements more in a bounded transaction.
     written = await conn.fetch(
@@ -1922,7 +1925,7 @@ async def register_orgs(
         "ORDER BY n.org ON CONFLICT (org) DO NOTHING RETURNING org",
         names,
         [org_names.display_for(o) for o in names],
-        [o for o in names if org_names.legacy(o, taken)],
+        [o for o in names if org_names.legacy(o, reserved)],
         cell_name,
         ACTIVE,
         origin,

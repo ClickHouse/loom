@@ -418,8 +418,9 @@ host itself, and an org a platform admin created under one signs in on its cell'
 org placed nowhere, a legacy name, a deleted org and an org with a placement and no
 directory row. A cell host's first label keeps only new orgs from its name: no cell host
 sits under the suffix, so an org of that name placed before the cell registered keeps its
-org host. The `Host` header is forwarded as sent, and a token goes by its issuer as before:
-tokens do not depend on the host they were minted on.
+org host, whenever its directory row is written. The `Host` header is forwarded as sent,
+and a token goes by its issuer as before: tokens do not depend on the host they were minted
+on.
 
 Each router process holds every routable org and its cell in memory, so a host names an org
 at the cost of one dictionary lookup and a request for a random label reads no directory. It
@@ -1476,7 +1477,9 @@ Postgres deployment with no router has none, and its org ops answer 503
   own host labels, read by the router. Only a platform admin's `org.create` takes a reserved
   name. `org.create` and the configuration commit refuse a new configured org outside the
   rule; an org placed before the rule, or an end-user issuer's exact org, which `place`
-  takes at a first sign-in, keeps its name and is recorded with `legacy_name`.
+  takes at a first sign-in, keeps its name and is recorded with `legacy_name`. That mark
+  leaves out the cells' host labels, which keep only new orgs from a name, so an org's mark
+  is the same whether its row is written before or after a cell of its name registers.
 - **The name lock.** `place`, the configuration commit, `org.create`, backfill and the carry
   take `pg_advisory_xact_lock(_NAME_LOCK, hashtext(lower(org COLLATE "C")))` for each name,
   in key order, before any other lock. Every `lower()` of a name, in a lock key or a read,

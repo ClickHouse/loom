@@ -292,6 +292,40 @@ async def test_backfill_records_the_case_variants_an_attach_placed(router_db: st
         await conn.close()
 
 
+async def test_backfill_after_a_cell_of_the_orgs_name_registered_keeps_its_org_host(
+    router_db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Org 'eu-2' was placed before the directory, and cell eu-2 registered before its
+    backfill: the cell's label keeps only new orgs from the name, so the row is not legacy
+    and the org host routes, as for a row written before the cell registered. The same for
+    the shared host's label."""
+    monkeypatch.setattr(settings, "router_shared_host", "loom.example.test")
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _cell_row(conn, LATER)
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) "
+            "SELECT o, $1 FROM unnest($2::text[]) AS o",
+            FIRST,
+            [LATER, "loom", "api"],
+        )
+        await _reconcile(conn, FIRST)
+        presented = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+        assert (await orgs.backfill(FIRST, presented))["registered"] == 3
+        rows = await conn.fetch("SELECT org, legacy_name FROM loom_router.org_directory")
+        assert dict((r["org"], r["legacy_name"]) for r in rows) == {
+            LATER: False,
+            "loom": False,
+            "api": True,  # the built-in list still marks it
+        }
+        _, feed = await directory.org_feed(0, 10)
+        assert {r["org"] for r in feed if not r["legacy_name"]} == {LATER, "loom"}
+    finally:
+        await conn.close()
+
+
 async def test_each_route_takes_only_its_cells_credential(router_db: str) -> None:
     await directory.migrate()
     conn = await _connect(router_db)
