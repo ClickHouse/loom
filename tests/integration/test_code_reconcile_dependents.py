@@ -76,6 +76,10 @@ async def test_failed_parse_and_cleanup_leave_a_recoverable_index(env, monkeypat
             assert not await repo.live_call_misses_for_path(cfg.org, cfg.namespace, path)
             rows = await repo.live_files_for_path(cfg.org, cfg.namespace, path)
             assert rows[0]["index_error"] == "parse: ParseTimeout"
+            chunks = await repo.live_chunks_for_path(
+                cfg.org, cfg.namespace, path, embedder.model_name, with_embedding=True
+            )
+            assert any(body.decode().strip() in row["content"] for row in chunks)
         else:
 
             async def unavailable(*_):
