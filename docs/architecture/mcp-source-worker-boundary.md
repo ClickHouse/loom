@@ -977,17 +977,23 @@ A browser finish whose connection Loom did not link has its token deleted too. W
 worker answered the finish `ok` and the link then failed or was refused, or when the
 worker's answer was a timeout, a failure or unreadable, Loom sends the worker an
 `authorize_revoke` grant for that connection at generation 1 before it answers
-`unavailable`: up to three times, 200 ms apart, inside the finish's 30 seconds. A
-request cancelled once the code was sent (the client went away, the server is stopping)
-does the same and asks for 3 seconds at most, inside the 5 seconds a stopping server
-waits for such work: the cleanup runs to its end in a task of its own, however often the
-request is cancelled meanwhile, and the cancellation is raised once it is done. The
+`unavailable`: up to three times, 200 ms apart, for 3 seconds at most. Loom's half goes
+first, as in a disconnect. A link whose commit the finish did not hear (its answer was
+lost, or the request was cancelled or timed out as it committed) may have left the
+account row active, so the cleanup revokes that row at generation 1 before it asks the
+worker: the account ends disconnected, never connected with no token. When Postgres does
+not answer that revocation within a second, the worker is asked all the same. A
+request cancelled once the code was sent (the server is stopping) does the same: the
+cleanup runs to its end in a task of its own, however often the request is cancelled
+meanwhile, and the cancellation is raised once it is done. The 3 seconds are inside the
+5 seconds a stopping server waits for such work, and that wait covers a cleanup that has
+yet to start, because a cancelled link spends its enrollment challenge first. The
 worker's revocation marks or creates the revoked binding record, so a finish still
 running there stores nothing that stays. Nothing is asked after `denied` or
-`overloaded`, which the worker answers before it writes. Only the worker's answer
+`overloaded`: a worker that answers either left no token. Only the worker's answer
 `deleted` ends the cleanup without a record. After any other outcome (three asks
-unanswered, the finish's 30 seconds over, a record the worker kept, or routes that do
-not name the worker or the profile or give the profile no person's authorization) the
+unanswered, the 3 seconds over, a record the worker kept, or routes that do not name the
+worker or the profile or give the profile no person's authorization) the
 token may stay in the worker's mount and Loom writes one audit row,
 `worker_account.orphaned`, with the worker's and the connection's ids; the operator
 deletes that token record.

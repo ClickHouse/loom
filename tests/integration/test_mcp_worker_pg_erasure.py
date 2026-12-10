@@ -11,6 +11,7 @@ its revoke route is the companion's own, over a scripted mount."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -30,6 +31,8 @@ from tests.integration.test_worker_disconnect import _REVOKE, _Companion
 
 if TYPE_CHECKING:
     from asyncpg import Connection
+
+    from server.knowledge.app.mcp_worker_authority import CurrentRead
 
 _TABLES = (
     "loom.mcp_worker_enrollment_challenges",
@@ -444,6 +447,78 @@ async def test_an_owners_account_written_after_the_cutoff_is_neither_asked_about
     assert await fleet.accounts() == {new["owner"]} and fleet.tokens() == {new["owner"]}
 
 
+async def _owners_read(fleet: _Fleet, connection: UUID) -> CurrentRead:
+    """The live read of a source in `team` that `owner` registered on `connection`, as
+    a live read resolves it: the account and the approval come from the stores, through
+    the directory a server composes; the registry row and the caller are the test's."""
+    from server.knowledge.app import mcp_worker_pg_directory as directory
+    from server.knowledge.app import mcp_worker_runtime as runtime
+    from server.knowledge.app.mcp_worker_authority import (
+        CurrentRead,
+        ReaderStanding,
+        RequestedResource,
+    )
+    from server.knowledge.domain.mcp_worker_source import WORKER_REGISTRATION
+    from server.knowledge.domain.sources import (
+        MIRRORED_ACCESS,
+        KnowledgeSource,
+        WorkerSourceHistory,
+    )
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+
+    worker_id = fleet.world.worker_id
+    registration = {
+        "version": 1,
+        "worker_id": str(worker_id),
+        "profile_digest": _PROFILE,
+        "owner_connection_id": str(connection),
+        "owner_connection_generation": 1,
+        "approval_generation": await approvals.current_generation(
+            fleet.org, "team", worker_id, _PROFILE, "live", False
+        ),
+        "selection_generation": 1,
+        "mode": "live",
+        "reader_policy": "owner_only",
+    }
+    registered = KnowledgeSource(
+        org=fleet.org,
+        namespace="team",
+        name="handbook",
+        kind="mcp",
+        source_id=str(uuid4()),
+        access=MIRRORED_ACCESS,
+        credential_mode="worker",
+        owner_subject="owner",
+        connection_id=str(connection),
+        worker_history=WorkerSourceHistory(
+            "",
+            "mcp",
+            json.dumps({WORKER_REGISTRATION: json.dumps(registration)}),
+            json.dumps([{"id": "doc:one", "type": "resource"}]),
+            "",
+        ),
+    )
+
+    async def standing(_request: RequestedResource) -> ReaderStanding:
+        return ReaderStanding("owner")
+
+    async def source(_org: str, _namespace: str, _name: str) -> KnowledgeSource:
+        return registered
+
+    routes = runtime.current_routes()
+    assert routes is not None
+    live = directory.live_directory(routes)
+    return CurrentRead(
+        RequestedResource(fleet.org, "team", "handbook", "doc:one"),
+        standing,
+        source,
+        live.connection,
+        live.enrollment,
+        live.worker_approval,
+        live.owner_standing,
+    )
+
+
 @pytest.mark.asyncio
 async def test_an_account_its_owner_disconnects_during_the_pass_is_kept_as_disconnected(
     fleet: _Fleet, monkeypatch: pytest.MonkeyPatch
@@ -453,16 +528,17 @@ async def test_an_account_its_owner_disconnects_during_the_pass_is_kept_as_disco
     after the cutoff and is kept, inactive, and its token is deleted: what a disconnect
     leaves. A read through it answers the owner `reconnect`, and the owner connects
     again."""
-    from types import SimpleNamespace
-
     from server.auth import revocation
-    from server.knowledge.app import mcp_worker_pg_directory as directory
-    from server.knowledge.app.mcp_worker_authority import CurrentRead, RequestedResource
     from server.knowledge.app.mcp_worker_read import WorkerReadRefused
     from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
 
     world = fleet.world
     team = await fleet.seed("team", ("owner", "other"))
+    read = await _owners_read(fleet, team["owner"])
+    # While the account is active the read resolves to it.
+    scope = await read.resolve()
+    assert (scope.requester, scope.connection_id) == ("owner", team["owner"])
+
     async with asyncio.timeout(10), fleet.conn.transaction():
         await fleet.conn.execute(
             "UPDATE loom.mcp_worker_accounts SET updated_at = updated_at - interval '1 hour'"
@@ -501,20 +577,10 @@ async def test_an_account_its_owner_disconnects_during_the_pass_is_kept_as_disco
     assert record is not None and record["state"] == "revoked"
     assert fleet.tokens() == {team["other"]}
 
-    # The owner's read of a source on the account is refused before any worker call.
-    unused: Any = None
-    read = CurrentRead(
-        RequestedResource(fleet.org, "team", "source", "doc:one"),
-        standing=unused,
-        source=unused,
-        connection=directory.current_connection,
-        enrollment=unused,
-        worker_approval=unused,
-        owner_standing=unused,
-    )
-    registered = SimpleNamespace(worker_id=world.worker_id, profile_digest=_PROFILE)
+    # The same read is now refused before any worker call, with the word that tells
+    # the owner to connect again.
     with pytest.raises(WorkerReadRefused) as refused:
-        await read._current_connection(registered, "owner", team["owner"], 1, refusal="reconnect")
+        await read.resolve()
     assert refused.value.reason == "reconnect"
 
     # The owner connects again: a new connection with a token of its own.

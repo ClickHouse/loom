@@ -968,7 +968,7 @@ async def test_a_finish_whose_link_failed_leaves_no_token(
 async def test_a_finish_the_worker_refused_asks_for_no_cleanup(
     world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, refusal: str
 ) -> None:
-    """The worker refuses `denied` and `overloaded` before it writes, so no revocation
+    """A worker that answers `denied` or `overloaded` left no token, so no revocation
     follows either."""
     from server.knowledge.app import mcp_worker_authorize
 
@@ -1085,7 +1085,7 @@ async def test_a_cancelled_finish_whose_worker_is_silent_records_the_connection_
     the cleanup of a cancelled finish stops asking in less, and the audit row follows."""
     from server.knowledge.app import mcp_worker_authorize
 
-    monkeypatch.setattr(mcp_worker_authorize, "_CANCELLED_CLEANUP_SECONDS", 0.5)
+    monkeypatch.setattr(mcp_worker_authorize, "_CLEANUP_SECONDS", 0.5)
     task, connection = await _held(world, _FINISH)
 
     async def silent() -> None:
@@ -1105,10 +1105,48 @@ async def test_a_cancelled_finish_whose_worker_is_silent_records_the_connection_
 
 
 @pytest.mark.asyncio
-async def test_a_finish_cancelled_again_during_its_cleanup_still_deletes_the_token(
+async def test_a_failed_finish_cancelled_during_its_cleanup_records_the_connection_in_its_bound(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The finish failed with no cancellation and its cleanup is asking a silent worker
+    when the request is cancelled, as a stopping server cancels it: that cleanup stops
+    asking inside the same bound, and the audit row follows."""
+    from server.knowledge.app import mcp_worker_authorize
+
+    monkeypatch.setattr(mcp_worker_authorize, "_CLEANUP_SECONDS", 0.5)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    # The worker stores the token and drops the connection: the finish fails.
+    world.worker.drops_after_redeeming = True
+    asked = asyncio.Event()
+
+    async def silent() -> None:
+        asked.set()
+        await asyncio.Event().wait()
+
+    world.worker.served = {_REVOKE: silent}
+    task = world.finishing(alice, state, cookie)
+    async with asyncio.timeout(30):
+        await asked.wait()
+    (connection,) = world.worker.redeemed
+    task.cancel()
+    # The channel gives a silent worker 5 seconds an ask, and the finish 30 in all.
+    with pytest.raises(asyncio.CancelledError):
+        async with asyncio.timeout(4):
+            await task
+    assert world.worker.count(_REVOKE) == 1
+    assert await world.accounts(pg_conn) == {}
+    assert await world.audited() == world.orphaned(connection)
+
+
+@pytest.mark.asyncio
+async def test_a_finish_cancelled_again_during_its_cleanup_still_records_the_connection(
     world: _World, pg_conn: Connection
 ) -> None:
     task, connection = await _held(world, _FINISH)
+    # The worker keeps the record, so the audit row is owed: it is written after the
+    # worker's answer, which a cleanup the second cancellation ended would never reach.
+    world.worker.revocation = "kept"
     asked, answer = asyncio.Event(), asyncio.Event()
 
     async def slow() -> None:
@@ -1119,12 +1157,114 @@ async def test_a_finish_cancelled_again_during_its_cleanup_still_deletes_the_tok
     task.cancel()
     async with asyncio.timeout(30):
         await asked.wait()
-    task.cancel()  # a second cancellation, while the worker is deleting
-    await asyncio.sleep(0)
-    assert not task.done()
+    task.cancel()  # a second cancellation, while the worker is answering
     answer.set()
     with pytest.raises(asyncio.CancelledError):
         await task
+    assert world.worker.revoked == [connection] and connection in world.worker.stored
+    assert await world.accounts(pg_conn) == {}
+    assert await world.audited() == world.orphaned(connection)
+
+
+@pytest.mark.asyncio
+async def test_a_stopping_servers_drain_waits_for_the_cleanup_of_a_finish_cancelled_in_its_link(
+    world: _World, pg_conn: Connection
+) -> None:
+    """A finish cancelled while the worker holds the enrollment's answer spends its
+    challenge before its cleanup starts. The drain a stopping server runs meanwhile
+    waits for the cleanup all the same."""
+    from server.core import shielded
+
+    task, connection = await _held(world, _ENROLL)
+    task.cancel()
+    await asyncio.sleep(0)  # the cancellation is unwinding; no cleanup has started
+    assert world.worker.revoked == []
+    assert await shielded.drain() == []
+    assert world.worker.revoked == [connection] and world.worker.stored == {}
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ended", ["answer lost", "cancelled"])
+async def test_a_link_that_committed_unheard_ends_disconnected(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, ended: str
+) -> None:
+    """The link's transaction commits and the finish does not hear it: the commit's
+    answer is lost, or the request is cancelled as the commit returns. The account row
+    is active by then, so the cleanup revokes it before the worker deletes the token:
+    the account ends disconnected, never connected with no token."""
+    from contextlib import asynccontextmanager
+
+    from server.core import pg
+    from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
+
+    owner_transaction, consume = enrollment.owner_transaction, enrollment.consume_challenge
+    consumed: list[bool] = []
+
+    async def consuming(conn: Connection, challenge: Any, **kwargs: Any) -> bool:
+        consumed.append(await consume(conn, challenge, **kwargs))
+        return consumed[-1]
+
+    @asynccontextmanager
+    async def unheard(account: Any) -> AsyncIterator[Connection]:
+        async with owner_transaction(account) as conn:
+            yield conn
+        # The transaction that linked the account has committed. Once: the cleanup's
+        # own transaction is heard.
+        if consumed == [True]:
+            consumed.append(False)
+            if ended == "cancelled":
+                request = asyncio.current_task()
+                assert request is not None
+                request.cancel()
+                await asyncio.sleep(0)
+            raise pg.PostgresUnavailableError("the commit's answer was lost", outcome_unknown=True)
+
+    monkeypatch.setattr(enrollment, "consume_challenge", consuming)
+    monkeypatch.setattr(enrollment, "owner_transaction", unheard)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    if ended == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await world.finish(alice, state, cookie)
+    else:
+        assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    assert consumed == [True, False]
+    (connection,) = world.worker.redeemed
+    assert world.worker.revoked == [connection] and world.worker.stored == {}
+    rows = await pg_conn.fetch(
+        "SELECT connection_id, subject, generation, active, actor FROM loom.mcp_worker_accounts"
+        " WHERE org = $1",
+        world.org,
+    )
+    assert [tuple(row) for row in rows] == [(UUID(connection), "alice", 1, False, "human:alice")]
+    # The worker deleted the token and no account is connected: nothing is left to record.
+    assert await world.audited() == []
+
+
+@pytest.mark.asyncio
+async def test_a_cleanup_that_cannot_revoke_the_row_still_has_the_worker_delete_the_token(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Postgres does not answer the cleanup's revocation of Loom's row: the worker is
+    asked all the same, so the token does not stay."""
+    from server.core import pg
+    from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
+
+    revocations: list[int] = []
+
+    async def unanswered(_conn: Connection, _account: Any, *, generation: int, **_: Any) -> bool:
+        revocations.append(generation)
+        raise pg.PostgresUnavailableError("Postgres did not answer")
+
+    monkeypatch.setattr(enrollment, "revoke_account", unanswered)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    world.worker.drops_after_redeeming = True
+    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    (connection,) = world.worker.redeemed
+    assert revocations == [1]
     assert world.worker.revoked == [connection] and world.worker.stored == {}
     assert await world.accounts(pg_conn) == {} and await world.audited() == []
 
