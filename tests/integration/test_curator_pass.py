@@ -1241,6 +1241,7 @@ async def test_three_chosen_proposals_get_opinions_within_one_tick(
     plan = await _ask(org, team, [*ids, *absent], monkeypatch, dry_run=True)
     elapsed = time.monotonic() - began
     budget = OP_BUDGETS_P99_MS["curator.opinions_request"] * settings.latency_budget_multiplier
+    print(f"\ncurator.opinions_request, a plan of 20 ids: {elapsed * 1000:.0f} ms")
     assert elapsed * 1000 < budget, f"the plan took {elapsed:.3f} s"
     assert [a.memory_id for a in plan.asked] == ids
     assert [(p.memory_id, p.memory_key, p.code) for p in plan.passed_over] == [
