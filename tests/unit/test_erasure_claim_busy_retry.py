@@ -4,7 +4,8 @@ not spend the attempt, however old: the recovery worker resumes it, never abando
 that, and the resume that finds the claim free completes. Held by a retraction, the
 attempt counts, so steady retraction traffic still ends the saga abandoned; another
 failure of the same step counts too. A run that finds the claim held by another run of
-its own saga leaves the row to that run. CH-free."""
+its own saga leaves the row to that run. A worker-credential pass that deleted rows and
+left more gives its attempt back as well. CH-free."""
 
 from __future__ import annotations
 
@@ -195,3 +196,76 @@ async def test_a_run_that_finds_its_own_sagas_claim_held_leaves_the_row_to_it(
     else:
         assert [(r["status"], r["attempts"]) for r in rows] == [("failed", 3)]
         assert audits == ["erasure.failed"] and tails == ["census"]
+
+
+INCOMPLETE = "worker-credential cleanup is incomplete; retry"
+
+
+@pytest.mark.parametrize("deleted_rows", [True, False])
+async def test_a_worker_credential_pass_that_deleted_rows_does_not_spend_the_attempt(
+    monkeypatch: pytest.MonkeyPatch, deleted_rows: bool
+) -> None:
+    """The worker-credential step asks for a bounded time and fails while an account is
+    unconfirmed. A pass that deleted rows left less for the next one, so a scope that
+    needs more passes than the attempts budget still ends; a pass that deleted none
+    counts, so a worker that never confirms ends the saga abandoned."""
+    from server.core.errors import OverloadedError
+    from server.knowledge.app.mcp_worker_credentials import CleanupProgressed
+
+    rows, audits = _recorded(monkeypatch)
+    error = CleanupProgressed if deleted_rows else OverloadedError
+
+    async def revoke(org: str, namespace: object) -> int:
+        raise error(INCOMPLETE, retry_after_s=1)
+
+    # The step runs only under the Postgres authority: here it stands alone.
+    monkeypatch.setattr(
+        saga, "authority_steps", lambda steps: [("worker_credentials.revoke", revoke)]
+    )
+    row = _ledger_row(attempts=4, requested_at=_now(), done=[])
+    cfg = recovery.RecoveryConfig(max_attempts=5)
+    for _ in range(2 if deleted_rows else 1):  # resumed again while rows are deleted
+        result = recovery.RecoveryResult()
+        written = len(rows)
+        await recovery._recover_one(row=row, cfg=cfg, result=result)  # type: ignore[arg-type]
+        # The saga's own row of this pass; an abandonment writes another after it.
+        failed = next(r for r in rows[written:] if r["status"] == "failed")
+        assert failed["failure_reason"] == f"worker_credentials.revoke: OVERLOADED: {INCOMPLETE}"
+        assert failed["attempts"] == (4 if deleted_rows else 5)
+        assert result.failed_permanently == int(not deleted_rows)
+        assert ("erasure.abandoned" in audits) is not deleted_rows
+        row = {**row, "attempts": failed["attempts"], "failure_reason": failed["failure_reason"]}
+
+
+@pytest.mark.parametrize("confirmed", [1, 0])
+async def test_a_bounded_pass_names_whether_it_deleted_rows(
+    monkeypatch: pytest.MonkeyPatch, confirmed: int
+) -> None:
+    """One page of two accounts, of which `confirmed` are confirmed and deleted and the
+    rest pending: the error is the one that gives the attempt back only when a row went."""
+    import asyncio
+    from uuid import uuid4
+
+    from server.core.errors import OverloadedError
+    from server.knowledge.app import mcp_worker_credentials as credentials
+    from server.knowledge.store.pg_mcp_worker_enrollment import AccountKey
+
+    accounts = [(AccountKey("o", "A", "person", uuid4(), "a" * 64, uuid4()), 1) for _ in range(2)]
+    connections = tuple(account.connection_id for account, _ in accounts[:confirmed])
+
+    async def page(after: object) -> list[tuple[AccountKey, int]]:
+        return accounts if after is None else []
+
+    async def revoke_accounts(rows: object, *, until: float) -> credentials.Revoked:
+        return credentials.Revoked(connections, 0, 2 - confirmed)
+
+    async def delete_accounts(org: str, ids: tuple[object, ...], *, before: object) -> int:
+        return len(ids)
+
+    monkeypatch.setattr(credentials, "revoke_accounts", revoke_accounts)
+    monkeypatch.setattr(credentials.enrollment, "delete_accounts", delete_accounts)
+    until = asyncio.get_running_loop().time() + 5
+    with pytest.raises(OverloadedError, match=INCOMPLETE) as failed:
+        await credentials._revoke_pages("o", page, before=None, until=until)
+    assert isinstance(failed.value, credentials.CleanupProgressed) is bool(confirmed)
+    assert failed.value.extra == {"retry_after_s": 1}

@@ -595,7 +595,7 @@ async def evaluated(
         # Each proposal is a new key in the destination: a run past the org's memories
         # limit is refused whole before the first, not cut off partway.
         proposals = sum(1 for o in outcomes if o.status == "would_apply")
-        org_quota.check(org, org_quota.MEMORIES, proposals)
+        await org_quota.refuse(org, org_quota.MEMORIES, proposals, read=True)
         origin = copy_rule_trace(rule_id, int(stored["revision"]))
         outcomes = [
             await _propose(

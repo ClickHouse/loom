@@ -665,26 +665,20 @@ def test_tenant_quota_set_writes_the_override_through_and_applies_it_here(
     org_quota.reset()
 
 
-def test_tenant_quota_set_stores_no_unenforced_limit_under_the_postgres_authority(
+def test_tenant_quota_set_stores_every_unit_under_the_postgres_authority(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The memories and documents limits wait for the Postgres authority's counters: one
-    set there answers 409 and stores nothing; code_repos is enforced in both modes."""
+    """The Postgres commits check the memories and documents limits, so a Postgres
+    deployment stores and applies them as it does code_repos."""
     from server.core import org_quota, pg
 
     org_quota.reset()
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    from server.core.errors import PreconditionFailedError
-
-    for unit in ("memories", "documents"):
-        with pytest.raises(PreconditionFailedError) as refused:
-            client.post("/v1/admin/tenant_quota.set", json={"org": "a", "unit": unit, "limit": 5})
-        assert refused.value.status_code == 409
-        assert refused.value.extra["reason"] == "quota_not_enforced"
-    assert persisted == [] and org_quota.own_limit("a", "memories") is None
-    body = {"org": "a", "unit": "code_repos", "limit": 5}
-    assert client.post("/v1/admin/tenant_quota.set", json=body).status_code == 200
-    assert org_quota.limit("a", "code_repos") == 5
+    for unit in ("memories", "documents", "code_repos"):
+        body = {"org": "a", "unit": unit, "limit": 5}
+        assert client.post("/v1/admin/tenant_quota.set", json=body).status_code == 200
+        assert org_quota.limit("a", unit) == 5
+    assert [p[1] for p in persisted] == [("a", "memories"), ("a", "documents"), ("a", "code_repos")]
     org_quota.reset()
 
 

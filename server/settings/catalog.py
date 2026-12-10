@@ -572,6 +572,13 @@ class AuthSettings(BaseModel):
     org_usage_measure_interval_s: int = Field(default=300, ge=60)
     # Seconds between each process's reads of those counts, at least 5.
     org_usage_refresh_s: int = Field(default=30, ge=5)
+    # Seconds between recounts of an org's live memories and sources under the Postgres
+    # authority, which correct its usage counters; at least 3600. An org is first counted
+    # once it changes what it holds, and its limit is checked from then on.
+    org_usage_recount_interval_s: int = Field(default=604_800, ge=3600)
+    # Seconds one org's recount may run, 10 to 300: its snapshot holds back the Postgres
+    # vacuum horizon meanwhile. `loom org-usage recount` counts a larger org with none.
+    org_usage_recount_timeout_s: int = Field(default=120, ge=10, le=300)
 
     # The mail server Loom's emails go through (invitations, notices, and join requests to a
     # namespace's admins): `smtps://user:password@host:465`, or `smtp://` on 587 with STARTTLS.

@@ -246,6 +246,7 @@ mod models;
 mod operations;
 mod retry;
 mod routes;
+mod run;
 mod token;
 mod wire_models;
 
@@ -271,5 +272,8 @@ pub use knowledge_files::{
 pub use models::*;
 pub use retry::{RetryPolicy, RetryTimeouts};
 pub use routes::{Method, RouteRequest, RouteResponse};
+pub use run::{
+    RunCompletion, RunFinishError, RunFinishOptions, RunHandle, RunStartError, RunState,
+};
 pub use token::TokenClaims;
 pub use wire_models::*;

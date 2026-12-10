@@ -272,6 +272,19 @@ curl -sX POST "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $LO
   -d '{"org":"acme","namespace":"support","query":"refund policy for annual plans"}'
 ```
 
+A document a packed answer showed is listed too, once, with its revisions: a passage
+that `context.pack` or `memory.stack` printed, and a passage in the block that
+`memory.ask` or `memory.brief` gave the model
+([documents](../architecture/read-receipts.md#documents)):
+
+```bash
+loom call context.pack namespace=support query="refund policy for annual plans" \
+  include_knowledge:=true --run-id <id>
+loom call memory.ask namespace=support query="what is the refund policy for annual plans?" \
+  --run-id <id>
+loom call run.reliance run_id=<id> --namespace support
+```
+
 A document read under a token narrowed to a user or a session whose read scope does not
 resolve is listed under the run its request carries, like any read: `knowledge.search`
 and `knowledge.get` take no user and no session, so the read is served and its receipt
@@ -322,6 +335,11 @@ answers without the session's reads while a rolling upgrade lasts
 - **Which passage of a document was served**, unless the call asks for the text
   ([what it was served, as it was then](#what-it-was-served-as-it-was-then)). A
   document is listed once, with its revisions.
+- **A document no answer showed.** A passage a context pack or a stack left out to fit
+  its budget is not listed. Neither is a document of a `memory.ask` or `memory.brief`
+  in three cases: the ask ended before synthesis, so no model was given a passage; the
+  knowledge block dropped the passage at its bound; or the question went to
+  whole-document synthesis, which gives the model whole documents.
 - **Who read.** A run id on a read is client input: any caller that can read the
   namespace can label a read with a run's id, so the list can hold another caller's
   reads of the namespace's items, and it never names a reader. The label chooses which
@@ -343,7 +361,8 @@ says today (`now`). An item edited, deleted or ingested again since the run stil
 the text the run read.
 
 - **`served`** holds a memory's value or a skill's body in `value`, a document's
-  passages in `passages`, the stored version, when it was recorded, and `since`:
+  passages in `passages`, each whole as stored, also where a `memory.ask` gave the model
+  a cut of it, the stored version, when it was recorded, and `since`:
   `current` when the item is unchanged, `changed`, or `deleted`.
 - **`match`** is `hash`, `version` or `nearest_version` when the history holds the
   revision, and `none` when it does not: the revision was not retained, was removed, or
