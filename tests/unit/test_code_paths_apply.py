@@ -3266,15 +3266,15 @@ async def _whole(env: Any, batch_id: str) -> None:
     assert await _apply(env, batch_id) == "applied"
 
 
-async def test_a_presence_row_is_stale_when_a_shipment_begins_after_its_marks_are_read(
+async def test_a_presence_row_is_unknown_when_a_shipment_begins_after_its_marks_are_read(
     env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements
 ) -> None:
     """`code.symbol` with `presence` runs the single-namespace op and the namespace's
     freshness block. The replica reads the entry's shipment marks and sees A settled.
     Then a shipment names B unfinished and applies its first round, and only then does
-    the op's query read: it finds the definition B added. The row says so under a block
-    that is stale, with the reason, and not as fresh at A: the marks are read again
-    once the op has answered, and the block is made from the two."""
+    the op's query read: it finds the definition B added. The row is not `present` at
+    A: the marks are read again once the op has answered, the block made from the two
+    is stale with the reason, and the row is unknown with it."""
     from server.code.api.models_symbol import CodeSymbolInput
     from server.code.app import common, presence, search_fanout
 
@@ -3314,7 +3314,7 @@ async def test_a_presence_row_is_stale_when_a_shipment_begins_after_its_marks_ar
         CodeSymbolInput(org=ORG, namespace=NS, name="g0", presence=True), definition
     )
     [row] = out.presence
-    assert (row["verdict"], row["path"]) == ("present", "src/g0.py")  # B's definition
+    assert (row["verdict"], row["reason"], row["path"]) == ("unknown", "shipment_unfinished", "")
     assert (row["indexed_commit"], row["index_status"]) == (A, "stale")
     assert {k: blocks[0][k] for k in _STALE} == _STALE and blocks[0]["commit"] == A
     # the marks before the op and the marks after it: two statements, no state read
