@@ -2931,7 +2931,7 @@ module ClickHouse
         end
 
         # `namespace.tune` (viewer, read-only, experimental).
-        # Draft changes to a namespace's extraction rules, categories, guide and ontology
+        # Draft changes to a namespace's rules, categories, guide, ontology and document
         # Required: org, namespace.
         def tune(body = nil, request_options: nil, **fields)
           call_op("namespace.tune", body, fields, request_options)

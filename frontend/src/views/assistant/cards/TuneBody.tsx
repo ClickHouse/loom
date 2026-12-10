@@ -47,9 +47,10 @@ const STATUS_WORDS: Record<TuneApplyStatus, string> = {
  * again. A guide draft also opens in the guide editor on top of the guide read now. An
  * ontology draft has Accept and Reject, each sending the draft's own
  * namespace.register_ontology write (an admin's). Any other draft is copied, and its "How
- * to apply" says who applies it. The assistant applies nothing. The controls write to the namespace the drafts were read in and follow the
- * person's role there, not in the header's. The outcomes are this card's state: a read
- * again starts without them, and they are not stored with the conversation.
+ * to apply" says who applies it. The assistant applies nothing. The controls write to the
+ * namespace the drafts were read in and follow the person's role there, not in the
+ * header's. The outcomes are this card's state: a read again starts without them, and
+ * they are not stored with the conversation.
  */
 export function TuneBody({
   tune,

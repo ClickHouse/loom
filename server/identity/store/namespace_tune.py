@@ -280,14 +280,14 @@ async def untyped_entities(
     labels with one of `types`, up to `limit`."""
     rows = await (ch or _default_client()).query_all(
         """
-        SELECT entity, sum(degree) AS degree
+        SELECT entity, sum(degree) AS d
         FROM loom.entity_degree
         WHERE org = {org:String} AND namespace = {ns:String}
           AND entity NOT IN (
               SELECT entity FROM loom.entity_type_rows
               WHERE org = {org:String} AND namespace = {ns:String}
                 AND entity_type IN {types:Array(String)})
-        GROUP BY entity ORDER BY degree DESC, entity LIMIT {lim:UInt32}
+        GROUP BY entity ORDER BY d DESC, entity LIMIT {lim:UInt32}
         """,
         params={"org": org, "ns": namespace, "types": list(types), "lim": int(limit)},
     )

@@ -1358,13 +1358,15 @@ and writes nothing either.
 The entity types and relation verbs extraction is offered are the namespace's accepted
 ontology entries ([entity types](entity-graph.md#entity-types)). `namespace.tune` drafts
 them as `namespace.ontology` proposals, at most `max_ontology_proposals` of each kind
-(default 5). A drafted name is one no entry of the namespace holds at any status, so a name
-an admin rejected is not drafted again.
+(default 5). A drafted name is one no entry of the namespace holds at any status, a verb
+compared as triples store it, so a name an admin rejected is not drafted again.
 
 - **Relation verbs**, with no model: each relation that extraction stated in the live
   revision of at least `min_rows` rows, across at least `min_rows` distinct subject and
   object pairs, most rows first. Inferred facts are not counted. The evidence cites the
-  rows.
+  rows. The name is the stem triples store for every inflection of the verb (`managed by`
+  and `manages` are both `manag_by`), so a registered `works at` keeps `work_at` from being
+  drafted.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the namespace's 200 most connected entities
   that no accepted type labels and whose name has no identifier shape (a path, a URL, a
@@ -1372,11 +1374,13 @@ an admin rejected is not drafted again.
   The call runs under the namespace's daily spend cap and its customer policy, and waits at
   most `namespace_tune_types_timeout_s` (default 20). The server keeps a type whose name is
   lower case (letters, digits and `_`, at most 32 characters) and that groups at least
-  `min_rows` of the sampled entities; its `rationale` lists them. A definition is cut to 160
-  characters and dropped when it names a sampled entity, so accepting a draft stores no
-  memory text in the ontology. A caller who is not an admin, an over-cap namespace, a reply
-  that stopped early or did not parse, and a call past the timeout each draft nothing and
-  are listed in `skipped` under `ontology.entity_types`.
+  `min_rows` of the sampled entities; its `rationale` lists them. A name that spells a
+  sampled entity is dropped. A definition that names a sampled entity, however it is
+  spelled or cased, is dropped, and one that does not is cut to 160 characters, so
+  accepting a draft stores no memory text in the ontology. A caller who is not an admin or
+  whose access could not be read, a `min_rows` above 12 (a type lists at most 12 members),
+  an over-cap namespace, a reply that stopped early or did not parse, and a call past the
+  timeout each draft nothing and are listed in `skipped` under `ontology.entity_types`.
 
 A draft's `apply` is `namespace.register_ontology` with `status: "accepted"` and its
 `reject` the same write with `status: "tombstoned"`, both an admin's. Neither has a guard:

@@ -789,7 +789,7 @@ async def _tune(input: NamespaceTuneInput, run: TuneRun) -> NamespaceTuneOutput:
     # Imported here: the ontology drafts build on this module's run and names.
     from server.identity.app.namespace_tune_ontology import ontology_drafts
 
-    out.proposals += await ontology_drafts(run, out, (agents, agents_total))
+    out.proposals += await ontology_drafts(run, out, (agents, agents_total), policy)
     documents = await run.guarded(
         "documents",
         lambda: document_drafts(input, run.guarded, run.skipped),

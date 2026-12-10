@@ -23654,7 +23654,7 @@ class TaxonomyCommunity(TypedDict, total=False):
 
 
 class NamespaceTuneInput(TypedDict, total=False):
-    "Draft changes to a namespace's extraction rules, categories, guide and ontology"
+    "Draft changes to a namespace's rules, categories, guide, ontology and document"
 
     org: Required[str]
     namespace: Required[str]
@@ -23667,7 +23667,7 @@ class NamespaceTuneInput(TypedDict, total=False):
 
 
 class NamespaceTuneBody(TypedDict, total=False):
-    "Draft changes to a namespace's extraction rules, categories, guide and ontology"
+    "Draft changes to a namespace's rules, categories, guide, ontology and document"
 
     org: NotRequired[str]
     namespace: NotRequired[str]

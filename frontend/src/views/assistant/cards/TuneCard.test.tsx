@@ -539,6 +539,9 @@ describe("the tune card's ontology drafts", () => {
     const card = await openTune();
     const item = draftOf(card, VERB);
     expect(within(item).queryByRole("checkbox")).toBeNull();
+    expect(within(item).getByTestId("how-to-apply")).toHaveTextContent(
+      "How to apply: An admin on this namespace sends the request below.",
+    );
     await userEvent.click(within(item).getByRole("button", { name: "Accept depends_on" }));
     expect(await within(item).findByText("Accepted")).toBeInTheDocument();
     expect(sentTo(REGISTER).map((c) => c.body)).toEqual([{ ...VERB.apply.args, consumer: "loom-ui" }]);
@@ -575,6 +578,28 @@ describe("the tune card's ontology drafts", () => {
       const button = within(item).getByRole("button", { name });
       expect(button).toHaveAttribute("aria-disabled", "true");
       expect(button).toHaveAccessibleDescription(/^Needs admin on .+/);
+      await userEvent.click(button);
+    }
+    expect(sentTo(REGISTER)).toEqual([]);
+  });
+
+  it("a restored card can neither accept nor reject", async () => {
+    const readAt = Date.UTC(2026, 8, 19, 8, 0);
+    const turn: Turn = {
+      id: "restored",
+      question: "What could be improved here?",
+      answer: "",
+      state: "card",
+      card: { op: "namespace.tune", args: {}, data: { ...TUNE, proposals: [VERB] }, readAt },
+      at: readAt,
+    };
+    useChat.setState({ id: "c1", namespace: "team", turns: [turn] });
+    render(<InsightsHarness />);
+    const item = draftOf(await screen.findByTestId("assistant-card"), VERB);
+    for (const name of ["Accept depends_on", "Reject depends_on"]) {
+      const button = within(item).getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(/^Read again to apply; this read is from /);
       await userEvent.click(button);
     }
     expect(sentTo(REGISTER)).toEqual([]);

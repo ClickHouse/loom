@@ -7511,7 +7511,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # prefixes), the categories, guide and policy, two reads for the extraction draft
     # (its writers, and which cited rows it wrote), one of the drafted tags' spellings,
     # and three per category draft (`max_category_proposals`, default 5). Then the
-    # document drafts: four document reads (counts, writers, the sample, the per-format
+    # ontology list, the relation-verb aggregate and one read of cited rows per verb draft
+    # (`max_ontology_proposals`, default 5); the `model` shape adds the entity-type call.
+    # Then the document drafts: four document reads (counts, writers, the sample, the per-format
     # coverage) and the per-source job read, one artifact read per sampled ingested
     # document (`namespace_tune_document_sample`, default 50), the sample (at most 8 Mi
     # characters of text and artifact in all) cut in process up to six times, and, when a
@@ -7857,6 +7859,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "review_policy": a call that changes the namespace's review rule, which reads the
     # fleet's schema versions and waits for its insert to be committed. Not measured.
     "namespace.register": {"review_policy": 150},
+    # "model": `draft_entity_types` waited for the model, up to
+    # `namespace_tune_types_timeout_s` (default 20 s), on top of the op's 8 s.
+    "namespace.tune": {"model": 28000},
     "session.brief_save": {
         "model": 90000,
     },

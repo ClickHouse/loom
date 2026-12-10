@@ -6,8 +6,8 @@ a value: the server computes the drafts again, once per call and before the firs
 and applies only a draft it would still propose, with the arguments it computed and the
 guard the draft's own op has. A draft that moved since it was read is refused, one that
 is no longer proposed is not applied, and one proposal's outcome never stops the next.
-The other targets (extraction instructions, deployment settings) keep their own route
-and are answered `not_applicable` without a read.
+The other targets (extraction instructions, deployment settings, ontology drafts) keep
+their own route and are answered `not_applicable` without a read.
 """
 
 from __future__ import annotations

@@ -649,7 +649,7 @@ The de-facto taxonomy of a namespace — tags + entities across its memories.
 
 ## `namespace.tune`
 
-Draft changes to a namespace's extraction rules, categories, guide and ontology from what its rows, its entity graph and the audit show, and to the chunking and extractor settings from what its…
+Draft changes to a namespace's rules, categories, guide, ontology and document settings.
 
 `POST /v1/namespace.tune` · MCP `loom_namespace_tune` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -659,7 +659,7 @@ Draft changes to a namespace's extraction rules, categories, guide and ontology 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `window_seconds` | `int` | `604800` | Ledger window the audit's usage checks cover, in seconds (default 7 days, 1 hour to 90 days). |
 | `sample_limit` | `int` | `5` | Supporting rows cited per proposal, 1 to 20 (default 5). |
-| `min_rows` | `int` | `5` | A tag or key prefix on at least this many live rows is drafted: a tag with no category of its name as a category, a prefix the guide does not name into the guide. |
+| `min_rows` | `int` | `5` | Least support for a draft (default 5): live rows for a tag or key prefix, memories and distinct facts for a relation verb, members for an entity type. |
 | `max_category_proposals` | `int` | `5` | Category drafts returned, most used tags first, 0 to 20 (default 5). |
 | `max_ontology_proposals` | `int` | `5` | Ontology drafts returned of each kind, relation verbs on the most memories first, 0 to 10 (default 5). |
 | `draft_entity_types` | `bool` | `False` | Also draft entity types: one model call over the namespace's most connected entities, for an admin of the namespace, under its spend cap (default false). |

@@ -32,10 +32,11 @@ TuneTarget = Literal[
 
 
 class NamespaceTuneInput(BaseModel):
-    """Draft changes to a namespace's extraction rules, categories, guide and ontology
-    from what its rows, its entity graph and the audit show, and to the chunking and
-    extractor settings from what its documents show. Read-only: nothing is changed, and
-    each draft names the write that would apply it for a person to approve."""
+    """Draft changes to a namespace's rules, categories, guide, ontology and document
+    settings. The rules, categories and guide come from what its rows and the audit show,
+    the ontology from its entity graph, and the chunking and extractor settings from its
+    documents. Read-only: nothing is changed, and each draft names the write that would
+    apply it for a person to approve."""
 
     org: str
     namespace: str
@@ -44,10 +45,10 @@ class NamespaceTuneInput(BaseModel):
     window_seconds: int = Field(default=7 * 86400, ge=3600, le=90 * 86400)
     # Supporting rows cited per proposal, 1 to 20 (default 5).
     sample_limit: int = Field(default=5, ge=1, le=20)
-    # A tag or key prefix on at least this many live rows is drafted: a tag with no
-    # category of its name as a category, a prefix the guide does not name into the
-    # guide. So is a relation verb on this many memories and distinct facts, and an
-    # entity type the model gives this many members (default 5).
+    # Least support for a draft (default 5): live rows for a tag or key prefix, memories
+    # and distinct facts for a relation verb, members for an entity type. A tag with no
+    # category of its name is drafted as a category, a prefix the guide does not name
+    # into the guide.
     min_rows: int = Field(default=5, ge=2, le=10_000)
     # Category drafts returned, most used tags first, 0 to 20 (default 5).
     max_category_proposals: int = Field(default=5, ge=0, le=20)
