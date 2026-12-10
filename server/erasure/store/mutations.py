@@ -150,7 +150,7 @@ def _mutation_sql(*, pending_only: bool, since: bool = False) -> str:
     pending = "AND is_done = 0 " if pending_only else ""
     after = "AND create_time >= {since:DateTime} " if since else ""
     return f"""
-        SELECT mutation_id, is_done, parts_to_do, latest_fail_reason
+        SELECT mutation_id, is_done, parts_to_do, latest_fail_reason, create_time
         FROM system.mutations
         WHERE database = {{db:String}} AND table = {{t:String}}
           {pending}{after}AND command LIKE {{pat:String}}
@@ -246,6 +246,40 @@ async def run_mutation(
         params={**params, **(stamp or {})},
         ch=ch or _default_client(),
         wait_s=wait_s,
+    )
+
+
+async def submit_mutation(
+    table: str,
+    *,
+    mutation: str,
+    where: str,
+    params: dict[str, Any],
+    tag: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """`ALTER TABLE {table} {mutation} WHERE {where}` carrying `tag`, submitted and not
+    waited for: the caller looks for it by tag at its next pass
+    (`find_pending_mutation`, `latest_mutation`)."""
+    await (ch or _default_client()).execute(
+        f"""
+        ALTER TABLE {table}
+        {mutation}
+        WHERE ({where})
+          AND ({{{_MUTATION_TAG_PARAM}:String}} = {{{_MUTATION_TAG_PARAM}:String}})
+        SETTINGS mutations_sync = 0
+        """,
+        params={**params, _MUTATION_TAG_PARAM: tag},
+    )
+
+
+async def kill_mutation(table: str, mutation_id: str, *, ch: _CHClient | None = None) -> None:
+    """Drop a failing mutation, which would hold back every later one on the table."""
+    db, name = split_table(table)
+    await (ch or _default_client()).execute(
+        "KILL MUTATION WHERE database = {db:String} AND table = {t:String}"
+        " AND mutation_id = {id:String}",
+        params={"db": db, "t": name, "id": mutation_id},
     )
 
 

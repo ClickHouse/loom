@@ -111,9 +111,9 @@ the restore are short in the meter and are not invoiced from it alone.
 Replicas of a build without the meter meter nothing, so a day is fully metered only when
 every process that served that day ran migration 172 (`172_usage_meter.sql`) or later.
 `loom.instances` keeps one row per process, its latest beat, stopped processes included,
-until the leader drops it an hour after that beat. So read every row at least once an hour,
-from the day's start until an hour after its end, with no filter on live or stopped
-processes or on the deployment:
+until the leader drops it an hour after that beat; only the newest row of each schema
+version stays. So read every row at least once an hour, from the day's start until an
+hour after its end, with no filter on live or stopped processes or on the deployment:
 
 ```sql
 SELECT min(schema_version)

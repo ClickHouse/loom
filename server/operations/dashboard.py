@@ -199,6 +199,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
         "router; a self-hosted dashboard has no org directory to show",
     ),
+    dict.fromkeys(
+        ("org.retention", "org.set_retention"),
+        "an org admin sets the org's default retention from the API or an SDK; the "
+        "Namespaces page shows each namespace's own retention, and the value the org "
+        "default gives is in namespace.get's effective retention",
+    ),
     # ---- a chat client's own feature
     dict.fromkeys(
         (

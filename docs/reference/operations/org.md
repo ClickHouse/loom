@@ -97,6 +97,24 @@ The org's current setting; enabled and unlocked when it was never set.
 | `locked` | `bool` | Whether a platform admin locked the setting: its admins cannot switch it on. |
 | `locked_by` | `str` | The platform admin who set the lock; "" when unlocked. |
 
+## `org.retention`
+
+The org's default retention; 0 when it was never set.
+
+`POST /v1/org.retention` · MCP `loom_org_retention` · role `org_admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `retention_days` | `int` | The org's default retention in days; 0 when it sets none. |
+| `updated_by` | `str` | Who made the last change; "" when it was never set. |
+| `retention_changed_at` | `datetime \| None` | When the value last changed (UTC), None when it was never set. |
+| `retention_applies_by` | `datetime \| None` | When a change of the value reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
+
 ## `org.set_model_calls`
 
 Switch the org's model calls off or on.
@@ -119,6 +137,25 @@ Switch the org's model calls off or on.
 | `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set; while off, when it was switched off, whatever else changed since. |
 | `locked` | `bool` | Whether a platform admin locked the setting: its admins cannot switch it on. |
 | `locked_by` | `str` | The platform admin who set the lock; "" when unlocked. |
+
+## `org.set_retention`
+
+Set the org's default retention.
+
+`POST /v1/org.set_retention` · MCP `loom_org_set_retention` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `retention_days` | `int` | required | Days the rows of the org's namespaces without their own retention_days are kept; 0 removes the default (each table's own default applies). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `retention_days` | `int` | The org's default retention in days; 0 when it sets none. |
+| `updated_by` | `str` | Who made the last change; "" when it was never set. |
+| `retention_changed_at` | `datetime \| None` | When the value last changed (UTC), None when it was never set. |
+| `retention_applies_by` | `datetime \| None` | When a change of the value reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
 
 ## `org.update`
 

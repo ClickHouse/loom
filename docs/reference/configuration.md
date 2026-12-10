@@ -2036,9 +2036,16 @@ Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage
 | `LOOM_RETENTION_CONVERSATIONS_DAYS` | `int` | `0` |  | Days `loom.conversations` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_CHUNKS_DAYS` | `int` | `0` |  | Days `loom.chunks` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_DOCUMENTS_DAYS` | `int` | `0` |  | Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it. |
-| `LOOM_RETENTION_RECONCILE_ENABLED` | `bool` | `True` |  | The supervisor re-applies table TTLs from settings + namespace rows on this timer as metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL recalculates each part's recorded expiry (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge. Also runs the retention_recalc worker. |
-| `LOOM_RETENTION_RECONCILE_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between TTL re-apply passes, and between retention_recalc passes. |
+| `LOOM_RETENTION_RECONCILE_ENABLED` | `bool` | `True` |  | The supervisor re-applies table TTLs from settings + namespace rows on this timer as metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL recalculates each part's recorded expiry (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge. Also runs the retention_recalc, retention_restamp and retention_backfill workers. |
+| `LOOM_RETENTION_RECONCILE_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between TTL re-apply passes, and between the passes of those workers. |
 | `LOOM_NAMESPACE_RETENTION_CACHE_TTL_S` | `int` | `60` | live | Seconds a writer keeps a namespace's and its org's retention for the stamps it writes on each row; a change reaches new rows within this time. |
+| `LOOM_RETENTION_RESTAMP_INTERVAL_S` | `int` | `86400` | live | Seconds between the daily restamp runs of one table, which write a retention change onto the rows written before it. |
+| `LOOM_RETENTION_RESTAMP_STATEMENTS_PER_RUN` | `int` | `50` | live | Statements one restamp run of a table sends; past them its changes wait for the next run. |
+| `LOOM_RETENTION_RESTAMP_PAIRS_PER_ORG` | `int` | `10000` | live | Namespaces (an org's default counts as one) of one org a daily restamp run takes, so one org's backlog delays only itself. |
+| `LOOM_RETENTION_RESTAMP_REWRITE_INTERVAL_S` | `int` | `604800` | live | Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, or every table without lightweight updates); one such run does the daily and the hold work together. |
+| `LOOM_RETENTION_HOLD_RESTAMP_INTERVAL_S` | `int` | `21600` | live | Seconds between the hold restamps of a table, which restamp the namespaces whose retention was lengthened and empty its hold list. One starts early, never within an hour of the last, once the list is half full or an org reaches its share. |
+| `LOOM_RETENTION_HOLD_PAIRS_PER_ORG` | `int` | `500` | live | Lengthened namespaces of one org a table's hold list carries at once; a lengthening past it answers 503 with a Retry-After until the next hold restamp. |
+| `LOOM_RETENTION_PATCH_FOLD_AGE_S` | `int` | `604800` | live | Seconds a lightweight update's patch part may stay unfolded before the restamp worker recalculates its partition, which folds it into the parts. |
 
 ### Storage tiering
 

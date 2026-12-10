@@ -271,6 +271,18 @@ _WORKERS: tuple[_Worker, ...] = (
         "retention_reconcile_interval_seconds",
     ),
     _Worker(
+        "retention_backfill",
+        "server.erasure.workers.retention_backfill",
+        "retention_reconcile_enabled",
+        "retention_reconcile_interval_seconds",
+    ),
+    _Worker(
+        "retention_restamp",
+        "server.erasure.workers.retention_restamp",
+        "retention_reconcile_enabled",
+        "retention_reconcile_interval_seconds",
+    ),
+    _Worker(
         "document_blob_gc",
         "server.knowledge.workers.blob_gc",
         "document_blob_gc_enabled",
@@ -843,6 +855,8 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "erasure_reclaim": "rewrites parts without the rows an erasure already deleted",
     "retention_reconcile": "sets table TTLs, which delete by age",
     "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
+    "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",
+    "retention_restamp": "writes a retention change onto older rows, so TTLs delete by age",
     "document_blob_gc": "deletes originals no live document names",
     "namespace_gc": "erases idle bench namespaces: a deletion",
     "pg_retention_sweep": "deletes rows past their retention, by age",

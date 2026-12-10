@@ -12176,14 +12176,15 @@ type NamespaceRegisterOntologyOutput struct {
 
 // NamespaceRegisterOutput is the response from namespace.register.
 type NamespaceRegisterOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Registered  bool               `json:"registered"`
-	Namespace   string             `json:"namespace"`
-	UpdatedAt   string             `json:"updated_at"`
-	Visibility  *string            `json:"visibility,omitempty"`
+	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored           *bool              `json:"mirrored,omitempty"`
+	Degraded           *[]string          `json:"degraded,omitempty"`
+	Registered         bool               `json:"registered"`
+	Namespace          string             `json:"namespace"`
+	UpdatedAt          string             `json:"updated_at"`
+	Visibility         *string            `json:"visibility,omitempty"`
+	RetentionAppliesBy Optional[string]   `json:"retention_applies_by,omitempty"`
 }
 
 // NamespaceRestoreInput is the request to namespace.restore.
@@ -12808,6 +12809,24 @@ type OrgModelCallsOutput struct {
 	LockedBy    *string            `json:"locked_by,omitempty"`
 }
 
+// OrgRetentionInput is the request to org.retention.
+type OrgRetentionInput struct {
+	Org string `json:"org"`
+}
+
+// OrgRetentionOutput is the response from org.retention.
+type OrgRetentionOutput struct {
+	IgnoredArgs        *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored           *bool              `json:"mirrored,omitempty"`
+	Degraded           *[]string          `json:"degraded,omitempty"`
+	Org                string             `json:"org"`
+	RetentionDays      *int64             `json:"retention_days,omitempty"`
+	UpdatedBy          *string            `json:"updated_by,omitempty"`
+	RetentionChangedAt Optional[string]   `json:"retention_changed_at,omitempty"`
+	RetentionAppliesBy Optional[string]   `json:"retention_applies_by,omitempty"`
+}
+
 // OrgSetModelCallsInput is the request to org.set_model_calls.
 type OrgSetModelCallsInput struct {
 	Org     string         `json:"org"`
@@ -12818,6 +12837,15 @@ type OrgSetModelCallsInput struct {
 
 // OrgSetModelCallsOutput is the response from org.set_model_calls.
 type OrgSetModelCallsOutput = OrgModelCallsOutput
+
+// OrgSetRetentionInput is the request to org.set_retention.
+type OrgSetRetentionInput struct {
+	Org           string `json:"org"`
+	RetentionDays int64  `json:"retention_days"`
+}
+
+// OrgSetRetentionOutput is the response from org.set_retention.
+type OrgSetRetentionOutput = OrgRetentionOutput
 
 // OrgUpdateInput is the request to org.update.
 type OrgUpdateInput struct {

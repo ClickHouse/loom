@@ -1488,6 +1488,8 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.update", true, false, &[], &[]),
     ("org.set_model_calls", true, false, &["org"], &[]),
     ("org.model_calls", true, false, &["org"], &[]),
+    ("org.set_retention", true, false, &["org"], &[]),
+    ("org.retention", true, false, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -59213,6 +59215,8 @@ pub struct NamespaceRegisterOutput {
     pub updated_at: String,
     #[serde(default = "default_namespace_register_output_visibility")]
     pub visibility: NamespaceRegisterOutputVisibility,
+    #[serde(default = "default_namespace_register_output_retention_applies_by")]
+    pub retention_applies_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63581,6 +63585,52 @@ impl OrgModelCallsInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OrgRetentionOutput {
+    pub org: String,
+    #[serde(default = "default_org_retention_output_retention_days")]
+    pub retention_days: Integer,
+    #[serde(default = "default_org_retention_output_updated_by")]
+    pub updated_by: String,
+    #[serde(default = "default_org_retention_output_retention_changed_at")]
+    pub retention_changed_at: Option<String>,
+    #[serde(default = "default_org_retention_output_retention_applies_by")]
+    pub retention_applies_by: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgRetentionInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+}
+impl Default for OrgRetentionInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl OrgRetentionInput {
+    pub fn new() -> Self {
+        Self { org: None }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgRetentionOutput>, crate::CallFailure> {
+        client.call("org.retention", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OrgSetModelCallsInput {
     #[serde(
         default,
@@ -63633,6 +63683,37 @@ impl OrgSetModelCallsInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<OrgModelCallsOutput>, crate::CallFailure> {
         client.call("org.set_model_calls", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgSetRetentionInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub retention_days: Integer,
+}
+impl OrgSetRetentionInput {
+    pub fn new(retention_days: impl Into<Integer>) -> Self {
+        Self {
+            org: None,
+            retention_days: retention_days.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgRetentionOutput>, crate::CallFailure> {
+        client.call("org.set_retention", &self, options).await
     }
 }
 
@@ -85160,6 +85241,9 @@ fn default_ontology_entry_cardinality() -> String {
 fn default_namespace_register_output_visibility() -> NamespaceRegisterOutputVisibility {
     serde_json::from_str("\"private\"").expect("schema default")
 }
+fn default_namespace_register_output_retention_applies_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_register_category_output_written() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -85611,6 +85695,18 @@ fn default_org_model_calls_output_locked() -> bool {
 }
 fn default_org_model_calls_output_locked_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_retention_output_retention_days() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_org_retention_output_updated_by() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_org_retention_output_retention_changed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_org_retention_output_retention_applies_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_policy_delete_output_widening() -> bool {
     serde_json::from_str("false").expect("schema default")

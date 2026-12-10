@@ -410,7 +410,9 @@ OpName = Literal[
     "org.get",
     "org.list",
     "org.model_calls",
+    "org.retention",
     "org.set_model_calls",
+    "org.set_retention",
     "org.update",
     "policy.check",
     "policy.decisions",
@@ -880,7 +882,9 @@ OP_NAMES: tuple[str, ...] = (
     "org.get",
     "org.list",
     "org.model_calls",
+    "org.retention",
     "org.set_model_calls",
+    "org.set_retention",
     "org.update",
     "policy.check",
     "policy.decisions",
@@ -5395,6 +5399,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "org.retention": OpSpec(
+        "org.retention",
+        "OrgRetentionInput",
+        "OrgRetentionBody",
+        "OrgRetentionOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
+        False,
+        False,
+    ),
     "org.set_model_calls": OpSpec(
         "org.set_model_calls",
         "OrgSetModelCallsInput",
@@ -5404,6 +5420,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         100,
+        True,
+        False,
+    ),
+    "org.set_retention": OpSpec(
+        "org.set_retention",
+        "OrgSetRetentionInput",
+        "OrgSetRetentionBody",
+        "OrgRetentionOutput",
+        True,
+        "org_admin",
+        "experimental",
+        400,
         True,
         False,
     ),
@@ -22978,6 +23006,7 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     namespace: Required[str]
     updated_at: Required[str]  # date-time as ISO-8601 text
     visibility: NotRequired[Literal["private", "public"]]
+    retention_applies_by: NotRequired[Optional[str]]
 
 
 class NamespaceRegisterCategoryInput(TypedDict, total=False):
@@ -24023,6 +24052,22 @@ class OrgModelCallsOutput(TypedDict, total=False):
     locked_by: NotRequired[str]
 
 
+class OrgRetentionInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class OrgRetentionBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class OrgRetentionOutput(TypedDict, total=False):
+    org: Required[str]
+    retention_days: NotRequired[int]
+    updated_by: NotRequired[str]
+    retention_changed_at: NotRequired[Optional[str]]
+    retention_applies_by: NotRequired[Optional[str]]
+
+
 class OrgSetModelCallsInput(TypedDict, total=False):
     org: Required[str]
     enabled: Required[bool]
@@ -24035,6 +24080,16 @@ class OrgSetModelCallsBody(TypedDict, total=False):
     enabled: Required[bool]
     reason: NotRequired[str]
     locked: NotRequired[Optional[bool]]
+
+
+class OrgSetRetentionInput(TypedDict, total=False):
+    org: Required[str]
+    retention_days: Required[int]
+
+
+class OrgSetRetentionBody(TypedDict, total=False):
+    org: NotRequired[str]
+    retention_days: Required[int]
 
 
 class OrgUpdateInput(TypedDict, total=False):

@@ -11,11 +11,14 @@ never reads the namespace directory itself: identity fills the seam.
 
 from __future__ import annotations
 
+import contextvars
+import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
 from server.core.ch_names import logical, split_table
+from server.core.errors import BackendUnavailableError
 
 STAMPED_TABLES: frozenset[str] = frozenset(
     {
@@ -36,8 +39,27 @@ STAMP_COLUMNS: tuple[str, ...] = ("retention_days", "org_retention_days", "warm_
 # What a retention change time (`loom.namespaces.retention_changed_at`) reads before any.
 EPOCH = datetime(1970, 1, 1)
 
-# (client, table, rows): sets STAMP_COLUMNS on every row, or raises.
-RowStamper = Callable[[Any, str, list[dict[str, Any]]], Awaitable[None]]
+
+def read_time(value: Any) -> datetime:
+    """A time column of the retention tables as read: naive UTC, EPOCH for none."""
+    return value.replace(tzinfo=None) if isinstance(value, datetime) else EPOCH
+
+
+# A stamp no namespace.register value reaches (it caps retention_days at 36,500): forever.
+FOREVER_DAYS = 65535  # not a setting: the largest UInt16, read as forever by every clause
+
+# Bytes a retention statement renders to, bound values included: under ClickHouse's
+# default 256 KiB max_query_size whatever the server's own.
+STATEMENT_BYTES = 196_608  # not a setting: follows ClickHouse's default max_query_size
+
+# (client, table, rows): sets STAMP_COLUMNS on every row and answers the monotonic time
+# the oldest stamp it used was read at, or raises.
+RowStamper = Callable[[Any, str, list[dict[str, Any]]], Awaitable[float]]
+
+# The monotonic time by which the batch being inserted must start its attempt.
+_SEND_BY: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "loom_retention_send_by", default=None
+)
 
 _stamper: RowStamper | None = None
 
@@ -52,15 +74,63 @@ def stamped(table: str) -> bool:
     return f"{logical(db)}.{name}" in STAMPED_TABLES
 
 
-async def stamp_rows(ch: Any, table: str, rows: list[dict[str, Any]]) -> None:
+def cache_cap_s() -> int:
+    """The longest a writer may keep a stamp, which the restamp's eligibility delay
+    counts."""
+    from server.settings.catalog import retention_cache_cap_s
+
+    return retention_cache_cap_s()
+
+
+async def stamp_rows(ch: Any, table: str, rows: list[dict[str, Any]]) -> float | None:
     """Stamp `rows` bound for `table`; nothing for a table outside STAMPED_TABLES.
-    Raises when no stamper is registered: a row stamped 0 would follow the table
-    default, which can delete it sooner than its namespace asked."""
+    Answers the latest monotonic time an attempt to insert them may start at (None
+    when nothing was stamped, or on a ClickHouse-only deployment). Raises when no
+    stamper is registered: a row stamped 0 would follow the table default, which can
+    delete it sooner than its namespace asked."""
     if not rows or not stamped(table):
-        return
+        return None
     if _stamper is None:
         raise RuntimeError(f"{table}: no retention stamper is registered (server.wiring.wire)")
-    await _stamper(ch, table, rows)
+    read_at = await _stamper(ch, table, rows)
+    from server.core import pg
+
+    # Only the ClickHouse + Postgres mode restamps rows, which counts on the deadline.
+    return read_at + cache_cap_s() if pg.enabled() else None
 
 
-__all__ = ["EPOCH", "STAMPED_TABLES", "STAMP_COLUMNS", "set_row_stamper", "stamp_rows", "stamped"]
+def send_by(deadline: float | None) -> contextvars.Token[float | None]:
+    """Inside the insert that stamped its rows: the time its attempts must start by."""
+    return _SEND_BY.set(deadline)
+
+
+def reset_send_by(token: contextvars.Token[float | None]) -> None:
+    _SEND_BY.reset(token)
+
+
+def refuse_late_send(table: str) -> None:
+    """Raise a retryable error when the batch's stamps were read longer ago than a
+    writer may keep them: the restamp of a change counts on every row stamped from an
+    older value having landed by the change plus the cap and one insert's deadline."""
+    deadline = _SEND_BY.get()
+    if deadline is not None and time.monotonic() > deadline:
+        raise BackendUnavailableError(
+            f"{table}: the retention stamps of this batch are too old to send; retry"
+        )
+
+
+__all__ = [
+    "EPOCH",
+    "FOREVER_DAYS",
+    "STAMPED_TABLES",
+    "STAMP_COLUMNS",
+    "STATEMENT_BYTES",
+    "cache_cap_s",
+    "read_time",
+    "refuse_late_send",
+    "reset_send_by",
+    "send_by",
+    "set_row_stamper",
+    "stamp_rows",
+    "stamped",
+]
