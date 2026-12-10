@@ -41,6 +41,7 @@ from server.tasks.domain.revision_outcomes import (
     answer_statement,
     entries_of,
     listed_runs,
+    names_listed_revision,
     names_listed_version,
     no_item_statement,
     report_counts,
@@ -185,13 +186,15 @@ async def _report_named(input: RunRevisionRunsInput) -> tuple[dict[str, Any] | N
 
 
 def _opened(row: Mapping[str, Any], revisions: Sequence[Revision | None]) -> OpenedReport:
-    """The report an answer was opened from, with whether `revisions` list its version."""
+    """The report an answer was opened from, with whether it names one of `revisions`
+    and whether one of them holds its version."""
     version = int(row["target_version"])
     return OpenedReport(
         str(row["report_id"]),
         str(row["state"]),
         str(version) if version else "",
         str(row["resolution_revision"]),
+        names_listed_revision(revisions, version, str(row["target_sha256"])),
         names_listed_version(revisions, version),
     )
 

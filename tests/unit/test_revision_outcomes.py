@@ -867,7 +867,7 @@ def test_the_statement_says_the_report_counts() -> None:
         found + " 1 problem report on this item names no revision listed here."
         " Only the newest 500 problem reports on this item were read."
     )
-    listed = ro.OpenedReport("r-1", "resolved", "7", "9", listed=True)
+    listed = ro.OpenedReport("r-1", "resolved", "7", "9", listed=True, version_held=True)
     assert answer(report=listed) == (
         found + " Opened from problem report r-1 (resolved). It names version 7, listed"
         " here. Version 9 resolved it."
@@ -877,6 +877,11 @@ def test_the_statement_says_the_report_counts() -> None:
         found + " 1 problem report on this item names no revision listed here."
         " Opened from problem report r-1 (open). It names version 7, which is not among"
         " the revisions listed."
+    )
+    by_content = ro.OpenedReport("r-1", "open", "7", listed=True)
+    assert answer(report=by_content) == (
+        found + " Opened from problem report r-1 (open). It names version 7, whose content"
+        " is listed here."
     )
     assert answer(report=ro.OpenedReport("r-1", "taken")).endswith(
         " Opened from problem report r-1 (taken). It names no version."
@@ -896,6 +901,50 @@ def test_the_statement_says_the_report_counts() -> None:
         "Problem report r-1 (open) is about a mirrored copy, which has no read record in"
         " this namespace."
     )
+
+
+def test_an_opened_report_is_listed_by_the_rule_that_counts_it() -> None:
+    """The sentence of an answer opened from a report says the report names a listed
+    revision exactly when the counts of the same answer tie it to one. Fails when a
+    report tied by its hash reads as not listed, or one at a version two revisions hold
+    reads as listed."""
+    from server.tasks.app import revision_runs as h
+
+    both = [Revision(H1, (V1, V2)), Revision(H2, (V2, V3))]
+    # Revision A's hash at a version no listed revision holds names A.
+    assert ro.names_listed_revision([A], V2, H1) is True
+    # A version two listed revisions hold names neither.
+    assert ro.names_listed_revision(both, V2, H3) is False
+    assert ro.names_listed_revision([A, None, B], V2, H3) is True
+    assert ro.names_listed_revision([A, None], V2, H3) is False
+    assert ro.names_listed_revision([A], 0, "") is False
+
+    def sentence(revisions: list[Revision | None], version: int, sha256: str) -> str:
+        """What the handler says of a stored report against `revisions`, once it agrees
+        with the count of the same report."""
+        row = {
+            "report_id": "r-1",
+            "state": "open",
+            "target_version": version,
+            "target_sha256": sha256,
+            "resolution_revision": "",
+        }
+        opened = h._opened(row, revisions)
+        counted = ro.report_counts(revisions, [_report("r-1", version, sha256)])
+        assert opened.listed is (counted.other == 0)
+        return ro.report_statement(opened).removeprefix("Opened from problem report r-1 (open). ")
+
+    assert sentence([A, B], V1, H1) == f"It names version {V1}, listed here."
+    assert sentence([A, B], V2, H3) == f"It names version {V2}, listed here."
+    # The row moved to a version no read was served at, with the content of revision A.
+    assert sentence([A], V2, H1) == f"It names version {V2}, whose content is listed here."
+    assert sentence(both, V2, H3) == (
+        f"It names version {V2}, which is not among the revisions listed."
+    )
+    assert sentence([A], V3, H3) == (
+        f"It names version {V3}, which is not among the revisions listed."
+    )
+    assert sentence([A], 0, "") == "It names no version."
 
 
 def test_a_report_id_with_a_key_or_a_kind_is_refused_and_so_is_neither() -> None:

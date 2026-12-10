@@ -471,6 +471,7 @@ def revision_statement(
 class OpenedReport(NamedTuple):
     """The problem report an answer was opened from, as the answer prints it: `version`
     and `resolved_by` are decimal text, empty when the report names none. `listed` says
+    whether the report names a listed revision, as the counts tie it, and `version_held`
     whether a listed revision holds `version`."""
 
     report_id: str
@@ -478,6 +479,13 @@ class OpenedReport(NamedTuple):
     version: str = ""
     resolved_by: str = ""
     listed: bool = False
+    version_held: bool = False
+
+
+def names_listed_revision(revisions: Sequence[Revision | None], version: int, sha256: str) -> bool:
+    """Whether a report that stored `version` and `sha256` names one of `revisions`, by
+    the rule of `report_counts`."""
+    return report_counts(revisions, [ReportRef("", "", version, sha256, 0)]).other == 0
 
 
 def names_listed_version(revisions: Iterable[Revision | None], version: int) -> bool:
@@ -487,14 +495,17 @@ def names_listed_version(revisions: Iterable[Revision | None], version: int) -> 
 
 def report_statement(report: OpenedReport) -> str:
     """The sentences of an answer opened from `report`: the report, the version it names
-    and whether that version is listed, and the version that resolved it."""
+    and whether the revision it names is listed, and the version that resolved it."""
     parts = [f"Opened from problem report {report.report_id} ({report.state})."]
     if not report.version:
         parts.append("It names no version.")
-    elif report.listed:
+    elif not report.listed:
+        parts.append(f"It names version {report.version}, which is not among the revisions listed.")
+    elif report.version_held:
         parts.append(f"It names version {report.version}, listed here.")
     else:
-        parts.append(f"It names version {report.version}, which is not among the revisions listed.")
+        # Tied by its hash: the listed revision has the content, at other versions.
+        parts.append(f"It names version {report.version}, whose content is listed here.")
     if report.resolved_by:
         parts.append(f"Version {report.resolved_by} resolved it.")
     return " ".join(parts)
