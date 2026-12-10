@@ -139,7 +139,11 @@ describe("Environment configuration reset", () => {
     // The status poll does not clear the refusal.
     await waitFor(() => expect(getModelStatus).toHaveBeenCalledTimes(2), { timeout: 4000 });
     expect(screen.getByText(/Couldn't discard the change: .*step: publish/)).toBeTruthy();
-  });
+    // Nor does a failed poll hide it behind its own message.
+    vi.mocked(getModelStatus).mockRejectedValue(new ApiError({ status: 503, message: "ClickHouse did not answer" }));
+    expect(await screen.findByText(/Couldn't load model settings/, {}, { timeout: 4000 })).toBeTruthy();
+    expect(screen.getByText(/Couldn't discard the change: .*step: publish/)).toBeTruthy();
+  }, 10000);
 
   it("retries the displayed failed job and refreshes its checkpoint status", async () => {
     const pending = {

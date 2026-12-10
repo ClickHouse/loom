@@ -86,7 +86,7 @@ export function ModelsSettings() {
         const next = await getModelStatus(controller.signal);
         if (!controller.signal.aborted) {
           setStatus(next);
-          // A confirmation answers one failure: a retry that fails again asks anew.
+          // The confirmation clears once a poll sees the change no longer failed.
           if (next.pending?.state !== "failed") setConfirmDiscard(false);
           setLoadError("");
         }
@@ -118,7 +118,8 @@ export function ModelsSettings() {
         {status.source === "dashboard" ? "saved dashboard settings" : "server environment"}. Saved dashboard settings
         take precedence over environment defaults.
       </p>
-      {(loadError || error) && <Alert role="alert" state="danger" size="small" text={loadError || error} />}
+      {loadError && <Alert role="alert" state="danger" size="small" text={loadError} />}
+      {error && <Alert role="alert" state="danger" size="small" text={error} />}
       {status.source === "dashboard" && !status.pending && (
         <div className="rounded-lg border border-border p-4">
           {confirmReset ? (
