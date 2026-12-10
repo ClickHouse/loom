@@ -46,12 +46,13 @@ async def find_expired_candidates(
     hides these rows from get/search; the sweep gives them their post-action.
     """
     ch = ch or _default_client()
-    # A namespace with `retention_days` is deleted by its own table TTL
-    # (`storage.retention_overrides`, keyed on
+    # Under the ClickHouse authority a namespace with `retention_days` is deleted by its
+    # own table TTL (`storage.retention_overrides`, keyed on
     # coalesce(expires_at, created_at + N)); a version row the sweep writes
     # there is already past that TTL and the next merge drops it, so the live
-    # row stays and every pass rewrites it. Those rows are the TTL's.
-    extra = _NOT_TTL_MANAGED + _NOT_LOCKED_AGAINST_EXPIRY
+    # row stays and every pass rewrites it. Those rows are the TTL's. Under the
+    # Postgres authority loom.memory has no retention TTL: every row is the sweep's.
+    extra = ("" if pg.enabled() else _NOT_TTL_MANAGED) + _NOT_LOCKED_AGAINST_EXPIRY
     params: dict[str, Any] = {"lim": int(batch_size)}
     if org_filter:
         extra += " AND org = {org_filter:String}"

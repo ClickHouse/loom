@@ -34,7 +34,9 @@ The journal, numbering, runner directives and the rules for writing a migration 
   heartbeats or has a query running.
 - **Mutations.** A file is recorded only once its mutations are done. A failed mutation,
   or one running past `LOOM_MIGRATE_MUTATION_WAIT_S` (default 600), fails the file and
-  stops the boot with the file named in the log.
+  stops the boot with the file named in the log. The next boot finds a mutation still
+  running in `system.mutations` and waits on it instead of issuing its statement again
+  ([migrations](../development/migrations.md)).
 - **Key changes.** A migration that changes a sort or partition key rebuilds an empty table
   itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py` for that
   table before the deploy; the strict dry run catches it. Loom Lite copies the rows at boot
@@ -771,7 +773,7 @@ A build that does not read an entry's `indexer` treats an entry of
 remote, and indexes the entry from its indexed commit once it has one, or reports its
 fetch tier failing where it cannot reach the remote. Remove such an entry before the
 rollback to avoid the clone (rule 152).
-Before rolling back to a build before `171_code_paths_staging.sql`, stop the apply of
+Before rolling back to a build before `172_code_paths_staging.sql`, stop the apply of
 shipped indexes with no shipment half applied: that build answers from the index without
 saying that one is. Set `LOOM_CODE_PATHS_APPLY_ENABLED=false` on every process, which
 stops the `code_paths_apply` worker and refuses uploads with `SHIPMENTS_OFF`. Then read
@@ -785,7 +787,7 @@ runs to its end.
 After the rollback, an index another Loom instance shipped stays at its last applied
 shipment: the pending batches are not applied and expire, both operations answer as
 unknown, and the older build's workers take the entry over as the paragraph above says
-(rule 168).
+(rule 171).
 Turn `LOOM_PG_PAYLOAD_CLEAR_ENABLED` off before rolling back, and on again no sooner
 than one clearing horizon after the newer build serves alone again; once a clearing pass
 has run, run `loom reconcile` only with a build that carries

@@ -2208,14 +2208,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      the projection yet is read in the table's order. The migration waits for the
      mutation ([upgrades](../operations/upgrades.md#how-migrations-run)): one that
      outlasts `LOOM_MIGRATE_MUTATION_WAIT_S` stops the boot with the file unrecorded
-     and goes on in ClickHouse, and the next boot runs the file again, each statement
-     of which can run twice. After a rollback the projection and the settings stay
-     and N-1 keeps writing through them. `tests/integration/test_graph_link_projection.py`
-     checks that the reads by fact use the projection, that parts stored before the
-     migration carry it afterwards, that a link delete and an erasure remove their
-     links from it, and that the file runs twice. The mixed-version gate has N-1
-     insert a row link and then delete it, and checks that the link enters and then
-     leaves the projection.
+     and goes on in ClickHouse, and the next boot runs the file again: its metadata
+     statements run twice, and a `MATERIALIZE PROJECTION` whose mutation is still
+     running is waited on instead of being issued again. After a rollback the
+     projection and the settings stay and N-1 keeps writing through them.
+     `tests/integration/test_graph_link_projection.py` checks that the reads by fact
+     use the projection, that parts stored before the migration carry it afterwards,
+     that a link delete and an erasure remove their links from it, and that the file
+     runs twice. The mixed-version gate has N-1 insert a row link and then delete it,
+     and checks that the link enters and then leaves the projection.
 125. **A list ordered by date** (`order` on `knowledge.list`; no migration): N answers
      `order: "recent"` with the documents newest first by the `dated_at` column of rule
      106, which N's schema holds before N serves, and issues for that order a cursor
@@ -3083,14 +3084,77 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      rollout, and a rollback needs no step. `tests/unit/test_knowledge_use_guidance.py`
      checks the value, and the mixed-version gate does not check this rule.
 
-168. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+168. **Rows carry their retention stamps** (migration 171: `retention_days`,
+     `org_retention_days` and `warm_days` on the tables under namespace retention,
+     `retention_changed_at` and `retention_lowered_at` on `loom.namespaces`,
+     `loom.org_retention` and `loom.retention_restamps`): N-1 inserts without the stamp
+     columns. Its rows read 0 there, and so does a `memory_versions_mv` copy of one,
+     except on the tables whose writes keep a newer build's columns (rule 2): an N-1
+     write to `loom.memory` or `loom.documents` takes the previous version's stamps.
+     N-1's `namespace.register` writes a directory row without the two change times, so
+     any N-1 register sets them back to 0, and an N-1 retention change sets neither. No
+     TTL reads a stamp in this release: every clause still names each namespace, so a
+     wrong stamp expires nothing. The release whose clauses read the stamps trusts
+     neither the stamps nor the change times written while N-1 served. Before a clause
+     reads a table's stamps, it sets every row's stamps to its namespace's current
+     values: each nonzero value where the stamp differs, and 0 on the rows of namespaces
+     whose own value is 0. It starts that only once no process older than itself is live.
+     An N-1 lowering is not recalculated, as before this migration, and an N-1 register
+     that resets `retention_lowered_at` drops a pending recalculation; those parts record
+     the new expiry at their next merge. Only the lease holder runs the reconcile pass
+     and the `retention_recalc` worker; an N-1 holder still holds a table's MODIFY TTL
+     behind unfinished mutations, an N holder sends it at once. A rollback needs no step:
+     N-1 ignores the columns and the two tables.
+     `tests/unit/test_retention_stamp_census.py` checks that every insert outside
+     `ch.insert` sets its target's stamps; the mixed-version gate does not check this
+     rule.
+
+169. **A delegated token's standing and role in the listings, and `delegated` on
+     `/v1/whoami`** (no migration): for a token with a `creator` claim, N's `code.repos`
+     lists the token's own grant or request as `my_status` and the role its gate admits
+     as `my_role` (`authz.delegated_role`), N's `tracker.source.list` lists that role as
+     `held_role` beside the token's own `member_role` and `pending_role`, and N's whoami
+     says `delegated`. N-1 lists the creator's standing and uncapped role, no
+     `held_role` and no `delegated`. N's dashboard reads a namespace without `held_role`
+     through `member_role`, and a whoami without `delegated` as a token that is not
+     delegated, as N-1's dashboard does; N-1's dashboard ignores the new fields and
+     reads N's `my_status` and `member_role` as membership. So a tab whose reads a
+     replica of the other build answered offers a delegated token what N-1's dashboard
+     offers: a Leave that ends nothing, verbs above the token's claim, or a grant of its
+     own read as access. A restricted or closed repository the token holds only by a row
+     of its own is listed by N's `code.repos` and named in N's refusals, and N-1 answers
+     it as a name that does not exist. The server checks every call on both builds, so
+     the window admits nothing more, and it lasts until the tab reads again from one
+     build. No gate holds the rollout. `tests/unit/test_code_repos_maintainer_truth.py`,
+     `tests/unit/test_tracker_source_list.py`, `tests/unit/test_auth_routes.py` and
+     `frontend/src/lib/trackerSources.test.ts` check N's side, and the mixed-version
+     gate does not check this rule.
+
+170. **A person-authorized worker account** (the source worker and the worker routes
+     file, no migration): N serves `POST /v1/worker-connect/start` and
+     `/v1/worker-connect/finish`, which call the worker's two authorization routes for a
+     profile the routes file marks `person_authorization`. A server one release behind
+     serves neither route (404), never calls the worker's authorization routes, and
+     refuses to load a routes file that holds the key. A worker one release behind
+     refuses to start on a configuration that holds an authorization block, and reads a
+     connection record a newer worker wrote for an authorized account as `unavailable`.
+     So every worker replica is upgraded first, then every server replica, and only then
+     are the block and the key added. Before a rollback the key is removed from the
+     routes file; accounts a person authorized stop reading on an older worker, and each
+     person connects again after it. `tests/unit/test_mcp_worker_route_config.py` and
+     `tests/integration/test_worker_authorize_routes.py` check the server's half,
+     `source_worker/tests/test_profile_authorization.py` and
+     `source_worker/tests/test_authorization.py` the worker's, and the mixed-version
+     gate does not check this rule.
+
+171. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
-     `171_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
+     `172_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
      applies a batch. Its ingest pass and tier workers treat an entry another Loom
      instance indexes as their own (rule 152) and write the state the apply writes, and
      its answers do not say that a shipment is half applied. So while any live replica's
-     schema version is below 171, or no heartbeat has been read, N refuses
+     schema version is below 172, or no heartbeat has been read, N refuses
      `code.paths_ingest` with a 503 and a 30-second retry: no batch exists before the
      fleet is on N. The apply worker asks the same check before it takes a batch,
      because a replica of N-1 can join after a batch was staged, as in a rollback: a
@@ -3155,7 +3219,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the reference (rule 145; skipped where the base build has no report table);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 168);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 171);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

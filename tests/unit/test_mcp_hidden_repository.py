@@ -734,6 +734,20 @@ def test_a_closed_repository_keeps_the_refusal_that_names_it_for_its_member_and_
     assert body["code"] == "AUTH_INSUFFICIENT" and body["namespace"] == SHOWN
 
 
+@pytest.mark.parametrize("holder", ["ann@example.com", "bob"], ids=["creator", "token"])
+def test_a_closed_repository_keeps_the_refusal_that_names_it_for_a_delegated_token(
+    world: _World, monkeypatch: pytest.MonkeyPatch, holder: str
+) -> None:
+    """`code.repos` lists a closed repository to a delegated token where its creator or the
+    token's own subject holds a row (so a leave reaches the token's own), and so does the
+    screen."""
+    _closed_shown(world, monkeypatch)
+    _no_creator_checks(monkeypatch)
+    world.grants[(SHOWN, holder)] = Role.VIEWER
+    body = _body(_screen(SHOWN, TOKENS["delegated token"], WRITE_TOOL))
+    assert body["code"] == "AUTH_INSUFFICIENT" and body["namespace"] == SHOWN
+
+
 def test_a_closed_repository_the_token_names_keeps_the_refusal_that_names_it(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

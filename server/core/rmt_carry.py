@@ -33,6 +33,7 @@ from collections.abc import AsyncIterator, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import retention_stamps
 from server.core.ch_errors import error_code
 from server.core.ch_names import database, logical, split_table
 from server.core.ch_writes import async_insert_settings
@@ -180,8 +181,9 @@ def fingerprint(columns: Iterable[str]) -> str:
 
 def register(table: str, *, key: Iterable[str], columns: Iterable[str]) -> None:
     """`table` is a ReplacingMergeTree(version) ordered by `key` whose
-    builder writes `columns`."""
-    _TABLES[table] = _Table(tuple(key), frozenset(columns))
+    builder writes `columns`; `ch.insert` adds the retention stamps of a stamped table."""
+    stamps = retention_stamps.STAMP_COLUMNS if retention_stamps.stamped(table) else ()
+    _TABLES[table] = _Table(tuple(key), frozenset(columns) | frozenset(stamps))
 
 
 def carries(table: str) -> bool:

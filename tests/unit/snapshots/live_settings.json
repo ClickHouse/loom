@@ -370,6 +370,7 @@
  "namespace_audit_index_row_scan_cap",
  "namespace_ontology_cardinality_ttl_s",
  "namespace_report_hash_max_bytes",
+ "namespace_retention_cache_ttl_s",
  "namespace_scan_ceiling_rows",
  "namespace_scan_size_max_counts",
  "namespace_scan_size_max_namespaces",

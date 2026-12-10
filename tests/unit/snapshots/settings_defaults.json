@@ -1074,6 +1074,7 @@
  "namespace_health_ttl_seconds": 3600,
  "namespace_ontology_cardinality_ttl_s": 60.0,
  "namespace_report_hash_max_bytes": 65536,
+ "namespace_retention_cache_ttl_s": 60,
  "namespace_scan_ceiling_rows": 1000000,
  "namespace_scan_size_max_counts": 8,
  "namespace_scan_size_max_namespaces": 4096,

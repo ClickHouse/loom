@@ -137,18 +137,44 @@ python dev/restore_loom.py --in-dir ./backups/<date> --database loom_restore --d
 python dev/restore_loom.py --in-dir ./backups/<date> --database loom_restore --skip-idempotency
 python dev/restore_loom.py --in-dir ./backups/<date> --into-live \
   --tables memory,memory_versions,memory_code_link_queue   # one end of a view needs the other
-./scripts/ops/backup_drill.sh [--full-restore]   # round-trip check into a scratch database
+./scripts/ops/backup_drill.sh [--full-restore] [--postgres]   # round trip into scratch databases
 ```
 
-`scripts/ops/backup_drill.sh` dumps the live database to a temporary directory and
-checks the manifest against a row-count snapshot. With `--full-restore` it restores into
-a scratch database `<db>_drill`, compares every table's row count, and drops the scratch
-database on exit. A table that collapses rows of one key (`ReplacingMergeTree`,
-`AggregatingMergeTree`, ...) may merge in the scratch database right after its attach;
-fewer rows there is a warning once a merge has run, and a failure otherwise. It only reads the live database. Run the drill on a schedule.
+`scripts/ops/backup_drill.sh`, which needs bash 5 or later and `jq`, dumps the live
+database to a temporary directory and checks the manifest against a row-count snapshot.
+With `--full-restore` it restores into a scratch database `<db>_drill`, compares every
+table's row count, and drops the scratch database on exit. A table that collapses rows of
+one key (`ReplacingMergeTree`, `AggregatingMergeTree`, ...) may merge in the scratch
+database right after its attach; fewer rows there is a warning once a merge has run, and
+a failure otherwise. It only reads the live database. Run the drill on a schedule.
 
 The dump is per table, not a snapshot across tables. Use it to move data between
 clusters, not for disaster recovery.
+
+With `--postgres` the drill also times a dump and restore of a cell's Postgres. It runs
+against a restored copy or point-in-time clone of that Postgres named by
+`LOOM_PG_DRILL_DSN`, never the serving database: a dump holds a lock on every table and one
+snapshot until it ends, which fails a rollout's migrations and holds back vacuum. In one
+repeatable-read snapshot it counts every table of schema `loom`, dumps that snapshot with
+`pg_dump --schema=loom`, restores it with the cell's tenancy marker into `<dbname>_drill` on
+the copy's server (the logical restore of [restoring one store](#restoring-one-store)),
+compares every count and drops the scratch database on exit. It refuses a
+`LOOM_PG_DRILL_DSN` with the host, port and database of `LOOM_PG_DSN` (of any of its hosts),
+and a database another session is connected to. Its role needs `CREATEDB`, the privileges of
+`pg_read_all_stats` (`GRANT pg_read_all_stats TO <role>`, or `pg_monitor`), without which
+other roles' sessions are hidden from it, and read access to schema `loom`, its sequences
+included, which `pg_dump` reads:
+
+```sql
+GRANT USAGE ON SCHEMA loom TO <role>;
+GRANT SELECT ON ALL TABLES IN SCHEMA loom TO <role>;
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA loom TO <role>;
+```
+
+`psql`, `pg_dump` and `pg_restore` at least as new as the server must be on `PATH`;
+`PG_JOBS` sets their parallel jobs (default 4). The ClickHouse dump is removed before
+`pg_dump` starts, so the temporary directory (`TMPDIR`) needs room for the larger of the
+two dumps, not both. The drill ends with one line per stage giving its time.
 
 ## Connected-account authority after a restore
 
@@ -250,7 +276,13 @@ and a deployment has two stores to back up: Postgres and ClickHouse.
 | ClickHouse | search documents and vectors, the chunks of knowledge documents and of long memory values, history past what Postgres keeps, analytics, traces, audit rows | the time since its last backup, for what only it holds; memory revisions and knowledge documents Postgres holds are published again, but not their chunks nor their datasets' rows: `loom reconcile` names each knowledge source to re-chunk, or past 20 its namespace (`loom rechunk`), and each source to ingest again, and a long memory value is searchable by its excerpt until it is set again | the methods above                                              |
 
 The recovery time of a restore is the store's own restore time plus `loom reconcile`,
-which runs again what the restored store lost of the other's record.
+which runs again what the restored store lost of the other's record. For Postgres, the
+store's restore time is what the chosen restore takes on the cell's size: the drill's
+`postgres restore:` line on a copy of the cell for a logical restore, and the service's
+time from the request until the new instance accepts connections for a managed
+point-in-time restore. The total adds every step of
+[restoring one store](#restoring-one-store), `loom migrate`, `loom cell restore` and
+`loom reconcile` included.
 
 ### Restoring one store
 

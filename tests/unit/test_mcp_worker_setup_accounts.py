@@ -328,3 +328,24 @@ async def test_enrollment_configured_is_the_workers_own(monkeypatch, enrolls) ->
     (profile,) = page.profiles
     assert profile.enrollment_configured is enrolls
     directory.profile.assert_called_with(_ONE, "org", "a" * 64)
+
+
+def test_a_choice_says_who_authorizes_the_profile_and_where(settings_override) -> None:
+    approval = approvals.MemberApproval(approvals.LIVE, False, None)
+
+    def choice(namespace: str, *, person: bool):
+        profile = WorkerProfile("org", "a" * 64, _LIVE, False, person)
+        return setup._choice((_ONE, "a" * 64), namespace, profile, True, approval)
+
+    settings_override(public_base_url="https://loom.example/")
+    person = choice("team docs/a&b", person=True)
+    assert person.authorization == "person"
+    # The collection's Library, with the namespace percent-encoded as one parameter.
+    assert person.connect_url == (
+        "https://loom.example/library?namespace=team%20docs%2Fa%26b&sources=open"
+    )
+    operator = choice("team", person=False)
+    assert (operator.authorization, operator.connect_url) == ("operator", None)
+    # No public address set: a relative address, as `connection.list` answers.
+    settings_override(public_base_url="")
+    assert choice("team", person=True).connect_url == "/library?namespace=team&sources=open"

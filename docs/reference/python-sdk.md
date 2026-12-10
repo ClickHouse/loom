@@ -69,9 +69,11 @@ asyncio.run(main())
 
 `memory.search` returns a `MemorySearchResult`: a list of `MemorySearchHit`
 plus the response envelope (`abstain`, `abstain_code`, `abstain_reason`,
-`retrieval_risk`, `reinforcement`, `pending_extraction`, `degraded`, `next`). With the stock
-stack's fake providers this runs end to end; `memory.ask` synthesizes an answer
-only with a real LLM provider configured.
+`retrieval_risk`, `reinforcement`, `pending_extraction`, `degraded`, `next`). Under
+`namespace_scope="taken_up"` the hits of the taken-up namespaces are in the result's
+`taken_up_results`, apart from the list, each with its `namespace` and `author`. With the
+stock stack's fake providers this runs end to end; `memory.ask` synthesizes an answer only
+with a real LLM provider configured.
 
 ## Construction
 

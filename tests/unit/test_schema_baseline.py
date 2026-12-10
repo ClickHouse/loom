@@ -218,7 +218,8 @@ def test_the_journal_files() -> None:
         "168_cost_rollup_ingested_at.sql",
         "169_blob_upload_location.sql",
         "170_agent_spend_hourly.sql",
-        "171_code_paths_staging.sql",
+        "171_retention_stamps.sql",
+        "172_code_paths_staging.sql",
     ]
 
 

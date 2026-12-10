@@ -85,8 +85,9 @@ class CodeRepoSummary(ProjectedRow):
     readable: bool = True
     # How the namespace is joined and where the caller stands, so the Code view can
     # render Join / Request access / Cancel without a second call. `my_status` is read
-    # from the caller's own rows (a delegated token's creator's): `member` when a live
-    # grant exists there, `pending` when a request is on file, else `none`.
+    # from the caller's own rows (a delegated token's own too, not its creator's: what a
+    # leave or a withdraw ends): `member` when a live grant exists there, `pending` when a
+    # request is on file, else `none`.
     join_policy: str = "approval"
     # The access class for this row: "restricted" where its entry (a registry
     # access row winning over the configuration), the classification snapshot or
@@ -95,9 +96,10 @@ class CodeRepoSummary(ProjectedRow):
     # repository is a member, and must still see "restricted".
     classification: str = ""
     my_status: str = "none"
-    # The caller's role on the entry (`admin` = maintainer): its own grant's (a delegated
-    # token's creator's), else, for a service account that inherits its creator's grants,
-    # the creator's on an entry that is not restricted, so the card knows who may add a
+    # The caller's role on the entry (`admin` = maintainer): its own grant's, else, for a
+    # service account that inherits its creator's grants, the creator's on an entry that
+    # is not restricted; a delegated token's, its creator's within the token's own claim,
+    # as its gate admits it (`authz.delegated_role`). So the card knows who may add a
     # branch; where the entry came from (`config` = the operator's JSON, `registry` =
     # added from the page); and a registry entry's first-index progress: queued →
     # cloning → indexing → embedding → ready | error, with a JSON detail
