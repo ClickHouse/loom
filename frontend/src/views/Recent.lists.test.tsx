@@ -45,7 +45,18 @@ vi.mock("../api", async (importOriginal) => {
     listMemories: vi.fn(),
     getMemory: vi.fn(),
     pinMemory: vi.fn(async () => ({ version: 2, pinned: true })),
-    deleteMemoryVersion: vi.fn(async () => ({ tombstoned: false })),
+    // The review's preview: no live row under the writer asked for.
+    applyMemories: vi.fn(async () => ({
+      dry_run: true,
+      matched: 0,
+      applied: 0,
+      would_apply: 0,
+      refused: 0,
+      noop: 0,
+      failed: 0,
+      truncated: false,
+      rows: [],
+    })),
     storedToken: vi.fn(() => null),
     bulkGetMemories: vi.fn(async () => ({ results: {}, missing: [] })),
     conflictKeys: vi.fn(async (): Promise<string[]> => ["c/conflicted"]),
@@ -53,7 +64,7 @@ vi.mock("../api", async (importOriginal) => {
     isAuthDisabled: () => false,
   };
 });
-import { conflictKeys, deleteMemoryVersion, getMemory, listMemories, pinMemory, storedToken } from "../api";
+import { applyMemories, conflictKeys, getMemory, listMemories, pinMemory, storedToken } from "../api";
 
 const owner: WhoAmI = {
   authenticated: true,
@@ -566,41 +577,55 @@ describe("Memories list chrome", () => {
       expect(pinMemory).not.toHaveBeenCalled();
     });
 
-    it("deletes only the selected writer and exact listed version", async () => {
-      const version = "1795700603642123456";
-      const boxes = await show(two({ version: Number(version), version_text: version }));
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-      try {
-        const user = userEvent.setup();
-        await user.click(boxes[0]!);
-        await user.click(within(toolbar()).getByRole("button", { name: "Delete" }));
-        await waitFor(() => expect(toolbar()).not.toHaveTextContent("1 selected"));
-        expect(deleteMemoryVersion).toHaveBeenCalledExactlyOnceWith(
-          { org: "dev", namespace: "team", agent: "claude-desktop", user_id: "alice", session_id: "s1" },
-          "d/plain",
-          version,
-        );
-        expect(getMemory).not.toHaveBeenCalled();
-      } finally {
-        confirm.mockRestore();
-      }
+    // Fails when the review is given the namesake, or reads the row under another writer.
+    it("reviews a delete of only the selected writer's row", async () => {
+      const boxes = await show(two());
+      const user = userEvent.setup();
+      await user.click(boxes[0]!);
+      await user.click(within(toolbar()).getByRole("button", { name: "Delete…" }));
+      const dialog = await screen.findByRole("dialog", { name: "Delete 1 memory" }, { timeout: 5000 });
+      fireEvent.change(within(dialog).getByLabelText("Reason"), { target: { value: "stale" } });
+      await user.click(within(dialog).getByRole("button", { name: "Preview" }));
+      await within(dialog).findByText("No row matches.");
+      expect(applyMemories).toHaveBeenCalledExactlyOnceWith(
+        { org: "dev", namespace: "team" },
+        {
+          agent: "claude-desktop",
+          user_id: "alice",
+          session_id: "s1",
+          action: "delete",
+          reason: "stale",
+          target: { keys: ["d/plain"] },
+          dry_run: true,
+        },
+      );
+      // Nothing was written: the row stays ticked when the review closes.
+      await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(toolbar()).toHaveTextContent("1 selected");
     });
 
-    // The server refuses `memory.delete_version` to a token narrowed to one user or session.
-    it("shows a narrowed token Delete unavailable with why, sends nothing, and still pins", async () => {
+    // The server refuses `memory.apply` to a token narrowed to one user or session.
+    it("shows a narrowed token Expire and Delete unavailable with why, sends nothing, and still pins", async () => {
       const claims = { read_scope: "own_user", read_user_id: "alice" };
       vi.mocked(storedToken).mockReturnValue(`h.${btoa(JSON.stringify(claims))}.s`);
       try {
         const boxes = await show(two());
         const user = userEvent.setup();
         await user.click(boxes[1]!);
-        const del = within(toolbar()).getByRole("button", { name: "Delete" });
+        const del = within(toolbar()).getByRole("button", { name: "Delete…" });
         expect(del).toHaveAttribute("aria-disabled", "true");
         expect(del).toHaveAccessibleDescription(
           "This token is narrowed to one user or session, and Delete here needs one that reads the whole namespace. Open the memory to delete it.",
         );
         await user.click(del);
-        expect(deleteMemoryVersion).not.toHaveBeenCalled();
+        const expire = within(toolbar()).getByRole("button", { name: "Expire…" });
+        expect(expire).toHaveAttribute("aria-disabled", "true");
+        expect(expire).toHaveAccessibleDescription(
+          "This token is narrowed to one user or session, and Expire here needs one that reads the whole namespace. Open the memory to change its expiry.",
+        );
+        await user.click(expire);
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(applyMemories).not.toHaveBeenCalled();
         expect(toolbar()).toHaveTextContent("1 selected");
         await user.click(within(toolbar()).getByRole("button", { name: "Pin" }));
         await waitFor(() => expect(pinMemory).toHaveBeenCalledTimes(1));

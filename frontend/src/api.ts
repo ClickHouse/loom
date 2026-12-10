@@ -396,10 +396,31 @@ export interface MemoryApplyBody {
   dry_run: true;
 }
 
-/** The write of a previewed bulk expire: the previewed rows to change, each at the
- *  version the preview showed. A row written since is refused, not written over. */
-export interface MemoryApplyWrite extends Omit<MemoryApplyBody, "target" | "limit" | "dry_run"> {
+/** The preview of a change to the memories of one writer that a page lists: the keys, read
+ *  under that writer's agent, user and session, with nothing written. */
+export interface MemoryApplyKeys {
+  agent: string;
+  user_id: string;
+  session_id: string;
+  target: { keys: string[] };
+  action: "delete" | "expire";
+  /** Sent with `expire`. */
+  expire?: { ttl_seconds: number };
+  reason: string;
+  dry_run: true;
+}
+
+/** The write of a previewed change: the previewed rows to change, each at the version the
+ *  preview showed. A row written since is refused, not written over. Without a user and a
+ *  session the rows are read under none, as a filter's preview reads them. */
+export interface MemoryApplyWrite {
+  agent: string;
+  user_id?: string;
+  session_id?: string;
   target: { rows: Array<{ memory_key: string; version: string }> };
+  action: "delete" | "expire";
+  expire?: { ttl_seconds: number };
+  reason: string;
   dry_run: false;
 }
 
