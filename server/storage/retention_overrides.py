@@ -18,7 +18,9 @@ the audit setting. Namespace tiering may still move them to warm storage.
 The memory window reaches `loom.memory_versions`: a key's versions leave
 `created_at + N days` after the key's first write, the instant a read at another
 time stops serving them (`server/memory/app/past_time.py::aged_out`). The
-history has no warm tier.
+history has no warm tier. The search documents' window reaches their vector copies
+in `loom.memory_vectors`, which carry the source row's `created_at`; they have no
+warm tier either.
 """
 
 from __future__ import annotations
@@ -97,6 +99,15 @@ TARGETS: tuple[RetentionTarget, ...] = (
         lambda s: s.retention_memory_embeddings_days,
         lambda s: s.tiering_memory_embeddings_warm_days,
     ),
+    # The memory vector index's copy of each search document's vector carries its
+    # source row's `created_at`, so it leaves with it: the same window, the same
+    # namespace overrides. No warm tier: the graphs stay on the hot volume.
+    RetentionTarget(
+        "loom.memory_vectors",
+        "created_at",
+        lambda s: s.retention_memory_embeddings_days,
+        lambda s: 0,
+    ),
     RetentionTarget(
         "loom.conversations",
         "ts",
@@ -120,7 +131,13 @@ TARGETS: tuple[RetentionTarget, ...] = (
 
 # Tables a retention TTL must not touch under the Postgres authority: it would delete
 # ClickHouse's copy of rows Postgres still serves, or the vectors of live memories.
-_PG_HELD = ("loom.memory", "loom.memory_versions", "loom.memory_embeddings", "loom.documents")
+_PG_HELD = (
+    "loom.memory",
+    "loom.memory_versions",
+    "loom.memory_embeddings",
+    "loom.memory_vectors",
+    "loom.documents",
+)
 
 
 def _warm_volume_name(settings_obj: Any) -> str:
@@ -277,9 +294,9 @@ def compute_alters(
         if target.table == "loom.audit_log":
             # Memory retention must not erase the evidence of its own deletion.
             overrides = [{**o, "retention_days": 0} for o in ovr_all]
-        if target.table == "loom.memory_versions":
-            # A namespace's warm_days moves no history: the ALTER would fail where the
-            # warm volume is absent.
+        if target.table in ("loom.memory_versions", "loom.memory_vectors"):
+            # A namespace's warm_days moves no history and no index graph: the ALTER
+            # would fail where the warm volume is absent.
             overrides = [{**o, "warm_days": 0} for o in ovr_all]
         if target.table in (*_PG_HELD, "loom.chunks") and pg.enabled():
             # Postgres holds memory and document heads: a TTL here would delete only

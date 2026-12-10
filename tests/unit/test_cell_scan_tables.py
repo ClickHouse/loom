@@ -142,6 +142,8 @@ _DATA_TABLES = frozenset(
         "loom.memory_term_freq",
         "loom.memory_usage_events",
         "loom.memory_usage_totals",
+        "loom.memory_vector_state",
+        "loom.memory_vectors",
         "loom.memory_versions",
         "loom.memory_webhook_outbox",
         "loom.memory_webhooks",

@@ -106,7 +106,7 @@ async def _required_pass(*, required: bool) -> str:
         return "syncing"
     await org_replica.require()
     # Read after the row is seen committed: the wait counts from here.
-    _required_seen_at = await org_replica.now()
+    _required_seen_at = await org_replica.cell_now()
     log.info("org registry: required on this cell from now on")
     return "required"
 
@@ -115,8 +115,10 @@ async def _closing_pass() -> str:
     """Step 3: nothing before the wait's end, then step 1 again and `backfilled_at`."""
     global _required_seen_at
     if _required_seen_at is None:
-        _required_seen_at = await org_replica.now()
-    if await org_replica.now() < _required_seen_at + timedelta(seconds=org_registry.fence_window()):
+        _required_seen_at = await org_replica.cell_now()
+    if await org_replica.cell_now() < _required_seen_at + timedelta(
+        seconds=org_registry.fence_window()
+    ):
         return "waiting"
     seq = await _backfill()
     if seq is None:

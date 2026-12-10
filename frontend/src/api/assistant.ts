@@ -1,6 +1,7 @@
 // The Assistant page's reads: namespace.inventory, memory.inspect, knowledge.inspect,
 // namespace.tune, namespace.worklist and namespace.findings_history. All six are VIEWER,
-// read-only and call no model; the types mirror their server models.
+// read-only and call no model; the types mirror their server models. The page's one write
+// is namespace.tune_apply (WRITER), sent from the tune card's dialog.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
@@ -260,8 +261,57 @@ export interface NamespaceTune {
   model_used: boolean;
 }
 
+/** The inputs the tune card reads its drafts with. `applyTune` sends the same object, so the
+ *  server computes again the drafts the person saw; the card has no control that changes
+ *  them. */
+export const TUNE_INPUTS = { min_rows: 5, max_category_proposals: 5 } as const;
+
 export async function tuneNamespace(scope: Scope, opts: RequestOpts = {}): Promise<NamespaceTune> {
-  return post<NamespaceTune>("/v1/namespace.tune", { org: scope.org, namespace: scope.namespace }, opts.signal);
+  return post<NamespaceTune>(
+    "/v1/namespace.tune",
+    { org: scope.org, namespace: scope.namespace, ...TUNE_INPUTS },
+    opts.signal,
+  );
+}
+
+// ===== namespace.tune_apply (server/identity/api/models_namespace_tune.py) =====
+
+export type TuneApplyStatus = "applied" | "noop" | "refused" | "not_proposed" | "not_applicable" | "failed";
+
+/** What happened to one selected draft (server: TuneApplyResult). */
+export interface TuneApplyResult {
+  id: string;
+  target: TuneTarget;
+  status: TuneApplyStatus;
+  code: string;
+  /** What happened in words, or "". It holds no guide text and no category description. */
+  detail: string;
+  revision: number | null;
+  /** For an applied guide draft, the guarded write that puts the guide back: its
+   *  `expected_revision` is the revision the draft wrote. */
+  undo: { op: string; restore_revision: number; expected_revision: number } | null;
+}
+
+/** Apply the drafts a person selected, each named by its id: the body carries no value and
+ *  no argument, and the server writes only a draft it still proposes. One result per
+ *  proposal, in the order sent. A call sent again with the same `idempotencyKey` answers
+ *  what the first one did. */
+export async function applyTune(
+  scope: Scope,
+  proposals: ReadonlyArray<Pick<TuneProposal, "target" | "id" | "current_revision">>,
+  idempotencyKey: string,
+): Promise<{ results: TuneApplyResult[] }> {
+  return post(
+    "/v1/namespace.tune_apply",
+    {
+      org: scope.org,
+      namespace: scope.namespace,
+      proposals: proposals.map((p) => ({ target: p.target, id: p.id, current_revision: p.current_revision })),
+      ...TUNE_INPUTS,
+    },
+    undefined,
+    { idempotencyKey },
+  );
 }
 
 // ===== namespace.worklist (server/identity/api/models_worklist.py) =====
