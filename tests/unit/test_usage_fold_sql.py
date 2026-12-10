@@ -370,8 +370,9 @@ async def test_the_bounded_read_matches_the_whole_table(fold_db: KeptCH) -> None
 
 
 async def test_the_bounded_read_uses_the_projection_and_the_key(fold_db: KeptCH) -> None:
-    """The cut and the pick read the by_bumped projection; the outer read prunes the
-    table's key to the picked memories' granules."""
+    """The cut and the totals statement's pick read the by_bumped projection; the outer
+    read prunes the table's key to the picked memories' granules. EXPLAIN leaves out an
+    IN subquery's plan, so the pick is checked by the rows the whole statement reads."""
     kept = fold_db
     await kept.execute(
         "INSERT INTO loom.memory_usage_totals (org, namespace, memory_id, recall_count, "
@@ -387,13 +388,6 @@ async def test_the_bounded_read_uses_the_projection_and_the_key(fold_db: KeptCH)
     assert "ReadFromMergeTree (by_bumped)" in "\n".join(r["explain"] for r in plan)
     cut, _ = await usage_fold._batch_cut(kept, pick_from, lim)
     params = {"pick_from": pick_from, "cut": cut, "after": (UNIX_EPOCH, "", "", ""), "lim": lim}
-    pick = (
-        "SELECT org, namespace, memory_id FROM loom.memory_usage_totals\n"
-        "    WHERE bumped_at >= {pick_from:DateTime} AND bumped_at < {cut:DateTime}"
-    )
-    assert pick in usage_fold.TOTALS_STATEMENT
-    plan = await kept.query_all(f"EXPLAIN indexes = 1 {pick}", params)
-    assert "ReadFromMergeTree (by_bumped)" in "\n".join(r["explain"] for r in plan)
     text = "\n".join(
         r["explain"]
         for r in await kept.query_all(f"EXPLAIN indexes = 1 {usage_fold.TOTALS_STATEMENT}", params)
@@ -405,3 +399,9 @@ async def test_the_bounded_read_uses_the_projection_and_the_key(fold_db: KeptCH)
     selected, total = (int(n) for n in granules[-1].split("/"))
     assert selected < total
     assert len(await kept.query_all(usage_fold.TOTALS_STATEMENT, params)) == lim
+    # Without the projection the pick reads all 200,000 rows; with it, about a granule.
+    unprojected = f"{usage_fold.TOTALS_STATEMENT} SETTINGS optimize_use_projections = 0"
+    saved = kept.rows_read(unprojected, params) - kept.rows_read(
+        usage_fold.TOTALS_STATEMENT, params
+    )
+    assert saved > 200_000 - 2 * 8192

@@ -224,6 +224,11 @@ def _harm_weight() -> int:
     return _used_weight() if raw is None else max(0, int(raw))
 
 
+def _visibility_lag() -> timedelta:
+    """How long a totals row may take to show to the fold's read after its stamp."""
+    return timedelta(seconds=int(settings.usage_fold_visibility_lag_seconds))
+
+
 def _chunks(items: list[Any], size: int) -> list[list[Any]]:
     size = max(1, int(size))
     return [items[i : i + size] for i in range(0, len(items), size)]
@@ -496,15 +501,8 @@ FROM (SELECT bumped_at AS b FROM loom.memory_usage_totals
       ORDER BY bumped_at LIMIT {lim:UInt32})
 """
 
-# The absolute totals of the memories a batch picks. The pick, a row-level `bumped_at`
-# range read from the by_bumped projection, only chooses ids: the outer read sums every
-# part row of a chosen memory through the table's key, since a row-level predicate on
-# the sums would drop the older unmerged SummingMergeTree part rows of a freshly bumped
-# memory and undercount its total. The HAVING runs on the absolute max, so a memory
-# bumped again at or past the cut waits for the batch its newest row picks it in. A
-# memory a retraction netted to zero still has its row after the merge, which drops a
-# row whose summed columns are all zero only when it has no aggregate column:
-# `bumped_at` and `last_recalled_at` are SimpleAggregateFunction(max), so the row stays.
+# The pick only chooses ids; the outer read sums every part row by key, so totals stay
+# absolute (docs/architecture/clickhouse.md).
 TOTALS_STATEMENT = """
 SELECT org, namespace, toString(memory_id) AS mid,
        sum(recall_count)     AS recall_total,
@@ -528,10 +526,8 @@ LIMIT {lim:UInt32}
 
 async def _batch_cut(ch: _CHClient, pick_from: datetime, lim: int) -> tuple[datetime, datetime]:
     """The batch's cut and its read time. The cut is the second after the `lim`-th totals
-    row from `pick_from`, so the pick holds fewer than `lim` rows stamped before that row's
-    second and the rows of the second itself; when those hold `lim` memories or more, the
-    batch is full and the tie cursor goes on through them. With fewer than `lim` rows left
-    there is no cut."""
+    row from `pick_from`, NO_CUT when fewer rows are left; the tie cursor pages a cut
+    second that holds more than `lim` memories."""
     row = await ch.query_one(CUT_STATEMENT, params={"pick_from": pick_from, "lim": lim})
     if row is None:
         raise RuntimeError("usage fold: the cut statement returned no row")
@@ -594,13 +590,8 @@ async def _fold_batch(
     if pg_failure is not None:
         raise pg_failure
 
-    # Advance the watermark only after every fold in the batch landed: a partial batch
-    # re-folds from the old watermark, which is safe because targets are absolute.
-    # `folded_to` is the watermark the batch's folds allow: rows stamped after it may be
-    # left. A full batch keeps its cursor's second (more ties may follow past the LIMIT);
-    # a short one with a cut has folded every row before the cut; the last batch of a
-    # pass keeps the second of the newest row it read, and one that read none keeps the
-    # watermark.
+    # The watermark moves only after every fold landed; `folded_to` is the last second
+    # this batch read in full (a full batch's last second may have more ties).
     cursor: _Cursor | None = None
     folded_to = _watermark
     if len(batch) >= lim:
@@ -614,11 +605,8 @@ async def _fold_batch(
         folded_to = cut - timedelta(seconds=1)
     elif batch:
         folded_to = max(_utc(r["bumped"]) for r in batch) - timedelta(seconds=1)
-    # A row a batch did not see was not visible when it read, so with visibility inside
-    # the lag it was stamped after the pass's earliest read less the lag: the next pass
-    # reads from there on.
-    lag = timedelta(seconds=int(settings.usage_fold_visibility_lag_seconds))
-    _watermark = max(UNIX_EPOCH, min(folded_to, result.read_floor - lag))
+    # A row no batch saw yet was stamped after the pass's earliest read less the lag.
+    _watermark = max(UNIX_EPOCH, min(folded_to, result.read_floor - _visibility_lag()))
     return cursor
 
 

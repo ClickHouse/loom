@@ -79,27 +79,21 @@ class Totals:
 
 
 class Counters:
-    """loom.memory_usage_counters: the rows `usage_counters_of` reads and what
-    `fold_usage` is sent."""
+    """loom.memory_usage_counters as `fold_usage` sees it: the targets it is sent, and the
+    keys whose rows already cover them, which it does not write."""
 
     def __init__(self) -> None:
-        self.rows: dict[tuple[str, str, str], tuple[int, int, datetime | None]] = {}
-        self.reads: list[list[tuple[str, str, str]]] = []
+        self.covered: set[tuple[str, str, str]] = set()
         self.folds: list[list[Any]] = []
-
-    async def usage_counters_of(self, keys: Any) -> Any:
-        self.reads.append(list(keys))
-        return {k: self.rows[k] for k in keys if k in self.rows}
 
     async def fold_usage(self, targets: Any) -> int:
         self.folds.append(list(targets))
-        return len(targets)
+        return sum(t[:3] not in self.covered for t in targets)
 
 
 @pytest.fixture
 def counters(monkeypatch: pytest.MonkeyPatch) -> Counters:
     store = Counters()
-    monkeypatch.setattr(pg_memory, "usage_counters_of", store.usage_counters_of)
     monkeypatch.setattr(pg_memory, "fold_usage", store.fold_usage)
     return store
 
@@ -201,49 +195,21 @@ async def test_no_fold_cursor_starts_no_walk(
 async def test_an_org_s_late_totals_raise_its_counter_rows(
     monkeypatch: pytest.MonkeyPatch, counters: Counters
 ) -> None:
-    """One memory's counter row covers its totals, the other's is short: only the short
-    one reaches fold_usage, as usage_fold._counters makes it, and `raised` is the count
-    fold_usage returns."""
+    """Every target reaches fold_usage as usage_fold._counters makes it, and `raised` is
+    the count fold_usage returns: one row already covers its totals, the other is short."""
     totals = _install(
         monkeypatch, Totals({"o": [[_row(MID, recall=2, evidence=1), _row(MID2, recall=5)]]})
     )
-    recalled = _at(U1 - 60).replace(tzinfo=UTC)
-    counters.rows[("o", "ns", MID)] = (2, 2, recalled)
-    counters.rows[("o", "ns", MID2)] = (1, 4, recalled)
+    counters.covered.add(("o", "ns", MID))
     _, outcome, _ = await _tick("")
-    assert counters.folds == [[("o", "ns", MID2, 1, 5, recalled)]]
-    assert outcome == {"orgs": 1, "slices": 1, "checked": 2, "short": 1, "raised": 1}
+    recalled = _at(U1 - 60).replace(tzinfo=UTC)
+    assert counters.folds == [[("o", "ns", MID, 2, 2, recalled), ("o", "ns", MID2, 1, 5, recalled)]]
+    assert outcome == {"orgs": 1, "slices": 1, "checked": 2, "raised": 1}
     first = totals.reads[0]
     assert (first["org"], first["after"], first["upto"]) == ("o", None, None)
     assert first["since"] == datetime.fromtimestamp(
         U1 - settings.usage_reconcile_interval_seconds, UTC
     )
-
-
-def test_covered_targets_are_not_short() -> None:
-    at = datetime(2026, 1, 1, tzinfo=UTC)
-    target = ("o", "ns", MID, 2, 3, at)
-    assert not usage_reconcile._short(target, (2, 3, at))
-    assert not usage_reconcile._short(target, (5, 9, at))
-    assert usage_reconcile._short(target, None)
-    assert usage_reconcile._short(target, (2, 3, None))
-    assert usage_reconcile._short(target, (2, 3, datetime(2025, 1, 1, tzinfo=UTC)))
-    assert usage_reconcile._short(target, (1, 3, at))
-    # A memory with no usage past its write is never sent: fold_usage would write nothing.
-    assert not usage_reconcile._short(("o", "ns", MID, 1, 0, None), None)
-
-
-async def test_a_covered_chunk_sends_no_fold_usage(
-    monkeypatch: pytest.MonkeyPatch, counters: Counters
-) -> None:
-    rows = [_row(f"6b47c9b7-0000-0000-0000-{i:012d}") for i in range(3)]
-    _install(monkeypatch, Totals({"o": [rows]}))
-    recalled = _at(U1 - 60).replace(tzinfo=UTC)
-    for r in rows:
-        counters.rows[("o", "ns", r["mid"])] = (1, 3, recalled)
-    _, outcome, _ = await _tick("")
-    assert len(counters.reads) == 1 and counters.folds == []
-    assert (outcome["checked"], outcome["short"], outcome["raised"]) == (3, 0, 0)
 
 
 async def test_an_org_spans_ticks(monkeypatch: pytest.MonkeyPatch, counters: Counters) -> None:

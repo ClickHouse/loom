@@ -1691,15 +1691,17 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
 
   A batch reads about its own memories, not the table. Its cut statement finds the
   `bumped_at` of the `memory_usage_fold_max_memories_per_pass`-th totals row past the
-  watermark in the `by_bumped` projection (migration 184), which holds each part's
-  identity and stamp sorted by the stamp. The batch picks the memories with a row stamped
-  before the second after that row's from the projection, and sums all of their part rows
-  through the table's key, so the totals stay absolute. A memory bumped again past the cut
-  waits for the batch its newest row picks it in. A batch reads about a granule per part
-  per memory it picks, and the projection costs a second copy of four of the table's nine
-  columns, rebuilt by every merge (`deduplicate_merge_projection_mode = 'rebuild'`). The
-  remaining factor is the table's 8,192-row granule, which only a rebuild of the table
-  changes.
+  watermark in the `by_bumped` projection (migration 184), which holds each part's identity
+  and stamp sorted by the stamp. The batch picks the memories with a row stamped before the
+  second after that row's from the projection, and sums all of their part rows through the
+  table's key, so the totals stay absolute: a filter on the rows themselves would drop a
+  memory's older unmerged part rows. A memory bumped again past the cut waits for the batch
+  its newest row picks it in. A memory a retraction nets to zero keeps its merged row, since
+  `bumped_at` and `last_recalled_at` are `SimpleAggregateFunction(max)` columns, so the fold
+  still finds it. A batch reads about a granule per part per memory it picks, and the
+  projection costs a second copy of four of the table's nine columns, rebuilt by every merge
+  (`deduplicate_merge_projection_mode = 'rebuild'`). The remaining factor is the table's
+  8,192-row granule, which only a rebuild of the table changes.
 
   A totals row reaches the fold's read some time after its `bumped_at` was stamped:
   another replica learns of a part only after its commit, a long insert stamps before it

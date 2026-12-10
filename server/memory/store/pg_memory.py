@@ -2598,26 +2598,31 @@ async def fold_usage(
         return 0
     done = await pg.execute(
         """
+        -- A MATERIALIZED CTE drops covered targets before any head is read: the fold
+        -- re-reads its visibility window and the reconcile walk a day of totals, so most
+        -- are covered, and ON CONFLICT would lock every row it reaches, even for no change.
+        WITH short AS MATERIALIZED (
+            SELECT t.org, t.namespace, t.memory_id, t.ev, t.rc, t.lra
+            FROM unnest($1::text[], $2::text[], $3::uuid[], $4::bigint[], $5::bigint[],
+                        $6::timestamp[]) AS t(org, namespace, memory_id, ev, rc, lra)
+            WHERE (t.ev > 1 OR t.rc > 0 OR t.lra IS NOT NULL)
+              AND NOT EXISTS (
+                SELECT 1 FROM loom.memory_usage_counters x
+                WHERE x.org = t.org AND x.namespace = t.namespace
+                  AND x.memory_id = t.memory_id
+                  AND x.evidence_count >= t.ev AND x.recall_count >= t.rc
+                  AND (t.lra IS NULL OR x.last_recalled_at >= t.lra)))
         INSERT INTO loom.memory_usage_counters AS u
             (org, namespace, memory_id, evidence_count, recall_count, last_recalled_at)
-        SELECT t.org, t.namespace, t.memory_id, t.ev, t.rc, t.lra
-        FROM unnest($1::text[], $2::text[], $3::uuid[], $4::bigint[], $5::bigint[],
-                    $6::timestamp[]) AS t(org, namespace, memory_id, ev, rc, lra)
-        WHERE (t.ev > 1 OR t.rc > 0 OR t.lra IS NOT NULL)
-          AND EXISTS (
+        SELECT s.org, s.namespace, s.memory_id, s.ev, s.rc, s.lra
+        FROM short s
+        WHERE EXISTS (
             SELECT 1 FROM loom.memory_current c
-            WHERE c.org = t.org AND c.memory_id = t.memory_id AND c.namespace = t.namespace
+            WHERE c.org = s.org AND c.memory_id = s.memory_id AND c.namespace = s.namespace
               AND c.row->>'tombstoned_at' IS NULL)
-          -- The fold re-reads its boundary second: a target it already raised is left
-          -- out here, since ON CONFLICT locks every row it reaches, even for no change.
-          AND NOT EXISTS (
-            SELECT 1 FROM loom.memory_usage_counters x
-            WHERE x.org = t.org AND x.namespace = t.namespace AND x.memory_id = t.memory_id
-              AND x.evidence_count >= t.ev AND x.recall_count >= t.rc
-              AND (t.lra IS NULL OR x.last_recalled_at >= t.lra))
         -- In the primary key's order, so two folds overlapping at a leader handover lock
         -- the counter rows alike and never deadlock.
-        ORDER BY t.org COLLATE "C", t.namespace COLLATE "C", t.memory_id
+        ORDER BY s.org COLLATE "C", s.namespace COLLATE "C", s.memory_id
         ON CONFLICT (org, namespace, memory_id) DO UPDATE SET
             evidence_count = greatest(u.evidence_count, EXCLUDED.evidence_count),
             recall_count = greatest(u.recall_count, EXCLUDED.recall_count),
@@ -2631,38 +2636,6 @@ async def fold_usage(
         [to_naive_utc_second(t[5]) if t[5] is not None else None for t in targets],
     )
     return int(done.split()[-1])
-
-
-async def usage_counters_of(
-    keys: Sequence[tuple[str, str, str]],
-) -> dict[tuple[str, str, str], tuple[int, int, datetime | None]]:
-    """The counter rows of (org, namespace, memory_id) keys, as (evidence_count,
-    recall_count, last_recalled_at) by key; a key with no row is left out. One primary-key
-    probe a key, and no head row read: the usage reconcile walk compares them with the
-    totals before it sends `fold_usage` only the short ones."""
-    keys = [k for k in keys if not pg.unstorable(k[:2])]
-    if not keys:
-        return {}
-    rows = await pg.fetch(
-        """
-        SELECT u.org, u.namespace, u.memory_id, u.evidence_count, u.recall_count,
-               u.last_recalled_at
-        FROM loom.memory_usage_counters u
-        JOIN unnest($1::text[], $2::text[], $3::uuid[]) AS k(org, namespace, memory_id)
-          ON u.org = k.org AND u.namespace = k.namespace AND u.memory_id = k.memory_id
-        """,
-        [k[0] for k in keys],
-        [k[1] for k in keys],
-        [UUID(str(k[2])) for k in keys],
-    )
-    return {
-        (str(r["org"]), str(r["namespace"]), str(r["memory_id"])): (
-            int(r["evidence_count"]),
-            int(r["recall_count"]),
-            r["last_recalled_at"].replace(tzinfo=UTC) if r["last_recalled_at"] else None,
-        )
-        for r in rows
-    }
 
 
 async def live_heads_in(

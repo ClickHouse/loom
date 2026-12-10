@@ -258,11 +258,11 @@ under the Postgres authority only, raises such rows. Once a
 `usage_reconcile_interval_seconds` (a day) it walks `loom.memory_usage_totals` one key
 slice of one org a step and checks the memories whose newest totals row was stamped in a
 window that ends at the fold's saved cursor: a row past that cursor is still the fold's to
-read. The window starts one interval before the previous walk's start or end, whichever
-is earlier, so a row that appeared up to one interval late is checked by one walk or the
-next, however long a walk takes. The walk reads each chunk's counter rows by primary key
-(`pg_memory.usage_counters_of`) and sends `fold_usage` only the short ones; `raised` in
-its pass outcome counts the rows written. A non-zero `raised` means rows appeared later
+read. The window starts one interval before the previous walk's start or the end of its
+window, whichever is earlier, so a row that appeared up to one interval late is checked by
+one walk or the next, however long a walk takes. The walk sends each chunk to
+`fold_usage`, which reads a memory's head only when its counter row is short, and `raised`
+in its pass outcome counts the rows written. A non-zero `raised` means rows appeared later
 than the lag, or an org returned to work within the window after the fold passed its rows
 while it was refused. A row that appeared more than an interval late, or whose org stayed
 refused longer than the window, is raised by its memory's next usage event.

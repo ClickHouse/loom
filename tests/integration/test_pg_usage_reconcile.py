@@ -112,15 +112,15 @@ async def test_the_walk_raises_what_the_fold_left_short(
     try:
         usage_reconcile.reset()
         cursor, first = await _tick("")
-        assert first == {"orgs": 1, "slices": 1, "checked": 2, "short": 2, "raised": 1}
+        assert first == {"orgs": 1, "slices": 1, "checked": 2, "raised": 1}
         raised = await conn.fetchrow(counter_sql, org, uuid.UUID(m1))
         assert (raised["recall_count"], raised["last_recalled_at"]) == (3, now)
         assert await conn.fetchrow(counter_sql, org, uuid.UUID(m2)) is None
         assert await conn.fetchrow(counter_sql, org, uuid.UUID(gone)) is None
         assert len(json.loads(cursor)) == 3  # the walk ended
 
-        # The next walk, a day on: M1 is covered and sends nothing; the deleted head is
-        # short and still raises nothing.
+        # The next walk, a day on: fold_usage writes nothing for the covered M1 (its row
+        # keeps its xmin), and nothing for the deleted head, which is still short.
         sent: list[list[Any]] = []
         fold_usage = pg_memory.fold_usage
 
@@ -132,8 +132,8 @@ async def test_the_walk_raises_what_the_fold_left_short(
         later = usage_reconcile._now() + 2 * 86_400
         monkeypatch.setattr(usage_reconcile, "_now", lambda: later)
         _, second = await _tick(cursor)
-        assert second == {"orgs": 1, "slices": 1, "checked": 2, "short": 1, "raised": 0}
-        assert sent == [[gone]]
+        assert second == {"orgs": 1, "slices": 1, "checked": 2, "raised": 0}
+        assert [sorted(s) for s in sent] == [sorted([m1, gone])]
         assert await conn.fetchrow(counter_sql, org, uuid.UUID(m1)) == raised
     finally:
         await ch.disconnect()

@@ -270,10 +270,11 @@ the process, as for the other walks. A new walk starts once
 `usage_reconcile_interval_seconds` (a day) have passed since the last one began; what it
 repairs is in [usage counters](storage-authority.md#usage-counters). A step reads about
 three slices of narrow rows, so a walk reads each org's totals about three times. A tick
-runs at most `memory_usage_fold_pass_time_budget_s` (120 s) and the next starts 300 s
-after it ends, so a walk that does not fit in one tick is active about 120 s of every
-420, about 205 ticks and 6.8 hours a day, one statement at a time on one Postgres
-connection. A failed step ends the tick with the cursor where the last step left it.
+stops after the step that passes `memory_usage_fold_pass_time_budget_s` (120 s) and the
+next starts 300 s after it ends, so a walk that does not fit in one tick is active about
+120 s of every 420, about 205 ticks and 6.8 hours a day, one statement at a time on one
+Postgres connection. A failed step ends the tick with the cursor where the last step left
+it.
 
 ## The conflict resolver
 

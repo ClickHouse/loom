@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from operator import itemgetter
 from typing import Any
 
@@ -503,26 +503,6 @@ async def test_the_usage_fold_skips_an_org_or_namespace_postgres_cannot_store(fa
     )
     _, args = fake.only()
     assert args[:3] == (["o"], ["n"], [uuid.UUID(mid)])
-
-
-@pytest.mark.asyncio
-async def test_usage_counters_are_read_by_key_without_the_head(fake: _PG) -> None:
-    """The reconcile walk's read: one probe a key of the counter rows' primary key, and
-    no head row; a key Postgres cannot store is never sent."""
-    mid = str(uuid.uuid4())
-    recalled = datetime(2026, 1, 1, 12)
-    fake.rows = [
-        {"org": "o", "namespace": "n", "memory_id": uuid.UUID(mid), "evidence_count": 2,
-         "recall_count": 5, "last_recalled_at": recalled},
-    ]  # fmt: skip
-    got = await pg_memory.usage_counters_of([("o", "n", mid), (NUL, "n", mid)])
-    assert got == {("o", "n", mid): (2, 5, recalled.replace(tzinfo=UTC))}
-    sql, args = fake.only()
-    assert args == (["o"], ["n"], [uuid.UUID(mid)])
-    assert "memory_current" not in sql and "loom.memory_usage_counters" in sql
-    fake.calls.clear()
-    assert await pg_memory.usage_counters_of([(NUL, "n", mid)]) == {}
-    assert fake.calls == []
 
 
 def test_a_head_read_takes_the_greater_of_each_counter() -> None:

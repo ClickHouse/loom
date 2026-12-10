@@ -16,10 +16,9 @@ previous walk's start or `upto`, whichever is earlier, less one interval, so a r
 appeared up to one interval late is checked by this walk or the next, however long a walk
 takes.
 
-Each slice's totals become counter targets by the fold's own rules
-(`usage_fold._counters`). The walk reads each chunk's counter rows first and sends
-`pg_memory.fold_usage` only the targets that are short, so the live-head check runs only
-for rows it may write. `raised` in the pass outcome counts the rows written.
+Each slice's totals become counter targets by the fold's own rules (`usage_fold._counters`),
+sent a chunk at a time to `pg_memory.fold_usage`, which writes only the counter rows that
+are short. `raised` in the pass outcome counts the rows written.
 
 The cursor on the worker's status row is `[started, since, upto, org, namespace, mid]`
 while the walk is inside an org (every key up to that one is done), `[started, since,
@@ -154,41 +153,16 @@ async def _fold_cursor() -> int | None:
     return int(saved[0].timestamp())
 
 
-def _short(
-    target: tuple[str, str, str, int, int, datetime | None],
-    counted: tuple[int, int, datetime | None] | None,
-) -> bool:
-    """Whether `fold_usage` would raise the counter row for `target`: a target with usage
-    whose row is missing or below it in evidence, recalls or recall time."""
-    evidence, recall, recalled = target[3:]
-    if evidence <= 1 and recall <= 0 and recalled is None:
-        return False
-    if counted is None:
-        return True
-    have_evidence, have_recall, have_recalled = counted
-    return (
-        evidence > have_evidence
-        or recall > have_recall
-        or (recalled is not None and (have_recalled is None or recalled > have_recalled))
-    )
-
-
-async def _raise_short(org: str, totals: list[dict[str, Any]], outcome: dict[str, int]) -> None:
-    """Send `fold_usage` the slice's targets whose counter rows are short, a chunk at a
-    time. A fold that raises a row between the read and the write only makes `fold_usage`
-    write nothing for it."""
+async def _raise(org: str, totals: list[dict[str, Any]], outcome: dict[str, int]) -> None:
+    """Send `fold_usage` the slice's targets a chunk at a time."""
     from server.memory.store import pg_memory
 
     for part in usage_fold._chunks(totals, usage_fold.WRITE_CHUNK_ROWS):
         targets = [
             (org, str(r["namespace"]), str(r["mid"]), *usage_fold._counters(r)) for r in part
         ]
-        counted = await pg_memory.usage_counters_of([t[:3] for t in targets])
-        short = [t for t in targets if _short(t, counted.get(t[:3]))]
         outcome["checked"] += len(targets)
-        outcome["short"] += len(short)
-        if short:
-            outcome["raised"] += await pg_memory.fold_usage(short)
+        outcome["raised"] += await pg_memory.fold_usage(targets)
 
 
 async def _step(position: Position, refused: list[str], outcome: dict[str, int]) -> Position:
@@ -213,7 +187,7 @@ async def _step(position: Position, refused: list[str], outcome: dict[str, int])
     totals = await usage_store.usage_slice_totals(
         org, after, end, since=_at(position.since), before=_at(position.upto)
     )
-    await _raise_short(org, totals, outcome)
+    await _raise(org, totals, outcome)
     outcome["slices"] += 1
     moved = replace(position, org=org, key=end)
     _hold(moved, store=True)
@@ -225,7 +199,7 @@ async def run_pass() -> dict[str, int]:
     after each step, so a tick takes at least one) or the walk ends; start the next walk
     once the interval since the last one started has run."""
     with record_pass(WORKER) as rec:
-        outcome = {"orgs": 0, "slices": 0, "checked": 0, "short": 0, "raised": 0}
+        outcome = {"orgs": 0, "slices": 0, "checked": 0, "raised": 0}
         rec.outcome = outcome
         position = _position()
         interval = int(settings.usage_reconcile_interval_seconds)
