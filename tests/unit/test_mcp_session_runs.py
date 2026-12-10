@@ -525,13 +525,25 @@ def test_call_tool_stamps_writes_only_and_binds_the_ledger_run() -> None:
     call = inspect.getsource(mcp_call._call_tool)
     stamp_at = call.index("_stamp_session_run(op, arguments, defaults, mcp_session_id)")
     validate_at = call.index("_named_input(")
-    admitted_at = call.index("refused = await _admission_refusal(call)")
+    authorized_at = call.index("await _authorize_call(")
+    slot_at = call.index("_tenant_slot_refusal(call, slots)")
+    admitted_at = call.index("await _admission_refusal(call)")
     begin_at = call.index("await _bind_session_run(op, defaults, mcp_session_id, run_caller)")
     held_at = call.index("input_obj = await _input_with_readable_run(call)")
     handler_at = call.index("result = await op.handler(input_obj)")
-    # Stamped before validation; begun only once the call is admitted; a stamp its
+    # Stamped before validation; a call whose token names no org takes its org's slot once
+    # authorized and before admission; begun only once the call is admitted; a stamp its
     # handler reads is settled after the begin and before the handler.
-    assert stamp_at < validate_at < admitted_at < begin_at < held_at < handler_at
+    assert (
+        stamp_at
+        < validate_at
+        < authorized_at
+        < slot_at
+        < admitted_at
+        < begin_at
+        < held_at
+        < handler_at
+    )
     src = inspect.getsource(mcp_call._stamp_session_run)
     assert src.count('arguments["run_id"] =') == 1
     assert "set_ledger_run(session_run_id)" in inspect.getsource(mcp_call._bind_session_run)
