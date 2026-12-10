@@ -275,7 +275,7 @@ describe("Find a passage in the Library", () => {
     ]);
     const list = screen.getByRole("list", { name: "Passages found" });
     expect(list).toHaveTextContent("revision 2, lines 12–18");
-    fireEvent.click(within(list).getByRole("button"));
+    fireEvent.click(within(list).getByRole("button", { name: /^Open / }));
     await settle();
     expect(new URLSearchParams(location.search).get("doc")).toBe("docs/handbook.md");
     expect(api.getKnowledge).toHaveBeenCalled();
@@ -291,7 +291,10 @@ describe("Find a passage in the Library", () => {
     fireEvent.change(screen.getByLabelText("Passage to find"), { target: { value: "passage" } });
     fireEvent.click(screen.getByRole("button", { name: "Find" }));
     await settle();
-    fireEvent.click(within(screen.getByRole("list", { name: "Passages found" })).getByRole("button"));
+    // The hit's open button: the row holds "Report a problem…" beside it.
+    fireEvent.click(
+      within(screen.getByRole("list", { name: "Passages found" })).getByRole("button", { name: /^Open / }),
+    );
     await settle();
   }
 
@@ -311,7 +314,9 @@ describe("Find a passage in the Library", () => {
     fireEvent.change(screen.getByLabelText("Passage to find"), { target: { value: "passage" } });
     fireEvent.click(screen.getByRole("button", { name: "Find" }));
     await settle();
-    const [hitOne, hitTwo] = within(screen.getByRole("list", { name: "Passages found" })).getAllByRole("button");
+    const [hitOne, hitTwo] = within(screen.getByRole("list", { name: "Passages found" })).getAllByRole("button", {
+      name: /^Open /,
+    });
     act(() => hitOne.focus());
     fireEvent.keyDown(hitOne, { key: "ArrowDown" });
     expect(document.activeElement).toBe(hitTwo);

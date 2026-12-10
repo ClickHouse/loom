@@ -9,6 +9,7 @@ from typing import Any, Literal
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
@@ -282,6 +283,10 @@ class MemoryAskOutput(BaseModel):
         if self.coverage is None:
             data.pop("coverage", None)
         return data
+
+    # Not on the wire: the hits whose passage the knowledge block given to the model
+    # held, for the read receipts (`knowledge_hits` is a count).
+    _knowledge_passages: list[Any] = PrivateAttr(default_factory=list)
 
     # The synthesized answer; empty when the ask abstained or ran retrieval_only.
     answer: str = ""

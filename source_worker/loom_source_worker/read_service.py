@@ -15,7 +15,16 @@ from uuid import UUID
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from ._syntax import MAX_METADATA_BYTES
-from .protocol import ConnectionBinding, ReadBinding, ReadGrantRefused, verify_read_grant
+from .protocol import (
+    AccountBinding,
+    AccountGrant,
+    ConnectionBinding,
+    ReadBinding,
+    ReadGrant,
+    ReadGrantRefused,
+    verify_account_grant,
+    verify_read_grant,
+)
 
 FailureCode = Literal["denied", "reconnect", "overloaded", "timeout", "unavailable", "unsupported"]
 CurrentAccess = Callable[[], Awaitable[None]]
@@ -42,6 +51,16 @@ class Document:
     mime_type: str = "text/plain"
 
 
+@dataclass(frozen=True, repr=False)
+class Listing:
+    """One page of an account's resources: each item's id and title, and nothing else
+    of the upstream's reply."""
+
+    items: tuple[tuple[str, str], ...]
+    next_cursor: str | None
+    complete: bool
+
+
 class BoundReader(Protocol):
     @property
     def binding(self) -> ConnectionBinding: ...
@@ -50,11 +69,21 @@ class BoundReader(Protocol):
         self, resource_id: str, *, authorize: CurrentAccess, deadline: float
     ) -> Document: ...
 
+    async def list_page(
+        self,
+        operation: Literal["list", "search"],
+        query: str,
+        cursor: str | None,
+        *,
+        authorize: CurrentAccess,
+        deadline: float,
+    ) -> Listing: ...
+
 
 class ReadBackend(Protocol):
-    async def resolve(self, binding: ReadBinding) -> BoundReader: ...
+    async def resolve(self, binding: ReadBinding | AccountBinding) -> BoundReader: ...
 
-    async def current(self, binding: ReadBinding) -> ConnectionBinding: ...
+    async def current(self, binding: ReadBinding | AccountBinding) -> ConnectionBinding: ...
 
 
 @dataclass(frozen=True, repr=False)
@@ -63,6 +92,12 @@ class ReadResult:
     fetched_at: int
     content_sha256: str
     document: Document | None
+
+
+@dataclass(frozen=True, repr=False)
+class ListingResult:
+    request_id: UUID
+    listing: Listing
 
 
 @dataclass(frozen=True)
@@ -123,6 +158,51 @@ class ReadService:
                 del self._by_org[org]
 
     @asynccontextmanager
+    async def _admitted[Result](
+        self,
+        grant: ReadGrant | AccountGrant,
+        expires_at: int,
+        call: Callable[[BoundReader, CurrentAccess, float], Awaitable[Result]],
+    ) -> AsyncIterator[tuple[Result, float]]:
+        """Yield what `call` answers for a verified grant and its monotonic deadline,
+        keeping the slot through delivery."""
+        binding = grant.binding
+
+        async def require_current() -> None:
+            if time.time() >= expires_at:
+                raise ReadFailure("timeout")
+            current = await self._backend.current(binding)
+            try:
+                current.authorize(grant)
+            except ReadGrantRefused:
+                raise ReadFailure("denied") from None
+            if time.time() >= expires_at:
+                raise ReadFailure("timeout")
+
+        try:
+            deadline = asyncio.get_running_loop().time() + min(
+                self._limits.timeout_seconds, expires_at - time.time()
+            )
+            async with self._slot(binding.org), asyncio.timeout_at(deadline):
+                # The record this just fetched is current; the reader rechecks it from here.
+                reader = await self._backend.resolve(binding)
+                reader.binding.authorize(grant)
+                try:
+                    result = await call(reader, require_current, deadline)
+                except ReadFailure as failure:
+                    # The one check after a failed call: a refusal of current authority
+                    # outranks the failure the upstream or its reply caused.
+                    if failure.code != "timeout":
+                        await require_current()
+                    raise
+                await require_current()
+                yield result, deadline
+        except TimeoutError:
+            raise ReadFailure("timeout") from None
+        except ReadGrantRefused:
+            raise ReadFailure("denied") from None
+
+    @asynccontextmanager
     async def admitted_read(
         self, token: str, operation: Literal["live", "check_access"]
     ) -> AsyncIterator[tuple[ReadResult, float]]:
@@ -133,50 +213,50 @@ class ReadService:
             )
             if grant.operation != operation:
                 raise ReadGrantRefused("operation binding refused")
-            binding = grant.binding
-
-            async def require_current() -> None:
-                if time.time() >= expires_at:
-                    raise ReadFailure("timeout")
-                current = await self._backend.current(binding)
-                try:
-                    current.authorize(grant)
-                except ReadGrantRefused:
-                    raise ReadFailure("denied") from None
-                if time.time() >= expires_at:
-                    raise ReadFailure("timeout")
-
-            deadline = asyncio.get_running_loop().time() + min(
-                self._limits.timeout_seconds, expires_at - time.time()
-            )
-            async with self._slot(binding.org), asyncio.timeout_at(deadline):
-                # The record this just fetched is current; the reader rechecks it from here.
-                reader = await self._backend.resolve(binding)
-                reader.binding.authorize(grant)
-                try:
-                    document = await reader.read_exact(
-                        binding.resource_id, authorize=require_current, deadline=deadline
-                    )
-                    fetched_at = int(time.time())
-                    content_sha256 = self._check_document(binding, document)
-                except ReadFailure as failure:
-                    # The one check after a failed read: a refusal of current authority
-                    # outranks the failure the upstream or the document caused.
-                    if failure.code != "timeout":
-                        await require_current()
-                    raise
-                await require_current()
-                result = ReadResult(
-                    grant.request_id,
-                    fetched_at,
-                    content_sha256,
-                    document if operation == "live" else None,
-                )
-                yield result, deadline
-        except TimeoutError:
-            raise ReadFailure("timeout") from None
         except ReadGrantRefused:
             raise ReadFailure("denied") from None
+        binding = grant.binding
+
+        async def read(
+            reader: BoundReader, authorize: CurrentAccess, deadline: float
+        ) -> ReadResult:
+            document = await reader.read_exact(
+                binding.resource_id, authorize=authorize, deadline=deadline
+            )
+            fetched_at = int(time.time())
+            content_sha256 = self._check_document(binding, document)
+            return ReadResult(
+                grant.request_id,
+                fetched_at,
+                content_sha256,
+                document if operation == "live" else None,
+            )
+
+        async with self._admitted(grant, expires_at, read) as admitted:
+            yield admitted
+
+    @asynccontextmanager
+    async def admitted_listing(self, token: str) -> AsyncIterator[tuple[ListingResult, float]]:
+        """Yield one page of the account's resources and its monotonic deadline, keeping
+        the slot through delivery. The grant names the operation, the query and the
+        cursor; a read grant is refused."""
+        try:
+            grant, expires_at = verify_account_grant(
+                token, issuer=self._issuer, worker_id=self._worker_id, key=self._verifier
+            )
+        except ReadGrantRefused:
+            raise ReadFailure("denied") from None
+
+        async def page(
+            reader: BoundReader, authorize: CurrentAccess, deadline: float
+        ) -> ListingResult:
+            listing = await reader.list_page(
+                grant.operation, grant.query, grant.cursor, authorize=authorize, deadline=deadline
+            )
+            return ListingResult(grant.request_id, listing)
+
+        async with self._admitted(grant, expires_at, page) as admitted:
+            yield admitted
 
     def _check_document(self, binding: ReadBinding, document: Document) -> str:
         if document.resource_id != binding.resource_id:

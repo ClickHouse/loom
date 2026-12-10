@@ -463,6 +463,12 @@ async def start(
 
 # A shutdown's stop write gets this long: past it the row ages out instead.
 STOP_S = 5.0
+# The lifespan's shutdown drains (supervisor, write drains, judge, scores,
+# emitter, HTTP pool) together get at most this, counted from before the stop
+# write; participant retirement and the client close run after it whatever
+# happened. With the ready delay and uvicorn's graceful timeout it sizes
+# `stop_grace_period` (docs/operations/deployment.md).
+SHUTDOWN_DRAIN_BUDGET_S = 40.0
 
 
 async def stop(ch: Any) -> None:

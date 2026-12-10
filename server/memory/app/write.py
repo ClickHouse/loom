@@ -739,7 +739,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     existing = head if head is not None and head.tombstoned_at is None else None
     if existing is None and not input.dry_run:
         # A new live head: refused at the org's limit before anything is embedded.
-        org_quota.check(input.org, org_quota.MEMORIES, 1)
+        await org_quota.refuse(input.org, org_quota.MEMORIES, 1)
 
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.

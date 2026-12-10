@@ -21,7 +21,7 @@ from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.for_file import current_file_rows
-from server.memory.app.read_receipts import note_selected
+from server.memory.app.read_receipts import document_item, note_document, note_selected
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain.use_guidance import (
@@ -348,17 +348,26 @@ def _render(fill: _StackFill, hits: list[Any]) -> MemoryStackOutput:
         cost = _est_tokens(value)
         if not fill.fits(cost):
             break
-        fill.add(
-            _StackEntry(
-                section="knowledge",
-                memory_key=str(getattr(hit, "source_uri", "") or ""),
-                memory_type="knowledge",
-                value=value,
-                tokens=cost,
-                # No sync state is read for the stack: a worker's copy reads `unknown`.
-                use_guidance=document_guidance(str(getattr(hit, "source_class", "") or "")),
-            )
+        entry = _StackEntry(
+            section="knowledge",
+            memory_key=str(getattr(hit, "source_uri", "") or ""),
+            memory_type="knowledge",
+            value=value,
+            tokens=cost,
+            # No sync state is read for the stack: a worker's copy reads `unknown`.
+            use_guidance=document_guidance(str(getattr(hit, "source_class", "") or "")),
         )
+        # The stack's hits come from its own search, which notes nothing: the entry is
+        # where a hit is known to be shown, so its receipt and its revision start here.
+        entry._document = item = document_item(hit, "")
+        if item is not None:
+            note_document(
+                item.namespace,
+                item.key,
+                revision=item.version or 0,
+                doc_version=int(getattr(hit, "doc_version", 0) or 0),
+            )
+        fill.add(entry)
     return MemoryStackOutput(
         entries=fill.entries,
         tokens_used=fill.used,

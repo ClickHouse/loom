@@ -5,7 +5,7 @@ limit, or whose usage it cannot know."""
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+import asyncio
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -38,42 +38,28 @@ def limited(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _memory(key: str, version: int, *, deleted: bool = False) -> dict[str, Any]:
     return {
-        "org": "o",
-        "namespace": "n",
         "agent": "a",
         "user_id": "-",
         "session_id": "-",
         "memory_key": key,
         "version": version,
         "tombstoned_at": NOW if deleted else None,
-        "capture_origin": "",
     }
 
 
 async def _restore(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> AsyncMock:
     held = AsyncMock()
-    monkeypatch.setattr(namespace_snapshot, "_restore_payload", AsyncMock(return_value=(rows, 0)))
-    monkeypatch.setattr(namespace_snapshot.memory_snapshot, "refuse_held", held)
+    snapshot = namespace_snapshot.memory_snapshot
+    monkeypatch.setattr(snapshot, "without_erased", AsyncMock(return_value=([], 0)))
+    monkeypatch.setattr(snapshot, "restore_rows", lambda *a, **k: rows)
+    monkeypatch.setattr(snapshot, "checked_rows", lambda r: r)
+    monkeypatch.setattr(snapshot, "refuse_held", held)
     monkeypatch.setattr(namespace_snapshot.blacklist_guard, "enforce_rows", AsyncMock())
-    monkeypatch.setattr(namespace_snapshot, "account_change", lambda *a: nullcontext())
-    monkeypatch.setattr(namespace_snapshot, "_done_counts", AsyncMock(return_value=None))
-    monkeypatch.setattr(namespace_snapshot, "_authenticate_capture", AsyncMock())
-    monkeypatch.setattr(namespace_snapshot, "_require_recoverable_restore_fleet", AsyncMock())
-    setup = AsyncMock()
-    monkeypatch.setattr(namespace_snapshot, "_setup_target", setup)
-    input: Any = SimpleNamespace(org="o", target_namespace="n")
-    run = namespace_snapshot._RestoreRun(input, object(), "human:x", ("00" * 32,))
-    monkeypatch.setattr(run, "read", AsyncMock(return_value=None))
-    monkeypatch.setattr(run, "target", AsyncMock(return_value=None))
-    journal = AsyncMock()
-    monkeypatch.setattr(run, "write", journal)
-    try:
-        await namespace_snapshot._prepare_restore(run)
-    except QuotaExceededError:
-        setup.assert_not_awaited()
-        journal.assert_not_awaited()
-        raise
-    setup.assert_awaited_once()
+    monkeypatch.setattr(namespace_snapshot, "writer_actor", lambda *a: "human:x")
+    input: Any = SimpleNamespace(
+        org="o", target_namespace="n", rebind_agent=None, payload=SimpleNamespace(memories=[])
+    )
+    await namespace_snapshot._restore_payload(input, 0)
     return held
 
 
@@ -123,11 +109,12 @@ async def test_a_copy_rule_run_past_the_limit_proposes_nothing(
     propose.assert_not_awaited()
 
 
-def test_the_curator_drafts_only_for_an_org_with_room() -> None:
-    assert curator._memory_room("o")
+@pytest.mark.asyncio
+async def test_the_curator_drafts_only_for_an_org_with_room() -> None:
+    assert await curator._memory_room("o")
     org_quota.record("o", org_quota.MEMORIES, 2)
-    assert not curator._memory_room("o")
-    assert curator._memory_room("other-org-with-no-limit")
+    assert not await curator._memory_room("o")
+    assert await curator._memory_room("other-org-with-no-limit")
 
 
 def _decision(action: str) -> NsDecision:
@@ -147,7 +134,7 @@ def _problems(landing: dict[tuple[str, str], int]) -> list[str]:
     from collections import Counter
 
     plan: Any = SimpleNamespace(problems=[])
-    instance_import._quota_problems(plan, Counter(landing))
+    asyncio.run(instance_import._quota_problems(plan, Counter(landing)))
     return plan.problems
 
 
@@ -177,8 +164,10 @@ async def test_a_cli_process_reads_the_limits_and_the_counts_before_it_writes(
     await org_quota.load_once()
     assert org_quota.limit("o", org_quota.MEMORIES) == 5
     refresh.assert_awaited_once()
-    # Under the Postgres authority nothing is read.
+    # Under the Postgres authority the commits check: the limits are read, no count.
     monkeypatch.setattr(pg, "enabled", lambda: True)
     ro.load.reset_mock()  # type: ignore[attr-defined]
+    refresh.reset_mock()
     await org_quota.load_once()
-    ro.load.assert_not_awaited()  # type: ignore[attr-defined]
+    ro.load.assert_awaited_once()  # type: ignore[attr-defined]
+    refresh.assert_not_awaited()

@@ -38,7 +38,7 @@ from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app.provenance import writer_actor
-from server.memory.app.read_receipts import hit_item, note_row, other_claims
+from server.memory.app.read_receipts import document_item, hit_item, note_row, other_claims
 from server.memory.app.search import taken_up
 from server.memory.app.search.payload import _get_call
 from server.memory.app.stack import recall_guidance_for_rows
@@ -248,7 +248,8 @@ class _PackState:
     # still holds are what the op records as served (`served_rows`).
     item_rows: dict[str, list[tuple[str, str] | None]] = field(default_factory=dict)
     # Beside `item_rows`, what a read receipt records for each item line: the row by its
-    # key, or at the version of the search hit the line was printed from.
+    # key or at the version of the search hit the line was printed from, or the document
+    # passage of a line that is no stored row.
     item_receipts: dict[str, list[Item | None]] = field(default_factory=dict)
     # Beside `item_rows`, the use guidance of each item line that has one.
     item_guidance: dict[str, list[ContextUseGuidance | None]] = field(default_factory=dict)
@@ -282,8 +283,10 @@ class _PackState:
         receipts: list[Item | None] | None = None,
         guidance: list[UseGuidance | None] | None = None,
     ) -> None:
-        """`receipts` names each of `rows` at the version its line was printed from; a
-        section that passes none names its rows by key, for the notes of its read."""
+        """`receipts` names what a read receipt records for each item line, in line
+        order: a row of `rows` at the version its line was printed from, or the document
+        passage a line holds. A section that passes none names its rows by key, for the
+        notes of its read."""
         input = self.input
         default_section_tokens = self.default_section_tokens
         if not body:
@@ -382,6 +385,8 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
     lines: list[str] = []
     citations: list[str] = []
     rows: list[tuple[str, str] | None] = []
+    # Beside `rows`: a stored row by its key, a knowledge entry by its document passage.
+    receipts: list[Item | None] = []
     layers: list[str] = []
     guidance: list[UseGuidance | None] = []
     for entry in out.entries:
@@ -392,7 +397,9 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         citations.append(cite)
         guidance.append(getattr(entry, "use_guidance", None))
         stored = layer in STACK_ROW_LAYERS and entry.memory_key
-        rows.append((entry.namespace or input.namespace, entry.memory_key) if stored else None)
+        row = (entry.namespace or input.namespace, entry.memory_key) if stored else None
+        rows.append(row)
+        receipts.append(Item(MEMORY, *row) if row else getattr(entry, "_document", None))
         author = author_label([entry.actor]) if layer in STACK_ROW_LAYERS else ""
         label = label_part(f"{layer}/{entry.memory_key}")
         lines.append(one_item(f"- [{label}{author}] {entry.value}"))
@@ -401,6 +408,7 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         "\n".join(lines),
         citations=citations,
         rows=rows,
+        receipts=receipts,
         guidance=guidance,
         source_count=len(out.entries),
         extra_meta={
@@ -1444,10 +1452,14 @@ def _put_knowledge(st: _PackState, results: list[_SearchHit]) -> None:
                 default_section_tokens.get("knowledge", 300),
             ),
         )
+        # A passage is no stored row: the section names no served row, and a receipt
+        # for the chunk each printed line came from.
+        hit_behind = {id(item): h for item, h in zip(evidence, results, strict=True)}
         st.put(
             "knowledge",
             packed.rendered,
             citations=packed.citations,
+            receipts=[document_item(hit_behind[id(item)], input.namespace) for item in packed.kept],
             guidance=[item.use_guidance for item in packed.kept],
             source_count=packed.source_count,
             extra_meta={

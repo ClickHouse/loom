@@ -78,7 +78,7 @@ async def _shut_down(ch: Any, lease: Any, supervisor: Any, emitter: Any) -> None
 
     started = time.monotonic()
     await _instances.stop(ch)
-    left = max(0.0, boot.SHUTDOWN_DRAIN_BUDGET_S - (time.monotonic() - started))
+    left = max(0.0, _instances.SHUTDOWN_DRAIN_BUDGET_S - (time.monotonic() - started))
     from server.core.background import create_deferred_task
 
     drains = create_deferred_task(
@@ -90,11 +90,11 @@ async def _shut_down(ch: Any, lease: Any, supervisor: Any, emitter: Any) -> None
 
         logging.getLogger(__name__).warning(
             "shutdown drains exceeded %.0f s; permanent retirement remains unproved",
-            boot.SHUTDOWN_DRAIN_BUDGET_S,
+            _instances.SHUTDOWN_DRAIN_BUDGET_S,
         )
     else:
         await drains
-    unused = max(0.0, boot.SHUTDOWN_DRAIN_BUDGET_S - (time.monotonic() - started))
+    unused = max(0.0, _instances.SHUTDOWN_DRAIN_BUDGET_S - (time.monotonic() - started))
     await boot.leave_deployment(ch, budget_s=SHUTDOWN_RETIRE_S + unused)
 
 

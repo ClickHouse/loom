@@ -3,6 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { getMemory, type MemoryDetail } from "../api";
 import { getKnowledge, type KnowledgeDocument } from "../api/knowledge";
+import { CLOSED_STATES, PROBLEM_MAX, reportsAbsent } from "../api/reports";
 import {
   getStewardship,
   reportCorrection,
@@ -74,15 +75,6 @@ const NO_REPORTS =
   "Reports are not available on this deployment yet. Nothing was recorded: a review can still be recorded without one.";
 const CLOSED_REPORT =
   "A report you filed in these words before is closed. Nothing was recorded: say what is wrong now in other words to file a new report.";
-/** The states of a report that asks for nothing more. */
-const CLOSED_STATES = ["resolved", "dismissed"];
-/** The most characters a report's problem takes. */
-const PROBLEM_MAX = 2000;
-
-/** A server that serves no reports answers the call as any path it does not know. The
- *  report's own 404 carries the server's code: the target is gone, or the caller cannot
- *  read it. */
-const reportsAbsent = (e: unknown) => isOpAbsent(e) && !(e instanceof ApiError && e.code === "RESOURCE_NOT_FOUND");
 
 /** Who verified the content shown, in one line. */
 function attestation(memory: MemoryDetail): string {

@@ -716,16 +716,9 @@ async def admin_tenant_quota_set(
     """
     from server.core import org_quota
     from server.core import runtime_overrides as ro
-    from server.core.errors import PreconditionFailedError
 
     set_query_tag("admin.tenant_quota_set")
     await admit_org(info, input.org, "set a quota for")
-    if input.unit in org_quota.COUNTED_UNITS and not org_quota.counted():
-        raise PreconditionFailedError(
-            f"the {input.unit} limit is not enforced under the Postgres authority yet; "
-            "nothing was stored",
-            reason="quota_not_enforced",
-        )
     key = (input.org, input.unit)
     # The stored row, not this process's view: another process may have changed it.
     stored = (await ro.load()).get(ro.TENANT_QUOTA, {}).get(key)

@@ -1868,7 +1868,9 @@ held (`run_feedback.ClaimBusyError`) judges it by the holder its last take attem
 another erasure's step holds it, the attempt is not counted (`saga._gives_back_attempt`):
 that step keeps it for at most one mutation wait, and claims are taken in namespace order,
 so none waits on another in a cycle. When a credit retraction holds it, the attempt
-counts, so steady retraction traffic still ends the saga abandoned. A run that finds the
+counts, so steady retraction traffic still ends the saga abandoned. A
+`worker_credentials.revoke` pass that deleted account rows and left more is not counted
+either: each such pass leaves fewer accounts, so the passes end. A run that finds the
 claim held by another run of the same saga writes nothing and answers `in_progress`, and
 `_recover_one` does not abandon it. The exhausted sweep (`list_unabandoned_exhausted`)
 still can, when that run checkpointed an earlier step at the attempts budget before it

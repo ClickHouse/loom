@@ -387,7 +387,7 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 f"refuses it ({why}): change it on the source and export again"
             )
     await _document_problems(bundle, todo, p, landing)
-    _quota_problems(p, landing)
+    await _quota_problems(p, landing)
 
 
 async def _document_problems(
@@ -428,14 +428,16 @@ async def _document_problems(
                 )
 
 
-def _quota_problems(p: Plan, landing: Counter[tuple[str, str]]) -> None:
-    """A target org the import would take past its memories or documents limit, or whose
-    usage is unknown: no count was read yet."""
+async def _quota_problems(p: Plan, landing: Counter[tuple[str, str]]) -> None:
+    """A target org the import would take past its memories or documents limit, or, under
+    the ClickHouse authority, whose usage is unknown: no count was read yet. Under the
+    Postgres authority the org's count is read; an org not counted yet is not checked,
+    as its commits are not."""
     from server.core import org_quota
 
     for (org, unit), n in sorted(landing.items()):
-        room = org_quota.headroom(org, unit)
-        if room is not None and not org_quota.measured():
+        room = await org_quota.room(org, unit, read=True)
+        if room is not None and org_quota.measure_mode() and not org_quota.measured():
             p.problems.append(
                 f"{org}: the org's live {unit} are not counted yet, so its limit cannot be "
                 "checked: plan again once the org_usage_measure worker has run"

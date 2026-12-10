@@ -28,7 +28,13 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from ._mcp_transport import AddressResolutionError, resolve_public_address
-from ._syntax import MAX_METADATA_BYTES, MAX_TOKEN_CHARS, visible_ascii
+from ._syntax import (
+    MAX_CURSOR_BYTES,
+    MAX_METADATA_BYTES,
+    MAX_TOKEN_CHARS,
+    has_cc_control,
+    visible_ascii,
+)
 
 ErrorCode = Literal[
     "config",
@@ -62,11 +68,12 @@ class MCPSourceError(Exception):
 # result, a mapped read's returned id that differs, or a reply that breaks Streamable
 # HTTP or JSON-RPC framing is `protocol`; a reply the HTTP layer cannot frame, such as
 # an interrupted one, is `unavailable`. An upstream HTTP status maps in
-# `_check_response`: the upstream's own 403 to the resource request itself (a
-# `resources/read`, or the mapped read's `tools/call`) is `forbidden`, its verdict that the
-# account cannot read that resource. A 403 to `initialize`, tool discovery, the GET
-# stream or the closing DELETE may be a network policy in front of the upstream, so it is
-# `denied`, like every refusal this worker decides.
+# `_check_response`: the upstream's own 403 to a `resources/read` or a mapped `tools/call`
+# is `forbidden`. For a read it is the verdict that the account cannot read that resource;
+# a search names none, and the listing reader answers its `forbidden` as `denied`.
+# A 403 to `initialize`, tool discovery, the GET stream or the closing DELETE may be a
+# network policy in front of the upstream, so it is `denied`, like every refusal this
+# worker decides.
 # The worker answers `schema`, `limit`, `unsupported` and `protocol` all as
 # `unsupported`. A profile refused at startup is one StartupError, whatever its code.
 def _error_code(error: BaseException) -> ErrorCode:
@@ -120,8 +127,8 @@ def _guard_state(deadline: float, failure: ErrorCode | None, *, active: bool = T
         raise MCPSourceError("timeout")
 
 
-# The JSON-RPC methods that read the selected resource; only their 403 is the upstream's
-# word on the account's access to it.
+# The JSON-RPC methods that read a resource or call a mapped tool; only their 403 is
+# `forbidden`.
 _READ_METHODS = frozenset({"resources/read", "tools/call"})
 
 
@@ -243,10 +250,31 @@ class MCPToolMapping:
 
 
 @dataclass(frozen=True, repr=False)
+class MCPSearchMapping:
+    """The one tool that searches an account's resources. `items_path` names the result
+    list inside the tool's result; `id_path` and `title_path` name values inside one
+    item of it."""
+
+    name: str
+    input_schema: dict[str, Any]
+    output_schema: dict[str, Any]
+    argument_name: str
+    items_path: tuple[str, ...]
+    fixed_arguments: dict[str, Any] = field(default_factory=dict)
+    id_path: tuple[str, ...] = ("id",)
+    title_path: tuple[str, ...] | None = ("title",)
+    cursor_argument: str | None = None
+    next_cursor_path: tuple[str, ...] | None = None
+    result_format: Literal["structured", "json_text"] = "structured"
+    require_output_schema: bool = True
+
+
+@dataclass(frozen=True, repr=False)
 class MCPSourceConfig:
     endpoint: str
     bearer_audience: str | None = None
     read: MCPToolMapping | None = None
+    search: MCPSearchMapping | None = None
     limits: MCPLimits = field(default_factory=MCPLimits)
     data_policy: MCPDataPolicy = field(default_factory=MCPDataPolicy)
 
@@ -261,6 +289,16 @@ class MCPEvidence:
     revision: str | None = None
 
 
+@dataclass(frozen=True, repr=False)
+class MCPListing:
+    """One page of a listing or a search: each item's id and title. `complete` is true
+    when the upstream named no further page and no row of this page was left out."""
+
+    items: tuple[tuple[str, str], ...]
+    next_cursor: str | None
+    complete: bool
+
+
 def _json(value: Any, maximum: int) -> bytes:
     # UTF-8, so a limit counts the bytes the README promises, not escaped characters.
     try:
@@ -272,9 +310,6 @@ def _json(value: Any, maximum: int) -> bytes:
     if len(encoded) > maximum:
         raise MCPSourceError("limit")
     return encoded
-
-
-_MAX_CURSOR_BYTES = 2048
 
 
 def _has_control(value: str) -> bool:
@@ -486,8 +521,11 @@ def _validate(schema: dict[str, Any], value: Any, maximum: int, policy: MCPDataP
         raise MCPSourceError("schema")
 
 
-def validate_mcp_tool_mapping(mapping: MCPToolMapping, *, policy: MCPDataPolicy) -> None:
-    """Validate an operator contract without opening a session or granting authority."""
+def _validate_tool_contract(
+    mapping: MCPToolMapping | MCPSearchMapping, policy: MCPDataPolicy
+) -> None:
+    """The rules a read mapping and a search mapping share: the tool's name, its
+    schemas, its result format and its fixed arguments."""
     _string(mapping.name, 128)
     _string(mapping.argument_name, 128)
     _schema(mapping.input_schema, policy)
@@ -504,19 +542,65 @@ def validate_mcp_tool_mapping(mapping: MCPToolMapping, *, policy: MCPDataPolicy)
     _bounded_data(mapping.fixed_arguments, 16_384, policy, config_strings=True)
     if mapping.argument_name in mapping.fixed_arguments:
         raise MCPSourceError("config")
-    optional = (mapping.title_path, mapping.uri_path, mapping.revision_path)
-    required = (mapping.document_path, mapping.id_path, mapping.text_path)
+
+
+def _validate_paths(
+    required: tuple[tuple[str, ...], ...], optional: tuple[tuple[str, ...] | None, ...]
+) -> None:
     for path in (*required, *(path for path in optional if path is not None)):
         if not isinstance(path, tuple) or len(path) > 8:
             raise MCPSourceError("config")
         for part in path:
             _string(part, 128)
+
+
+def validate_mcp_tool_mapping(mapping: MCPToolMapping, *, policy: MCPDataPolicy) -> None:
+    """Validate an operator contract without opening a session or granting authority."""
+    _validate_tool_contract(mapping, policy)
+    optional = (mapping.title_path, mapping.uri_path, mapping.revision_path)
+    _validate_paths((mapping.document_path, mapping.id_path, mapping.text_path), optional)
     # A field path names a value inside the document object, so it cannot be empty;
     # only the document path may name the result itself.
     if not all(
         path for path in (mapping.id_path, mapping.text_path, *optional) if path is not None
     ):
         raise MCPSourceError("config")
+
+
+def _string_property(schema: dict[str, Any], name: str) -> bool:
+    child = schema.get("properties", {}).get(name)
+    return isinstance(child, dict) and child.get("type") == "string"
+
+
+def validate_mcp_search_mapping(mapping: MCPSearchMapping, *, policy: MCPDataPolicy) -> None:
+    """Validate an operator's search contract without opening a session. Every call
+    sends the query as a string, a cursor only where the mapping reads one back, and
+    nothing the mapping does not name."""
+    _validate_tool_contract(mapping, policy)
+    required_paths = (mapping.items_path, mapping.id_path)
+    optional_paths = (mapping.title_path, mapping.next_cursor_path)
+    _validate_paths(required_paths, optional_paths)
+    # Each path names a value inside the result or inside one item, so none is empty.
+    if not all(path for path in (*required_paths, *optional_paths) if path is not None):
+        raise MCPSourceError("config")
+    schema, cursor = mapping.input_schema, mapping.cursor_argument
+    required = schema.get("required", [])
+    if not _string_property(schema, mapping.argument_name) or not set(required) <= {
+        *mapping.fixed_arguments,
+        mapping.argument_name,
+    }:
+        raise MCPSourceError("config")
+    # A cursor argument is sent only with a cursor the result path issued.
+    if (cursor is None) != (mapping.next_cursor_path is None):
+        raise MCPSourceError("config")
+    if cursor is not None:
+        _string(cursor, 128)
+        if (
+            not _string_property(schema, cursor)
+            or cursor == mapping.argument_name
+            or cursor in mapping.fixed_arguments
+        ):
+            raise MCPSourceError("config")
 
 
 def _json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -557,7 +641,10 @@ def _text_json(text: str, maximum: int, policy: MCPDataPolicy) -> Any:
 
 
 def _tool_value(
-    result: types.CallToolResult, mapping: MCPToolMapping, limits: MCPLimits, policy: MCPDataPolicy
+    result: types.CallToolResult,
+    mapping: MCPToolMapping | MCPSearchMapping,
+    limits: MCPLimits,
+    policy: MCPDataPolicy,
 ) -> Any:
     if result.isError:
         raise MCPSourceError("protocol")
@@ -613,7 +700,7 @@ def _resource_value(
     return "\n".join(texts), _string(mime_type, 128)
 
 
-def _check_tool_schema(tool: types.Tool, mapping: MCPToolMapping) -> None:
+def _check_tool_schema(tool: types.Tool, mapping: MCPToolMapping | MCPSearchMapping) -> None:
     # The operator's schemas were validated at startup; the advertised ones must equal them.
     if _json(tool.inputSchema, 16_384) != _json(mapping.input_schema, 16_384):
         raise MCPSourceError("schema")
@@ -641,6 +728,48 @@ def _optional(value: Any, path: tuple[str, ...] | None) -> Any:
         raise MCPSourceError("schema")
     value = parent.get(path[-1])
     return None if value is None or value == "" else value
+
+
+def _listed_id(value: Any) -> str | None:
+    """The id of a listed row, or None for one no selection could name: not a string,
+    blank, over the identity bound, or holding a control character."""
+    if not isinstance(value, str) or not value.strip() or has_cc_control(value):
+        return None
+    try:
+        size = len(value.encode())
+    except UnicodeError:
+        return None
+    return value if size <= MAX_METADATA_BYTES else None
+
+
+def _page(
+    rows: list[tuple[Any, Any]], next_cursor: str | None, total: int, *, paged: bool = True
+) -> MCPListing:
+    """The page of `rows`, each an id and a title as the upstream sent them, out of the
+    `total` rows of its reply. A row with an id no selection could name is left out,
+    which never hides the others and leaves the page incomplete. A title that cannot
+    be shown, by the same rule, is replaced by the id."""
+    items = [
+        (identity, identity if _listed_id(title) is None else title)
+        for identity, title in ((_listed_id(found), title) for found, title in rows)
+        if identity is not None
+    ]
+    complete = paged and next_cursor is None and len(items) == total
+    return MCPListing(tuple(items), next_cursor, complete)
+
+
+def _next_cursor(value: Any, sent: str | None) -> str | None:
+    """The cursor a page names for the next one. A cursor equal to the one sent would
+    fetch the same page again."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value or has_cc_control(value):
+        raise MCPSourceError("schema")
+    if len(value.encode()) > MAX_CURSOR_BYTES:
+        raise MCPSourceError("limit")
+    if value == sent:
+        raise MCPSourceError("protocol")
+    return value
 
 
 class _LimitedStream(httpx.AsyncByteStream):
@@ -862,11 +991,12 @@ _T = TypeVar("_T")
 
 
 def validate_source_config(config: MCPSourceConfig) -> None:
-    """Refuse a profile whose endpoint, limits, bearer audience or tool mapping is invalid."""
+    """Refuse a profile whose endpoint, limits, bearer audience or a tool mapping is invalid."""
     if (
         type(config.limits) is not MCPLimits
         or type(config.data_policy) is not MCPDataPolicy
         or (config.read is not None and type(config.read) is not MCPToolMapping)
+        or (config.search is not None and type(config.search) is not MCPSearchMapping)
     ):
         raise MCPSourceError("config")
     origin = _origin(config.endpoint)
@@ -875,6 +1005,8 @@ def validate_source_config(config: MCPSourceConfig) -> None:
         raise MCPSourceError("config")
     if config.read is not None:
         validate_mcp_tool_mapping(config.read, policy=config.data_policy)
+    if config.search is not None:
+        validate_mcp_search_mapping(config.search, policy=config.data_policy)
 
 
 class MCPSourceClient:
@@ -1104,7 +1236,9 @@ class MCPSourceClient:
                 request.cancel()
             await asyncio.gather(request, return_exceptions=True)
 
-    async def _execute(self, action: Callable[[ClientSession], Awaitable[_T]]) -> _T:
+    async def _execute(
+        self, action: Callable[[ClientSession], Awaitable[_T]], *, calls_tool: bool
+    ) -> _T:
         try:
             self._check_state(require_session=True)
             async with asyncio.timeout_at(self._deadline):
@@ -1114,7 +1248,9 @@ class MCPSourceClient:
                 result = await self._request(action)
                 await self._authorize()
                 self._check_state(require_session=True)
-                if self._config.read is not None and epoch != self._tool_epoch:
+                # A tool list that changed during a tool call may have changed the tool
+                # called; a call of the protocol's own methods read no tool list.
+                if calls_tool and epoch != self._tool_epoch:
                     raise MCPSourceError("schema")
                 return result
         except (
@@ -1138,7 +1274,9 @@ class MCPSourceClient:
                 raise
             raise MCPSourceError(code) from None
 
-    async def _discover(self, session: ClientSession, read: MCPToolMapping) -> int:
+    async def _discover(
+        self, session: ClientSession, read: MCPToolMapping | MCPSearchMapping
+    ) -> int:
         epoch = self._tool_epoch
         found = False
         cursor: str | None = None
@@ -1177,7 +1315,7 @@ class MCPSourceClient:
             cursor = result.nextCursor
             if cursor is None:
                 break
-            _string(cursor, _MAX_CURSOR_BYTES)
+            _string(cursor, MAX_CURSOR_BYTES)
         else:
             raise MCPSourceError("limit")
         if not found:
@@ -1190,11 +1328,22 @@ class MCPSourceClient:
         if self._tool_dispatch_epoch != self._tool_epoch:
             raise MCPSourceError("schema")
 
-    async def _tool(self, session: ClientSession, mapping: MCPToolMapping, value: str) -> Any:
+    async def _tool(
+        self,
+        session: ClientSession,
+        mapping: MCPToolMapping | MCPSearchMapping,
+        value: str,
+        cursor: tuple[str, str] | None = None,
+    ) -> Any:
+        """Call the mapped tool with `value` as its argument and, for a search's later
+        page, `cursor` as the cursor argument's name and value."""
         # Discovery and the mapped call share one terminal transport result.
         epoch = await self._discover(session, mapping)
         arguments = dict(mapping.fixed_arguments)
-        arguments[mapping.argument_name] = value  # checked by read()
+        # read() checked an identity; a query is bounded by its grant and by _validate below.
+        arguments[mapping.argument_name] = value
+        if cursor is not None:
+            arguments[cursor[0]] = cursor[1]
         _validate(mapping.input_schema, arguments, 32_768, self._config.data_policy)
         # Methods run one at a time (see the class), so one dispatch window is open at most.
         self._check_state(require_session=True)
@@ -1279,6 +1428,104 @@ class MCPSourceClient:
                 resource_id=identity, uri=identity, title=identity, text=text, mime_type=mime_type
             )
 
-        evidence = await self._execute(action)
+        evidence = await self._execute(action, calls_tool=self._config.read is not None)
         self._read_completed = True
         return evidence
+
+    async def _listing(
+        self,
+        action: Callable[[ClientSession], Awaitable[MCPListing]],
+        cursor: str | None,
+        *,
+        calls_tool: bool,
+    ) -> MCPListing:
+        # A cursor the worker could never have answered is refused before any request.
+        if cursor is not None:
+            try:
+                size = len(cursor.encode())
+            except UnicodeError:
+                raise MCPSourceError("unsupported") from None
+            if not cursor or has_cc_control(cursor) or size > MAX_CURSOR_BYTES:
+                raise MCPSourceError("unsupported")
+        page = await self._execute(action, calls_tool=calls_tool)
+        self._read_completed = True
+        return page
+
+    async def list_resources(self, cursor: str | None = None) -> MCPListing:
+        """One page of the resources the account sees, by the protocol's own listing.
+        An id is the URI exactly as the wire spelled it."""
+        limits, policy = self._config.limits, self._config.data_policy
+
+        async def action(session: ClientSession) -> MCPListing:
+            if not self._resources:
+                raise MCPSourceError("unsupported")
+            # Read as a raw result, before AnyUrl can normalize a URI's spelling.
+            reply = await session.send_request(
+                types.ClientRequest(
+                    types.ListResourcesRequest(params=types.PaginatedRequestParams(cursor=cursor))
+                ),
+                types.Result,
+            )
+            data = reply.model_dump(by_alias=True, exclude_unset=True)
+            resources = data.get("resources")
+            if not isinstance(resources, list):
+                raise MCPSourceError("schema")
+            if len(resources) > limits.max_results:
+                raise MCPSourceError("limit")
+            # Of a row only its URI, title and name are read, each held to its own bound;
+            # the rest of the page is bounded by the data policy.
+            _bounded_members(
+                {k: v for k, v in data.items() if k != "resources"}, limits.max_wire_bytes, policy
+            )
+            rows: list[tuple[Any, Any]] = []
+            for row in resources:
+                uri = row.get("uri") if isinstance(row, dict) else None
+                if not isinstance(uri, str):
+                    continue
+                try:
+                    # A read of a URI this refuses would be refused, so the row is left out.
+                    _resource_url(uri)
+                except MCPSourceError:
+                    continue
+                rows.append((uri, row.get("title") or row.get("name")))
+            return _page(rows, _next_cursor(data.get("nextCursor"), cursor), len(resources))
+
+        return await self._listing(action, cursor, calls_tool=False)
+
+    async def search(self, query: str, cursor: str | None = None) -> MCPListing:
+        """One page of the mapped search tool's results for `query`. A mapping without a
+        cursor cannot show that a page is the last, so its pages are never complete."""
+        mapping = self._config.search
+
+        async def action(session: ClientSession) -> MCPListing:
+            if mapping is None:
+                raise MCPSourceError("unsupported")
+            sent = None
+            if cursor is not None:
+                # Only a mapping that reads a cursor back can be sent one.
+                if mapping.cursor_argument is None:
+                    raise MCPSourceError("unsupported")
+                sent = (mapping.cursor_argument, cursor)
+            value = await self._tool(session, mapping, query, sent)
+            found = _path(value, mapping.items_path)
+            if not isinstance(found, list):
+                raise MCPSourceError("schema")
+            if len(found) > self._config.limits.max_results:
+                raise MCPSourceError("limit")
+            rows: list[tuple[Any, Any]] = []
+            for item in found:
+                try:
+                    identity = _path(item, mapping.id_path)
+                except MCPSourceError:
+                    continue
+                try:
+                    title = _optional(item, mapping.title_path)
+                except MCPSourceError:
+                    title = None
+                rows.append((identity, title))
+            if mapping.next_cursor_path is None:
+                return _page(rows, None, len(found), paged=False)
+            next_cursor = _next_cursor(_optional(value, mapping.next_cursor_path), cursor)
+            return _page(rows, next_cursor, len(found))
+
+        return await self._listing(action, cursor, calls_tool=True)

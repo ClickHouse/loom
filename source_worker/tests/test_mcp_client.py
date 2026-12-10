@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import ipaddress
 import json
+import urllib.request
 from collections.abc import AsyncIterator
 from dataclasses import FrozenInstanceError, replace
 from typing import Any
@@ -1324,4 +1326,327 @@ def test_only_the_reads_403_is_the_upstreams_access_refusal(
     with pytest.raises(MCPSourceError, match=f"^MCP source {code}$"):
         mcp_client._check_response(
             method, response, has_session=True, expects_post_reply=True, reads=reads
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_text_resource_keeps_its_media_type(pin: list[str]) -> None:
+    source = _Source()
+    source.resource_extensions = {
+        "contents": [{"uri": _DOCUMENT, "text": "# title", "mimeType": "text/markdown"}]
+    }
+    async with _client(source) as client:
+        item = await client.read(_DOCUMENT)
+    assert (item.text, item.mime_type) == ("# title", "text/markdown")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "contents",
+    [
+        [{"uri": _DOCUMENT, "blob": "YmluYXJ5"}],
+        [
+            {"uri": _DOCUMENT, "text": "one", "mimeType": "text/plain"},
+            {"uri": _DOCUMENT, "text": "two", "mimeType": "text/markdown"},
+        ],
+    ],
+    ids=["binary", "mixed-media"],
+)
+async def test_a_binary_or_mixed_media_resource_is_not_read_as_text(
+    pin: list[str], contents: list[Any]
+) -> None:
+    source = _Source()
+    source.resource_extensions = {"contents": contents}
+    async with _client(source) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source unsupported$"):
+            await client.read(_DOCUMENT)
+
+
+@pytest.mark.asyncio
+async def test_the_separator_between_resource_parts_counts_towards_the_content_limit(
+    pin: list[str],
+) -> None:
+    source = _Source()
+    source.resource_parts, source.resource_text = 2, "aa"
+    async with _client(source, limits=MCPLimits(max_content_bytes=5)) as client:
+        assert (await client.read(_DOCUMENT)).text == "aa\naa"
+    async with _client(source, limits=MCPLimits(max_content_bytes=4)) as client:
+        with pytest.raises(MCPSourceError, match="^MCP source limit$"):
+            await client.read(_DOCUMENT)
+
+
+def test_nested_error_groups_keep_only_a_fixed_code() -> None:
+    error = ExceptionGroup(
+        "private error",
+        [
+            ValueError("synthetic-secret"),
+            ExceptionGroup("document text", [MCPSourceError("denied")]),
+        ],
+    )
+    assert mcp_client._error_code(error) == "denied"
+
+
+@pytest.mark.parametrize("keyword", ["$ref", "$dynamicRef"])
+@pytest.mark.parametrize(
+    "uri",
+    ["urn:synthetic:no-retrieval", "https://reference.example/schema", "file:///synthetic/schema"],
+)
+def test_validation_never_retrieves_an_external_schema(
+    monkeypatch: pytest.MonkeyPatch, keyword: str, uri: str
+) -> None:
+    attempted: list[str] = []
+
+    def intercepted(request: Any, *args: Any, **kwargs: Any) -> io.BytesIO:
+        attempted.append(getattr(request, "full_url", str(request)))
+        return io.BytesIO(b'{"type":"string"}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", intercepted)
+    # The mapping check refuses such a schema; validation is safe without that check.
+    schema = {keyword: uri, "type": "string", "maxLength": 10}
+    with pytest.raises(MCPSourceError, match="^MCP source schema$"):
+        mcp_client._validate(schema, "body", 1024, MCPDataPolicy())
+    assert attempted == []
+
+
+@pytest.mark.asyncio
+async def test_the_transport_resolves_once_and_sends_no_inbound_header(pin: list[str]) -> None:
+    requests: list[httpx.Request] = []
+
+    async def reply(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, text="synthetic", headers={"content-type": "text/event-stream"})
+
+    transport = mcp_client._PinnedTransport(
+        MCPSourceConfig(_ENDPOINT, _AUDIENCE),
+        MCPBearer("synthetic", _AUDIENCE),
+        asyncio.get_running_loop().time() + 5,
+        _authorized,
+        closing=lambda: False,
+        session_failure=lambda: None,
+        transport=httpx.MockTransport(reply),
+    )
+    async with httpx.AsyncClient(transport=transport) as http:
+        for _ in range(2):
+            await http.get(
+                _ENDPOINT,
+                headers={
+                    "authorization": "Bearer inbound-token",
+                    "cookie": "foreign",
+                    "x-loom-org": "foreign",
+                    "traceparent": "foreign",
+                },
+            )
+    assert pin == ["source.example"]
+    assert len(requests) == 2
+    for request in requests:
+        assert str(request.url) == "https://[2600::10]:8443/mcp"
+        assert request.extensions["sni_hostname"] == "source.example"
+        assert request.headers["host"] == "source.example:8443"
+        assert request.headers["authorization"] == "Bearer synthetic"
+        assert all(name not in request.headers for name in ("cookie", "x-loom-org", "traceparent"))
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [({"name": ""}, "schema"), ({"fixed_arguments": {"id": "fixed"}}, "config")],
+    ids=["empty-name", "selected-argument-fixed"],
+)
+def test_a_mapping_without_a_tool_name_or_with_its_selector_fixed_is_refused(
+    change: dict[str, Any], code: str
+) -> None:
+    mapping = replace(_mapped_source()[1], **change)
+    with pytest.raises(MCPSourceError, match=f"^MCP source {code}$"):
+        _client(_Source(), read=mapping)
+
+
+@pytest.mark.asyncio
+async def test_every_post_carries_the_request_bound_as_its_read_timeout(pin: list[str]) -> None:
+    source = _Source()
+    limits = MCPLimits(timeout_seconds=5, request_seconds=1.5)
+    async with _client(source, limits=limits) as client:
+        await client.read(_DOCUMENT)
+    posts = [(request, method) for request, method in source.calls if request.method == "POST"]
+    assert "notifications/initialized" in [method for _, method in posts]
+    # No SDK timer covers the answer to a notification: the HTTP read timeout ends a
+    # held one.
+    for request, _method in posts:
+        assert request.extensions["timeout"]["read"] == 1.5
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "audience"),
+    [
+        ("https://fa\u00df.example/mcp", "https://fass.example/mcp"),
+        ("https://fass.example/mcp", "https://fa\u00df.example/mcp"),
+        ("https://\u03c2.example/mcp", "https://\u03c3.example/mcp"),
+        ("https://\u03c3.example/mcp", "https://\u03c2.example/mcp"),
+        ("https://xn--fa-hia.example/mcp", "https://fass.example/mcp"),
+        ("https://source.example/mcp", "https://other.example/mcp"),
+        ("https://source.example./mcp", "https://source.example/mcp"),
+        ("https://source.example/mcp", "https://source.example./mcp"),
+        ("https://source.example:444/mcp", "https://source.example:443/mcp"),
+        ("https://[2001:db8::1]/mcp", "https://[2001:db8::2]/mcp"),
+        ("https://[2001:0db8:0:0::1]/mcp", "https://[2001:db8::1]/mcp"),
+    ],
+)
+def test_an_audience_on_another_origin_is_a_config_error_before_any_lookup(
+    pin: list[str], endpoint: str, audience: str
+) -> None:
+    source = _Source()
+    with pytest.raises(MCPSourceError, match="^MCP source config$") as refused:
+        MCPSourceClient(
+            MCPSourceConfig(endpoint, audience),
+            MCPBearer("synthetic-secret", audience),
+            validate_access=_authorized,
+            _transport=source,
+        )
+    assert "synthetic-secret" not in str(refused.value)
+    assert pin == [] and source.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint", "audience", "ascii_host", "host_header"),
+    [
+        ("https://source.example/mcp", "https://source.example/mcp", "source.example", None),
+        ("https://SOURCE.EXAMPLE:443/mcp", "https://source.example/mcp", "source.example", None),
+        (
+            "https://source.example:8443/mcp",
+            "https://SOURCE.EXAMPLE:8443/profile",
+            "source.example",
+            "source.example:8443",
+        ),
+        ("https://[2001:db8::1]:443/mcp", "https://[2001:db8::1]/mcp", "2001:db8::1", None),
+    ],
+)
+async def test_equal_origins_spelled_apart_reach_the_pinned_address(
+    pin: list[str], endpoint: str, audience: str, ascii_host: str, host_header: str | None
+) -> None:
+    requests: list[httpx.Request] = []
+
+    async def reply(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=b": ok\n\n"
+        )
+
+    config = MCPSourceConfig(endpoint, audience)
+    bearer = MCPBearer("synthetic-secret", audience)
+    MCPSourceClient(config, bearer, validate_access=_authorized)
+    transport = mcp_client._PinnedTransport(
+        config,
+        bearer,
+        asyncio.get_running_loop().time() + 5,
+        _authorized,
+        closing=lambda: False,
+        session_failure=lambda: None,
+        transport=httpx.MockTransport(reply),
+    )
+    async with httpx.AsyncClient(transport=transport, trust_env=False) as http:
+        assert (await http.get(endpoint)).content == b": ok\n\n"
+    assert pin == [ascii_host]
+    [request] = requests
+    bracketed = f"[{ascii_host}]" if ":" in ascii_host else ascii_host
+    assert request.headers["host"] == (host_header or bracketed)
+    assert request.extensions["sni_hostname"] == ascii_host
+    assert request.headers["authorization"] == "Bearer synthetic-secret"
+    assert request.url.host == "2600::10"
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        {"type": "string", "maxLength": 10, "items": {"$ref": "urn:synthetic:hidden"}},
+        {"type": "object", "additionalProperties": False, "items": {"$ref": "urn:hidden"}},
+        {"type": "number", "properties": {"text": {"$ref": "urn:hidden"}}},
+        {"type": "boolean", "additionalProperties": {"$ref": "urn:hidden"}},
+        {
+            "type": "null",
+            "items": {
+                "type": "array",
+                "maxItems": 1,
+                "items": {"$ref": "https://reference.example/hidden"},
+            },
+        },
+        {
+            "type": "array",
+            "maxItems": 1,
+            "items": {"type": "string"},
+            "properties": {"hidden": {"$ref": "urn:hidden"}},
+        },
+        {"type": "string", "maxLength": 10, "minimum": 0},
+        {"type": "integer", "required": ["hidden"]},
+    ],
+)
+def test_mapping_refuses_a_keyword_its_type_does_not_take(node: dict[str, Any]) -> None:
+    # A keyword the type ignores could hide a reference no validation would resolve.
+    schema = {"type": "object", "properties": {"text": node}}
+    mapping = MCPToolMapping("read", {"type": "object"}, schema, "id")
+    with pytest.raises(MCPSourceError, match="^MCP source schema$"):
+        validate_mcp_tool_mapping(mapping, policy=MCPDataPolicy())
+
+
+@pytest.mark.asyncio
+async def test_a_mapped_read_keeps_an_empty_text_and_a_citation_apart_from_its_id(
+    pin: list[str],
+) -> None:
+    source, mapping = _mapped_source()
+    citation = "https://citation.example/selected"
+    source.tool_result["structuredContent"].update(text="", uri=citation)
+    async with _client(source, read=mapping) as client:
+        item = await client.read(_DOCUMENT)
+    assert (item.resource_id, item.text, item.uri) == (_DOCUMENT, "", citation)
+    calls = [
+        json.loads(request.content) for request, method in source.calls if method == "tools/call"
+    ]
+    assert [call["params"]["arguments"] for call in calls] == [{"id": _DOCUMENT}]
+    # The citation is a value of the answer: no request goes to it.
+    assert {request.url.host for request, _method in source.calls} == {"2600::10"}
+
+
+def test_validation_applies_every_listed_bound() -> None:
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "rows": {
+                "type": "array",
+                "maxItems": 2,
+                "minItems": 1,
+                "items": {"type": "string", "maxLength": 10, "minLength": 1},
+            },
+            "count": {"type": "integer", "minimum": 1, "maximum": 2},
+            "weight": {"type": "number", "minimum": 0, "maximum": 1},
+            "present": {"type": "boolean", "const": True},
+            "absent": {"type": "null"},
+        },
+        "required": ["rows", "count"],
+    }
+    policy = MCPDataPolicy()
+    validate_mcp_tool_mapping(
+        MCPToolMapping("read", {"type": "object"}, schema, "id"), policy=policy
+    )
+    whole = {"rows": ["one"], "count": 1, "weight": 0.5, "present": True, "absent": None}
+    mcp_client._validate(schema, whole, 1024, policy)
+    for invalid in (
+        {"rows": [], "count": 1},
+        {"rows": ["one"], "count": 3},
+        {"rows": ["one"], "count": 1, "weight": 2},
+        {"rows": ["one"], "count": 1, "present": False},
+        {"rows": ["one"], "count": 1, "extra": 1},
+        {"rows": ["one"]},
+    ):
+        with pytest.raises(MCPSourceError, match="^MCP source schema$"):
+            mcp_client._validate(schema, invalid, 1024, policy)
+    # A schema with no size bound is still held to the caller's.
+    unbounded = {"type": "object", "properties": {"id": {"type": "string"}}}
+    with pytest.raises(MCPSourceError, match="^MCP source limit$"):
+        mcp_client._validate(unbounded, {"id": "a" * 2000}, 1024, policy)
+
+
+def test_a_reference_to_a_definition_the_schema_lacks_is_refused() -> None:
+    schema = {"type": "object", "properties": {"a": {"$ref": "#/$defs/a"}}, "$defs": {}}
+    with pytest.raises(MCPSourceError, match="^MCP source schema$"):
+        validate_mcp_tool_mapping(
+            MCPToolMapping("read", {"type": "object"}, schema, "id"), policy=MCPDataPolicy()
         )
