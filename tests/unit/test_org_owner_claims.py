@@ -1202,11 +1202,12 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
 
     monkeypatch.setattr(tenancy, "ask_router", _no_router)
     created: list[tuple[str, str]] = []
+    rows: dict[str, dict[str, Any]] = {}
 
     async def _create(name: str, shown: str, origin: str, actor: str, **kw: Any) -> Any:
         created.append((name, origin))
         now = datetime.now(UTC)
-        return local_orgs.answer(
+        rows[name] = local_orgs.answer(
             {
                 "org": name,
                 "display_name": shown,
@@ -1221,14 +1222,40 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
                 "version": 1,
             }
         )
+        return rows[name]
+
+    async def _get(org: str) -> dict[str, Any]:
+        if org not in rows:
+            raise NotFoundError(f"the org directory has no org {org!r}")
+        return rows[org]
+
+    async def _update(name: str, version: int, actor: str, **kw: Any) -> dict[str, Any]:
+        row = {**rows[name], "version": version + 1}
+        if kw["display_name"] is not None:
+            row["display_name"] = kw["display_name"]
+        if kw["claim"] is not None:
+            row["owner_claim_sha256"], row["owner_claim_version"] = kw["claim"][0].hex(), 2
+        rows[name] = row
+        return row
 
     monkeypatch.setattr(local_orgs, "create", _create)
+    monkeypatch.setattr(local_orgs, "get", _get)
+    monkeypatch.setattr(local_orgs, "update", _update)
     monkeypatch.setattr(settings, "public_base_url", "https://loom.example/")
     with acting_as(ADMIN):
         made = await handlers.handle_create(OrgCreateInput(name="acme"))
+        reissued = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=1, reissue_owner_claim=True)
+        )
+        renamed = await handlers.handle_update(
+            OrgUpdateInput(name="acme", version=2, display_name="Acme")
+        )
     assert created == [("acme", "admin")] and made.owner_claim and made.cell == ""
-    # A local row carries no host: the claim URL is the deployment's own.
-    assert made.claim_url == "https://loom.example/org/claim"
+    assert reissued.owner_claim and reissued.owner_claim_version == 2
+    assert renamed.version == 3 and renamed.display_name == "Acme"
+    # A local row carries no host: every claim URL is the deployment's own.
+    for answered in (made, reissued, renamed):
+        assert answered.claim_url == "https://loom.example/org/claim"
 
     async def _claimable(org: str) -> None:
         return None
@@ -1251,6 +1278,20 @@ async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local
     monkeypatch.setattr(settings, "smtp_url", "")
     signup = _client().post("/v1/auth/org-signup", json={"org": "acme", "email": "a@x.com"})
     assert signup.json()["detail"]["code"] == "MAIL_UNAVAILABLE"  # served, not 404
+    # A verified link's page carries the claim in a form posting to this host's landing.
+    monkeypatch.setattr(settings, "smtp_url", "smtp://mail.example")
+    monkeypatch.setattr(settings, "mail_from", "loom@example.com")
+
+    async def _admitted(email: str, address: str) -> None:
+        return None
+
+    monkeypatch.setattr(org_signup, "_admitted", _admitted)
+    token = org_signup.link_token("beta", "Beta", "ann@x.com")
+    page = _client().post("/org/signup/verify", data={"token": token})
+    assert page.status_code == 200 and created[-1] == ("beta", "self_service")
+    assert '<form method="post" action="/org/claim">' in page.text
+    assert "Claim it now" in page.text and "href=" not in page.text
+    monkeypatch.setattr(settings, "smtp_url", "")
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     signup = _client().post("/v1/auth/org-signup", json={"org": "acme", "email": "a@x.com"})
     assert signup.json()["detail"]["code"] == "ORG_SIGNUP_DISABLED"

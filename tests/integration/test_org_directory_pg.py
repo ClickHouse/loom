@@ -25,6 +25,7 @@ import pytest
 from server.core import cell, org_admins, org_registry, pg
 from server.core.errors import (
     CellFullError,
+    NotFoundError,
     OrgExistsError,
     OwnerClaimSpentError,
     PreconditionFailedError,
@@ -408,6 +409,13 @@ async def test_each_route_takes_only_its_cells_credential(router_db: str) -> Non
             f"/cells/v1/cells/{FIRST}/orgs/create", headers=auth(FIRST), json=create
         )
         assert r.status_code == 200 and r.json()["org"] == "acme"
+        # A later cell reads only the orgs placed on it: another cell's org answers as a
+        # missing one does.
+        for name in ("acme", "nosuch"):
+            r = await client.get(
+                f"/cells/v1/cells/{LATER}/orgs/get", headers=auth(LATER), params={"name": name}
+            )
+            assert (r.status_code, r.json()["code"]) == (404, "ORG_NOT_FOUND"), name
         # A later cell reads its own feed: no entry for the first cell's org, and a cursor
         # past that entry, so its next poll reads none.
         r = await client.get(f"/cells/v1/cells/{LATER}/orgs/changes", headers=auth(LATER))
@@ -617,34 +625,39 @@ async def test_a_retried_create_answers_the_cell_its_first_call_chose(router_db:
         await conn.close()
 
 
-async def test_a_create_and_a_live_place_race_for_a_later_cells_last_slot(
-    router_db: str,
-) -> None:
-    """The create reads the later cell with room, then locks its row; a live place on that
-    cell takes the same row lock. Exactly one takes the slot, and a create that loses goes
-    to the first cell."""
+async def _waits_on_a_row_lock(conn: Any) -> None:
+    """Until a router statement locking a row FOR UPDATE waits, for at most ten seconds."""
+    for _ in range(200):
+        if await conn.fetchval(
+            "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'loom-router' "
+            "AND wait_event_type = 'Lock' AND query LIKE '%FOR UPDATE%'"
+        ):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("no router statement waits on a row lock")
+
+
+async def test_a_create_judges_a_later_cell_again_under_its_row_lock(router_db: str) -> None:
+    """The create reads the later cell with room, then waits on its row lock, which a live
+    place holds; the place takes the last slot and commits, and the create, judging the
+    locked row again, goes to the first cell."""
     conn = await _two_cells(router_db, None, 1)
+    place = await _connect(router_db)
     try:
         await conn.execute("UPDATE loom_router.cells SET placed = 1000 WHERE cell = $1", FIRST)
-        for n in range(8):
-            await conn.execute(
-                "UPDATE loom_router.cells SET placements_max = placed + 1 WHERE cell = $1", LATER
-            )
-            made, live = await asyncio.gather(
-                _router_create(f"made{n}"),
-                directory.place(f"live{n}", LATER, placement_refusal, actor=f"cell:{LATER}"),
-                return_exceptions=True,
-            )
-            assert not isinstance(made, BaseException), made
-            row = await conn.fetchrow(
-                "SELECT placed, placements_max FROM loom_router.cells WHERE cell = $1", LATER
-            )
-            assert row["placed"] == row["placements_max"]
-            if isinstance(live, directory.PlacementRefused):
-                assert made["cell"] == LATER
-            else:
-                assert live[0] == LATER and made["cell"] == FIRST
+        tx = place.transaction()
+        await tx.start()
+        await place.execute("SELECT 1 FROM loom_router.cells WHERE cell = $1 FOR UPDATE", LATER)
+        create = asyncio.create_task(_router_create("made"))
+        await _waits_on_a_row_lock(conn)
+        await place.execute(
+            "UPDATE loom_router.cells SET placed = placements_max WHERE cell = $1", LATER
+        )
+        await tx.commit()
+        assert (await create)["cell"] == FIRST
+        assert await _per_cell(conn) == {FIRST: 1001, LATER: 1}
     finally:
+        await place.close()
         await conn.close()
 
 
@@ -671,8 +684,20 @@ async def test_a_create_stays_on_the_first_cell_without_any_cell_or_under_an_idp
         with pytest.raises(orgs.OrgRefused) as full:
             await _router_create("closed", any_cell=False)
         assert full.value.code == "CELL_FULL"
-        # A later cell still reading its feed answers DIRECTORY_RECONCILING when nothing
-        # else refused; beside a closed first cell, CELL_FULL.
+        # Any refusal but DIRECTORY_RECONCILING answers CELL_FULL: a closed first cell
+        # beside a later cell still reading its feed, and a closed first cell alone still
+        # reading its own.
+        rotate = "UPDATE loom_router.cells SET mutation_generation = gen_random_uuid()"
+        await conn.execute(f"{rotate} WHERE cell = $1", LATER)
+        with pytest.raises(orgs.OrgRefused) as full:
+            await _router_create("mixed")
+        assert full.value.code == "CELL_FULL"
+        await _reconcile(conn, LATER)
+        await conn.execute(f"{rotate} WHERE cell = $1", FIRST)
+        with pytest.raises(orgs.OrgRefused) as full:
+            await _router_create("alone", any_cell=False)
+        assert full.value.code == "CELL_FULL"
+        # Every cell still reading its feed, and nothing else refused: DIRECTORY_RECONCILING.
         await conn.execute(
             "UPDATE loom_router.cells SET closed = false, mutation_generation = gen_random_uuid()"
         )
@@ -697,6 +722,7 @@ async def test_with_the_first_cell_closed_a_created_org_is_claimed_on_the_later_
     await _cell_row(first_cell, LATER)
     await _reconcile(first_cell, LATER)
     await org_directory_sync.sync(FIRST)
+    assert (await _create("home")).cell == FIRST  # both empty: ties go to the lowest name
     await first_cell.execute("UPDATE loom_router.cells SET closed = true WHERE cell = $1", FIRST)
     made = await _create("acme", "Acme")
     assert (made.cell, made.claim_url) == (LATER, f"https://{LATER}.example.test/org/claim")
@@ -729,6 +755,12 @@ async def test_with_the_first_cell_closed_a_created_org_is_claimed_on_the_later_
         # revocation cutoff, in ClickHouse, is in tests/unit/test_org_owner_claims.py).
         row = await org_claims.directory_row("acme")
         assert (row["cell"], row["version"]) == (LATER, spent["version"])
+        # The first cell's org, like a missing one, is no org of this cell's: 404.
+        for name in ("home", "nosuch"):
+            with acting_as(principal(Role.PLATFORM_ADMIN)), pytest.raises(NotFoundError):
+                await handlers.handle_update(
+                    OrgUpdateInput(name=name, version=1, remove_org_admin="ann")
+                )
         await pg.close_pool()
 
 

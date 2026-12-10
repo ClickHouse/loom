@@ -230,11 +230,12 @@ more load, and what to do depends on which cell it is:
   `loom cell limit --cell <cell> --closed`, or bound it with `--placements-max` at its
   placed count: its issuers' new orgs then answer 503, the intended stop, and the next
   later cell takes new issuers ([attaching a cell](cell-attach.md#a-later-cell)).
-- **The first cell, signing in with passwords beside a later cell that does too**: created
-  orgs (`org.create`, self-service sign-up) go to the open cell with the most room
-  ([where new orgs go](../architecture/cells.md#where-new-orgs-go)). Close the first cell,
-  or bound it with `--placements-max`, then attach a later cell: created orgs go to the
-  open later cells, and the first cell's own JIT and end-user new orgs answer 503.
+- **The first cell, signing in with passwords, with later cells that do too or none yet**:
+  created orgs (`org.create`, self-service sign-up) go to the open cell with the most room
+  ([where new orgs go](../architecture/cells.md#where-new-orgs-go)). Attach a later cell
+  that signs in with passwords if none is open, then close the first cell or bound it with
+  `--placements-max`: created orgs go to the open later cells, and the first cell's own JIT
+  and end-user new orgs answer 503.
 - **The first cell, signing in through an IdP (`oauth_login_provider='oidc'`), or beside
   later cells that all do**: created orgs have no later cell to go to, since a later
   cell's IdP application admits only the people assigned to it. Closing the first

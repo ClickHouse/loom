@@ -583,8 +583,12 @@ far it has got, and `is_done` is 1 once it has run.
     first cell of that build sends `any_cell` on every create, which a router of the build
     before answers 400, so out of order every `org.create` and every verified self-service
     sign-up on that first cell answers 400 until the last router replica runs it, and
-    nothing is written. A first cell of the build before sends no `any_cell`, and the
-    router keeps its creates on the first cell. The next release treats every create as
+    nothing is written. Every later cell runs it before the first cell too: a later cell
+    of the build before refuses `org.update(remove_org_admin)` as not the first cell, while
+    the first cell of this build answers 409 and names the org's own cell, so out of order
+    no cell revokes an org admin of a created org placed on that later cell until it runs
+    this build. A first cell of the build before sends no `any_cell`, and the router keeps
+    its creates on the first cell. The next release treats every create as
     `any_cell` and ignores the key, and requires every first cell on this build first; the
     release after it drops the key
     ([where new orgs go](../architecture/cells.md#where-new-orgs-go)).

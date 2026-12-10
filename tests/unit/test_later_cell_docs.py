@@ -77,11 +77,14 @@ def test_the_routers_go_first_for_the_release_that_places_created_orgs_on_later_
     rolling = _text("docs/architecture/cells.md").split("## Rolling upgrades", 1)[1]
     rolling = rolling.split(" ## ", 1)[0]
     assert "every router replica runs it before any first cell's processes do" in rolling
+    # A later cell of the build before refuses remove_org_admin for the orgs placed on it.
+    for page in (upgrades, rolling):
+        assert "Every later cell runs it before the first cell too" in page
 
 
 def test_the_first_cell_closes_only_where_created_orgs_have_a_later_cell() -> None:
     budget = _text("docs/operations/postgres.md")
-    assert "Close the first cell, or bound it with `--placements-max`, then attach" in budget
+    assert "if none is open, then close the first cell or bound it with" in budget
     assert "This deployment has no close step for the first cell." in budget
     choice = _text("docs/architecture/cells.md").split("### Where new orgs go", 1)[1]
     assert "This changes nothing in a ClickHouse-only deployment" in choice.split(" ### ")[0]

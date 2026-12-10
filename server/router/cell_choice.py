@@ -12,12 +12,11 @@ from typing import Any
 def signs_in_through_idp(row: Mapping[str, Any]) -> bool:
     """Whether the cell's registered pair, current or next, names an OIDC issuer: its
     people sign in through its own IdP application, which admits only the people assigned
-    to that cell."""
-    for value in (row["current_fp"], row["next_fp"]):
-        fields = value.get("fields") if isinstance(value, dict) else None
-        if isinstance(fields, dict) and fields.get("oidc_issuer"):
-            return True
-    return False
+    to that cell. The router stores only a readable pair (`fingerprints.readable`)."""
+    return any(
+        value is not None and value["fields"].get("oidc_issuer")
+        for value in (row["current_fp"], row["next_fp"])
+    )
 
 
 def eligible[R: Mapping[str, Any]](first: R, later: Sequence[R], *, any_cell: bool) -> list[R]:

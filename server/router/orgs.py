@@ -208,32 +208,29 @@ async def create(
         return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name))
 
 
-def _refusal(row: Any, refusal: Callable[[directory.Cell], str]) -> OrgRefused | None:
-    """Why cell `row` may not take a created org now: `refusal` and its quota (409
-    `CELL_FULL`), then a feed it has not read to its end (409 `DIRECTORY_RECONCILING`)."""
-    if reason := directory.placement_reason(directory.cell_of(row), refusal):
-        return OrgRefused(reason, status=409, code="CELL_FULL")
-    return _reconciling(row)
+def _cell_full(reason: str) -> OrgRefused:
+    return OrgRefused(reason, status=409, code="CELL_FULL")
 
 
 async def _place_new(
     conn: Any, name: str, first: Any, refusal: Callable[[directory.Cell], str], *, any_cell: bool
 ) -> str:
-    """Place new org `name` and answer its cell. The cells `cell_choice.eligible` admits are
-    read and ranked by room (`cell_choice.ranked`); the best one's row is locked, after the
-    first cell's, which `first` holds, and judged again as locked, and a refused cell gives
-    way to the next. A refused cell's row stays locked until the create commits: creates
-    serialize on the first cell's row and every other writer holds one cell row, so that
-    makes no lock cycle, and a live place would refuse that cell too. With no cell left the
-    create answers 409 `CELL_FULL`, or `DIRECTORY_RECONCILING` when every cell refused only
-    for that, and writes nothing."""
-    later = []
-    if any_cell and not cell_choice.signs_in_through_idp(first):
-        later = await conn.fetch(f"{_CELLS} WHERE NOT is_first ORDER BY cell")
+    """Place new org `name` and answer its cell. The cells `cell_choice.eligible` admits
+    that may take one more org (`directory.placement_reason`) and have read their feed to
+    its end are ranked by room (`cell_choice.ranked`); the best one's row is locked, after
+    the first cell's, which `first` holds, and `directory.place_one` judges it again as
+    locked, and a refused cell gives way to the next. A refused cell's row stays locked
+    until the create commits: creates serialize on the first cell's row and every other
+    writer holds one cell row, so that makes no lock cycle, and a live place would refuse
+    that cell too. With no cell left the create answers 409 `CELL_FULL`, or
+    `DIRECTORY_RECONCILING` when every cell refused only for that, and writes nothing."""
+    later = await conn.fetch(f"{_CELLS} WHERE NOT is_first ORDER BY cell") if any_cell else []
     refused: dict[str, OrgRefused] = {}
     open_cells = []
     for row in cell_choice.eligible(first, later, any_cell=any_cell):
-        if why := _refusal(row, refusal):
+        reason = directory.placement_reason(directory.cell_of(row), refusal)
+        why = _cell_full(reason) if reason else _reconciling(row)
+        if why:
             refused[row["cell"]] = why
         else:
             open_cells.append(row)
@@ -241,30 +238,27 @@ async def _place_new(
         locked = first
         if cell_name != first["cell"]:
             locked = await conn.fetchrow(f"{_CALLER} FOR UPDATE", cell_name)
-        if locked is None:
-            refused[cell_name] = OrgRefused(
-                f"cell {cell_name!r} is not in the directory", status=409, code="CELL_FULL"
-            )
-        elif why := _refusal(locked, refusal):
+        if why := _reconciling(locked):
             refused[cell_name] = why
-        else:
+            continue
+        try:
             await directory.place_one(conn, name, cell_name, directory.cell_of(locked), refusal)
-            return cell_name
+        except directory.PlacementRefused as e:
+            refused[cell_name] = _cell_full(e.reason)
+            continue
+        return cell_name
     if all(why.code == "DIRECTORY_RECONCILING" for why in refused.values()):
         raise next(iter(refused.values()))
-    reasons = "; ".join(why.reason for why in refused.values())
-    raise OrgRefused(reasons, status=409, code="CELL_FULL")
+    raise _cell_full("; ".join(why.reason for why in refused.values()))
 
 
 async def get(cell_name: str, presented: str, name: str) -> dict[str, Any]:
     """Org `name`'s row, for the first cell, or for the cell it is placed on, which serves
-    `remove_org_admin` for it."""
+    `remove_org_admin` for it. Another cell reads an org placed elsewhere as missing."""
     async with directory.session() as conn:
         caller = await _caller(conn, cell_name, presented)
         row = await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", name)
-    if not caller["is_first"] and (row is None or row["cell"] != cell_name):
-        raise OrgRefused("only the first cell administers orgs placed elsewhere", status=403)
-    if row is None:
+    if row is None or (not caller["is_first"] and row["cell"] != cell_name):
         raise _not_found(name)
     return answer(row)
 

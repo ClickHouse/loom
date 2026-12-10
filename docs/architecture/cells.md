@@ -1538,13 +1538,13 @@ the most room, which `server/router/cell_choice.py` ranks:
 
 - **The candidates.** A cell may take the org while it places (`serving`, or the first cell
   attaching in `enforced`), is not closed, is below its `placements_max` and has read its
-  feed to the end. Only the first cell is a candidate unless the create carries `any_cell:
-true` and the first cell's registered pair, current and next, names no `oidc_issuer`; a
-  later cell is a candidate only when its own pair names none either. The owner redeems the
-  claim and signs in at the placed cell by that cell's method: a later cell's IdP
-  application admits only the people assigned to that cell, so an org whose owner signs in
-  through an IdP stays on the first cell, and that deployment grows past it through the
-  orgs later cells place themselves.
+  feed to the end. Only the first cell is a candidate unless the create carries
+  `any_cell: true` and the first cell's registered pair, current and next, names no
+  `oidc_issuer`; a later cell is a candidate only when its own pair names none either. The
+  owner redeems the claim and signs in at the placed cell by that cell's method: a later
+  cell's IdP application admits only the people assigned to that cell, so an org whose
+  owner signs in through an IdP stays on the first cell, and that deployment grows past it
+  through the orgs later cells place themselves.
 - **The rule.** The lowest `placed / placements_max` wins, ties to the lowest cell name. A
   cell with no `placements_max` counts the largest limit among the candidates, so it shares
   new orgs with limited cells by room and takes the rest once they fill; with no limit
@@ -2437,6 +2437,10 @@ attaches it; a refused attach is rerun then and resumes by the directory row. Th
 that places created orgs on later cells waits on the routers' too: a router of the build
 before answers 400 to a create carrying `any_cell`, so every router replica runs it before
 any first cell's processes do ([upgrades](../operations/upgrades.md#upgrade-procedure)).
+Every later cell runs it before the first cell too: a later cell of the build before
+refuses `org.update(remove_org_admin)` as not the first cell, while the first cell of this
+release sends that change to the org's own cell, so no cell could revoke an org admin of a
+created org placed there until that cell runs the release.
 
 The keys beside a heartbeat's fingerprint ([the heartbeat's keys](#the-heartbeats-keys)) are
 the attach release's own heartbeat keys: a build before them reads only a fingerprint's
