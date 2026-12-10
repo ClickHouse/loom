@@ -37,6 +37,39 @@ def _refusal() -> str:
     shared = settings.router_shared_host
     if shared and not usable_host(normalise_host(shared)):
         return "LOOM_ROUTER_SHARED_HOST names no valid host"
+    if settings.org_host_suffix:
+        from server.router.routing import covered
+
+        suffix = normalise_host(settings.org_host_suffix)
+        if not usable_host(suffix):
+            return "LOOM_ORG_HOST_SUFFIX names no valid host"
+        if covered(normalise_host(shared), suffix):
+            return f"LOOM_ORG_HOST_SUFFIX covers {normalise_host(shared)}"
+    return ""
+
+
+async def _covered_host() -> str:
+    """Why the org host suffix may not serve beside the registered hosts ('' when it
+    may): a cell host or alias under it would shadow an org's host. Registration refuses
+    such a host once the suffix is set; this covers hosts registered before."""
+    from server.core.cell import normalise_host
+    from server.router import directory
+    from server.router.routing import covered
+    from server.settings import settings
+
+    suffix = normalise_host(settings.org_host_suffix)
+    try:
+        cells, aliases = await directory.routing()
+    except directory.DirectoryUnavailable as e:
+        return (
+            f"LOOM_ORG_HOST_SUFFIX is set and the directory cannot be read to check it: {e.reason}"
+        )
+    finally:
+        await directory.close()
+    hosts = sorted({str(c["host"]) for c in cells} | {host for host, _ in aliases})
+    for host in hosts:
+        if covered(normalise_host(host), suffix):
+            return f"LOOM_ORG_HOST_SUFFIX covers {host}"
     return ""
 
 
@@ -47,6 +80,9 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     from server.settings import settings
 
     if refusal := _refusal():
+        print(f"loom router serve: {refusal}", file=sys.stderr)
+        return 2
+    if settings.org_host_suffix and (refusal := asyncio.run(_covered_host())):
         print(f"loom router serve: {refusal}", file=sys.stderr)
         return 2
     if settings.tls_cert_file:

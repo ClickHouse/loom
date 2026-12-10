@@ -225,12 +225,12 @@ included, to `attaching` and `serving` cells alike, in order:
    and any alias of it recorded in `hosts`, are the router's own configuration and are
    handled by rules 2 to 4 (rule 4's cell is the pass-through upstream, before the first
    cell is registered and after, since prepare registers it at that address), never
-   answered 421; any other host that no `cells` row names answers 421. Every URL a cell
-   hands out names its own host: its OAuth and OIDC endpoints, the device flow's
-   verification URI, the sign-in callback (`LOOM_OAUTH_ISSUER`, registered at the
-   identity provider per cell), its JWKS, the dashboard's pages and assets, and its MCP
-   resource metadata. MCP clients of a cell other than the first use the cell's host,
-   which the cell's setup lines print.
+   answered 421; any other host that no `cells` row names answers 421, but for an org's
+   own host ([Org hosts](#org-hosts)). Every URL a cell hands out names its own host:
+   its OAuth and OIDC endpoints, the device flow's verification URI, the sign-in callback
+   (`LOOM_OAUTH_ISSUER`, registered at the identity provider per cell), its JWKS, the
+   dashboard's pages and assets, and its MCP resource metadata. MCP clients of a cell
+   other than the first use the cell's host, which the cell's setup lines print.
 2. **SCIM** goes by host, as rule 1 does: each cell's identity provider application
    provisions it at its own host (below); SCIM on the shared host is the first cell's,
    except a `/scim/v2/Groups` request carrying a JWT, which goes by its issuer as rule 3
@@ -402,6 +402,43 @@ placement, and a later cell registered by an earlier build stops blocking the fi
 A placement in flight either commits first, and the removal refuses, or finds no row. The
 router cannot read the cell's stores, so `loom cell remove`, which calls it, checks a first
 cell's Postgres first ([Operations](#operations)).
+
+### Org hosts
+
+With `LOOM_ORG_HOST_SUFFIX` set (`orgs.example.com`), a host `<org>.<suffix>` reaches the
+cell its org is placed on. Exact hosts come first: a cell's own host, the shared host and
+their `hosts` aliases route as rule 1 says. A host of one label under the suffix that passes
+the name rule for new orgs ([The org directory](#the-org-directory)) names that org; the
+router sends it to the org's cell, under the same rules as that cell's own host, only while
+the cell's current fingerprint carries the same `org_host_suffix`, so each cell takes its
+orgs' hosts when its own configuration says so and no other cell waits for it. Any other
+host under the suffix, an org placed nowhere, a legacy name, a deleted org and an org with a
+placement and no directory row answer 421 with the unknown-host reason, and a client retries
+a 421. The `Host` header is forwarded as sent, and a token goes by its issuer as before:
+tokens do not depend on the host they were minted on.
+
+Each router process holds every routable org and its cell in memory, so a host names an org
+at the cost of one dictionary lookup and a request for a random label reads no directory. It
+loads the set from the org feed at seq 0 in pages of 10,000, joined to the placements and
+the directory rows of every cell, and is not ready until it has; it then reads the feed past
+its cursor with each routing refresh (`LOOM_ROUTER_DIRECTORY_CACHE_S`). The feed is in
+commit order, so a refresh skips no change: a new org routes within one refresh of its
+create, and a deletion or a backfilled row (with its legacy mark) within one refresh of its
+write. A feed whose highest seq is below the cursor (a directory restored from an older
+backup) is read again from seq 0. A failed read keeps the last set, and `GET /readyz`
+answers its size and age (`placement_set`: `orgs`, `age_s`). A stale set costs one org's
+availability, never isolation, since the cell admits an org host only for an org it serves:
+a deleted org still in the set reaches its cell, which answers the deletion. The set takes
+about 90 bytes an org, about 90 MB at a million orgs, for which each router process's memory
+is sized.
+
+`loom router serve` refuses a suffix that is not a valid host, or under which the shared
+host or any registered cell host or alias sits (`LOOM_ORG_HOST_SUFFIX covers <host>`); it
+reads the directory for that check and refuses while it cannot. Registration refuses a cell
+host under the suffix with the same reason, before the probe and again under the directory
+lock, so `loom cell prepare` writes no row for it. The edge in front of the router serves
+one wildcard certificate for `*.<suffix>` (issued, for one, through a DNS-01 challenge)
+beside the shared host's, and wildcard DNS for `*.<suffix>` points at the router.
 
 ## SCIM and sign-in across cells
 
@@ -2437,7 +2474,8 @@ from its cache ([upgrades](../operations/upgrades.md#upgrade-procedure)).
   every route and fails if a transport calls `ensure_held` itself;
 - `server/router/app.py` (`loom router serve`): the placement API, the first cell's state
   read (which `server/core/cell_router.py` makes on a first cell), routing by rules 1 to 4
-  (`server/router/routing.py`, which decides, and the forward), the org lookup with its
+  (`server/router/routing.py`, which decides, and the forward) and by org host
+  (`server/router/org_hosts.py`, the placement set), the org lookup with its
   cache of placed orgs (which `loom login --org`, `loom.credentials.org_server`, asks),
   their rate limits (`server/router/limits.py`) and the checks a placement passes; its
   operator API, with the first cell's attach routes, which `loom cell limit`,

@@ -40,7 +40,7 @@ from server.identity.app import orgs as handlers
 from server.identity.store import org_replica
 from server.identity.workers import org_directory_sync
 from server.operations.base import Role
-from server.router import directory, orgs
+from server.router import directory, org_hosts, orgs
 from server.router.app import Router, build_app, placement_refusal
 from server.settings import settings
 from tests.integration._pg_database import create_database, drop_database, own_database
@@ -155,6 +155,55 @@ async def test_the_feed_is_in_commit_order_whatever_build_writes(router_db: str)
     finally:
         for c in (conn, a, b):
             await c.close()
+
+
+async def test_the_routers_placement_set_reads_every_cells_routable_orgs(
+    router_db: str,
+) -> None:
+    """The org host placement set (server/router/org_hosts.py) over the real feed: every
+    cell's orgs from seq 0, without a placement that has no row, a legacy or a deleted
+    one; a backfilled row joins within one refresh with its legacy mark. The routing read
+    carries each cell's fingerprint suffix."""
+    await directory.migrate()
+    conn = await _connect(router_db)
+    try:
+        await _cell_row(conn, FIRST, first=True)
+        await _cell_row(conn, LATER)
+        await conn.execute(
+            "UPDATE loom_router.cells SET current_fp = $1::jsonb WHERE cell = $2",
+            '{"v": 1, "fields": {"org_host_suffix": "orgs.example.test"}}',
+            LATER,
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.placements (org, cell) VALUES "
+            "('acme', $1), ('Old_Org', $1), ('gone', $1), ('early', $1), ('beta', $2)",
+            FIRST,
+            LATER,
+        )
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
+            "origin, version) VALUES ('acme', 'active', 'acme', false, 'admin', 1), "
+            "('Old_Org', 'active', 'Old_Org', true, 'backfill', 1), "
+            "('gone', 'deleted', 'gone', false, 'admin', 1), "
+            "('beta', 'active', 'beta', false, 'admin', 1)"
+        )
+        placements = org_hosts.Placements()
+        await placements.refresh(0.0)
+        assert placements.cells == {"acme": FIRST, "beta": LATER}
+        assert placements.cursor == max((await _feed(conn)).values())
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
+            "origin, version) VALUES ('early', 'active', 'early', false, 'backfill', 1)"
+        )
+        await placements.refresh(5.0)
+        assert placements.cells == {"acme": FIRST, "beta": LATER, "early": FIRST}
+        cells, _ = await directory.routing()
+        assert {c["cell"]: c["org_host_suffix"] for c in cells} == {
+            FIRST: None,
+            LATER: "orgs.example.test",
+        }
+    finally:
+        await conn.close()
 
 
 async def test_the_name_lock_lets_one_spelling_of_a_new_name_commit(router_db: str) -> None:

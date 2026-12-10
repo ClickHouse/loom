@@ -6366,6 +6366,11 @@
           "type": "integer",
           "description": "Days the `procedure_plane` check of ops.health reads: it warns when ≥ `ops_procedure_plane_min_packs` packs flowed and none showed a procedure while procedures exist, or when success retention over ≥ `ops_procedure_plane_min_pairs` pairs is below `ops_procedure_plane_retention_warn`."
         },
+        "org_host_suffix": {
+          "default": "",
+          "type": "string",
+          "description": "The parent host of org hosts (`orgs.example.com`): the router sends `<org>.orgs.example.com` to the cell the org is placed on, once that cell's fingerprint carries the same suffix. \"\" = no org hosts."
+        },
         "org_owner_claim_ttl_hours": {
           "default": 72,
           "maximum": 720,

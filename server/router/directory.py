@@ -44,6 +44,7 @@ from server.router.limits import (
     MAX_RESERVATION_BYTES,
     json_exceeds,
 )
+from server.router.routing import covered
 from server.settings import settings
 
 # The directory's own migration lock: never the memory authority's.
@@ -320,7 +321,10 @@ _CELL_FIELDS = tuple(name.strip() for name in CELL_COLUMNS.split(","))
 _REGISTERED = ("bucket", "bucket_prefix", "probe_url", "upstream_url")
 _RERUN = (*_REGISTERED, "keys_fp")
 _CELL_REGISTERED = f"SELECT {CELL_COLUMNS}, {', '.join(_RERUN)} FROM loom_router.cells"
-_ROUTING = "SELECT cell, host, state, is_first, issuers, upstream_url FROM loom_router.cells"
+_ROUTING = (
+    "SELECT cell, host, state, is_first, issuers, upstream_url, "
+    "current_fp->'fields'->>'org_host_suffix' AS org_host_suffix FROM loom_router.cells"
+)
 
 # Public administration identities are projected before driver materialization. The
 # generation is the update foundation's existing UUID, never a locally invented counter.
@@ -454,11 +458,32 @@ def cell_of(row: Any) -> Cell:
 
 async def routing() -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
     """What routing reads (`server.router.routing.build`): every cell's name, host,
-    state, first mark, issuers and upstream address, and every host alias."""
+    state, first mark, issuers, upstream address and the org host suffix its current
+    fingerprint carries, and every host alias."""
     async with _reading(), _connection() as conn:
         cells = await conn.fetch(f"{_ROUTING} ORDER BY cell")
         aliases = await conn.fetch("SELECT host, cell FROM loom_router.hosts")
     return [dict(r) for r in cells], [(str(r["host"]), str(r["cell"])) for r in aliases]
+
+
+_ORG_FEED = (
+    "SELECT f.org, f.seq, p.cell, d.state, d.legacy_name FROM loom_router.org_feed f "
+    "JOIN loom_router.placements p ON p.org = f.org "
+    "LEFT JOIN loom_router.org_directory d ON d.org = f.org "
+    "WHERE f.seq > $1 AND f.seq <= $2 ORDER BY f.seq LIMIT $3"
+)
+
+
+async def org_feed(after: int, limit: int, top: int | None = None) -> tuple[int, list[Any]]:
+    """The org feed past seq `after`, every cell's orgs, with each org's cell and its
+    directory row's state and legacy mark (None for a placement with no row): at most
+    `limit` entries up to seq `top`, and that top, the feed's highest seq when None. The
+    feed is in commit order, so a short page holds every entry up to the top."""
+    async with _reading(), _connection() as conn:
+        if top is None:
+            top = int(await conn.fetchval("SELECT coalesce(max(seq), 0) FROM loom_router.org_feed"))
+        rows = await conn.fetch(_ORG_FEED, after, top, limit)
+    return top, list(rows)
 
 
 async def credentials() -> dict[str, tuple[str, ...]]:
@@ -872,6 +897,10 @@ def _held_refusal(reg: Registration) -> str:
 
 
 async def _refuse_registration(conn: Any, reg: Registration) -> None:
+    # A cell host under the suffix would shadow the org host of an org of its first label.
+    suffix = cell_state.normalise_host(settings.org_host_suffix)
+    if covered(reg.host, suffix):
+        raise OperatorRefused(f"LOOM_ORG_HOST_SUFFIX covers {reg.host}")
     first = await conn.fetchrow("SELECT cell, state FROM loom_router.cells WHERE is_first")
     if refusal := _held_refusal(reg) or _order_refusal(reg, first):
         raise OperatorRefused(refusal)
