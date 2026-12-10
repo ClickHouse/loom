@@ -13,8 +13,9 @@ fails the pass it describes.
 It also keeps this process's snapshot of the failing tiers and of how many entries and
 orgs run each tier (`refresh_failing`, on the code_repos refresh timer), which the
 `code_tier_failing` health problem (`problem_rows`) and the fleet tier gauges
-(`fleet_counts`) read without a ClickHouse read. Only the tiers whose worker is enabled
-count (`enabled_tiers`): a disabled worker leaves its records as they were.
+(`fleet_counts`) read without a ClickHouse read. The gauges count the entries of the
+tiers whose worker is enabled (`enabled_tiers`); a failing record is a problem whoever
+wrote it, since a tier run from cron or by `code.refresh` records the same way.
 """
 
 from __future__ import annotations
@@ -178,8 +179,9 @@ RECORDED_BY: dict[str, str] = {
 
 
 def enabled_tiers() -> frozenset[str]:
-    """The tiers whose worker is enabled. A disabled worker neither updates nor drops
-    the records it wrote, so they say nothing about the entries now."""
+    """The tiers whose worker is enabled. An ok record stays until the worker drops it
+    (`forget`), so a tier's records count the entries it runs only while its worker
+    does. A failing record is rewritten by every pass that fails, whoever runs it."""
     from server.workers.registry import enabled_worker_names
 
     enabled = set(enabled_worker_names())
@@ -197,14 +199,15 @@ async def refresh_failing(ch: Any | None = None) -> None:
     """Re-read the tier-health records in one statement and keep the configured
     entries': per tier, how many entries and orgs hold one, and the failing records;
     then, for the failing ones, how far behind each is (`_published_lag`) and whether
-    the entry is restricted. Fetch and ingest run on every configured entry this
-    deployment indexes itself, counted from the configuration; a compiler tier on the
-    entries holding its record; clang_full on clang's. Called on the code_repos refresh
-    timer. A record of an entry no longer configured (removed from the config, or
-    retired), of a tier whose worker is disabled, or kept while code intelligence is
-    off, is not a problem: nothing runs it. Until the registry is first read, which
-    entries are configured is unknown, and the snapshot stays as it was. Never raises:
-    a failed read keeps the last snapshot."""
+    the entry is restricted. Only a tier whose worker is enabled counts entries: fetch
+    and ingest on every configured entry this deployment indexes itself, counted from
+    the configuration; a compiler tier on the entries holding its record; clang_full on
+    clang's, or on its own while the clang delta worker is off. A failing record counts
+    whoever wrote it. Called on the code_repos refresh timer. A record of an entry no
+    longer configured (removed from the config, or retired), or kept while code
+    intelligence is off, is not a problem: nothing runs it. Until the registry is first
+    read, which entries are configured is unknown, and the snapshot stays as it was.
+    Never raises: a failed read keeps the last snapshot."""
     global _FAILING, _RUNNING
     from server.code.domain.index.repos import configured_repos, derived_once, externally_indexed
     from server.code.store.index import CodeRepo
@@ -233,9 +236,10 @@ async def refresh_failing(ch: Any | None = None) -> None:
             held: dict[str, set[tuple[str, str]]] = {}
             for row in await store.tier_records(tier_health.STATE_PREFIX):
                 org, ns, tier = str(row["org"]), str(row["namespace"]), str(row["tier"])
-                if (org, ns) not in configured or tier not in enabled:
+                if (org, ns) not in configured:
                     continue
-                held.setdefault(tier, set()).add((org, ns))
+                if tier in enabled:
+                    held.setdefault(tier, set()).add((org, ns))
                 health = tier_health.parse(tier, str(row["failing"] or ""))
                 if health is not None and health.failing:
                     failing.append((org, ns, health))
@@ -243,7 +247,7 @@ async def refresh_failing(ch: Any | None = None) -> None:
                 if tier not in ("fetch", "ingest"):
                     running[tier] = (len(entries), len({org for org, _ in entries}))
             if "clang_full" in enabled:
-                running["clang_full"] = running.get("clang", (0, 0))
+                running["clang_full"] = running.get("clang") or running.get("clang_full", (0, 0))
             states = await store.all_state_many(sorted({(o, n) for o, n, _ in failing}))
             out = []
             for org, ns, health in failing:

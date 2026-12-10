@@ -661,7 +661,8 @@ names its unit (`{entry}`, `{org}`, `{repository}`) and carries `tier`, so a rat
 of them, or a rise, can alert. `code.status` and `code.repos` give one entry's figures.
 Every count exports its zeros for each tier the deployment runs. A tier counts only while
 its worker is enabled, and no lag count is exported while the `code_ingest` worker is off,
-since only its passes count lags.
+since only its passes count lags on a schedule. A failing tier run from cron or by
+`code.refresh` with its worker off is in the `code_tier_failing` problem, not here.
 
 | Metric                                                                 | Type               | Meaning                                                                                                                                                                           |
 | ---------------------------------------------------------------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

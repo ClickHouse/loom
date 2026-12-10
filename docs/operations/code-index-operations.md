@@ -1653,7 +1653,9 @@ The record is read where each reader already looks:
   alert in `deploy/dashboards/code_plane.json` and, for Prometheus, the chart's rules
   ([alert rules](./kubernetes.md#alert-rules)). They fire on many entries across orgs
   failing for a cause the operator owns or may own, never on one entry, and never on a
-  kind the tenant owns.
+  kind the tenant owns. The gauges count only the tiers whose worker is enabled, since
+  no other runner keeps a tier's entry count: a tier run from cron with its worker off,
+  or fetch and ingest under `code.refresh` alone, is in the problem, not in the gauges.
 
 The kinds (`_KINDS`) and their fixes (`fix_for`) are in
 [`server/code/domain/index/tier_health.py`](../../server/code/domain/index/tier_health.py).

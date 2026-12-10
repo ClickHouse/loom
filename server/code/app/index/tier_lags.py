@@ -32,7 +32,8 @@ def max_age_s() -> float:
 
 def lag_tiers() -> frozenset[str]:
     """The tiers whose lag is counted: those whose worker is enabled, and none while the
-    ingest worker is off, since only its passes refresh `clone_head` and count lags."""
+    ingest worker is off, since only its passes refresh `clone_head` and count lags on a
+    schedule (a `code.refresh` or CLI pass runs only when something starts it)."""
     from server.code.app.index.tier_health import enabled_tiers
 
     enabled = enabled_tiers()

@@ -217,33 +217,57 @@ async def test_the_refresh_reads_every_record_in_one_statement_and_counts_the_co
     assert _points(counts, "failing")[("clang", "disk", "operator", "warn")] == 3
 
 
-@pytest.mark.asyncio
-async def test_a_tier_whose_worker_is_disabled_counts_nowhere_and_none_of_its_records_fails(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A disabled worker leaves its records as they were: neither its ok records nor its
-    failing ones say anything about the entries now. Ingest off leaves out fetch too."""
-    cfgs = [_Cfg("o1", "a"), _Cfg("o2", "b")]
-    rows = [
-        _record("o1", "a", "go"),
-        _record("o2", "b", "go", _failing("disk", tier="go").to_json()),
-    ]
-    rows += [_record("o1", "a", "python")]
+def _refresh_over(monkeypatch: pytest.MonkeyPatch, cfgs: list[_Cfg], rows: list[Any]) -> None:
     monkeypatch.setattr("server.code.store.index.CodeRepo", lambda ch=None: _Store(rows))
     monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: cfgs)
     monkeypatch.setattr("server.code.app.index.repo_registry.registry_read", lambda: True)
-    monkeypatch.setattr(settings, "code_scip_go_delta_enabled", False)
-    monkeypatch.setattr(settings, "code_ingest_enabled", False)
 
     async def _open(org: str, ns: str) -> bool:
         return False
 
     monkeypatch.setattr(recorder, "_restricted", _open)
+
+
+@pytest.mark.asyncio
+async def test_a_tier_whose_worker_is_disabled_counts_no_entries_but_its_failures_stay_problems(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A disabled worker's ok records say nothing about the entries now, but a failing
+    record may come from cron (`scip-full`, `entry-lock`) or `code.refresh`."""
+    cfgs = [_Cfg("o1", "a"), _Cfg("o2", "b")]
+    rows = [
+        _record("o1", "a", "go"),
+        _record("o2", "b", "go", _failing("disk", tier="go").to_json()),
+        _record("o1", "a", "fetch", _failing("credential", tier="fetch").to_json()),
+        _record("o1", "a", "python"),
+    ]
+    _refresh_over(monkeypatch, cfgs, rows)
+    monkeypatch.setattr(settings, "code_scip_go_delta_enabled", False)
+    monkeypatch.setattr(settings, "code_ingest_enabled", False)
     await recorder.refresh_failing()
     counts = recorder.fleet_counts()
     assert counts is not None
     assert _points(counts, "entries") == {("python",): 1}
-    assert recorder.problem_rows() == ()
+    rows_out = recorder.problem_rows()
+    assert rows_out is not None
+    assert sorted((r["namespace"], r["tier"]) for r in rows_out) == [("a", "fetch"), ("b", "go")]
+
+
+@pytest.mark.asyncio
+async def test_the_full_run_counts_its_own_entries_while_the_delta_worker_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfgs = [_Cfg("o1", "a"), _Cfg("o2", "b"), _Cfg("o3", "c")]
+    rows = [_record("o1", "a", "clang"), _record("o1", "a", "clang_full")]
+    rows.append(_record("o2", "b", "clang_full", _failing("disk", tier="clang_full").to_json()))
+    _refresh_over(monkeypatch, cfgs, rows)
+    monkeypatch.setattr(settings, "code_scip_delta_enabled", False)
+    await recorder.refresh_failing()
+    counts = recorder.fleet_counts()
+    assert counts is not None
+    assert _points(counts, "entries")[("clang_full",)] == 2
+    assert ("clang",) not in _points(counts, "entries")
+    assert _points(counts, "failing")[("clang_full", "disk", "operator", "warn")] == 1
 
 
 def test_each_tier_names_the_registered_worker_that_writes_its_records() -> None:
