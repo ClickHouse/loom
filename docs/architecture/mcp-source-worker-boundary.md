@@ -989,7 +989,7 @@ registration and every copy stay, unserved from the disconnect on, until the sou
 retired (its removal, its namespace's retirement, its owner's erasure) or the approval
 or the account moves to another generation, which ends the registration as above. That
 turn fails in the source's own sync state on every pass and is left out of the pass's
-failure count, as a refused credential is
+failure count, as a namespace source's refused credential is
 ([source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)).
 A read that fails, a routes file that does not provision the profile in that
 process, and a lost writer grant or directory standing keep the registration and every
