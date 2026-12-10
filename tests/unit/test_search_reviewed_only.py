@@ -265,9 +265,12 @@ async def test_chunk_and_record_hits_take_no_pool_slot_of_a_reviewed_row(world: 
     shape: dict[str, Any] = {"search_mode": "temporal", "chunk_max_share": 1.0}
     assert _keys(await _search(reviewed_only=False, **shape)) == ["reviewed"]
     plain = world.env.search_queries[-1]
-    assert _keys(await _search(**shape)) == ["reviewed"]
+    out = await _search(**shape)
+    assert _keys(out) == ["reviewed"]
     filtered = world.env.search_queries[-1]
     assert "record" in plain.execution_planes and "record" not in filtered.execution_planes
+    # The plan the answer reports names what ran.
+    assert "record" not in out.retrieval_plan
     # The chunk leg still runs: a long row's own chunks fold onto it before the cut.
     assert "chunk" in filtered.execution_planes
 
@@ -581,7 +584,8 @@ def test_the_pool_is_widened_once_with_the_quality_filter(
     assert pool(reviewed_only=True, quality_filter=True) == 300
 
 
-async def _refused(world: _World, field: str, **fields: Any) -> None:
+async def _refused(world: _World, field: str, **fields: Any) -> str:
+    """The message of the 422 a search with `fields` is refused with."""
     world.row("reviewed", 0.9)
     with pytest.raises(ValidationError) as refused:
         await _search(**fields)
@@ -589,6 +593,7 @@ async def _refused(world: _World, field: str, **fields: Any) -> None:
     assert "reviewed_only" in message and field in message
     # Refused before any read.
     assert world.env.search_queries == [] and world.head_reads == []
+    return message
 
 
 async def test_as_of_is_refused(world: _World) -> None:
@@ -612,7 +617,9 @@ async def test_bodies_unit_is_refused(world: _World) -> None:
 
 
 async def test_bodies_source_is_refused(world: _World) -> None:
-    await _refused(world, 'bodies "source"', bodies="source")
+    message = await _refused(world, 'bodies "source"', bodies="source")
+    # The caller sent the value: no namespace default is named.
+    assert "retrieval default" not in message
 
 
 async def test_legs_without_memory_are_refused(world: _World) -> None:
@@ -630,7 +637,9 @@ async def test_a_namespace_default_of_source_bodies_is_refused(
 
     monkeypatch.setattr(namespace_retrieval_defaults, "resolve", defaults)
     # The request names no `bodies`: the namespace's default settles it.
-    await _refused(world, f'bodies "{bodies}"')
+    message = await _refused(world, f'bodies "{bodies}"')
+    # The caller sent no `bodies`: the message says where the value came from.
+    assert "retrieval default" in message
     # A caller that pins a body tier of memory rows is served.
     assert _keys(await _search(bodies="full")) == ["reviewed"]
 

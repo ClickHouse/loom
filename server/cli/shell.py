@@ -65,7 +65,9 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
     if args.namespace_scope:
         body["namespace_scope"] = args.namespace_scope
     if args.reviewed_only:
-        body["reviewed_only"] = True
+        # A namespace's default body tier may be one the filter refuses; the command
+        # prints memory rows.
+        body |= {"reviewed_only": True, "bodies": "full"}
 
     async def _go() -> int:
         async with httpx.AsyncClient(timeout=30.0) as client:

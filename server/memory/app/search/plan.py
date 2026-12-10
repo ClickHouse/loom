@@ -122,6 +122,10 @@ def _plan_retrieval(
             hyde=False,
             rerank="" if search_plan.rerank.startswith(BUILTIN_OPENAI) else search_plan.rerank,
         )
+    if input.reviewed_only:
+        # A record is no memory row: its plane is not planned, so the plan and its
+        # estimate name what runs.
+        search_plan = replace(search_plan, planes=[p for p in search_plan.planes if p != "record"])
     input = input.model_copy(update=search_plan.input_updates)
     return input, search_plan
 

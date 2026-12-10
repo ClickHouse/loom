@@ -208,13 +208,15 @@ def _statements(ch_client: Any, run: str) -> dict[str, list[tuple[bool, bool, in
 
 
 async def test_one_reviewed_row_in_a_hundred_fills_the_page(space: _Space, ch_client: Any) -> None:
-    """`ROWS` rows on one topic, one in a hundred reviewed by another person. Fails when
-    a filtered page is not full of reviewed rows or names a degraded part, when the legs
-    of the filtered searches read more bytes than those of the unfiltered ones, or when a
-    filtered search reads the heads of its pool more than once or of more rows than the
-    pool holds."""
+    """`ROWS` rows on one topic, one in a hundred reviewed by another person and as many
+    attested by the service account that wrote them. Fails when a filtered page is not
+    full of reviewed rows or names a degraded part, when the legs of the filtered searches
+    read more bytes than those of the unfiltered ones, or when a filtered search reads the
+    heads of its pool more than once or of more rows than the pool holds."""
     keys = [f"billing_export_region_{n:05d}" for n in range(ROWS)]
     reviewed = set(keys[::100])
+    # Rows the legs' narrowing keeps and the check drops: the pool is larger than the page.
+    by_a_pipeline = keys[50::100]
     for start in range(0, ROWS, 1000):
         # Each row states its own fact: a restatement of another row is not written.
         entries = [
@@ -230,11 +232,23 @@ async def test_one_reviewed_row_in_a_hundred_fills_the_page(space: _Space, ch_cl
             "memory.get", space.writer, namespace=NS, agent="exporter", memory_key=key
         )
         await space.review(str(row["memory_id"]))
+    for key in by_a_pipeline:
+        row = await space.call(
+            "memory.get", space.writer, namespace=NS, agent="exporter", memory_key=key
+        )
+        await space.review(str(row["memory_id"]), by=space.writer)
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + SETTLE_S
-    while len((await space.search(**FULL))["results"]) < PAGE:
-        assert loop.time() < deadline, "the reviewed rows' search copies never carried the flag"
+    while True:
+        out = await space.search(**FULL)
+        dropped = out["retrieval_work"].get("review_filter_dropped")
+        if len(out["results"]) == PAGE and dropped == len(by_a_pipeline):
+            break
+        assert loop.time() < deadline, (
+            f"the attested rows' search copies never carried the flag: "
+            f"{len(out['results'])} served, {dropped} dropped"
+        )
         await asyncio.sleep(0.5)
 
     run = f"reviewed-{space.org[-8:]}"
@@ -243,6 +257,7 @@ async def test_one_reviewed_row_in_a_hundred_fills_the_page(space: _Space, ch_cl
         out = await space.search(tag=f"{run}-filtered-{i}", **FULL)
         served = [h["memory_key"] for h in out["results"]]
         assert len(served) == PAGE and set(served) <= reviewed, served
+        assert out["retrieval_work"]["review_filter_dropped"] == len(by_a_pipeline)
         # No statement of the filter failed: a leg's narrowing names a column its
         # statement reads, and the head read answered.
         notes = out.get("degraded") or []
@@ -259,8 +274,9 @@ async def test_one_reviewed_row_in_a_hundred_fills_the_page(space: _Space, ch_cl
     for tag, statements in by_tag.items():
         leg_bytes[tag.split("-")[-2]] += sum(read for leg, _, read, _ in statements if leg)
         if tag in pools:
-            # The pool's heads are read once; a later read is of the served page's rows.
+            # The pool's heads are read once, the dropped rows among them; a later read
+            # is of the served page's rows.
             head_rows = sorted((rows for _, heads, _, rows in statements if heads), reverse=True)
-            assert head_rows and head_rows[0] <= pools[tag], (tag, head_rows, pools[tag])
+            assert head_rows and PAGE < head_rows[0] <= pools[tag], (tag, head_rows, pools[tag])
             assert all(rows <= PAGE for rows in head_rows[1:]), (tag, head_rows)
     assert 0 < leg_bytes["filtered"] <= leg_bytes["plain"], leg_bytes

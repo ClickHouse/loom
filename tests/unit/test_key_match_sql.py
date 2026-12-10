@@ -21,13 +21,15 @@ from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, VECTOR, run
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
 
-def _row(session: str, key: str = "user_task_worktree", scope: str = "private") -> str:
+def _row(
+    session: str, key: str = "user_task_worktree", scope: str = "private", *, verified: int = 0
+) -> str:
     return (
         "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id,"
         " memory_key, memory_type, scope, content_excerpt, embedding, memory_key_embedding,"
-        " embedding_model, embedding_dim, version) VALUES ('o', 'n', 'a', 'u',"
+        " embedding_model, embedding_dim, version, verified) VALUES ('o', 'n', 'a', 'u',"
         f" '{session}', '{key}', 'semantic', '{scope}', 'the worktree', {VECTOR},"
-        f" {VECTOR}, 'm', 3072, 1)"
+        f" {VECTOR}, 'm', 3072, 1, {verified})"
     )
 
 
@@ -165,8 +167,7 @@ def test_both_statements_run_the_arms_own_where_under_reviewed_only() -> None:
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search.sql import _key_match_where
 
-    attested = _row("s1").replace("version)", "version, verified)").replace(", 1)", ", 1, 1)")
-    setup = _setup(attested, _row("s2", "worktree_task_user"))
+    setup = _setup(_row("s1", verified=1), _row("s2", "worktree_task_user"))
     params = {**_params(per_key=3, limit=10), "model": "m"}
     request = MemorySearchInput(org="o", namespace="n", query="q", reviewed_only=True)
     where = " AND ".join(_key_match_where(request, params))

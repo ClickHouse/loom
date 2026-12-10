@@ -37,12 +37,17 @@ def refuse_combinations(input: MemorySearchInput) -> None:
     the bodies that serve document units, and a search without the memory leg."""
     if not input.reviewed_only:
         return
+    # A value the namespace's retrieval defaults filled is named as such: the caller sent none.
+    by_default = "bodies" in input._namespace_defaults_applied
+    bodies = f'bodies "{input.bodies}"' + (
+        ' (the namespace\'s retrieval default; send bodies "full")' if by_default else ""
+    )
     refused = {
         "as_of": input.as_of is not None,
         "known_as_of": input.known_as_of is not None,
         "recent_first": input.recent_first > 0,
         "anchor_first": input.anchor_first > 0,
-        f'bodies "{input.bodies}"': input.bodies in ("unit", "source"),
+        bodies: input.bodies in ("unit", "source"),
         "legs without memory": input.legs is not None and "memory" not in input.legs,
     }
     for field, sent in refused.items():

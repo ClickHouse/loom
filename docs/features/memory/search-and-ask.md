@@ -261,11 +261,12 @@ A request that combines the field with `as_of`, `known_as_of`, `recent_first`,
 `anchor_first`, `bodies` `unit` or `source`, or `legs` without `memory` answers 422
 `VALIDATION_FAILED`, naming the field. A `bodies` value the namespace's
 `retrieval_defaults` set counts as the request's: where the default is `unit` or
-`source`, send `bodies: "full"` (or `excerpt` or `none`) with the field. A server that
-does not know `reviewed_only`
-answers unfiltered hits and names it in `ignored_args`: a caller that depends on the
-filter checks that list. `loom memory-search --reviewed-only` does, prints no hit and
-exits 1.
+`source`, the message says the value is the namespace's default, and the caller sends
+`bodies: "full"` (or `excerpt` or `none`) with the field. A server that does not know
+`reviewed_only` answers unfiltered hits and names it in `ignored_args`: a caller that
+depends on the filter checks that list. `loom memory-search --reviewed-only` sends
+`bodies: "full"` with the field, checks that list, prints no hit and exits 1 when the
+field is in it.
 
 ### Kinds
 

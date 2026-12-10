@@ -297,15 +297,17 @@ def test_memory_search_failures_are_one_line_without_the_body(
 def test_reviewed_only_is_sent(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when the flag does not reach the request, or when a search without it sends
-    the field."""
+    """Fails when the flag does not reach the request, when it leaves the body tier to a
+    namespace default the filter refuses, or when a search without it sends either field."""
     hit = {"memory_key": "reviewed", "content_excerpt": "checked", "similarity": 0.9}
     sent = _answering(monkeypatch, {"results": [hit]})
     assert shell._cmd_memory_search(_search_args(reviewed_only=True)) == 0
     assert sent[0]["reviewed_only"] is True
+    assert sent[0]["bodies"] == "full"
     assert "reviewed" in capsys.readouterr().out
     assert shell._cmd_memory_search(_search_args()) == 0
     assert "reviewed_only" not in sent[1]
+    assert "bodies" not in sent[1]
 
 
 @pytest.mark.parametrize("json_agent", [False, True])
