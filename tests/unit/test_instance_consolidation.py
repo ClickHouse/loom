@@ -3653,4 +3653,4 @@ def test_a_landed_row_names_its_verifier_and_locker_as_the_plan_maps_them() -> N
             _head("notes", "k", verified_by=verified, locked_by=locked, capture_origin="codex"),
         )
         assert (row.verified_by, row.locked_by) == want, verified
-        assert row.capture_origin == ""
+        assert "capture_origin" not in row.model_dump()
