@@ -12,19 +12,23 @@ its key before it runs.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
-from server.core.ch import sequential_reads
+from server.core.ch import caller_shaped, sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_where
 from server.memory.domain.copy_rules import (
+    MAX_SERVED_READERS,
     RETRY_AFTER_FAILED,
     CopyRuleConditions,
+    served_since,
     updated_since,
 )
 from server.memory.domain.delete_marks import copy_rule_trace
 from server.memory.domain.trust import HUMAN_PREFIX
+from server.memory.store.receipt_reads import READER, SERVED_TO_NARROW
 from server.memory.store.rows import MemoryRow, _hydrate
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, attested_sql
 
@@ -35,6 +39,29 @@ _COLUMNS = (
     "schedule_hours, schedule_revision, schedule_consented_at"
 )
 _AT = "org = {org:String} AND namespace = {ns:String}"
+
+
+def _served_to(conditions: CopyRuleConditions) -> str:
+    """The `served_to` of `conditions` over the columns of `loom.memory`: the memory's
+    key and current content hash are among the pairs the source namespace's receipts
+    show at least `served_readers` readers were served since `served_since`. The count
+    is kept to `MAX_SERVED_READERS` names a pair and includes the memory's writer, so it
+    selects a superset of what the condition does. The receipt's hash is a string and
+    the memory's a fixed-width column, compared as a string.
+
+    The read covers the namespace's memory receipts in the monthly parts of the window.
+    A rule that states `key_prefix` reads only those under it: no other key can be a
+    candidate, and `item_key` follows `(org, namespace, kind)` in the receipts' sort
+    key, so the read is the key range of the prefix."""
+    under = (
+        " AND startsWith(item_key, {c_prefix:String})" if conditions.key_prefix is not None else ""
+    )
+    return f"""(memory_key, toString(content_sha256)) IN (
+              SELECT item_key, content_sha256 FROM loom.read_receipts
+              WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind = 'memory'{under}
+                AND ts >= {{served_since:DateTime}} AND content_sha256 != ''
+              GROUP BY item_key, content_sha256
+              HAVING uniqUpTo({MAX_SERVED_READERS})({READER}) >= {{served_readers:UInt8}})"""
 
 
 def rule_row(
@@ -240,7 +267,12 @@ async def candidates(
     session: the live rows of `from_namespace` that `scope` reads, at most `limit`. A
     row filed under a user is never one: a copy is filed under no user, so it would
     leave the reach of that user's erasure. `limit` bounds the rows returned: the order
-    is not the table's, so the read covers the source's whole `(org, namespace)` range."""
+    is not the table's, so the read covers the source's whole `(org, namespace)` range.
+
+    A rule with `served_to` also selects by the source's read receipts (`_served_to`),
+    those under its `key_prefix` when it states one, counting the writer among the
+    readers: its caller drops the rows whose readers besides the writer are too few.
+    Only such a rule's read runs under the caller-shaped ceilings."""
     params: dict[str, Any] = {"org": org, "ns": from_namespace, "lim": limit}
     where = [
         _AT,
@@ -249,13 +281,19 @@ async def candidates(
         *conditions_where(conditions, params, now=now),
         *scope_where(scope, params),
     ]
-    rows = await (ch or _default_client()).query_all(
-        _MEMORY_FINAL_PROJECTION
-        + "\n        WHERE "
-        + "\n          AND ".join(where)
-        + "\n        ORDER BY memory_key, agent, session_id\n        LIMIT {lim:UInt32}",
-        params=params,
-    )
+    served = conditions.served_to
+    if served is not None:
+        where.append(_served_to(conditions))
+        params["served_since"] = served_since(conditions, now)
+        params["served_readers"] = served.readers
+    with caller_shaped(SERVED_TO_NARROW) if served is not None else nullcontext():
+        rows = await (ch or _default_client()).query_all(
+            _MEMORY_FINAL_PROJECTION
+            + "\n        WHERE "
+            + "\n          AND ".join(where)
+            + "\n        ORDER BY memory_key, agent, session_id\n        LIMIT {lim:UInt32}",
+            params=params,
+        )
     return [_hydrate(r) for r in rows]
 
 

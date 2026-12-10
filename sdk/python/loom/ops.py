@@ -15973,6 +15973,8 @@ class WorkerAccountChoice(TypedDict, total=False):
     approved_modes: Required[list["WorkerMode"]]
     approved_team_access: Required[bool]
     enrollment_configured: Required[bool]
+    authorization: Required[Literal["person", "operator"]]
+    connect_url: NotRequired[Optional[str]]
     account_linked: Required[bool]
     connection_id: NotRequired[Optional[str]]
     connection_generation: Required[str]
@@ -18205,6 +18207,14 @@ class CopyRuleConditions(TypedDict, total=False):
     verified: NotRequired[Optional[Literal[True]]]
     updated_within_days: NotRequired[Optional[int]]
     agent: NotRequired[Optional[str]]
+    served_to: NotRequired[Optional["ServedTo"]]
+
+
+class ServedTo(TypedDict, total=False):
+    "Memories whose current content was served to at least `readers` readers other"
+
+    readers: Required[int]
+    within_days: Required[int]
 
 
 class MemoryCopyRuleSetBody(TypedDict, total=False):
