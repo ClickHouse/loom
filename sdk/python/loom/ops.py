@@ -8967,6 +8967,7 @@ class CodeRepoAddBranchInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     branch: Required[str]
+    base: NotRequired[str]
 
 
 class CodeRepoAddBranchBody(TypedDict, total=False):
@@ -8975,6 +8976,7 @@ class CodeRepoAddBranchBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     branch: Required[str]
+    base: NotRequired[str]
 
 
 class CodeRepoRemoteBranchesInput(TypedDict, total=False):

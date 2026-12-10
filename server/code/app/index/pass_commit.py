@@ -470,6 +470,7 @@ async def resolve_dependents(
     denylist: Any,
     result: CodeIngestResult,
     stop_after: float | None = None,
+    max_files: int | None = None,
     reraise: bool = False,
 ) -> DependentsResult | None:
     """After a commit's touched files (or a reconcile's healed ones): bind declined sites
@@ -477,7 +478,8 @@ async def resolve_dependents(
     untouched files whose edges or declined sites depend on what this commit
     added, removed or retired. Bounded per commit; failures are recorded,
     never fatal to the commit (its own files are already durable). Paths
-    `stop_after` leaves unread queue with the overflow. Returns the
+    `stop_after` leaves unread queue with the overflow; `max_files` replaces the
+    per-commit cap (`code_ingest_dependents_max_files`). Returns the
     dependents' result, None when nothing ran; with `reraise`, a failure is raised
     once it is recorded."""
     if not (settings.code_ingest_dependents_enabled or settings.code_closure_repair_enabled):
@@ -500,7 +502,9 @@ async def resolve_dependents(
             embedding_model=embedding_model,
             dependents_enabled=settings.code_ingest_dependents_enabled,
             closure_enabled=settings.code_closure_repair_enabled,
-            max_files=settings.code_ingest_dependents_max_files,
+            max_files=(
+                settings.code_ingest_dependents_max_files if max_files is None else max_files
+            ),
             pending_max=settings.code_ingest_dependents_pending_max,
             closure_max_names=settings.code_closure_repair_max_names,
             closure_max_sites=settings.code_closure_repair_max_sites,

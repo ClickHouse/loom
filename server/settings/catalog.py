@@ -1170,6 +1170,13 @@ class CodeSettings(BaseModel):
     # Files indexed per pass while a new entry's initial index builds; the
     # cursor persists in code_index_state (400 ≈ 1 min at the live rate).
     code_bootstrap_files_per_pass: int = 400
+    # The most files that may differ, as a share of the files a new branch and its
+    # nearest indexed branch hold between them, for the branch to be built from that
+    # branch instead of in full. The copy of the base's rows is cheap, seconds whatever
+    # the distance; what grows with it is the re-extract of the files that depend on the
+    # differing ones, which past about a tenth of the files costs as much as the full
+    # build. 0 builds every branch in full; 1 builds from the base whatever the distance.
+    code_seed_max_differing_share: float = Field(default=0.10, ge=0.0, le=1.0)
     # Seconds between re-reads of loom.code_repos.
     code_repos_refresh_seconds: int = 30
     # Seconds a bare clone may take before the worker gives up for the pass

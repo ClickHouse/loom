@@ -1,0 +1,753 @@
+"""The build from a base: what the copy refuses and what it leaves behind.
+
+Each test here belongs to one finding of the fix round on the branch built from a base:
+the base's states the copy must not take rows from, the tombstone the heal leaves when a
+path's tries are spent, the discard a give-up leaves, the paths the edge pass picks, the
+entry leases the copy holds, and the rows it does not copy.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib
+import json
+from typing import Any
+
+import pytest
+
+from server.code.app.index import seed
+from tests.unit.code_fixtures import repo_config
+
+pytestmark = pytest.mark.asyncio
+
+_ORG = "o"
+
+
+def _cfg(ns: str = "code-feat") -> Any:
+    return repo_config(org=_ORG, namespace=ns, path_prefixes=("src/",))
+
+
+class _Repo:
+    """The state rows by namespace, and what it was asked to write."""
+
+    def __init__(self, state: dict[str, dict[str, Any]] | None = None) -> None:
+        self.state: dict[str, dict[str, Any]] = state or {}
+        self.written: list[tuple[str, str, str, str]] = []
+        self.discarded: list[str] = []
+
+    async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+        return self.state.get(ns, {})
+
+    async def get_state(self, org: str, ns: str, key: str) -> str:
+        row = self.state.get(ns, {}).get(key) or {}
+        return str(row.get("value") or "")
+
+    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+        self.written.append((ns, key, value, detail))
+        self.state.setdefault(ns, {})[key] = {"value": value, "detail": detail}
+
+    async def rewrite_state(self, *args: Any, **kwargs: Any) -> None:
+        await self.set_state(*args, **kwargs)
+
+    async def seed_discard(self, org: str, ns: str) -> None:
+        self.discarded.append(ns)
+
+    async def seed_error_payloads(self, org: str, ns: str, mark: int) -> list[str]:
+        return []
+
+
+async def test_a_base_between_its_commits_slices_is_refused() -> None:
+    """`pass_stream` holds `commit_slice` from a commit's first slice write to its
+    `git_head`; a copy taken then takes one commit's rows under another commit's head."""
+    base, target = _cfg("code-main"), _cfg()
+    repo = _Repo(
+        {
+            "code-main": {
+                "git_head": {"value": "a" * 40},
+                "commit_slice": {"value": "slice:3"},
+            }
+        }
+    )
+    assert await seed.base_refusal(repo, base, target) == seed.MID_COMMIT
+
+
+async def test_a_copy_from_a_base_mid_commit_waits_for_the_next_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The base publishes its head at the end of its commit, so the branch waits
+    (`busy`) instead of giving up on the base and building in full."""
+    mod = importlib.import_module("server.code.app.index.entry_lock")
+    erasing = importlib.import_module("server.code.app.index.erasing")
+
+    @contextlib.asynccontextmanager
+    async def _no_lock(org: str, ns: str, *, wait: bool):
+        yield None
+
+    async def _not_erasing(org: str, ns: str) -> bool:
+        return False
+
+    monkeypatch.setattr(mod, "entry_lock", _no_lock)
+    monkeypatch.setattr(erasing, "being_erased", _not_erasing)
+    base, target = _cfg("code-main"), _cfg()
+    repo = _Repo(
+        {
+            "code-main": {
+                "git_head": {"value": "a" * 40},
+                "commit_slice": {"value": "slice:3"},
+            }
+        }
+    )
+    assert await seed.copy(repo, target, base) == "busy"
+    # Nothing was copied, so nothing is tombstoned: the next pass takes it whole.
+    assert repo.discarded == []
+
+
+class _HealRepo(_Repo):
+    """The manifest's live paths, tombstoned here, and the heal's batches."""
+
+    def __init__(self, live: list[str]) -> None:
+        super().__init__({})
+        self.live = set(live)
+        self.tombstoned: list[str] = []
+        self.retired: list[tuple[str, bool]] = []
+        self.owed: list[list[str]] = []
+        self.attempted: list[str] = []
+
+
+async def _heal_world(
+    monkeypatch: pytest.MonkeyPatch, repo: _HealRepo, *, failing: set[str] | None = None
+) -> None:
+    import importlib
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    ingest = importlib.import_module("server.code.app.index.ingest")
+    embedder = importlib.import_module("server.embedding.embedder")
+
+    async def find_stale_paths(
+        repo_: Any, git_dir: str, org: str, ns: str, head: str, *, unindexable: Any, **_kw: Any
+    ) -> Any:
+        stale = [p for p in sorted(repo.live) if p not in repo.tombstoned and p not in unindexable]
+        missing = {
+            p: "b" * 40 for p in sorted(repo.tombstoned) if p in repo.live and p not in unindexable
+        }
+        return reconcile.ReconcileResult(head=head, stale=stale, missing=missing, gone=[])
+
+    async def heal_batch(
+        repo_: Any, cfg: Any, head: str, paths: Any, owed: Any, result: Any, stop_after: Any
+    ) -> tuple[list[str], dict[str, str]]:
+        stale, missing, _gone = paths
+        if stale:
+            repo.attempted.extend(stale)  # attempted: what the ingest did with them
+            for path in stale:
+                if path in (failing or set()):
+                    # The batch retires a failed file's payload in the call that wrote it.
+                    await tombstone_file(repo_, cfg.org, cfg.namespace, path=path, keep_row=True)
+            return list(stale), {}
+        if missing:
+            return [], dict(missing)  # the backfill refused them
+        return [], {}
+
+    async def tombstone_file(
+        repo_: Any, org: str, ns: str, *, path: str, keep_row: bool = False, **_kw: Any
+    ) -> None:
+        repo.retired.append((path, keep_row))
+        repo.tombstoned.append(path)
+
+    async def owe_dependents(repo_: Any, cfg: Any, owed: Any, paths: Any) -> None:
+        repo.owed.append(list(paths))
+
+    async def scope(cfg: Any, head: str) -> Any:
+        return lambda path: True
+
+    async def no_owed(repo_: Any, cfg: Any) -> dict[str, Any]:
+        return {}
+
+    monkeypatch.setattr(reconcile, "find_stale_paths", find_stale_paths)
+    monkeypatch.setattr(reconcile, "owe_dependents", owe_dependents)
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
+    monkeypatch.setattr(seed, "_heal_batch", heal_batch)
+    monkeypatch.setattr(seed, "_scope", scope)
+    monkeypatch.setattr(seed, "_owed_record", no_owed)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+
+
+async def test_a_crash_before_the_watermark_leaves_no_seed_armed() -> None:
+    """The clear runs before `git_head` is written. Written first, a crash between the two
+    left a namespace whose rows were built in full with the seed armed: the next ingest
+    of every file it touches would read the base's namespace and re-chunk it (rule 4)."""
+    from server.code.app.index import bootstrap
+
+    class _Crashing(_Repo):
+        async def set_state(
+            self, org: str, ns: str, key: str, value: str, detail: str = ""
+        ) -> None:
+            if key == "git_head":
+                raise RuntimeError("the process died here")
+            await super().set_state(org, ns, key, value, detail)
+
+    repo = _Crashing(
+        {
+            "code-feat": {
+                "seed_cursor": {"value": "heal", "detail": "{}"},
+                "seed_carried_from": {"value": "code-main"},
+                "chunk_id_seed": {"value": "code-main"},
+                "seed_copy_mark": {"value": "41"},
+            }
+        }
+    )
+    with pytest.raises(RuntimeError, match="died here"):
+        await bootstrap.finish_first_index(repo, _ORG, "code-feat", "c" * 40, total=3)
+    state = await repo.all_state(_ORG, "code-feat")
+    for key in ("seed_cursor", "seed_carried_from", "chunk_id_seed", "seed_copy_mark"):
+        assert not (state.get(key) or {}).get("value"), key
+
+
+async def test_a_file_the_heal_cannot_index_does_not_abandon_the_seed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`ingest` writes the target's blob, the target's commit and the error on a row whose
+    chunks failed: the reconcile reads the file as current, so the spent-path tombstone
+    never fires and the copy's payload for it would publish under the branch's head. That
+    file's payload is retired where the batch is written; the copy the other files carry
+    is sound and stays, which is what the seed is for."""
+    repo = _HealRepo(["src/a.py"])
+    await _heal_world(monkeypatch, repo, failing={"src/a.py"})
+    owed = await seed._heal_phase(repo, _cfg(), "c" * 40, {"base": "code-main"}, None, None)
+    assert owed == 0
+    assert repo.discarded == [], "one file's error does not throw the copy away"
+    assert repo.retired == [("src/a.py", True)], "its payload goes, the error row stands"
+
+
+async def test_a_spent_path_is_tombstoned_once_and_its_callers_are_owed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retired path reads as missing on every pass, so a tombstone keyed on `missing`
+    alone runs on each round — and the callers of the symbols it dropped are never
+    re-resolved unless the dependents step is owed first."""
+    head = "c" * 40
+    repo = _HealRepo(["src/a.py"])
+    await _heal_world(monkeypatch, repo)
+    detail = {"base": "code-main", "tries": {"src/a.py": seed._HEAL_TRIES - 1}}
+    assert await seed._heal_phase(repo, _cfg(), head, detail, None, None) == 0
+    assert repo.retired == [("src/a.py", False)]
+    assert repo.owed == [["src/a.py"]]
+    # A second call reads the detail the first one wrote, and retires nothing again.
+    again = json.loads(repo.state["code-feat"][seed.CURSOR_KEY]["detail"])
+    assert await seed._heal_phase(repo, _cfg(), head, again, None, None) == 0
+    assert repo.tombstoned == ["src/a.py"]
+
+
+async def test_a_stale_path_past_its_tries_is_tombstoned_not_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The base's rows for a path the heal could not re-index would be published under
+    the branch's head; a full build leaves the path out, so the build does too."""
+    repo = _HealRepo(["src/a.py"])
+    await _heal_world(monkeypatch, repo)
+    owed = await seed._heal_phase(
+        repo,
+        _cfg(),
+        "c" * 40,
+        {"base": "code-main", "tries": {"src/a.py": seed._HEAL_TRIES - 1}},
+        None,
+        None,
+    )
+    assert repo.tombstoned == ["src/a.py"]
+    assert owed == 0
+
+
+async def test_a_moved_head_starts_the_heal_tries_afresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tries spent at the head the build healed at are no measure of the new head's
+    files: the move clears them, and the path is healed again."""
+    repo = _HealRepo(["src/a.py"])
+    await _heal_world(monkeypatch, repo)
+    head = "c" * 40
+    await seed._heal_phase(
+        repo,
+        _cfg(),
+        head,
+        {"base": "code-main", "head": "d" * 40, "tries": {"src/a.py": seed._HEAL_TRIES}},
+        None,
+        None,
+    )
+    assert repo.attempted[0] == "src/a.py"  # healed again, its old head's tries not spent
+    assert len(repo.attempted) == seed._HEAL_TRIES  # and tried afresh
+    detail = json.loads(repo.written[-1][3])
+    assert detail["head"] == head
+
+
+async def test_a_give_up_after_the_copy_discards_what_the_copy_left() -> None:
+    """Rows copied from the base stay live under the branch; a give-up hands it to the
+    full build, whose manifest must not carry them. A full build resumes from the file
+    cursor, so a discard that leaves the cursor at its mark tombstones files it will not
+    index again: the cursor goes back with the rows."""
+    repo = _Repo({"code-feat": {"seed_cursor": {"value": "heal", "detail": "{}"}}})
+    await seed._give_up(repo, _cfg(), "the base is being erased")
+    assert repo.discarded == ["code-feat"]
+    assert ("code-feat", "backfill_cursor:index", "", "") in repo.written
+
+
+async def test_a_give_up_before_the_copy_discards_nothing() -> None:
+    repo = _Repo({"code-feat": {"seed_cursor": {"value": "choose", "detail": "{}"}}})
+    await seed._give_up(repo, _cfg(), "no base qualifies")
+    assert repo.discarded == []
+    assert not [w for w in repo.written if w[1] == "backfill_cursor:index"]
+
+
+async def test_a_give_up_after_a_sibling_started_its_slice_discards_the_copy() -> None:
+    """This build copied the base's rows and another writer then started `index_slice` on
+    the same namespace — an N-1 replica, which reads no seed row and walks only the
+    branch's tree. The copied base rows stay live under the branch and never leave, and
+    the full build publishes its manifest over them. The rows go with the cursor back
+    before them, so the full build covers the files the discard removed."""
+    repo = _Repo(
+        {
+            "code-feat": {
+                "seed_cursor": {"value": "heal", "detail": "{}"},
+                "backfill_cursor:index": {"value": "400"},
+            }
+        }
+    )
+    await seed._give_up(repo, _cfg(), "a full build is under way")
+    assert repo.discarded == ["code-feat"]
+    assert ("code-feat", "backfill_cursor:index", "", "") in repo.written
+
+
+async def test_a_give_up_under_a_running_full_build_discards_and_resets_the_cursor() -> None:
+    """`commit_slice` is the streaming pass's row for a commit it is writing, and a slice
+    cursor is a full build's mark: neither makes the copied rows the branch's manifest.
+    The build left `choose`, so what it copied goes, and the cursor goes back with it —
+    the case the old guard skipped was exactly this one, and the base's files published
+    under the branch's head."""
+    repo = _Repo(
+        {
+            "code-feat": {
+                "seed_cursor": {"value": "copy", "detail": "{}"},
+                "commit_slice": {"value": "slice:4"},
+                "backfill_cursor:index": {"value": "12"},
+            }
+        }
+    )
+    await seed._give_up(repo, _cfg(), "a full build is under way")
+    assert repo.discarded == ["code-feat"]
+    assert ("code-feat", "backfill_cursor:index", "", "") in repo.written
+
+
+class _StateRepo(_Repo):
+    """The state rows read the way `state_values_for_keys` reads them: every namespace's
+    row for each key asked, as one table."""
+
+    async def state_values_for_keys(self, keys: list[str]) -> dict[str, dict[tuple[str, str], str]]:
+        out: dict[str, dict[tuple[str, str], str]] = {k: {} for k in keys}
+        for ns, rows in self.state.items():
+            for key in keys:
+                if key in rows:
+                    out[key][(_ORG, ns)] = str((rows[key] or {}).get("value") or "")
+        return out
+
+
+async def test_a_pass_clears_the_seed_state_a_build_that_is_not_the_seeds_finished() -> None:
+    """An N-1 replica reads no seed row: it builds the branch in full under the namespace's
+    own name and finishes without the clear, so the seed stays armed over rows that are not
+    the base's. The pass already asks for the namespace's state, so it settles the residue
+    there — a namespace with a head and a seed cursor was finished by another build — and
+    nothing else is touched: an unfinished seed has no head, and a finished one has no
+    cursor."""
+    from server.code.app.index import id_seed
+
+    head = "c" * 40
+    repo = _StateRepo(
+        {
+            "code-feat": {
+                seed.CURSOR_KEY: {"value": "heal", "detail": "{}"},
+                id_seed.SEED_KEY: {"value": "code-main"},
+                seed.CARRIED_FROM_KEY: {"value": "code-main"},
+                seed.MARK_KEY: {"value": "150"},
+                "git_head": {"value": head},
+            },
+            "code-seeding": {
+                seed.CURSOR_KEY: {"value": "heal", "detail": "{}"},
+                id_seed.SEED_KEY: {"value": "code-main"},
+            },
+            "code-built": {
+                id_seed.SEED_KEY: {"value": "code-main"},
+                "git_head": {"value": head},
+            },
+        }
+    )
+    id_seed.reset()
+    await id_seed.refresh(repo)
+
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
+    for key in (seed.CURSOR_KEY, id_seed.SEED_KEY, seed.MARK_KEY, seed.CARRIED_FROM_KEY):
+        assert not await repo.get_state(_ORG, "code-feat", key), key
+    assert id_seed.seed_for(_ORG, "code-seeding") == "code-main"
+    assert await repo.get_state(_ORG, "code-seeding", seed.CURSOR_KEY) == "heal"
+    assert id_seed.seed_for(_ORG, "code-built") == "code-main"
+    id_seed.reset()
+
+
+async def test_the_heal_batch_returns_no_value_its_caller_never_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_heal_phase` reads the paths the batch took on and the missing ones ingest refused.
+    The files whose ingest failed are the batch's own business: it owes their callers and
+    retires their payload inside the call, and the list computed a second time at the
+    return was read by nobody."""
+    import importlib
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    ingest = importlib.import_module("server.code.app.index.ingest")
+    embedder = importlib.import_module("server.embedding.embedder")
+
+    retired: list[tuple[str, bool]] = []
+    owed: list[list[str]] = []
+
+    async def owe(repo_: Any, cfg: Any, owed_: Any, paths: Any) -> None:
+        owed.append(list(paths))
+
+    async def heal(repo_: Any, cfg: Any, head: str, paths: list[str], **_kw: Any) -> Any:
+        stats = [type("S", (), {"path": p, "error": "chunk: too deep"})() for p in paths]
+        return reconcile.HealResult(attempted=len(paths), file_stats=stats)
+
+    async def tombstone_file(
+        repo_: Any, org: str, ns: str, *, path: str, keep_row: bool = False, **_kw: Any
+    ) -> None:
+        retired.append((path, keep_row))
+
+    async def resolved(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(reconcile, "owe_dependents", owe)
+    monkeypatch.setattr(reconcile, "heal", heal)
+    monkeypatch.setattr(reconcile, "resolve_owed_dependents", resolved)
+    monkeypatch.setattr(ingest, "tombstone_file", tombstone_file)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+
+    tried, refused = await seed._heal_batch(
+        _HealRepo(["src/a.py"]), _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None
+    )
+    assert tried == ["src/a.py"]
+    assert refused == {}
+    assert retired == [("src/a.py", True)], "the failed file's payload goes in the batch"
+    assert owed.count(["src/a.py"]) == 2, "its callers are owed before the write and the retire"
+
+
+class _EdgeRepo(_Repo):
+    """A branch whose manifest holds the copied rows at the base's head and the rows the
+    heal wrote after them; the copy's mark is the version the copied rows landed at."""
+
+    def __init__(self, rows: dict[str, tuple[int, str]], mark: int, head: str) -> None:
+        super().__init__(
+            {
+                "code-feat": {seed.MARK_KEY: {"value": str(mark)}},
+                "code-main": {"git_head": {"value": head}},
+            }
+        )
+        self.rows = rows  # path -> (row version, indexed commit)
+        self.head = head
+
+    async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
+        return [(p, c, "b" * 40) for p, (_v, c) in sorted(self.rows.items())]
+
+    async def file_versions(self, org: str, ns: str) -> dict[str, int]:
+        return {p: v for p, (v, _c) in self.rows.items()}
+
+
+async def _edge_world(monkeypatch: pytest.MonkeyPatch, seen: list[str]) -> None:
+    import importlib
+
+    denylist = importlib.import_module("server.code.app.index.denylist")
+    dependents = importlib.import_module("server.code.app.index.dependents")
+    embedder = importlib.import_module("server.embedding.embedder")
+
+    async def load_denylist(cfg: Any, head: str, show_file: Any) -> None:
+        return None
+
+    async def reextract_paths(repo_: Any, org: str, ns: str, paths: list[str], **_kw: Any) -> Any:
+        seen.extend(paths)
+        return dependents.DependentsResult()
+
+    monkeypatch.setattr(denylist, "load_denylist", load_denylist)
+    monkeypatch.setattr(dependents, "reextract_paths", reextract_paths)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+
+
+async def test_the_edge_pass_covers_the_rows_written_after_the_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Which rows owe the second pass is the copy's mark, not a commit: a file healed while
+    the base was still behind carries the head of the heal, and one the base's own pass
+    reached carries the branch head without the branch having written it."""
+    head = "c" * 40
+    repo = _EdgeRepo(
+        {"src/copied.py": (100, head), "src/healed.py": (200, "d" * 40)}, mark=150, head=head
+    )
+    seen: list[str] = []
+    await _edge_world(monkeypatch, seen)
+    await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, None)
+    assert seen == ["src/healed.py"]
+
+
+async def test_the_edge_pass_advances_past_a_failed_path_under_a_cut_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A path that failed and a path the budget never reached are both retried, but only
+    the second is where the pass resumes: resuming at a path that fails on sight every
+    pass leaves the step never finishing."""
+    import importlib
+
+    dependents = importlib.import_module("server.code.app.index.dependents")
+    head = "c" * 40
+    repo = _EdgeRepo({"src/a.py": (200, head), "src/b.py": (200, head)}, mark=150, head=head)
+
+    async def reextract_paths(repo_: Any, org: str, ns: str, paths: list[str], **_kw: Any) -> Any:
+        # The budget stopped it on the second path, after the first failed.
+        return dependents.DependentsResult(retry_paths=list(paths), failed_paths=[paths[0]])
+
+    seen: list[str] = []
+    await _edge_world(monkeypatch, seen)
+    monkeypatch.setattr(dependents, "reextract_paths", reextract_paths)
+    await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, 0.0)
+    detail = json.loads(repo.written[-1][3])
+    assert detail["through"] == "src/a.py"
+
+
+async def test_a_failed_edge_pass_path_is_queued_for_the_drain_and_the_reconcile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A path whose edges-only refresh failed carries the head on its row, so the stale
+    walk never sees it; nothing but the dependents queue would replay it, and the drain
+    reads only what is queued."""
+    import importlib
+
+    dependents = importlib.import_module("server.code.app.index.dependents")
+    head = "c" * 40
+    repo = _EdgeRepo({"src/a.py": (200, head), "src/b.py": (200, head)}, mark=150, head=head)
+
+    async def reextract_paths(repo_: Any, org: str, ns: str, paths: list[str], **_kw: Any) -> Any:
+        return dependents.DependentsResult(failed_paths=[paths[0]])
+
+    queued: list[list[str]] = []
+
+    async def enqueue_pending(
+        repo_: Any, org: str, ns: str, overflow: list[str], **_kw: Any
+    ) -> tuple[int, int, int]:
+        queued.append(list(overflow))
+        return len(overflow), len(overflow), 0
+
+    seen: list[str] = []
+    await _edge_world(monkeypatch, seen)
+    monkeypatch.setattr(dependents, "reextract_paths", reextract_paths)
+    monkeypatch.setattr(dependents, "enqueue_pending", enqueue_pending)
+    await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, None)
+    assert queued == [["src/a.py"]]
+
+
+async def test_a_budget_that_expires_on_a_batch_boundary_runs_no_further_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `stop_after` that has passed when the batch ends leaves nothing of it untried: the
+    pass stops at the batch's last path, and fetching the next batch spends the call on
+    work it has no time to run."""
+    head = "c" * 40
+    repo = _EdgeRepo({f"src/{c}.py": (200, head) for c in "abc"}, mark=150, head=head)
+    seen: list[str] = []
+    await _edge_world(monkeypatch, seen)
+    monkeypatch.setattr(seed, "raised_dependents_cap", lambda: 1)
+    assert await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, 0.0) == 2
+    assert seen == ["src/a.py"]
+    assert json.loads(repo.written[-1][3])["through"] == "src/a.py"
+
+
+async def test_the_copy_checks_both_entry_leases(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """The copy holds the branch's entry and the base's; the inner lock must not hide the
+    outer lease, or a pass that lost the branch's lease writes the copy anyway."""
+    import importlib
+
+    mod = importlib.import_module("server.code.app.index.entry_lock")
+    leases = importlib.import_module("server.core.leases")
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_scip_lock_dir", str(tmp_path))
+
+    class _Lease:
+        def __init__(self, name: str) -> None:
+            self.name, self.holder, self.held = name, "holder", True
+
+        @contextlib.asynccontextmanager
+        async def renewed(self):
+            yield self
+
+    outer, inner = _Lease("scip_entry:o/code-feat"), _Lease("scip_entry:o/code-main")
+    order: list[Any] = [outer, inner]
+
+    async def take(name: str, **_kw: Any) -> Any:
+        return order.pop(0)
+
+    monkeypatch.setattr(leases, "take", take)
+    async with mod.entry_lock("o", "code-feat", wait=False):
+        async with mod.entry_lock("o", "code-main", wait=False):
+            assert mod.current_holder() == "holder"
+            mod.check_held()
+            outer.held = False
+            with pytest.raises(mod.EntryLockLost):
+                mod.check_held()
+
+
+async def test_the_copy_leaves_the_cards_to_the_branch_worker() -> None:
+    """`code_summaries` holds a card per file and directory, written by the summary worker
+    over the tree it reads: a copied card describes the base's tree and nothing heals it."""
+    from server.code.store.index.seed_copy import seed_tables
+
+    assert "loom.code_summaries" not in [t.table for t in seed_tables()]
+
+
+async def test_the_copy_does_not_carry_the_bases_unindexable_map(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The map says which paths ingest refused at a blob of the base's tree, keyed by
+    blob: the branch's heal measures its own, and the rows it would have excluded are the
+    branch's to judge."""
+    import importlib
+
+    repos = importlib.import_module("server.code.domain.index.repos")
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+
+    async def copy(repo: Any, cfg: Any, base: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(seed, "copy", copy)
+    repo = _Repo(
+        {
+            "code-main": {
+                "reconcile": {
+                    "value": "2",
+                    "detail": json.dumps({"unindexable": {"src/bin.dat": "b" * 40}}),
+                }
+            }
+        }
+    )
+    await seed._copy_phase(repo, _cfg(), "code-main")
+    detail = json.loads([w for w in repo.written if w[2] == "heal"][0][3])
+    assert "unindexable" not in detail
+
+
+async def test_a_first_seed_read_that_fails_fails_the_pass() -> None:
+    """With nothing loaded, every namespace's seed is its own name: a branch would be
+    re-chunked under new ids and lose the vectors its copy brought."""
+    from server.code.app.index import id_seed
+
+    class _Down:
+        async def state_values_for_keys(self, keys: Any) -> Any:
+            raise RuntimeError("ch down")
+
+    id_seed.reset()
+    with pytest.raises(RuntimeError):
+        await id_seed.refresh(_Down())
+    id_seed.reset()
+
+
+async def test_a_seed_read_that_fails_after_it_began_keeps_the_seeds_loaded() -> None:
+    """The map replaces the loaded one whole: a read that dies half way through it leaves
+    every seed as it was, not a map cleared and half filled."""
+    from server.code.app.index import id_seed
+
+    class _Rows(dict):
+        def items(self):  # type: ignore[override]
+            yield ("o", "code-a"), "base"
+            raise RuntimeError("ch down")
+
+    class _Repo:
+        def __init__(self, rows: Any) -> None:
+            self.rows = rows
+
+        async def state_values_for_keys(self, keys: Any) -> Any:
+            return {key: (self.rows if key == id_seed.SEED_KEY else {}) for key in keys}
+
+    id_seed.reset()
+    await id_seed.refresh(_Repo({("o", "code-a"): "base", ("o", "code-b"): "base2"}))
+    assert id_seed.seed_for("o", "code-a") == "base"
+    await id_seed.refresh(_Repo(_Rows()))
+    assert id_seed.seed_for("o", "code-a") == "base"
+    assert id_seed.seed_for("o", "code-b") == "base2"
+    id_seed.reset()
+
+
+async def test_an_offer_records_only_the_candidates_it_offered() -> None:
+    """`named` said whether the add named a base; nothing reads it, and the branch's own
+    first step re-decides from the candidates it was offered."""
+    repo = _Repo()
+    await seed.offer(repo, _ORG, "code-feat", ["code-main"])
+    detail = json.loads([w for w in repo.written if w[2] == "choose"][0][3])
+    assert detail == {"candidates": ["code-main"]}
+
+
+async def test_the_rounds_reach_the_seed_through_one_import() -> None:
+    from server.code.app.index import round_models
+
+    assert round_models.seed_for is not None
+
+
+_SEEDED_STATE: dict[str, dict[str, Any]] = {
+    "seed_cursor": {"value": "copy", "detail": json.dumps({"base": "code-main"})},
+    "seed_from": {"value": "code-main", "detail": ""},
+    "seed_carried_from": {"value": "code-main", "detail": ""},
+    "chunk_id_seed": {"value": "code-main", "detail": ""},
+}
+
+
+class _FinishRepo(_Repo):
+    """`git_head`'s finish writes the stage from the coverage it reads."""
+
+    async def chunk_embed_coverage(self, org: str, ns: str) -> tuple[int, int]:
+        return (4, 4)
+
+
+async def test_a_finish_that_is_not_the_seed_build_leaves_no_seed_state() -> None:
+    """An older build finishing a seeded namespace writes `git_head` and leaves the cursor
+    and the base's seed armed; N then computes the ids of every file it touches in the
+    base's namespace, against rows that build made under the namespace, and re-chunks each
+    of them (rolling-upgrades rule 4). A finish by a build that is not the seed's clears
+    the cursor, the carried-from and the seed — the process's map with them — and keeps
+    `seed_from` as the record of the base."""
+    bootstrap = importlib.import_module("server.code.app.index.bootstrap")
+    from server.code.app.index import id_seed
+
+    target = _cfg()
+    repo = _FinishRepo({target.namespace: dict(_SEEDED_STATE)})
+    id_seed.reset()
+    id_seed.remember(_ORG, target.namespace, "code-main")
+
+    await bootstrap.finish_first_index(repo, _ORG, target.namespace, "b" * 40, 4)
+
+    for key in ("seed_cursor", "seed_carried_from", "chunk_id_seed"):
+        assert await repo.get_state(_ORG, target.namespace, key) == ""
+    assert id_seed.seed_for(_ORG, target.namespace) == target.namespace
+    assert await repo.get_state(_ORG, target.namespace, "seed_from") == "code-main"
+    id_seed.reset()
+
+
+async def test_a_seed_finish_keeps_its_own_bookkeeping() -> None:
+    """The seed build's finish (`seeded`) writes the stage and leaves the cursor, the
+    carried-from and the seed to `_finish`, the only place that knows the build was a
+    seed's."""
+    bootstrap = importlib.import_module("server.code.app.index.bootstrap")
+    from server.code.app.index import id_seed
+
+    target = _cfg()
+    state = dict(_SEEDED_STATE)
+    state["seed_cursor"] = {"value": seed.HEAL, "detail": json.dumps({"base": "code-main"})}
+    state["seed_carried_from"] = {"value": "", "detail": ""}
+    repo = _FinishRepo({target.namespace: state})
+    id_seed.reset()
+    id_seed.remember(_ORG, target.namespace, "code-main")
+
+    await bootstrap.finish_first_index(repo, _ORG, target.namespace, "b" * 40, 4, seeded=True)
+
+    assert await repo.get_state(_ORG, target.namespace, "seed_cursor") == seed.HEAL
+    assert await repo.get_state(_ORG, target.namespace, "chunk_id_seed") == "code-main"
+    assert id_seed.seed_for(_ORG, target.namespace) == "code-main"
+    id_seed.reset()

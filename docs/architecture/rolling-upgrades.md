@@ -136,6 +136,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    until N-1 records its restart (and for up to the five minutes N keeps a state read) N
    places lines on the rows N-1 rewrote in files N's record covers, the same gap as the rows
    of the commits N-1 ingests.
+   The build-from-a-base state (the `seed_cursor`, `seed_from`, `seed_carried_from` and
+   `chunk_id_seed` rows of `code_index_state`) is N's, and an N-1 build reads none of it. On a
+   namespace N seeded, N-1 ignores `seed_cursor` and builds the branch in full over the branch's
+   tree: the files only the base carries are not in its walk and are not its to retire, so their
+   rows stay live; the rows N-1 writes are chunked from the namespace's name where N chunks the
+   branch from the base's seed, so each file it touches has the chunks the copy brought tombstoned
+   and written again under the namespace's ids; and its finish writes `git_head` and no clear, so
+   the seed stays armed over rows that are not the base's. What that costs is those rows and one
+   re-chunk: the base-only rows stay live until the first reconcile after publication retires them
+   (`ingest_pass._tombstone_gone`), and each file N-1 touched is chunked once more under the base's
+   ids. N settles it at the pass, not at the add, where the read already is: `id_seed.refresh`
+   reads `chunk_id_seed` with `git_head` and `seed_cursor`, and a namespace carrying a `git_head`
+   and a non-empty `seed_cursor` was finished by a build that is not the seed's, so its seed state
+   is cleared there (`seed.clear`: the cursor, `seed_carried_from`, `chunk_id_seed` and the copy's
+   mark) and it drops out of the loaded map. A finish by a build that carries this rule needs no
+   repair: it clears the same state before it writes `git_head`
+   (`bootstrap.finish_first_index`, by the `seeded` its caller states), so a crash cannot leave the
+   watermark published with the seed still armed; `seed_from` stays as the record of the base. An
+   add asks the fleet nothing: where it lands on N-1 the build is full, and where it lands on N it
+   seeds from the base the view names. The mixed-version gate does not check this rule.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.

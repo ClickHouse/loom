@@ -37,6 +37,7 @@ class FileIngestStats:
     identical: bool = False
     misses_new: int = 0
     misses_tombstoned: int = 0
+    facets_tombstoned: int = 0
     # Caller-guard rows (the guard stage)
     guards_new: int = 0
     guards_tombstoned: int = 0

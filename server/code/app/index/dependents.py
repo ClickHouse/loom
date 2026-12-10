@@ -135,7 +135,8 @@ class DependentsResult:
     misses_tombstoned: int = 0
     misses_refreshed: int = 0  # verdict rewritten under the same site key
     errors: int = 0
-    retry_paths: list[str] = field(default_factory=list)
+    retry_paths: list[str] = field(default_factory=list)  # not done: retried later
+    failed_paths: list[str] = field(default_factory=list)  # attempted, failed: retried too
     by_source: dict[str, int] = field(default_factory=dict)  # a/b/d -> paths
     ms: int = 0
 
@@ -456,6 +457,7 @@ async def _reextract_one(
         except Exception as e:  # noqa: BLE001 — per path
             out.errors += 1
             out.retry_paths.append(path)
+            out.failed_paths.append(path)
             logger.warning("dependents: %s failed: %s", path, e)
             return
         if getattr(stats, "skipped", False):
@@ -464,6 +466,7 @@ async def _reextract_one(
         if getattr(stats, "error", ""):
             out.errors += 1
             out.retry_paths.append(path)
+            out.failed_paths.append(path)
             return
         out.reingested += 1
         out.edges_new += int(getattr(stats, "edges_new", 0))

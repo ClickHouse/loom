@@ -28,6 +28,10 @@ class _Repo:
     async def all_state(self, org, ns):
         return self.state
 
+    async def state_values_for_keys(self, keys):
+        """No namespace holds a seed row: the CLI heal loads them before it heals."""
+        return {k: {} for k in keys}
+
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = {"value": value, "detail": detail}
 
