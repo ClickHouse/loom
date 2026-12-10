@@ -1788,7 +1788,7 @@ loom knowledge source search "deploy window" --namespace team-docs \
 Deploy windows (team-docs/drive) https://drive.example.test/d/1
   Deploys run Tuesday and Thursday after 14:00 UTC.
 team-docs/drive: searched, 1 hit
-team-docs/wiki: cut off, 0 hits (the hit budget was spent before it)
+team-docs/wiki: skipped, 0 hits (another person's connected source)
 ops-docs/runbooks: not found
 ```
 

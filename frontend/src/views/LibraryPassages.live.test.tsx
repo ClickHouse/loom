@@ -318,6 +318,31 @@ describe("LibraryPassages live sources", () => {
     expect(screen.getAllByRole("checkbox")).toHaveLength(9);
   });
 
+  // Fails when a later read of the lists draws its loader at once: each read waits, so a
+  // fast answer never flashes one.
+  it("waits before it shows a loader for each read of the lists", async () => {
+    const pending: (() => void)[] = [];
+    vi.mocked(listKnowledgeSources).mockImplementation(
+      (id) =>
+        new Promise((resolve) => {
+          pending.push(() =>
+            resolve({ sources: [source(`src-${id.namespace}`)], enabled: true } as KnowledgeSourceList),
+          );
+        }),
+    );
+    const { again } = open();
+    expect(await screen.findByText("Loading live sources")).toBeInTheDocument();
+    for (const answer of pending.splice(0)) answer();
+    await box("src-docs in docs");
+    again({ namespaces: ["team"], everywhere: true });
+    // Checked before any wait, so no time has passed since the read began.
+    expect(screen.queryByText("Loading live sources")).toBeNull();
+    await waitFor(() => expect(pending).toHaveLength(2));
+    expect(await screen.findByText("Loading live sources")).toBeInTheDocument();
+    for (const answer of pending.splice(0)) answer();
+    await box("src-team in team");
+  });
+
   it("drops a picked source when its place is no longer searched, and Show more sends the same selection", async () => {
     sourcesIn({ docs: [source("wiki")], team: [source("drive", { kind: "gdrive" })] });
     const page = (n: number) =>
@@ -414,6 +439,36 @@ describe("LibraryPassages live sources", () => {
     await find(user);
     await waitFor(() => expect(searchKnowledgeLive).toHaveBeenCalledTimes(1));
     expect(vi.mocked(searchKnowledgeLive).mock.calls[0][3].liveSources.map((s) => s.name)).toEqual(["drive", "wiki"]);
+  });
+
+  // Fails when a pick in another place is deleted while the places are read again, or
+  // after their read failed: the search that runs once they are known would leave it out.
+  it.each([
+    ["are being read", { waiting: true }],
+    ["could not be read", { unavailable: "The places to search could not be read." }],
+  ])("keeps the picks while the places %s", async (_state, unknown) => {
+    sourcesIn({
+      docs: [source("wiki"), source("notes")],
+      team: [source("drive", { kind: "gdrive" }), source("tickets", { kind: "linear" })],
+    });
+    const { user, again } = open({ namespaces: ["team"], everywhere: true });
+    await user.click(await box("drive in team"));
+    await user.click(await box("wiki in docs"));
+    await find(user);
+    await waitFor(() => expect(searchKnowledgeLive).toHaveBeenCalledTimes(1));
+    again({ namespaces: [], everywhere: true, ...unknown });
+    await waitFor(() => expect(screen.queryByRole("checkbox", { name: "drive in team" })).toBeNull());
+    // A pick made meanwhile joins the ones held, and the three still count as three.
+    await user.click(await box("notes in docs"));
+    again({ namespaces: ["team"], everywhere: true, waiting: false, unavailable: null });
+    expect(await box("drive in team")).toBeChecked();
+    expect(await box("tickets in team")).toBeDisabled();
+    await waitFor(() => expect(searchKnowledgeLive).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(searchKnowledgeLive).mock.calls[1][3].liveSources.map((s) => s.name)).toEqual([
+      "drive",
+      "wiki",
+      "notes",
+    ]);
   });
 
   it("offers no live source for a search at a record time", async () => {

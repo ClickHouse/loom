@@ -198,7 +198,8 @@ export function LibraryPassages({
   const selection = here.filter((s) => s.namespace === home || namespaces.includes(s.namespace));
   // A picked source whose place is no longer searched is dropped. A search at a record
   // time reads one place and takes no live source: the picks wait for the time to clear.
-  const kept = knownAsOf ? here : selection;
+  // While the places are not known none is named, and the picks wait for them.
+  const kept = knownAsOf || waiting || unavailable ? here : selection;
   if (picked.org !== org || kept.length !== picked.sources.length) setPicked({ org, sources: kept });
   const live = knownAsOf ? [] : selection;
   const searching = useRef<AbortController | null>(null);
@@ -464,7 +465,8 @@ export function LibraryPassages({
             org={org}
             places={[home, ...namespaces]}
             placeLabel={placeLabel}
-            picked={selection}
+            // The picks held count toward the most, and a change keeps them.
+            picked={kept}
             onChange={(sources) => setPicked({ org, sources })}
           />
         )}

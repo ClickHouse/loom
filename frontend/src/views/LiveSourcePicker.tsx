@@ -16,6 +16,7 @@ import { ExternalLink } from "../components/ui/ExternalLink";
 import { ListRow } from "../components/ui/ListRow";
 import { useLoaderDelay } from "../components/ui/Loading";
 import { SectionHeading } from "../components/ui/SectionHeading";
+import { inTurn } from "../lib/batchIngest";
 import { displayLink } from "../lib/displayLink";
 import type { KnowledgeSource } from "../lib/knowledgeSources";
 
@@ -40,22 +41,26 @@ function searchable(s: KnowledgeSource): boolean {
 /** The searchable sources of `places`, in the places' order. A place whose list could
  *  not be read lists none. */
 async function readSources(org: string, places: string[], signal: AbortSignal): Promise<LiveSourceRef[]> {
-  const read: LiveSourceRef[][] = places.map(() => []);
-  let next = 0;
-  const reader = async () => {
-    while (next < places.length) {
-      const i = next++;
-      const namespace = places[i];
-      try {
-        const list = await listKnowledgeSources({ org, namespace }, { signal });
-        read[i] = list.sources.filter(searchable).map((s) => ({ namespace, name: s.name }));
-      } catch {
-        /* the sources read elsewhere are listed */
-      }
+  const read = await inTurn(places, READS_AT_ONCE, async (namespace) => {
+    try {
+      const list = await listKnowledgeSources({ org, namespace }, { signal });
+      return list.sources.filter(searchable).map((s) => ({ namespace, name: s.name }));
+    } catch {
+      // The sources read elsewhere are listed.
+      return [];
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, places.length) }, reader));
+  });
   return read.flat();
+}
+
+/** Shown while the lists are read; mounted per read, so each waits before it shows. */
+function LoadingSources() {
+  return useLoaderDelay() ? (
+    <div className="flex items-center gap-2 text-xs text-text-muted">
+      <Icon name="loading-animated" size="sm" aria-hidden="true" />
+      <span>Loading live sources</span>
+    </div>
+  ) : null;
 }
 
 const same = (a: LiveSourceRef, b: LiveSourceRef) => a.namespace === b.namespace && a.name === b.name;
@@ -86,18 +91,10 @@ export function LiveSourcePicker({
     });
     return () => ctl.abort();
   }, [org, key]);
-  const late = useLoaderDelay();
   const noteId = useId();
   // A list read for other places never shows under these.
   const sources = state?.org === org && state.key === key ? state.sources : null;
-  if (sources === null) {
-    return late ? (
-      <div className="flex items-center gap-2 text-xs text-text-muted">
-        <Icon name="loading-animated" size="sm" aria-hidden="true" />
-        <span>Loading live sources</span>
-      </div>
-    ) : null;
-  }
+  if (sources === null) return <LoadingSources />;
   // Every read failed, or no source qualifies: the panel works without the control.
   if (!sources.length) return null;
   const full = picked.length >= MAX_LIVE_SOURCES;

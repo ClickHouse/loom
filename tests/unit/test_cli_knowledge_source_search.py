@@ -251,20 +251,27 @@ def test_a_not_declared_answer_prints_the_unavailable_lines_and_the_hint_and_exi
 ) -> None:
     """Fails when an answer that searched nothing for want of the declaration exits
     non-zero, drops a source's line, or does not say on standard error how a host
-    declares."""
-    posted.answer = {
-        "results": [],
-        "live": _live(
-            _outcome("unavailable"), _outcome("unavailable", name="notes"), reason="not_declared"
-        ),
-    }
+    declares, in words or with `--json`, and when a call that declared is told its
+    output is not a terminal."""
+    live = _live(
+        _outcome("unavailable"), _outcome("unavailable", name="notes"), reason="not_declared"
+    )
+    posted.answer = {"results": [], "live": live}
+    lines = ["docs/wiki: unavailable, 0 hits", "docs/notes: unavailable, 0 hits"]
+    command = ["q", *COMMON, "--source", "wiki", "--source", "notes"]
     out, err = _streams(monkeypatch, out=False)
-    assert _run(["q", *COMMON, "--source", "wiki", "--source", "notes"]) == 0
-    assert out.getvalue().splitlines() == [
-        "docs/wiki: unavailable, 0 hits",
-        "docs/notes: unavailable, 0 hits",
-    ]
+    assert _run(command) == 0
+    assert out.getvalue().splitlines() == lines
     assert err.getvalue().splitlines() == [HINT]
+    out, err = _streams(monkeypatch, out=False)
+    assert _run([*command, "--json"]) == 0
+    assert json.loads(out.getvalue()) == live
+    assert err.getvalue().splitlines() == [HINT]
+    # At a terminal the call declared: the hint would be false.
+    out, err = _streams(monkeypatch)
+    assert _run(command) == 0
+    assert out.getvalue().splitlines() == lines
+    assert err.getvalue() == ""
 
 
 def test_a_call_refused_for_session_protection_prints_the_hint_and_exits_one(

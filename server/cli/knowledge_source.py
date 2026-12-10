@@ -1097,9 +1097,8 @@ def _show_live_search(live: dict[str, Any]) -> None:
     for outcome in live.get("sources") or []:
         print(_outcome_line(outcome))
     reason = str(live.get("reason") or "")
-    if reason == "not_declared":
-        print(UNDECLARED_HINT, file=sys.stderr)
-    elif reason:
+    # `not_declared` is said by the command, with or without `--json`.
+    if reason and reason != "not_declared":
         print(_NOT_SERVED if reason == "not_served" else sanitize_display_title(reason))
 
 
@@ -1129,6 +1128,8 @@ def _cmd_search(args: argparse.Namespace) -> int:
             print(json.dumps(live, indent=2, sort_keys=True))
         else:
             _show_live_search(live)
+        if isinstance(live, dict) and live.get("reason") == "not_declared" and not declares():
+            print(UNDECLARED_HINT, file=sys.stderr)
 
     code = _call(args, "knowledge.search", body, show=show)
     return 1 if unanswered else code
