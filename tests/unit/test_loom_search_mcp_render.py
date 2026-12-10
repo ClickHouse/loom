@@ -644,9 +644,12 @@ _DISPUTED_LEAD = (
 _DISPUTE_READ = " (every claim: memory.definitions.disputes)"
 
 
-def _disputed_payload(*, block: bool, both_hits: bool = False) -> dict[str, Any]:
+def _disputed_payload(
+    *, block: bool, both_hits: bool = False, incomplete: bool = False
+) -> dict[str, Any]:
     """A `search.query` payload whose first memory hit is a definition another live
-    definition disputes, with `definition/b` a hit of its own under `both_hits`."""
+    definition disputes, with `definition/b` a hit of its own under `both_hits`.
+    `incomplete` is what each dispute object reads."""
     from server.memory.api.models_search import MemorySearchOutput, _MemorySearchHit
     from server.memory.app.ask.reader_render import render_reader_block
     from server.memory.domain.use_guidance import (
@@ -680,7 +683,7 @@ def _disputed_payload(*, block: bool, both_hits: bool = False) -> dict[str, Any]
             names=["active user"],
             applies_to={},
             others=[claim],
-            incomplete=False,
+            incomplete=incomplete,
         )
         guidance = guidance_for_row({"status": "active"})
         served.use_guidance = with_dispute(guidance, "unresolved", detail) if other else guidance
@@ -737,6 +740,33 @@ def test_the_text_prints_the_other_claim_and_names_the_dispute_read() -> None:
         assert text.count("[definition/b") == 1 and _DISPUTE_READ not in text
         assert f"{_DISPUTED_LEAD} ninety days" in text
         assert 'DISPUTED with definition/b (name "active%20user")' in text
+
+
+def test_an_incomplete_dispute_says_so_once_after_the_names_last_printed_definition() -> None:
+    """Fails when a text prints the definitions an incomplete dispute object lists and
+    nothing says that it may not show them all, when it says so more than once for a
+    name or anywhere but after the name's last printed definition, and when a complete
+    dispute prints a character more than before."""
+    from server.memory.domain.context_layout import DISPUTE_UNSHOWN
+    from server.transport.mcp_tools import search_answer
+
+    def text(**shape: bool) -> str:
+        payload = _disputed_payload(**shape)
+        return str(search_answer(payload, {"query": "q"}, "team", "")["content"][0]["text"])
+
+    for block in (False, True):
+        whole = text(block=block)
+        assert DISPUTE_UNSHOWN not in whole and whole.count(_DISPUTE_READ) == 1
+        # The one item is the name's last printed definition: the note ends it, and
+        # nothing else moves.
+        cut = text(block=block, incomplete=True)
+        assert cut == whole.replace(_DISPUTE_READ, _DISPUTE_READ + DISPUTE_UNSHOWN)
+        # Both definitions are hits: no item is printed, so no line names the read, and
+        # the note ends the text of the later hit.
+        both = text(block=block, both_hits=True, incomplete=True)
+        assert _DISPUTE_READ not in both and both.count(DISPUTE_UNSHOWN) == 1
+        assert f"{_DISPUTED_LEAD} ninety days{DISPUTE_UNSHOWN}" in both
+        assert both.replace(DISPUTE_UNSHOWN, "") == text(block=block, both_hits=True)
 
 
 def test_the_lean_mcp_result_keeps_the_dispute_object() -> None:

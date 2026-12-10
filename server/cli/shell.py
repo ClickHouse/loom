@@ -150,8 +150,15 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
     """The hits of the addressed namespace, numbered, each with its excerpt. Under a
     definition whose guidance carries a dispute object, one item per other claim: data
     with its own writer, under a lead that prefers no claim, its body on one line. A
-    claim that is itself a hit is printed once: its excerpt starts with the lead."""
-    from server.memory.domain.context_layout import dispute_item_line, place_dispute_items
+    claim that is itself a hit is printed once: its excerpt starts with the lead. A
+    disputed name whose dispute object is incomplete says so once, after its last
+    printed definition."""
+    from server.memory.domain.context_layout import (
+        DISPUTE_UNSHOWN,
+        dispute_item_line,
+        place_dispute_items,
+        unshown_notes,
+    )
 
     if results:
         print(f"  {len(results)} hit(s) for {args.query!r}:")
@@ -168,18 +175,22 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
     ]
     leads, under = place_dispute_items(disputes)
     read_named = False
-    for i, (h, lead, claims) in enumerate(zip(results, leads, under, strict=True), 1):
+    rows = zip(results, leads, under, unshown_notes(disputes), strict=True)
+    for i, (h, lead, claims, noted) in enumerate(rows, 1):
         src = h.get("source", "fact")
         src_tag = "" if src == "fact" else f"[{src}] "
         key = h.get("memory_key", "")
         excerpt = (h.get("content_excerpt") or "").replace("\n", " ")[:160]
         sim = h.get("similarity", 0.0)
         print(f"  {i:2d}. {src_tag}{key}  (sim={sim:.3f})")
-        print(f"      {lead + ' ' if lead else ''}{excerpt}")
+        lines = [f"{lead + ' ' if lead else ''}{excerpt}"]
         for claim in claims:
-            item = dispute_item_line(claim, body_chars=160, read=not read_named)
-            print(f"      {_one_line(item)}")
+            lines.append(_one_line(dispute_item_line(claim, body_chars=160, read=not read_named)))
             read_named = True
+        if noted:
+            lines[-1] += DISPUTE_UNSHOWN
+        for line in lines:
+            print(f"      {line}")
 
 
 def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:

@@ -430,7 +430,9 @@ listed or callable. See
 
 The text prints the other definitions of a disputed definition under it, each as an
 item with its own writer and a lead that prefers none, and the first such item names
-`memory.definitions.disputes`, the read that lists every definition of the name
+`memory.definitions.disputes`, the read that lists every definition of the name. A
+disputed name whose dispute object reads `incomplete` ends its last printed definition
+with `(disputed: the definitions of this name may not all be shown in full)`
 ([reading the memory section](../features/unified-search.md#reading-the-memory-section)).
 The structured result keeps the hit's `use_guidance.definition_dispute`, as the
 `loom_context_pack` result keeps it in its `use_guidance` list, whose `rendered` prints

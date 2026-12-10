@@ -1372,8 +1372,7 @@ class _MemoryLines:
     def with_other_claims(self) -> tuple[list[EvidenceItem], dict[str, OtherDefinitions]]:
         """The section's items with the other claims of its disputed definitions, as the
         dispute mark of each definition hit serves them, and for `pack_evidence` each
-        disputed definition's other claims: their citations, and whether the mark lists
-        them all, each with its whole text.
+        disputed definition's other claims: their citations and the mark's `incomplete`.
 
         Another claim is data: an item of its own after its definition's line, under a
         lead that prefers no claim, with its own writer label, never the definition's.
@@ -1397,7 +1396,9 @@ class _MemoryLines:
         for hit, item, detail, lead, claims in zip(
             self.hits, self.items, details, leads, under, strict=True
         ):
-            line = replace(item, text=f"{lead} {item.text}") if lead else item
+            # The lead holds stored names, keys and scopes: escaped here, as the other
+            # claim's text below, so `pack_evidence` measures what `put` stores.
+            line = replace(item, text=f"{escape_data(lead)} {item.text}") if lead else item
             lines.append(line)
             self.receipt_of[id(line)] = hit_item(hit, home)
             versions = {i.key: i for i in other_claims(getattr(hit, "use_guidance", None), home)}

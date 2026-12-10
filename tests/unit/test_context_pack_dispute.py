@@ -20,6 +20,7 @@ from server.memory.domain.context_layout import (
     DISPUTE_UNSHOWN,
     dispute_items,
     place_dispute_items,
+    unshown_notes,
 )
 from server.memory.domain.evidence_pack import EvidenceItem, OtherDefinitions, pack_evidence
 from server.memory.domain.read_receipts import MEMORY, Item
@@ -307,6 +308,40 @@ async def test_a_claim_that_is_also_a_hit_is_printed_once_with_the_lead(
     assert leads == ["", ""] and [item.memory_key for item in under[0]] == [B]
 
 
+async def test_a_lead_is_measured_as_the_section_stores_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A name is stored text: its `<` and `>` are escaped when the section is stored.
+    def hits(pad: int) -> list[_MemorySearchHit]:
+        named = {"names": ["map<k>"]}
+        return [
+            # Long enough to pass the smallest budget a section has.
+            _hit(A, _detail(_other(B), **named), text="thirty days" + "." * (80 + pad)),
+            _hit(B, _detail(_other(A), **named), text="ninety days"),
+        ]
+
+    def unescaped(section: str) -> int:
+        return len(section.replace("&lt;", "<").replace("&gt;", ">"))
+
+    wide = (await _memories(monkeypatch, hits(0))).sections["memories"]
+    assert wide.count("map&lt;k&gt;") == 2 and len(_items(wide)) == 2
+    # A budget that holds the two lines before their leads are escaped, and not after.
+    pad = -unescaped(wide) % 4
+    whole = (await _memories(monkeypatch, hits(pad))).sections["memories"]
+    tokens = unescaped(whole) // 4
+    assert 80 * 4 < unescaped(whole) == tokens * 4 < len(whole)
+    state = await _memories(monkeypatch, hits(pad), tokens=tokens)
+    section = state.sections["memories"]
+    # The second line does not fit: it is left out whole, the first says so, and no
+    # line is cut.
+    assert _items(section) == [_items(whole)[0] + DISPUTE_UNSHOWN]
+    assert "[truncated]" not in section and len(section) <= tokens * 4
+    assert state.section_meta["memories"]["evidence_truncated"]
+    # With room for the stored text both lines are printed.
+    fits = await _memories(monkeypatch, hits(pad), tokens=-(-len(whole) // 4))
+    assert fits.sections["memories"] == whole
+
+
 async def test_a_definition_whose_other_claim_an_earlier_hit_printed_names_it_in_its_lead(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -338,6 +373,27 @@ async def test_a_definition_whose_other_claim_an_earlier_hit_printed_names_it_in
     ]
     assert _items(section)[2].startswith(f"- [memory:n/definition/b by=unknown] {named_c}")
     assert section.count("[memory:n/definition/c") == 1 and DISPUTE_UNSHOWN not in section
+
+
+def test_a_search_text_owes_the_note_once_a_name_after_its_last_printed_definition() -> None:
+    cut = _detail(_other(B), incomplete=True)
+    assert unshown_notes([(A, cut), ("x", None)]) == [True, False]
+    # The name's later hit is its last printed definition, with or without an object.
+    assert unshown_notes([(A, cut), ("x", None), (B, _detail(_other(A)))]) == [False, False, True]
+    assert unshown_notes([(A, cut), (B, None)]) == [False, True]
+    assert unshown_notes([(B, _detail(_other(A))), (A, cut)]) == [False, True]
+    # Two names owe one note each; objects that share a key are of one name.
+    apart = [(A, cut), (C, _detail(_other(D), incomplete=True))]
+    assert unshown_notes(apart) == [True, True]
+    assert unshown_notes([(A, cut), (C, _detail(_other(B)))]) == [False, True]
+    # A complete object, definitions that both stand and a hit of another namespace
+    # owe none.
+    assert unshown_notes([(A, _detail(_other(B)))]) == [False]
+    for standing in ("alternatives", "allowed"):
+        assert unshown_notes([(A, _detail(_other(B), state=standing, incomplete=True))]) == [False]
+    assert unshown_notes([("", cut)]) == [False]
+    # The wire form of the object reads the same.
+    assert unshown_notes([(A, cut.model_dump()), (B, None)]) == [False, True]
 
 
 async def test_the_printed_other_claim_is_in_the_sections_rows_and_receipts(

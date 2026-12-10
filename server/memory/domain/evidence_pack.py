@@ -83,7 +83,7 @@ class OtherDefinitions:
     dispute object."""
 
     citations: tuple[str, ...]  # of the claims the object lists
-    # The object's `incomplete`: it lists not every claim, or not every text whole.
+    # The object's `incomplete` (`DefinitionDisputeDetail.incomplete`).
     incomplete: bool = False
 
 

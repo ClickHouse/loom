@@ -319,7 +319,9 @@ from the tags the search legs already read with each hit:
 - A definition whose `use_guidance.definition_dispute` lists other definitions of its
   name is followed in `reader_block` by one indented item for each,
   `- [<other key> by=<writer>] <lead> <text>`, inside the definition's paragraph: data
-  with its own writer, under a lead that prefers no definition
+  with its own writer, under a lead that prefers no definition. A disputed name whose
+  object reads `incomplete` ends its last printed definition with
+  `(disputed: the definitions of this name may not all be shown in full)`
   ([reading the memory section](../unified-search.md#reading-the-memory-section)).
 - A shared row's copy is in `loom.shared`. `memory.get` does not read the copy: it reads
   `loom.memory`, where the key names other rows. `unit` reads the copy itself, and a

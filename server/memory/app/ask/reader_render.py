@@ -16,9 +16,11 @@ from typing import Any
 
 from server.memory.domain import code_change
 from server.memory.domain.context_layout import (
+    DISPUTE_UNSHOWN,
     dispute_item_line,
     one_item,
     place_dispute_items,
+    unshown_notes,
 )
 
 READER_EXCERPT_CHARS = 2000
@@ -82,7 +84,9 @@ def render_reader_block(
     paragraph, by one indented item per other claim (`dispute_items`): data with its own
     writer, each on lines indented under it, so a blank line in a body starts no
     paragraph. A claim that is itself a hit of `namespace`, the namespace the search
-    addressed, is printed once, in its own paragraph, whose text starts with the lead."""
+    addressed, is printed once, in its own paragraph, whose text starts with the lead.
+    A disputed name whose dispute object is incomplete says so once, at the end of the
+    paragraph that holds its last printed definition (`unshown_notes`)."""
     if not hits:
         return ""
     from server.memory.app.ask.rendering import evidence_order
@@ -92,20 +96,19 @@ def render_reader_block(
     objs = [SimpleNamespace(**h) if isinstance(h, dict) else h for h in hits]
     ordered, _mode = evidence_order(objs, None, question)
     keys = {str(_get(h, "memory_key") or "") for h in ordered}
-    leads, under = place_dispute_items(
-        [
-            (
-                str(_get(h, "memory_key") or "")
-                if (_get(h, "namespace") or namespace) == namespace
-                else "",
-                _get(_get(h, "use_guidance"), "definition_dispute"),
-            )
-            for h in ordered
-        ]
-    )
+    disputes = [
+        (
+            str(_get(h, "memory_key") or "")
+            if (_get(h, "namespace") or namespace) == namespace
+            else "",
+            _get(_get(h, "use_guidance"), "definition_dispute"),
+        )
+        for h in ordered
+    ]
+    leads, under = place_dispute_items(disputes)
     parts = []
     read_named = False
-    for h, lead, claims in zip(ordered, leads, under, strict=True):
+    for h, lead, claims, noted in zip(ordered, leads, under, unshown_notes(disputes), strict=True):
         key = str(_get(h, "memory_key") or "")
         mtype = str(_get(h, "memory_type") or "memory")
         if label_namespace and _get(h, "namespace") == label_namespace:
@@ -124,7 +127,7 @@ def render_reader_block(
             read_named = True
         parts.append(
             f"[{_date_of(h)}] [{key}]{use} ({mtype}){code} {text}"
-            f"{_restatement_note(h, keys)}{items}"
+            f"{_restatement_note(h, keys)}{items}{DISPUTE_UNSHOWN if noted else ''}"
         )
     compared = code_change.compared(str(_get(h, "code_state") or "") for h in ordered)
     return "\n\n".join([compared, *parts] if compared else parts)

@@ -217,3 +217,53 @@ def test_instructions_are_the_synthesizer_prompt_and_fields_exist() -> None:
     )
     out = MemorySearchOutput(results=[], embedding_model="e")
     assert out.reader_block == "" and out.reader_instructions == ""
+
+
+def _definition(key: str, text: str, others: list[str], **detail: Any) -> dict[str, Any]:
+    """A definition hit whose dispute object lists `others`, as `memory.search` serves it."""
+    return {
+        "memory_key": key,
+        "memory_type": "definition",
+        "content_excerpt": text,
+        "created_at": "2026-03-02T10:00:00",
+        "use_guidance": {
+            "next_step": "clarify_dispute",
+            "definition_dispute": {
+                "state": "suspected",
+                "names": ["active user"],
+                "applies_to": {},
+                "others": [
+                    {"memory_key": other, "actor": "agent:b", "applies_to": {}, "body": "ninety"}
+                    for other in others
+                ],
+                "incomplete": False,
+                **detail,
+            },
+        },
+    }
+
+
+def test_an_incomplete_dispute_ends_its_last_printed_definition_with_the_note() -> None:
+    """Fails when a name with more definitions than its dispute object lists prints the
+    listed ones and nothing says that it may not show them all, when the note is
+    printed more than once for a name, and when a complete dispute or one whose
+    definitions both stand prints it."""
+    from server.memory.domain.context_layout import DISPUTE_READ, DISPUTE_UNSHOWN
+
+    listed = ["definition/b", "definition/c", "definition/d"]
+    whole = render_reader_block([_definition("definition/a", "thirty", listed)], "q")
+    assert DISPUTE_UNSHOWN not in whole and len(whole.splitlines()) == 4
+    cut = render_reader_block([_definition("definition/a", "thirty", listed, incomplete=True)], "q")
+    assert cut == whole + DISPUTE_UNSHOWN
+    for standing in ("alternatives", "allowed"):
+        hit = _definition("definition/a", "thirty", listed, incomplete=True, state=standing)
+        assert DISPUTE_UNSHOWN not in render_reader_block([hit], "q")
+    # Every listed definition is a hit: no item and no read is printed, and the note
+    # ends the paragraph of the name's last hit.
+    hits = [
+        _definition("definition/a", "thirty", ["definition/b"], incomplete=True),
+        _definition("definition/b", "ninety", ["definition/a"], incomplete=True),
+    ]
+    first, last = render_reader_block(hits, "q").split("\n\n")
+    assert DISPUTE_UNSHOWN not in first and DISPUTE_READ not in first + last
+    assert last.endswith(f"ninety{DISPUTE_UNSHOWN}") and last.count(DISPUTE_UNSHOWN) == 1

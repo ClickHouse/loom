@@ -75,9 +75,10 @@ def author_label(actors: Any) -> str:
 # What the first other claim printed in one pack or one search text ends with: the read
 # that lists every claim of a name.
 DISPUTE_READ = " (every claim: memory.definitions.disputes)"
-# What a disputed definition's line ends with when the pack printed not all of the other
-# claims its dispute object lists, or the object is `incomplete`: a claim is left out, a
-# text is cut or withheld, or the name's definitions were not all compared.
+# What a text ends a disputed definition with when its dispute object is `incomplete`
+# (`DefinitionDisputeDetail.incomplete`: a claim or a body left out or cut, the
+# namespace's definitions not all compared, or a definition changed during the read),
+# and what the pack ends one with when it printed not all of the claims the object lists.
 DISPUTE_UNSHOWN = " (disputed: the definitions of this name may not all be shown in full)"
 _NO_TEXT = "(text not shown)"
 
@@ -190,6 +191,31 @@ def place_dispute_items(
             elif not lists_it[hit] or key < lists_it[hit]:
                 leads[hit], lists_it[hit] = item.lead, key
     return leads, under
+
+
+def unshown_notes(hits: Sequence[tuple[str, Any]]) -> list[bool]:
+    """Where a search text prints `DISPUTE_UNSHOWN`, by hit of `hits` (as
+    `place_dispute_items` takes them): True for the hit whose text, or whose last item,
+    the note ends. A name owes the note when the dispute object of one of its hits
+    leaves its definitions in disagreement (`disputed`) and reads `incomplete`, and
+    the text prints it once for the name, after the last hit that is one of the
+    name's definitions. Dispute objects that share a key are of one name."""
+    names: list[tuple[set[str], bool]] = []  # each name's keys, and whether it owes the note
+    for key, detail in hits:
+        if not key or not disputed(detail):
+            continue
+        keys = {key, *(str(_of(other, "memory_key")) for other in _of(detail, "others") or [])}
+        owed = bool(_of(detail, "incomplete"))
+        apart = [(held, was_owed) for held, was_owed in names if not held & keys]
+        for held, was_owed in names:
+            if held & keys:
+                keys, owed = keys | held, owed or was_owed
+        names = [*apart, (keys, owed)]
+    noted = [False] * len(hits)
+    for keys, owed in names:
+        if owed:
+            noted[max(i for i, (key, _) in enumerate(hits) if key in keys)] = True
+    return noted
 
 
 def dispute_item_line(item: DisputeItem, *, body_chars: int | None, read: bool) -> str:

@@ -407,6 +407,36 @@ def test_the_human_output_prints_the_dispute_items(
     ]
 
 
+def test_the_human_output_says_when_a_dispute_may_not_show_every_definition(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an incomplete dispute object prints its listed definitions and
+    nothing says that it may not show them all, when the note is printed more than
+    once for a name or anywhere but after the name's last printed definition, and
+    when a complete dispute prints it."""
+    note = " (disputed: the definitions of this name may not all be shown in full)"
+
+    def printed(results: list[dict[str, Any]]) -> list[str]:
+        _answering(monkeypatch, {"results": results})
+        assert shell._cmd_memory_search(_search_args()) == 0
+        return capsys.readouterr().out.splitlines()
+
+    def cut_hit() -> dict[str, Any]:
+        hit = _disputed_hit()
+        hit["use_guidance"]["definition_dispute"]["incomplete"] = True
+        return hit
+
+    whole = printed([_disputed_hit()])
+    assert note not in "\n".join(whole)
+    # The last item is the name's last printed definition.
+    assert printed([cut_hit()]) == [*whole[:-1], whole[-1] + note]
+    # A claim that is a hit after the definition is the last printed one.
+    other = {"memory_key": "definition/b", "content_excerpt": "ninety days", "similarity": 0.8}
+    whole = printed([_disputed_hit(), other])
+    assert whole[-1].endswith(" ninety days")
+    assert printed([cut_hit(), other]) == [*whole[:-1], whole[-1] + note]
+
+
 def test_json_agent_carries_use_guidance(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

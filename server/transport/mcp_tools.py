@@ -23,7 +23,12 @@ from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.loom_search.answer_first import withheld_note
 from server.memory.app.loom_search.tracker_leg import tracker_text_lines
 from server.memory.domain import code_change
-from server.memory.domain.context_layout import dispute_item_line, place_dispute_items
+from server.memory.domain.context_layout import (
+    DISPUTE_UNSHOWN,
+    dispute_item_line,
+    place_dispute_items,
+    unshown_notes,
+)
 from server.memory.domain.cut_mark import rest_mark
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS
@@ -947,7 +952,9 @@ def _memory_section_lines(
     (`render_reader_block`). The plain lines print them too: under the hit's line, one
     indented item per other claim, its body on one line and cut as the hit's excerpt
     is. A claim that is itself a hit of `namespace`, the one the search addressed, is
-    printed once: its own line starts with the lead.
+    printed once: its own line starts with the lead. A disputed name whose dispute
+    object is incomplete says so once, after its last printed definition
+    (`unshown_notes`).
     """
     block = str(memory.get("reader_block") or "").strip()
     out: list[str] = []
@@ -980,27 +987,28 @@ def _memory_section_lines(
     if compared := code_change.compared(h.get("code_state") or "" for h in mem_hits[:top_k]):
         out.append(compared)
     shown = mem_hits[:top_k]
-    leads, under = place_dispute_items(
-        [
-            (
-                str(h.get("memory_key") or "")
-                if (h.get("namespace") or namespace) == namespace
-                else "",
-                _dispute_of(h),
-            )
-            for h in shown
-        ]
-    )
+    disputes = [
+        (
+            str(h.get("memory_key") or "")
+            if (h.get("namespace") or namespace) == namespace
+            else "",
+            _dispute_of(h),
+        )
+        for h in shown
+    ]
+    leads, under = place_dispute_items(disputes)
     read_named = False
-    for h, lead, claims in zip(shown, leads, under, strict=True):
+    for h, lead, claims, noted in zip(shown, leads, under, unshown_notes(disputes), strict=True):
         excerpt = (h.get("content_excerpt") or "").replace("\n", " ").strip()
         ns_label = h.get("namespace") or "-"
         code = code_change.hit_note(h)
         why = why_note(h) if explain else (h.get("explanation") or "").replace("\n", " ").strip()
         rest = rest_mark(h)
         said = f"{lead} " if lead else ""
+        # The note ends the hit's own text when no item is printed under it.
+        note = DISPUTE_UNSHOWN if noted and not claims else ""
         out.append(
-            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {said}{excerpt[:200]}{rest}"
+            f"  - [{h.get('memory_key')}] (ns={ns_label}){code} {said}{excerpt[:200]}{rest}{note}"
             + (f" [use: {step}]" if (step := _next_step(h)) else "")
             + ((f" [why: {why}]" if explain else f" ({why})") if why else "")
         )
@@ -1008,6 +1016,8 @@ def _memory_section_lines(
             item = dispute_item_line(claim, body_chars=200, read=not read_named)
             out.append(f"      {item}")
             read_named = True
+        if noted and claims:
+            out[-1] += DISPUTE_UNSHOWN
     return out
 
 
