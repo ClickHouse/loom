@@ -22,7 +22,7 @@ import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useNamespaceRoleRead } from "../../lib/namespaceRole";
 import { callReason } from "../../lib/callReason";
 import { useAbortableEffect } from "../../lib/hooks";
-import { useRowNav } from "../../lib/useRowNav";
+import { openButtonRows, useRowNav } from "../../lib/useRowNav";
 import { useRowSelection } from "../../lib/useRowSelection";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { actorKind, actorName } from "../../lib/tasks";
@@ -279,11 +279,11 @@ export function ProposalsPanel() {
     [firstPage, readsOpinions],
   );
 
-  // The last page removes Load more, which held the focus: the panel takes it.
+  // The last page removes Load more, which held the focus: the first row it added takes it.
   const markShown = useLastPageFocus({
     loading: loadingMore,
     more: cursor !== "",
-    rows: () => [],
+    rows: () => openButtonRows(panel.current),
     fallback: () => panel.current,
   });
   // The page after the rows listed, from the end they came from. Its rows are appended; a
@@ -293,7 +293,7 @@ export function ProposalsPanel() {
     if (!cursor || loadingMore || reading) return;
     const ctl = new AbortController();
     moreRead.current = ctl;
-    markShown([]);
+    markShown((rows ?? []).map((p) => p.memory_id));
     setLoadingMore(true);
     try {
       const r = await listProposals(scope, { order: listed, cursor, signal: ctl.signal });
@@ -670,6 +670,7 @@ export function ProposalsPanel() {
                             component="button"
                             type="button"
                             data-row-open=""
+                            data-key={p.memory_id}
                             size="sm"
                             weight="mono"
                             className="min-w-0 max-w-full truncate text-left"

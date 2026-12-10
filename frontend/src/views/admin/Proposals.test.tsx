@@ -2428,8 +2428,9 @@ describe("more pages of proposals", () => {
 
   it("Load more appends the next page", async () => {
     // Fails when the next page replaces the rows, is asked with another cursor or order
-    // than the list's, when the count stops saying that more wait, or when the button stays
-    // after the queue ended.
+    // than the list's, when the count stops saying that more wait, when the button stays
+    // after the queue ended, or when the focus it held goes anywhere but the first row the
+    // last page added.
     await firstPage([row(1), row(2)], 5, "c1");
     expect(within(bar()).getByText("the newest 2 of 5 proposals")).toBeInTheDocument();
 
@@ -2455,14 +2456,14 @@ describe("more pages of proposals", () => {
     expect(vi.mocked(api.listProposals).mock.calls.at(-1)?.[1]).toMatchObject({ cursor: "c2" });
     expect(within(bar()).getByText("the newest 6 proposals, more below")).toBeInTheDocument();
 
-    // The last page: the button leaves, the focus it held goes to the panel, and the count
-    // is the rows read.
-    nextPage([row(7)]);
+    // The last page: the button leaves, the focus it held goes to the first row the page
+    // added, and the count is the rows read.
+    nextPage([row(7), row(8)]);
     await userEvent.click(more());
-    await screen.findByText("key_7");
+    await screen.findByText("key_8");
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
-    expect(within(bar()).getByText("7 proposals")).toBeInTheDocument();
-    expect(document.activeElement).toBe(screen.getByRole("table").closest("[tabindex='-1']"));
+    expect(within(bar()).getByText("8 proposals")).toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "key_7" }));
   });
 
   it("the button is busy while the next page is out", async () => {
