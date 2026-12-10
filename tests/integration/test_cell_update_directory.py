@@ -366,6 +366,22 @@ async def test_update_on_a_cell_that_takes_no_new_org_leaves_end_user_orgs_unpla
     assert await configured.fetchval("SELECT count(*) FROM loom_router.placements") == 0
 
 
+async def test_update_places_no_end_user_org_past_the_quota_its_configured_orgs_fill(
+    configured: Any,
+) -> None:
+    """The quota counts the new configured orgs and the end-user orgs together: an end-user
+    org that would fit alone stays unplaced, so the configured org still commits."""
+    await configured.execute("UPDATE loom_router.cells SET placements_max=1 WHERE cell='first'")
+    target = fingerprint("first", "new", ("a",))
+    target["fields"]["end_user_orgs"] = ["acme"]
+    await change(target)
+    row = await stored(configured)
+    assert json.loads(row["next_fp"]) == target
+    assert row["placed"] == 1
+    rows = await configured.fetch("SELECT org FROM loom_router.placements ORDER BY org")
+    assert [r["org"] for r in rows] == ["a"]
+
+
 @pytest.mark.asyncio
 async def test_configuration_fits_the_existing_operator_statement_budget(
     configured: Any,
