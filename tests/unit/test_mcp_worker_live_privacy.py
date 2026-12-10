@@ -15,13 +15,16 @@ def test_the_ops_that_retain_no_payload() -> None:
     from server.operations.registry import retains_no_payload
 
     # A worker subject's claim answers a bearer secret of one turn, and its upload
-    # carries a document's text; an instance transfer's parts carry whole orgs' rows.
+    # carries a document's text; an instance transfer's parts carry whole orgs' rows; an
+    # org's create, and an update that reissues it, answer its owner claim, a secret.
     assert {op.name for op in ALL_OPERATIONS if op.retains_no_payload} == {
         KNOWLEDGE_SOURCE_LIVE,
         "knowledge.source.worker.claim",
         "knowledge.source.worker.put",
         "instance.bundle.put_part",
         "instance.bundle.get_part",
+        "org.create",
+        "org.update",
     }
     assert retains_no_payload(KNOWLEDGE_SOURCE_LIVE)
     assert not retains_no_payload("knowledge.search")

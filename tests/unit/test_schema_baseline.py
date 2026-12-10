@@ -226,7 +226,9 @@ def test_the_journal_files() -> None:
         "176_retention_restamp.sql",
         "177_org_usage.sql",
         "178_ttl_merge_interval.sql",
-        "179_code_paths_staging.sql",
+        "179_read_receipts_as_of.sql",
+        "180_memory_versions_by_key.sql",
+        "181_code_paths_staging.sql",
     ]
 
 

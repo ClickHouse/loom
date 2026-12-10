@@ -83,7 +83,7 @@ def entries_of(pairs: Iterable[ServedPair]) -> list[Entry]:
     when none does, and is unrecorded when two or more list it. A pair with neither is
     unrecorded."""
     rows = list(pairs)
-    revisions = revisions_of((pair.sha256, pair.version) for pair in rows)
+    revisions = revisions_of((pair.sha256, pair.version, False) for pair in rows)
     by_hash = {revision.sha256: revision for revision in revisions if revision.sha256}
     # A hashless revision holds the one version no hashed revision lists.
     alone = {revision.versions[0]: revision for revision in revisions if not revision.sha256}

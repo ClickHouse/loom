@@ -53,7 +53,7 @@ logger = logging.getLogger(__name__)
 # The first build whose every replica knows the staging tables and applies a batch: the
 # number of the migration that creates them (tests/unit/test_code_paths_ingest.py ties
 # it to the file).
-PATHS_MIGRATION = 179
+PATHS_MIGRATION = 181
 # How many missing part numbers `code.paths_status` lists.
 MISSING_PARTS_SHOWN = 1000
 # The lease a batch is started under. A dead holder's lease expires, and so does one
