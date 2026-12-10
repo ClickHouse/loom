@@ -3,17 +3,18 @@
 An entry is a kind, a namespace and an id: no text, title or author of the row it names
 is read or copied. A save checks that its caller can read every entry
 (`unreadable_positions`); a publish checks that every entry still exists (`available`),
-with the server's own reach.
+with the server's own reach. A read that asks for a revision's evidence answers the
+entries its caller may read (`shown`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from contextlib import nullcontext
 from uuid import UUID
 
 from server.core.ch import sequential_reads
-from server.identity.api.models_skills import SkillEvidence, SkillNote
+from server.identity.api.models_skills import SkillEvidence, SkillEvidenceEntry, SkillNote
 from server.identity.domain.skill_decide import Entry
 from server.memory.app import id_liveness
 from server.operations.base import Role
@@ -67,6 +68,27 @@ async def available(org: str, entries: Sequence[Entry], *, strong: bool) -> dict
         (kind, namespace, id): (namespace, id) in held if kind == RUN else live[(namespace, id)]
         for kind, namespace, id in entries
     }
+
+
+async def shown(
+    org: str, entries: Sequence[Entry], readable: Collection[str]
+) -> list[SkillEvidenceEntry]:
+    """The entries of a revision's stored list that are in the namespaces `readable`,
+    each with its place in that list, counted from 1, and whether its row exists.
+
+    `readable` is its caller's answer on who may read which namespace. Existence is
+    read of the kept entries alone, with sequential consistency, as a publish reads it;
+    a list that keeps none reads nothing. A failed read raises."""
+    kept = [(at, entry) for at, entry in enumerate(entries, 1) if entry[1] in readable]
+    if not kept:
+        return []
+    exists = await available(org, [entry for _, entry in kept], strong=True)
+    return [
+        SkillEvidenceEntry(
+            position=at, kind=entry[0], namespace=entry[1], id=entry[2], available=exists[entry]
+        )
+        for at, entry in kept
+    ]
 
 
 async def unreadable_positions(org: str, entries: Sequence[SkillEvidence]) -> list[int]:

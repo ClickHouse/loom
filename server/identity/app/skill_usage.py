@@ -17,6 +17,12 @@ A reported skill that is a fork is compared with the skill it was forked from
 (`_fork_codes`), where the caller may read that skill's namespace: the code says the
 original serves another revision or none, and never names it. The forks not compared
 are counted in the report's statement.
+
+A caller who writes the namespace is told which open drafts name evidence that is gone
+(`_evidence_gone`): a hint, read without sequential consistency, where the publish is
+the judge. For any other caller no draft's row is asked for and no row it names is read.
+
+The `origin` of the rows both checks need is one read by key (`_origins`).
 """
 
 from __future__ import annotations
@@ -35,9 +41,10 @@ from server.identity.api.models_skills import (
     SkillUsageInput,
     SkillUsageOutput,
 )
-from server.identity.app import skills
+from server.identity.app import skill_evidence, skills
 from server.identity.app.registration import namespace_retention_days
 from server.identity.domain import skill_usage as usage
+from server.identity.domain.skill_decide import evidence_of
 from server.identity.domain.skill_drafts import by_skill
 from server.identity.domain.skill_format import listing_line
 from server.identity.domain.skill_state import (
@@ -91,6 +98,7 @@ def _usage(
     writer: bool,
     unknown: set[str],
     fork: str,
+    evidence_gone: bool,
     window: int,
     cut: bool,
     now: datetime,
@@ -102,6 +110,7 @@ def _usage(
         unknown_operation=bool(unknown & _served_names(state)),
         now=now,
         fork=fork,
+        evidence_gone=evidence_gone,
     )
     who = usage.subjects(groups, revisions) if input.by_subject else []
     return SkillUsage(
@@ -134,34 +143,85 @@ def _compared(state: SkillState) -> int:
     return state.served.revision if state.served else state.latest_revision
 
 
-async def _fork_codes(org: str, namespace: str, reported: Mapping[str, SkillState]) -> _ForkCodes:
+# A row of `loom.skills` in one namespace, by its skill's name and its `seq`.
+_Pair = tuple[str, int]
+
+
+def _import_pairs(reported: Mapping[str, SkillState]) -> dict[str, _Pair]:
+    """The row that decides the lineage of each reported skill that holds an imported
+    save (`nearest_import`), by the skill's name."""
+    return {
+        name: (name, int(nearest.row["seq"]))
+        for name, state in reported.items()
+        if (nearest := nearest_import(state, _compared(state)))
+    }
+
+
+def _draft_pairs(reported: Mapping[str, SkillState]) -> dict[str, _Pair]:
+    """The `save` row of each reported skill's open draft, by the skill's name."""
+    return {
+        name: (name, int(state.revisions[state.open_draft].row["seq"]))
+        for name, state in reported.items()
+        if state.open_draft
+    }
+
+
+async def _origins(org: str, namespace: str, pairs: Iterable[_Pair]) -> dict[_Pair, str]:
+    """The `origin` of the rows `pairs` names. A fold holds no `origin`, so one read by
+    key answers it for every row a report asks about, and none runs for a report that
+    asks about no row. A row the read does not answer has no `origin`. A read that
+    fails raises: a report is never answered as if no row named anything."""
+    wanted = sorted(set(pairs))
+    if not wanted:
+        return {}
+    # A fork or a save another replica wrote a moment ago is seen, as the acts are.
+    with own_write_reads():
+        rows = await repo.origins(org, namespace, wanted)
+    return {(str(row["name"]), int(row["seq"])): str(row["origin"]) for row in rows}
+
+
+async def _evidence_gone(
+    org: str, drafts: Mapping[str, _Pair], origins: Mapping[_Pair, str]
+) -> tuple[set[str], int]:
+    """The names of the skills whose open draft names a row that no longer exists, and
+    how many drafts with evidence were not checked (`usage.drafts_checked`).
+
+    The entries of the drafts checked, each once, go to one call of the reader
+    (`skill_evidence.available`), so the reads are bounded whatever the number of
+    drafts, and none runs when no draft names evidence. They are not sequential: the
+    code is a hint, and the publish reads again. A read that fails raises: a draft is
+    never answered without the code as if nothing were gone."""
+    cited = {name: evidence_of(origins.get(pair, "")) for name, pair in drafts.items()}
+    taken, unchecked = usage.drafts_checked(cited)
+    entries = list(dict.fromkeys(entry for name in taken for entry in cited[name]))
+    if not entries:
+        return set(), unchecked
+    exists = await skill_evidence.available(org, entries, strong=False)
+    return {name for name in taken if not all(exists[e] for e in cited[name])}, unchecked
+
+
+async def _fork_codes(
+    org: str,
+    reported: Mapping[str, SkillState],
+    imports: Mapping[str, _Pair],
+    origins: Mapping[_Pair, str],
+) -> _ForkCodes:
     """What the originals of the reported forks say of them.
 
-    A fold names the row that decides a skill's lineage (`nearest_import`) and holds no
-    `origin`, so one read by key answers the `origin` of those rows, and a row it does
-    not answer is no lineage. One more read answers what the originals serve, in the
-    namespaces the caller may read and at most `FORK_NAMESPACES_MAX` of them, as a
-    session's listing reads it. Both run only when a reported skill holds an imported
-    save, and a read that fails raises: a report is never answered as if no original
-    had moved on."""
-    imports = {
-        name: nearest
-        for name in sorted(reported)
-        if (nearest := nearest_import(reported[name], _compared(reported[name])))
-    }
-    if not imports:
-        return _ForkCodes({}, 0, 0)
-    pairs = [(name, int(nearest.row["seq"])) for name, nearest in imports.items()]
-    # A fork or an archive another replica wrote a moment ago is seen, as the acts are.
-    with own_write_reads():
-        rows = await repo.origins(org, namespace, pairs)
-    recorded = {
-        (str(row["name"]), int(row["seq"])): lineage
-        for row in rows
-        if (lineage := forked_from_of(str(row["origin"])))
-    }
+    `imports` names the row that decides each skill's lineage and `origins` holds the
+    `origin` of those rows; a row without one is no lineage. One read answers what the
+    originals serve, in the namespaces the caller may read and at most
+    `FORK_NAMESPACES_MAX` of them, as a session's listing reads it. It runs only when a
+    reported skill is a fork, and a read that fails raises: a report is never answered
+    as if no original had moved on."""
     # In the order of the forks' names, which the cap below follows.
-    forks = {pair[0]: recorded[pair] for pair in pairs if pair in recorded}
+    forks = {
+        name: lineage
+        for name in sorted(imports)
+        if (lineage := forked_from_of(origins.get(imports[name], "")))
+    }
+    if not forks:
+        return _ForkCodes({}, 0, 0)
     readable, _, _ = await skills.reach(
         org, list(dict.fromkeys(original["namespace"] for original in forks.values()))
     )
@@ -224,9 +284,13 @@ async def handle_skill_usage(input: SkillUsageInput) -> SkillUsageOutput:
         revisions = usage.published(rows, state)
         reported[name] = (state, revisions)
         since |= usage.hash_times(revisions)
-    forks = await _fork_codes(
-        input.org, input.namespace, {name: state for name, (state, _) in reported.items()}
-    )
+    states = {name: state for name, (state, _) in reported.items()}
+    imports = _import_pairs(states)
+    # A draft is its writers' to read: for any other caller no draft's row is asked for.
+    drafts = _draft_pairs(states) if writer else {}
+    origins = await _origins(input.org, input.namespace, [*imports.values(), *drafts.values()])
+    forks = await _fork_codes(input.org, states, imports, origins)
+    gone, unchecked = await _evidence_gone(input.org, drafts, origins)
     # One more than a report folds, so a read the limit cut is told from a whole one.
     found = await skill_fetches.fetch_groups(
         input.org,
@@ -247,6 +311,7 @@ async def handle_skill_usage(input: SkillUsageInput) -> SkillUsageOutput:
             cut=cut,
             forks_unreadable=forks.unreadable,
             forks_over_cap=forks.over_cap,
+            evidence_unchecked=unchecked,
         ),
         skills=[
             _usage(
@@ -257,6 +322,7 @@ async def handle_skill_usage(input: SkillUsageInput) -> SkillUsageOutput:
                 writer=writer,
                 unknown=unknown,
                 fork=forks.codes.get(name, ""),
+                evidence_gone=name in gone,
                 window=window,
                 cut=cut,
                 now=now,

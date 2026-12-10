@@ -2830,3 +2830,156 @@ async def test_a_candidate_matched_on_another_text_is_not_served(
         matches=lambda _row: True,
     )
     assert read.served == {}
+
+
+async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> None:
+    """A read of named versions sends one statement for the versions at or below the
+    bound: the named ones keep their text and the others have none. Fails when the text
+    is read by a second statement, when a version that is not named keeps its text, or
+    when a slice of a long list parts a key from the versions named of it: the key's
+    list would then come back twice, or a named version without its text."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+    from tests.unit.ch_fake import RecordingCH
+
+    other = ("a", "-", "-", "k2")
+    ch = RecordingCH(strict=False)
+    await store.versions_naming(
+        "o", "ns", [(KEY, 7), (other, 3), (KEY, 5)], 9, scope=WHOLE_NAMESPACE, ch=ch
+    )
+    [call] = ch.calls
+    sql = " ".join(call.sql.split())
+    named = "IN {named:Array(Tuple(String, String, String, String, UInt64))}"
+    only = f"if((agent, user_id, session_id, memory_key, version) {named}, "
+    assert f"{only}if(length(toString(value_json)) > 2, toString(value_json), value), '')" in sql
+    assert f"{only}value, '') AS value_text" in sql
+    assert f"{only}toString(value_json), '') AS value_json" in sql
+    assert sql.count(named) == 3
+    assert "version <= {k:UInt64}" in sql
+    assert "LIMIT {per_key:UInt32} BY agent, user_id, session_id, memory_key" in sql
+    assert call.params["ids"] == [KEY, other]
+    assert call.params["named"] == [(*KEY, 7), (*KEY, 5), (*other, 3)]
+    assert (call.params["k"], call.params["per_key"]) == (9, store.VERSIONS_PER_KEY)
+
+    # More keys than one bound list carries: every slice names its own keys' versions.
+    long = [(("a", "-", "-", f"key-{i}-" + "x" * 500), v) for i in range(300) for v in (1, 2)]
+    ch = RecordingCH(strict=False)
+    await store.versions_naming("o", "ns", long, 9, scope=WHOLE_NAMESPACE, ch=ch)
+    assert len(ch.calls) > 1
+    for call in ch.calls:
+        assert [n[:4] for n in call.params["named"][::2]] == call.params["ids"]
+    assert [key for call in ch.calls for key in call.params["ids"]] == [k for k, _ in long[::2]]
+
+
+async def test_a_cut_ladder_names_the_lowest_version_it_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ladder lists the newest `LADDER_VERSIONS` versions of a key under each identity,
+    and of its shared copy. Fails when a list that holds more is not reported with the
+    lowest version it names, below which a version may be held and not listed, or when
+    a list that is whole is reported as cut."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    class _Rows:
+        def __init__(self, rows: list[dict[str, Any]]) -> None:
+            self.rows = rows
+
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+            return self.rows
+
+    def version(agent: str, key: str, stamp: int) -> dict[str, Any]:
+        return {
+            "agent": agent,
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": key,
+            "version": stamp,
+            "sha256": "",
+        }
+
+    monkeypatch.setattr(store, "LADDER_VERSIONS", 2)
+    # Newest first by key, as the statement returns them: three versions under one
+    # writer, two under another, and a second key with one.
+    rows = [
+        version("a", "k", 9),
+        version("a", "k", 8),
+        version("b", "k", 7),
+        version("a", "k", 6),
+        version("b", "k", 5),
+        version("a", "other", 4),
+    ]
+    held, cut = await store.ladder("o", "ns", ["k", "other"], scope=WHOLE_NAMESPACE, ch=_Rows(rows))
+    assert [(key[0], stamp) for key, stamp, _ in held["k"]] == [
+        ("a", 9),
+        ("a", 8),
+        ("b", 7),
+        ("b", 5),
+    ]
+    assert [stamp for _, stamp, _ in held["other"]] == [4]
+    assert cut == {"k": 8}
+
+    copies = [
+        {"memory_key": "k", "version": 9, "retired": 0},
+        {"memory_key": "k", "version": 8, "retired": 0},
+        {"memory_key": "k", "version": 7, "retired": 0},
+        {"memory_key": "other", "version": 3, "retired": 1},
+    ]
+    shared, cut = await store.shared_ladder("o", "ns", ["k", "other"], ch=_Rows(copies))
+    assert shared == {"k": [(9, False), (8, False)], "other": [(3, True)]}
+    assert cut == {"k": 8}
+
+
+async def test_todays_rows_under_the_postgres_authority_keep_the_callers_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority today's rows are the authority's heads. Fails when
+    a head of another user is returned to a caller whose scope is their own rows, when
+    a row is filed under another key than its `(agent, user_id, session_id,
+    memory_key)`, or when a ClickHouse statement is sent."""
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.store import past_time as store
+    from tests.unit.ch_fake import RecordingCH
+
+    mine, theirs = ("a", "u-1", "-", "k"), ("a", "u-2", "-", "k")
+
+    def head(key: tuple[str, str, str, str], text: str) -> dict[str, Any]:
+        agent, user_id, session_id, memory_key = key
+        return {
+            "memory_id": f"00000000-0000-4000-8000-00000000000{user_id[-1]}",
+            "org": "o",
+            "namespace": "ns",
+            "agent": agent,
+            "user_id": user_id,
+            "session_id": session_id,
+            "memory_key": memory_key,
+            "memory_type": "semantic",
+            "value": text,
+            "confidence": 1.0,
+            "version": 7,
+            "pinned": False,
+            "created_at": datetime(2030, 1, 1, tzinfo=UTC),
+        }
+
+    asked: list[list[Any]] = []
+
+    async def heads_by_keys(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
+        asked.append(list(keys))
+        return {
+            ("o", "ns", *mine): head(mine, "my text"),
+            ("o", "ns", *theirs): head(theirs, "their text"),
+        }
+
+    monkeypatch.setattr(store.pg, "enabled", lambda: True)
+    monkeypatch.setattr(store.pg_memory, "heads_by_keys", heads_by_keys)
+    # Strict: a statement sent to ClickHouse fails the test.
+    ch = RecordingCH()
+    own_user = ReadFilters(scope="own_user", user_id="u-1", session_id=None)
+    rows = await store.rows_today("o", "ns", [mine, theirs], scope=own_user, ch=ch)
+
+    assert list(rows) == [mine]
+    row = rows[mine]
+    assert (row.agent, row.user_id, row.session_id, row.memory_key) == mine
+    assert row.value == "my text"
+    assert asked == [[("o", "ns", *mine), ("o", "ns", *theirs)]]
+    assert ch.calls == []

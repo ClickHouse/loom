@@ -271,7 +271,12 @@ class PreconditionFailedError(LoomServerError):
     is the sentence `knowledge.vector_search_status` answers as `refusal`.
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
     (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
-    contributor saves the revision again without those entries."""
+    contributor saves the revision again without those entries.
+    `curator.opinions_request` answers it for a prerequisite of the curator that does
+    not hold, with `gate`, `title` and `changed_by` as `curator.status` lists it under
+    `setup`: the role named changes it; and while the namespace's newest request is
+    open, with its `request_id` and `state` (`queued` or `running`): ask again once
+    `curator.status` reports it closed."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409

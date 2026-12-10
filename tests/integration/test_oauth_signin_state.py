@@ -9,6 +9,7 @@ import re
 import secrets
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -427,6 +428,90 @@ async def test_the_sweep_worker_drops_keys_once_their_credential_expired(store: 
     await sweep()
     assert await claims.get(ch, old) is None
     assert await claims.get(ch, fresh) == "y"
+
+
+class _OwnTable:
+    """The ClickHouse client, with loom.oauth_signin_state replaced by a table of the test's."""
+
+    def __init__(self, ch: Any, table: str) -> None:
+        self._ch, self._table = ch, table
+
+    def _sql(self, sql: str) -> str:
+        return sql.replace("loom.oauth_signin_state", self._table)
+
+    async def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+        return await self._ch.execute(self._sql(sql), *args, **kwargs)
+
+    async def query_one(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+        return await self._ch.query_one(self._sql(sql), *args, **kwargs)
+
+
+async def test_at_the_key_limit_a_new_key_is_refused_and_a_session_key_still_moves(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit docs/operations/sso.md states: a sign-in that needs a new key
+    fails and health says so, while a refresh moves its session's key in place."""
+    from server.core.ch import get_client
+
+    ch, name = get_client(), f"signin_limit_{uuid.uuid4().hex[:12]}"
+    await ch.execute(
+        f"CREATE TABLE loom.{name} (claim_key String, value String, expires_at UInt32) "
+        f"ENGINE = KeeperMap('/loom/tests/{name}', 3) PRIMARY KEY claim_key"
+    )
+    monkeypatch.setattr(claims, "_full_at", None)
+    own, exp = _OwnTable(ch, f"loom.{name}"), int(time.time()) + 600
+    try:
+        for i in range(3):
+            assert await claims.swap(own, f"family:{i}", None, f"v{i}", exp) == f"v{i}"
+        with pytest.raises(claims.Busy) as refused:
+            await claims.swap(own, "family:3", None, "v3", exp)
+        assert "LIMIT_EXCEEDED" in str(refused.value.__cause__)
+        assert claims.keeper_full()
+        assert await claims.swap(own, "family:0", "v0", "v0-next", exp) == "v0-next"
+    finally:
+        await ch.execute(f"DROP TABLE IF EXISTS loom.{name} SYNC")
+
+
+def _key_limit_migration(name: str) -> str:
+    """Migration 181's statement, on table loom.<name> at a Keeper path of the test's."""
+    path = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    sql = (path / "181_oauth_signin_state_key_limit.sql").read_text().split(";")[0]
+    sql = sql.replace("'/loom/oauth_signin_state'", f"'/loom/tests/{name}'")
+    return sql.replace("loom.oauth_signin_state", f"loom.{name}")
+
+
+async def test_the_key_limit_migration_keeps_every_key_and_raises_the_limit(store: Any) -> None:
+    """Migration 181 replaces the table to raise its key limit: run on a full table
+    of the test's own, it keeps the keys and takes new ones."""
+    from server.core.ch import get_client
+
+    ch, name = get_client(), f"signin_raise_{uuid.uuid4().hex[:12]}"
+    own = _OwnTable(ch, f"loom.{name}")
+    await ch.execute(
+        f"CREATE TABLE loom.{name} (claim_key String, value String, expires_at UInt32) "
+        f"ENGINE = KeeperMap('/loom/tests/{name}', 3) PRIMARY KEY claim_key"
+    )
+    exp = int(time.time()) + 600
+    try:
+        for i in range(3):
+            assert await claims.swap(own, f"family:{i}", None, f"v{i}", exp) == f"v{i}"
+        await ch.execute(_key_limit_migration(name))
+        assert await claims.get(own, "family:0") == "v0"
+        assert await claims.swap(own, "family:3", None, "v3", exp) == "v3"
+        row = await ch.query_one(f"SELECT count() AS n FROM loom.{name}")
+        assert row is not None and int(row["n"]) == 4
+    finally:
+        await ch.execute(f"DROP TABLE IF EXISTS loom.{name} SYNC")
+
+
+async def test_the_migrated_table_carries_the_raised_key_limit(store: Any) -> None:
+    from server.core.ch import get_client
+
+    row = await get_client().query_one(
+        "SELECT engine_full FROM system.tables "
+        "WHERE database = currentDatabase() AND name = 'oauth_signin_state'"
+    )
+    assert row is not None and ", 2000000) PRIMARY KEY claim_key" in str(row["engine_full"])
 
 
 async def test_a_grant_put_back_wins_over_one_a_replica_ahead_wrote(store: Any) -> None:

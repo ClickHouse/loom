@@ -9,7 +9,8 @@ Loom serves stored document search and explicit live document reads over MCP and
 asks an approved source worker to read one selected resource under the current
 caller's connection. It returns the source link and fetch time. It does not index
 the result, save it as a memory or record its body as a diagnostic. The client that
-receives the result controls what it retains.
+receives the result controls what it retains
+([What a live read leaves](#what-a-live-read-leaves)).
 
 The source worker owns upstream credentials, outbound MCP requests and account
 consent. Loom owns source configuration, access policy and the erasure of what it
@@ -376,6 +377,73 @@ serves. `reconnect` means the caller's upstream connection must be authorized ag
 passed or the worker's read timed out; both may be retried. `unavailable` means the
 worker or the source cannot be reached or failed to answer. `unsupported` means the
 document is beyond the live size limits or the source cannot serve it.
+
+## What a live read leaves
+
+`knowledge.source.live` stores no copy. The list is what exists after one read, on every
+surface that serves it, from Loom's own stores outwards to the client. A read refused
+after its source checks began leaves the same records with its status and no document.
+One refused before them (`unavailable` where no worker directory runs, `denied` where
+the session is not protected or the deployment serves no mirrored sources) is an ordinary
+request: its event row has the same fields, and its span and request metrics are recorded
+by operation and status.
+
+1. **The operation's event row.** One row in the operation ledger: the caller's identity
+   tuple and token subject, the operation's name, the request id, the transport, how long
+   it took, whether it succeeded and its error code, the closed status (`ok`, `denied`,
+   `reconnect`, `overloaded`, `timeout`, `unavailable`, `unsupported`) and the request's
+   work counters (statement, row and byte counts and times, numbers only). It holds no
+   argument, so no source name and no resource id, no result and no error text, even when
+   the caller's namespace opted into capture (`Operation.retains_no_payload`). The read
+   writes no audit row, and the replay cache holds nothing for a read-only operation. A
+   read that is answered, whatever its status, also adds one to the org's request count
+   for the day in the usage meter (`loom.usage_meter`), which names no caller or source;
+   a read by an assistant answer's token or by a token of another org, both answered
+   `denied`, adds none.
+2. **The deployment's session-protection latch.** One row for the whole deployment
+   (`loom.knowledge_mirror_latch`): the time mirrored sources were first served. It is
+   written once, by whichever request or process first needs it, and names no caller,
+   source or request.
+3. **Postgres.** The read checks the collection's approval, the reader's worker account
+   and, for a team source, the reader's link, and locks those rows shared while a frame
+   is sent. It writes no row.
+4. **What exists only in memory, until the request ends.** The signed grant Loom sends
+   the worker lives for the live read timeout plus two seconds (10 seconds at the default
+   timeout of 8, which is also its ceiling), inside the 30 seconds a worker accepts, and
+   is never stored or logged. The document text is held while the answer is sent. The
+   rate limiter's token counts per namespace, org and operation class and the worker
+   channel's in-flight slot counts hold numbers only and are lost at a restart.
+5. **Logs, metrics and traces.** Loom's server writes no access-log line per request at
+   its default log level. From the point a live read is admitted to its source checks,
+   the log handlers drop every record the request emits, its spans are kept out of the
+   trace exporter and the request-duration histograms record nothing for it
+   (`server/core/diagnostics.py`, `server/observability/otel_privacy.py`). A load
+   balancer or proxy in front of Loom keeps the lines it is configured to keep: the path
+   `/v1/knowledge.source.live` or the MCP path, a status and a time, never the request
+   body, where the arguments travel.
+6. **The response itself.** It is sent with `Cache-Control: no-store` and, once admitted
+   to its source checks, marked `mirrored: true`.
+7. **The source worker.** The bundled worker turns its logging off, its TLS proxy writes
+   no access log, and it stores, indexes and caches nothing: the document is in its
+   memory until it has replied
+   ([MCP source worker](mcp-source-worker.md#what-it-does-not-do)). An operator who runs
+   another worker, or changes the proxy's logging, states what theirs keeps.
+8. **The worker's credential backend.** The worker reads the connection's record there
+   once or more for each live read, and the backend keeps the audit trail it is
+   configured to keep.
+9. **The upstream server.** It sees a read of that resource under the person's own
+   account and keeps whatever request logs it keeps. Loom and the worker cannot see or
+   shorten them.
+10. **The client that receives the answer.** The text is in the answer. A terminal's
+    scrollback, a browser tab's memory, an agent host's transcript, the context of the
+    model the host calls and that model provider's retention are the host's to state and
+    to bound. A client that declared session protection has promised not to send the text
+    on by itself; nothing in Loom can take the text back once it is sent.
+
+A live read writes no document, chunk or memory, and Loom keeps no copy of the text after
+the answer is sent. This is not a guarantee that nothing is retained anywhere: the
+records above exist, and the worker's credential backend, the upstream server and the
+client that receives the answer each keep what they keep.
 
 ## Account enrollment
 
@@ -1194,3 +1262,37 @@ line words as not changed; asked to refresh a paused assigned source it answers
 without the extra reads, so the request is asked again; it drops `refreshed_for` for a
 resource without a copy and keeps it otherwise, which costs at most one more read of
 that resource.
+
+## Requirements and their tests
+
+Each requirement on stored copies and their refresh, the object it is about and the test
+that shows it. The tests that read Postgres run under the Postgres knowledge authority,
+the one about a deployment without it runs only there, and the rest run under either.
+
+| Requirement                                                                                                               | What it is about in the code                                                                                                                                                | Test                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| The head and its delivery obligation commit together                                                                      | The rows of `loom.knowledge_heads` and `loom.knowledge_deliveries` that `pg_documents.commit` writes in one transaction                                                     | `tests/integration/test_worker_boundary_requirements.py::test_the_head_and_the_delivery_obligation_commit_together`                                          |
+| A copy is served only while its source's confirmation is current                                                          | The source's listing, recorded at the oldest confirmation of its stored copies, which the mirror read gate needs no older than `knowledge_source_acl_stale_seconds`         | `tests/integration/test_worker_boundary_requirements.py::test_a_head_without_a_current_confirmation_is_not_served`                                           |
+| Index delivery recovers after the commit                                                                                  | A delivery its commit did not publish, which `pg_delivery.publish_due` publishes; the turn records no listing while one is owed                                             | `tests/integration/test_worker_boundary_requirements.py::test_index_delivery_recovers_after_the_commit`                                                      |
+| Without the Postgres knowledge authority a registered source is not refreshed, and ingestion follows its configured store | The worker directory, which starts only under the Postgres authority: without it a turn ends `unavailable` before any worker request                                        | `tests/integration/test_worker_boundary_requirements.py::test_a_registered_source_is_not_refreshed_without_the_postgres_authority_and_ingestion_still_works` |
+| A refresh is a turn, not an ingestion job, and the ingestion queue does not delay it                                      | A turn of the `knowledge_source_sync` pass or of a worker subject's claim, which writes each copy itself and no row of `loom.knowledge_jobs` or `loom.knowledge_ingestions` | `tests/integration/test_worker_boundary_requirements.py::test_a_refresh_takes_no_ingestion_job_and_a_full_ingestion_queue_does_not_delay_it`                 |
+| An interruption leaves the stored copies intact and commits nothing twice                                                 | A write stopped between the worker's answer and the commit, and the write sent again                                                                                        | `tests/integration/test_worker_boundary_requirements.py::test_the_server_stops_between_the_workers_answer_and_the_commit`                                    |
+| An assigned source syncs under either storage authority                                                                   | A worker subject's turn, whose upload commits a head under Postgres and writes the documents row under ClickHouse                                                           | `tests/integration/test_worker_boundary_requirements.py::test_an_assigned_source_syncs_under_either_authority`                                               |
+| One source has one turn however many claims race                                                                          | The turn lease a claim takes                                                                                                                                                | `tests/integration/test_source_worker_turn_ch.py::test_two_concurrent_claims_give_one_turn`                                                                  |
+| A caller the source is not assigned to is answered as for a missing source                                                | A claim by a subject other than the row's `worker_subject`                                                                                                                  | `tests/integration/test_source_worker_turn_ch.py::test_a_claim_by_another_subject_answers_as_missing`                                                        |
+| One reader's evidence admits no other reader                                                                              | The mirror read gate's check that the reader's own sign-in subject owns the registration                                                                                    | `tests/unit/test_worker_source_copies.py::test_another_reader_is_refused_the_copies`                                                                         |
+| A refusal that ends a turn keeps every copy and vouches for none                                                          | A `reconnect`, `overloaded` or `unavailable` answer to a copy or a check                                                                                                    | `tests/unit/test_worker_source_copies.py::test_a_turn_wide_refusal_keeps_the_copies_and_vouches_for_none`                                                    |
+| A timeout or a failed resource proves no deletion                                                                         | A `timeout` or `unsupported` answer for one resource                                                                                                                        | `tests/unit/test_worker_source_copies.py::test_one_resources_failure_keeps_its_copy_unconfirmed`                                                             |
+| A changed registration or authority admits nothing                                                                        | The gate's read of the registration, the approval and the owner's worker account                                                                                            | `tests/unit/test_worker_source_copies.py::test_a_changed_registration_or_authority_is_refused`                                                               |
+
+For a source read through the operator's source worker, the receipt is its copy's
+confirmation time, written after the head and its delivery obligation are committed, and
+a copy is served only while that confirmation is current. The gate reads the source's
+listing, not a confirmation per copy, so a resource's first copy that lands beside
+confirmed copies of the same source is served to its owner under that listing, even when
+the turn stopped before it recorded the copy's own confirmation: the worker read the
+resource as the owner in that turn. The next turn checks a copy that has no confirmation
+before any confirmed one and records it.
+
+A source assigned to a worker subject differs in three ways
+([what differs](document-sources.md#what-differs-from-a-source-read-through-the-operators-worker)).

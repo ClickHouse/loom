@@ -200,7 +200,7 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
     shown = {f.memory_id for s in lists if s is not None for f in s.listed}
     revisions, request = await asyncio.gather(
         revisions_for(org, ns, [{"memory_id": i} for i in sorted(shown)], scope=request_scope()),
-        _request(org, ns) if codes.OPINIONS in wanted else _not_asked(),
+        newest_request(org, ns) if codes.OPINIONS in wanted else _not_asked(),
     )
     if opinions is not None:
         opinions = opinions.model_copy(update={"request": request})
@@ -286,7 +286,7 @@ def _asked_opinions(
     )
 
 
-async def _request(org: str, ns: str) -> CuratorRequest | None:
+async def newest_request(org: str, ns: str) -> CuratorRequest | None:
     """The namespace's newest request for opinions, from its row of the run ledger,
     read through the statement every read of a request uses; None for a namespace with
     none. Its state is derived now, from the row's status and two times, so a row no

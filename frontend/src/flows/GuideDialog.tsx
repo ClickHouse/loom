@@ -11,7 +11,8 @@ import {
   type GuideRevision,
   type NamespaceGuide,
 } from "../api";
-import { NOT_ANSWERED, PastTimeControl, SINCE, usePastTime } from "../components/PastTimeControl";
+import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
+import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
 import { toast, toastError } from "../components/Toast";
 import { Alert, Loading, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";

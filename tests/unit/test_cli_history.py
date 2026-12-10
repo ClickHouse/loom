@@ -1275,3 +1275,181 @@ def test_history_amend_takes_no_fail_incomplete(capsys: pytest.CaptureFixture[st
             _run_history(capsys, "amend", "oncall/owner", *span, *extra)
         assert refused.value.code == 2
         capsys.readouterr()
+
+
+RUN_COVERAGE: dict[str, Any] = {
+    **COVERAGE,
+    "complete": False,
+    "gaps": [{"kind": "memory", "reason": "not_recorded", "count": 1}],
+    "summary": "Receipts as recorded at 2030-01-01 09:00:00 UTC in namespace team: incomplete.",
+}
+RUN_ANSWER: dict[str, Any] = {
+    "found": True,
+    "truncated": False,
+    "coverage": RUN_COVERAGE,
+    "items": [
+        {
+            "namespace": "team",
+            "kind": "memory",
+            "key": "deploy_window",
+            "state": "reported_and_served",
+            "last_served_at": "2029-12-30T10:00:05.000Z",
+            "revisions": [
+                {
+                    "versions": ["1893488400000000000"],
+                    "past_time": True,
+                    "match": "hash",
+                    "served": {"value": "ship on Tuesday", "since": "changed", "withheld": ""},
+                }
+            ],
+            "now": {"found": True, "version": "1893574800000000000", "value": "ship on Friday"},
+        },
+        {
+            "namespace": "team",
+            "kind": "memory",
+            "key": "freeze",
+            "state": "returned",
+            "last_served_at": "2029-12-30T10:00:06.000Z",
+            "revisions": [
+                {"versions": ["1893488400000000001"], "past_time": False, "match": "none"}
+            ],
+            "now": {"found": False},
+        },
+        {
+            "namespace": "team",
+            "kind": "memory",
+            "key": "rota",
+            "state": "returned",
+            "last_served_at": "2029-12-30T10:00:07.000Z",
+            # The receipts name no revision: neither a version nor a hash.
+            "revisions": [{"versions": [], "past_time": False, "match": "none"}],
+            "now": {"found": True, "version": "1893574800000000002"},
+        },
+    ],
+}
+
+
+def _history_run(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    code = cli.main(["history", "run", *args, "--namespace", "team", "--org", "acme"])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def test_history_run_prints_coverage_and_exits_3(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the content flags do not reach the op, when the text a run was served
+    is printed without what the item says now, when the coverage sentence is not the
+    last line, or when an incomplete answer exits 0 under `--fail-incomplete`."""
+    wire = _wired(monkeypatch, tmp_path, _Wire(RUN_ANSWER))
+    code, out, err = _history_run(
+        capsys, "r1", "--content", "--key", "deploy_window", "--key", "freeze", "--fail-incomplete"
+    )
+    assert (code, err) == (3, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/run.reliance"
+    assert body == {
+        "org": "acme",
+        "namespace": "team",
+        "run_id": "r1",
+        "include_content": True,
+        "keys": ["deploy_window", "freeze"],
+    }
+    lines = out.splitlines()
+    assert lines[0] == (
+        "memory  deploy_window  reported_and_served  versions 1893488400000000000 "
+        "(past-time read)  last served 2029-12-30T10:00:05.000Z  as served, changed since"
+    )
+    assert lines[1:3] == ["      ship on Tuesday", "    now: ship on Friday"]
+    assert lines[3].endswith("  not retained") and lines[4] == "    now: not served"
+    # An item whose receipts name no revision is not printed as one held by its hash.
+    assert lines[5] == (
+        "memory  rota  returned  versions not recorded  last served 2029-12-30T10:00:07.000Z"
+        "  not retained"
+    )
+    assert lines[-2:] == ["  not covered: not_recorded (1)", RUN_COVERAGE["summary"]]
+
+    # A request id is sent in place of the run, and a complete answer exits 0.
+    complete = {**RUN_ANSWER, "coverage": {**RUN_COVERAGE, "complete": True, "gaps": []}}
+    wire.reply = complete
+    code, out, _ = _history_run(capsys, "--request-id", "q1", "--fail-incomplete")
+    assert code == 0
+    assert wire.calls[-1][1] == {"org": "acme", "namespace": "team", "request_id": "q1"}
+    assert "ship on Tuesday" not in out  # no text without --content
+
+    # An answer with no coverage is not an answer to the fields sent.
+    wire.reply = {"found": True, "items": [], "truncated": False}
+    code, out, err = _history_run(capsys, "r1", "--content", "--fail-incomplete")
+    assert (code, out) == (3, "") and "carries no coverage" in err
+    assert _history_run(capsys, "r1", "--request-id", "q1")[0] == 2
+
+
+def test_history_run_of_a_run_id_alone_prints_an_answer_with_no_coverage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A build one release behind answers a run id alone with the whole list and no
+    `coverage`. Fails when the command prints nothing for that answer or exits 1, which
+    fails a plain read of a run while replicas of both builds serve, or when
+    `--fail-incomplete` takes an answer that names no coverage as complete."""
+    older = {k: v for k, v in RUN_ANSWER.items() if k != "coverage"}
+    wire = _wired(monkeypatch, tmp_path, _Wire(older))
+
+    code, out, err = _history_run(capsys, "r1")
+    assert code == 0 and "carries no coverage" in err
+    assert wire.calls[-1][1] == {"org": "acme", "namespace": "team", "run_id": "r1"}
+    lines = out.splitlines()
+    assert [line.split("  ")[1] for line in lines] == ["deploy_window", "freeze", "rota"]
+
+    code, out, err = _history_run(capsys, "r1", "--fail-incomplete")
+    assert code == 3 and "carries no coverage" in err
+    assert len(out.splitlines()) == 3
+
+    code, out, _ = _history_run(capsys, "r1", "--json")
+    assert code == 0 and json.loads(out) == older
+
+
+def test_history_run_served_key_lists_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the item is not sent to `run.list`, when a run of the answer is not
+    printed with the coverage sentence last, or when a list that leaves runs out prints
+    as the whole list and exits 0 under `--fail-incomplete`."""
+    listed = {
+        "runs": [
+            {
+                "run_id": "r1",
+                "status": "completed",
+                "started_at": "2029-12-30T10:00:00Z",
+                "goal": "ship",
+            }
+        ],
+        "total": 1,
+        "coverage": {
+            **COVERAGE,
+            "summary": "Receipts as recorded now in namespace team: complete.",
+        },
+    }
+    wire = _wired(monkeypatch, tmp_path, _Wire(listed))
+    code, out, err = _history_run(capsys, "--served-key", "doc://runbook", "--kind", "document")
+    assert (code, err) == (0, "")
+    [(path, body)] = wire.calls
+    assert path == "/v1/run.list"
+    assert (body["served_key"], body["served_kind"]) == ("doc://runbook", "document")
+    assert out.splitlines() == [
+        "r1  completed  2029-12-30T10:00:00Z  ship",
+        "Receipts as recorded now in namespace team: complete.",
+    ]
+    # The item was served to more runs than one page lists.
+    wire.reply = {**listed, "total": 500}
+    code, out, err = _history_run(capsys, "--served-key", "doc://runbook", "--fail-incomplete")
+    assert (code, err) == (3, "")
+    assert out.splitlines() == [
+        "r1  completed  2029-12-30T10:00:00Z  ship",
+        "499 more runs not shown",
+        "Receipts as recorded now in namespace team: complete.",
+    ]
+    code, _, _ = _history_run(capsys, "--served-key", "doc://runbook")
+    assert code == 0
+    wire.reply = {**listed, "total": 2}
+    _, out, _ = _history_run(capsys, "--served-key", "doc://runbook")
+    assert out.splitlines()[1] == "1 more run not shown"

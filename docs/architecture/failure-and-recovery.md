@@ -544,6 +544,10 @@ cannot take a process's pools. A call over its org's share gets 429 `RATE_LIMITE
   `LOOM_TENANT_MAX_CONCURRENT_REQUESTS` and 16 × processes (5,120 across 320 processes),
   while on each process it holds at most 16 of the 512 request slots. A strict
   deployment-wide count would put a store round trip before every op.
+- **One org's own request cap** (`/v1/admin/tenant_inflight.set`, a `tenant.inflight` row
+  in `loom.runtime_overrides`) replaces its request share on every process, on every
+  deployment shape; its held share stays the formula's
+  ([cell administration](../operations/cell-administration.md#set-one-orgs-request-cap)).
 - At one replica the shares are 256, 64 and 32 per org at 1, 4 and 8 web workers. On a
   single process four orgs at their held share fill the 1024 held slots; past that a
   long-poll waits as a request and a stream gets 429 `SERVER_BUSY`.
@@ -681,6 +685,11 @@ The metrics are described in [monitoring](../operations/monitoring.md).
 - **A ClickHouse-only deployment** has one ClickHouse service and no cells; the move to the
   Postgres authority, after which cells apply, needs `loom authority migrate --apply`,
   which this build does not have ([authority migration](authority-migration.md#status)).
+- **Sign-in state in a ClickHouse-only deployment**, on a server or embedded, holds about
+  2,000,000 sessions signed in, refreshed or ended within 30 days, in one KeeperMap. Past
+  that, every request that needs a new key (a sign-in, a machine token request) answers 503
+  until the sweep frees expired keys, while signed-in sessions keep refreshing ([sign-in
+  state](../operations/sso.md#sign-in-state-in-clickhouse-keeper)).
 - **The first cell takes every created org** (`org.create`, self-service sign-up) under the
   Postgres authority with a router when it signs in through an IdP, or every later cell
   does, so there it is limited with headroom, never closed. Otherwise created orgs go to

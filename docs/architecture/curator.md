@@ -802,6 +802,36 @@ The scheduled cadence never reads a request. `curq-` sorts past the end of the `
 
 The row is a run of the namespace, deleted with the namespace's runs as a pass row is. It names only proposals filed under no user and no session.
 
+### Filing a request
+
+`curator.opinions_request` files the request. It is an experimental operation for a namespace admin whose token reads the whole namespace; a token narrowed to a user or a session is refused by the transport, as for `curator.status`. It takes `memory_ids`, 1 to 20 ids as `memory.proposals` lists them, and `dry_run`, true by default. The operation calls no model, and with `dry_run` true it stores nothing: it answers the plan, and the same call with `dry_run` false files it. A filed request cannot be withdrawn; the namespace's mode or cost cap stops it before its next call, and one no worker took in 1,200 s is never run.
+
+The handler reads, in this order:
+
+1. The prerequisites of a pass and of its opinions ([what the curator needs](#what-the-curator-needs)), side by side, with one difference: `mode` is met only by `assist`. The first that is not met, in the order of the list, refuses the call with 409 `PRECONDITION_FAILED`, whose detail holds `gate`, `title` and `changed_by` of that entry. One that cannot be read is not met.
+2. The namespace's newest request row. One that reads `queued` or `running` refuses the call with 409 `PRECONDITION_FAILED`, whose detail holds its `request_id` and `state`: a namespace has one open request. A closed, `expired` or `abandoned` request blocks nothing, and the handler closes no row.
+3. The chosen rows, by id inside the namespace, in one statement that names no value column. Then, for the rows a model may be sent, the stored opinions of the lookback through the function the model step's selection uses, beside their texts cut to 2,000 characters in the statement.
+
+Each id is answered once, in the order sent, under `asked` with its key or under `passed_over` with a code and its title. The first code that holds is the one served:
+
+| `code`        | When                                                                                                                                                              |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `not_pending` | No pending proposal of the namespace has the id: it is missing, decided, deleted, of another namespace, rewritten since it was read, or no UUID. No key is named. |
+| `sensitive`   | The row is marked `high`, or its text reads as sensitive by the check the model step makes.                                                                       |
+| `scoped`      | The proposal is filed under a user or a session.                                                                                                                  |
+| `no_text`     | The proposal's value is empty: there is nothing to ask about.                                                                                                     |
+| `has_opinion` | An opinion on this content at the guide's current revision is stored.                                                                                             |
+
+A passed-over id costs nothing. An id of another namespace, a missing one and a malformed one answer the same, so the answer confirms nothing about a row outside the namespace. An id that is no UUID is not bound.
+
+`estimate` holds `calls`, the number of proposals asked about, and `usd`. For each call the input is the characters of the system text and of the prompt the worker would send, at four characters a token, and the output is the whole output limit of the call, so the estimate leans high. The price is the deployment's model's in the price table; for a model the table does not hold `usd` is null and `priced` is false. The estimate is not compared with what is left of the curator's share of the cap: the worker reads the cap before each call and stops there. `starts_within_s` is 300, the worker's tick.
+
+With `dry_run` false and nothing to ask the call answers `state: "nothing_to_ask"` and writes nothing. Otherwise it takes the namespace's lease without waiting, for at most 30 s. A lease a pass or the worker holds answers 503 `OVERLOADED` with `retry_after_s` 5. Under the lease it reads the mode and the newest request row again, as of every write that landed, and refuses as above when either changed, so two filings at once leave one row. It then writes the filed version of the row under an id a second later than the newest request's at the least, and answers `state: "queued"` with the row's id as `request_id`. The plan and the filed request can differ, because each call plans again: a proposal decided in between is passed over, and one whose opinion a newer guide revision no longer covers is asked about. A caller that files only the ids its plan answered under `asked` asks about no proposal the plan passed over, as the dashboard's dialog does. The call answers what it filed.
+
+A filed request leaves one row of the audit log, `curator.opinions_request`, with the caller as actor and a subject of the request's id, `asked`, `passed_over`, `estimate_calls`, `estimate_usd` and `priced`: counts, and no id of a proposal. A plan leaves none.
+
+On the dashboard, the Proposals tab's selection bar offers "Get opinions…" ([dashboard](../features/dashboard.md#the-review-queue)).
+
 ### Bounds of the pass
 
 | Bound                                             | Value                                                                                                                                                                                                                                                                                                                        |
@@ -834,7 +864,7 @@ The row is a run of the namespace, deleted with the namespace's runs as a pass r
 - A count is cut at 20 for a list section: a pass says that a section has findings, and `curator.status` lists them.
 - The counts include a fact that changed between the section's read and the report's citation read, which `curator.status` leaves out of its list.
 - A pass reads with no caller, so its `stale` count includes a link into any repository of the org, where `curator.status` lists only those its caller may read.
-- Cadence is one setting for the deployment. No namespace has a schedule of its own, and no operation starts a pass on demand.
+- Cadence is one setting for the deployment. No namespace has a schedule of its own, and no operation starts a pass on demand. Opinions on chosen proposals can be asked for with `curator.opinions_request` ([filing a request](#filing-a-request)).
 - Pass rows follow the run ledger's retention.
 - A stored finding count is the number its op answers at default inputs: a worklist kind's count is cut where the op's is, and a day whose pass ran on a build without the table has no row.
 - A namespace with no daily cost cap, of its own or the deployment's, has no share to spend: its model calls are bound by the 20 a pass and the cadence.
@@ -1061,7 +1091,8 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - `server/tasks/app/run.py` (`open_request`, `take_request`, `close_request`, `request_rows`) and `server/tasks/store/runs.py` (`request_rows`, `NOT_A_REQUEST`, `NOT_A_CURATOR_ROW`): the request row, the one statement that reads it, and the predicates that keep it out of `run.list` and both of the worker's rows out of the reads that count an agent's work.
 - `server/tasks/domain/session_runs.py` (`request_run_id`, `is_request_run_id`, `is_curator_run_id`): the request's id and the shapes no caller's run takes.
 - `server/memory/domain/curator.py` (`request_state`, `request_facts`, `request_open_metadata`, `REQUEST_QUEUED_SECONDS`, `REQUEST_LOOKBACK_ROWS`, `REQUEST_ROWS_A_TICK`, `REQUEST_TICK_BACK_SECONDS`, `REQUEST_MODEL_TITLES`): the states of a request, what its row's metadata holds, its bounds and the words for a stop code.
-- `server/memory/app/curator_status.py` (`_request`): the `request` of the `opinions` section.
+- `server/memory/app/curator_status.py` (`newest_request`): the `request` of the `opinions` section.
+- `server/memory/app/curator_requests.py` (`handle_curator_opinions_request`), `server/memory/app/curator_gates.py` (`first_unmet`), `server/memory/store/curator.py` (`chosen_rows`), `server/memory/app/curator_opinions.py` (`opinion_keys`) and `server/memory/domain/curator.py` (`PASSED_OVER_TITLES`, `REQUEST_STARTS_WITHIN_SECONDS`): the plan of a request, its refusals, the chosen rows, the stored opinions it reads and the words for a passed-over id.
 - `server/memory/domain/curator.py` (`PASS_STEPS`, the `OUTCOME_` codes, `PASS_SECONDS`, `PASS_ABANDONED_SECONDS`, `TICK_START_SECONDS`): the steps, the outcomes and the bounds.
 - `server/identity/app/restricted_access.py` (`note_worker_access`): the audit row of a pass over a restricted namespace.
 - `server/memory/app/curator_opinions.py` (`run_step`, `current_opinions`, `hash_prefix`): the model step, the opinions `curator.status` serves or withholds and the keyed prefix.

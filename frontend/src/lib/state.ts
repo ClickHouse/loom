@@ -144,8 +144,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   knowledge: ["doc", "collection", "place", "sources"],
   sessions: ["thread", ...HANDOFF_QUERY_KEYS],
   // The Runs page also starts its agent filter from the address (`?agent=`), so a link
-  // opens on one agent's runs.
-  runs: ["run", "agent"],
+  // opens on one agent's runs, and keeps the runs that were served one memory (`?served_key=`).
+  runs: ["run", "agent", "served_key"],
   // The skill whose page is open (`?skill=builtin/<name>`, or `?skill=<namespace>/<name>`
   // with the revision shown), and the tab open on it.
   skills: ["skill", "tab", "revision"],
@@ -300,7 +300,8 @@ export function setViewParam(key: string, value: string | null, state: Record<st
 }
 
 // The URL keys that name an object of one namespace: a switch drops them. The Runs page's
-// agent filter goes with them: another namespace's list starts on every agent.
+// agent filter and its served memory go with them: another namespace's list starts on every
+// agent and every run.
 export const SWITCH_CLEARS = [
   "memory",
   "thread",
@@ -312,6 +313,7 @@ export const SWITCH_CLEARS = [
   "run",
   "suite",
   "agent",
+  "served_key",
   ...STEWARDSHIP_ITEM_KEYS,
   "candidate",
   // A disputed name is one namespace's.

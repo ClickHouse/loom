@@ -5703,11 +5703,12 @@ settings:
   # Requests one org may have in flight at once, deployment-wide. Each process holds its
   # share (divided by replicas × web workers), never below
   # tenant_min_in_flight_per_process; a call over it gets 429 RATE_LIMITED. 0 = no cap.
-  # [restart]
+  # An org's own cap (/v1/admin/tenant_inflight.set) replaces it. [restart]
   # tenant_max_concurrent_requests: 256
 
   # The fewest requests one org may have in flight in each process, whatever the share
-  # of tenant_max_concurrent_requests comes to. [live]
+  # of tenant_max_concurrent_requests comes to. An org's own cap
+  # (/v1/admin/tenant_inflight.set) may be lower. [live]
   # tenant_min_in_flight_per_process: 16
 
   # Held calls (task.watch, knowledge.download, assistant answers and moved task.pull /
@@ -6037,8 +6038,9 @@ settings:
   # retention_restamp_pairs_per_org: 10000
 
   # Seconds between the restamp runs of a table restamped by rewriting its parts
-  # (memory_embeddings and chunks, or every table without lightweight updates); one such
-  # run does the daily and the hold work together. [live]
+  # (memory_embeddings and chunks, a table without the block-number columns, or every
+  # table where lightweight updates are off); one such run does the daily and the hold
+  # work together. [live]
   # retention_restamp_rewrite_interval_s: 604800
 
   # Seconds between the hold restamps of a table, which restamp the namespaces whose

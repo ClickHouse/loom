@@ -12,7 +12,8 @@ finding cites with `finding_evidence.revisions_for`. Two statements are the sche
 pass's: the namespaces whose mode lets it read them, and one namespace's mode. The last
 two are the model step's: the pending proposals a model may be asked about, with the
 stored hash of each and no value, and the text of the few it asks about, cut in the
-statement."""
+statement. One more is a request's: the pending proposals among the ids it names, with
+the mark and the scope that pass one over."""
 
 from __future__ import annotations
 
@@ -628,6 +629,47 @@ _OPINION_TEXTS_SQL = """
     LIMIT 1 BY memory_id, version
     LIMIT {lim:UInt32}
 """
+
+
+# The pending proposals of the namespace among the ids named, whatever their mark and
+# scope, each with both as a flag: a request for opinions says why it passes one over.
+# No value column is named, as in `_OPINION_ROWS`.
+_CHOSEN_ROWS_SQL = """
+    SELECT toString(memory_id) AS id, memory_key, version, content_sha256,
+           sensitivity = 'high' AS high,
+           (user_id != '-' OR session_id != '-') AS scoped
+    FROM loom.memory FINAL
+    WHERE org = {org:String} AND namespace = {ns:String}
+      AND memory_id IN {ids:Array(UUID)}
+      AND tombstoned_at IS NULL AND status = 'proposed'
+    LIMIT {lim:UInt32}
+"""
+
+
+async def chosen_rows(
+    org: str, namespace: str, ids: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The namespace's pending proposals among `ids`, each a UUID: each with its `id`,
+    `memory_key`, live `version`, the stored `content_sha256` as text, whether it is
+    marked `high` and whether it is `scoped`, filed under a user or a session. An id of
+    a decided or deleted row, or of another namespace, answers nothing. No value is
+    read."""
+    if not ids:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        _CHOSEN_ROWS_SQL, params={"org": org, "ns": namespace, "ids": list(ids), "lim": len(ids)}
+    )
+    return [
+        {
+            "id": str(r["id"]),
+            "memory_key": str(r["memory_key"]),
+            "version": int(r["version"]),
+            "content_sha256": hash_text(r["content_sha256"]),
+            "high": bool(r["high"]),
+            "scoped": bool(r["scoped"]),
+        }
+        for r in rows
+    ]
 
 
 async def opinion_rows(
