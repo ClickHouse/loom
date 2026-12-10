@@ -1861,7 +1861,15 @@
               "body",
               "options"
             ],
+            "retention": [
+              "body",
+              "options"
+            ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "set_retention": [
               "body",
               "options"
             ],

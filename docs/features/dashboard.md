@@ -1770,7 +1770,11 @@ routes serve the dashboard; they are not an integration surface.
 - `ui.vitals` (hidden from MCP): one row per page view with
   the route, largest contentful paint, long tasks, DOM size, `/v1` call count and build,
   posted when the person leaves the view. The operation ledger row is the record;
-  `loom deploy-delta` reads it per route before and after a deploy.
+  `loom deploy-delta` reads it per route before and after a deploy. The dashboard
+  declares session protection on every request, so a browser profile that has shown an
+  answer flagged `mirrored: true` posts no row, in any tab and for anyone who signs in,
+  until its site data is cleared: on a deployment with mirrored sources the figures come
+  only from browsers that never showed such an answer.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

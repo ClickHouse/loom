@@ -814,17 +814,55 @@ token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each prints
 answer as JSON and exits 1 when its `status` is not `ok`. `worker-disconnect --namespace
 <ns> --worker-id <id> --profile-digest <digest>` prints one sentence for its `credential`
 word instead, one more when sources that read through the account keep stored copies,
-and also exits 1 for `pending`, so a script runs it again. The preview and the registration read the selection from a
-JSON file (`--selection-file`), and the registration reads the fingerprint and evidence
-from the preview's saved answer (`--preview-file`). Both take `--replaces <source id>` to
-replace the selection of the caller's own source; the answer stays JSON on stdout, and
-stderr adds the preview's counts ("Adds 2, removes 1, keeps 3; 1 stored copies will be
+and also exits 1 for `pending`, so a script runs it again. `loom knowledge source live
+--name <source> --resource <id>` calls `knowledge.source.live` and prints the document in
+words: its status, title and link, an empty line and the text; `--json` prints the
+answer. It writes nothing to disk.
+
+The server answers these operations only to a call that declares session protection. A
+command declares when its standard output is a terminal and it does not run as a workload
+agent (`LOOM_CLIENT_ID` with a workload token): a person reads the output and the process
+ends with nothing left to send. A host that sets `LOOM_SESSION_PROTECTION` decides
+instead: `v1` declares, whatever the output is, and any other non-empty value does not.
+Piped or redirected output does not declare, whatever standard error and standard input
+are. A call that did not declare and is answered `denied` or `unavailable` says so on
+stderr after its status line: "This call declared no session protection (its output is
+not a terminal, it runs as a workload agent, or LOOM_SESSION_PROTECTION holds another
+value). A host that enforces session protection sets LOOM_SESSION_PROTECTION=v1." An
+answer printed in words that carries the server's `mirrored: true` is followed on stderr by
+"This answer holds text from a private source."; JSON output carries the field.
+
+The preview and the registration take the selection as repeated `--resource <id>` flags,
+in the order given, or as a JSON file (`--selection-file`), one of the two. Preview and
+registration are two commands with no redirect between them, since redirected output does
+not declare:
+
+```bash
+loom knowledge source worker-preview --namespace docs --name handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode live --resource <id> --save preview.json
+loom knowledge source worker-register --namespace docs --name handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode live --resource <id> --preview-file preview.json
+```
+
+`--save <file>` writes an `ok` preview's answer to a new file with mode 0600 and prints a
+summary: `status`, `selected`, `reader_policy`, `stores_copy`, `disclosure`, `expires_at`
+as a time and `saved`. The fingerprint and the evidence stay in the file, which holds no
+source text. A path that exists, `-` or a directory that does not exist is refused before
+any request (exit 2), and a file that appeared meanwhile is kept (exit 1): a saved preview
+is never replaced, because its evidence expires and a newer file under the same name would
+hide which preview a registration used. Any other status writes nothing, and a write that
+fails leaves no file (exit 1), so the same path can be given again. The registration reads
+the fingerprint and evidence from that file (`--preview-file`).
+
+Both take `--replaces <source id>` to replace the selection of the caller's own source;
+the answer is printed or saved as without it, and stderr adds the preview's counts
+("Adds 2, removes 1, keeps 3; 1 stored copies will be
 removed.", and for a team source "Members who linked this source must link it again."), the
 registration's sentence for its `copies` word, and for a refusal why: `denied` says that
 only the selection changes, and `name_taken` that the server that answered does not replace
-selections. The CLI sends no session protection
-declaration, so the server answers these commands `denied`, as it answers any caller
-that does not declare one.
+selections.
 
 ## Worker account stores
 
