@@ -624,16 +624,21 @@ async def _listed_paths(run: _Run) -> tuple[set[str], Outcome | None]:
 async def _retire_unlisted(run: _Run) -> Outcome | None:
     """A complete snapshot: tombstone every live path of the entry it does not list, in
     rounds. The cursor stays at the list, so a pass that continues reads it again and
-    finds fewer paths to retire. None once none is left; else why the pass stops, while
-    it reads the list (`_listed_paths`) or before a round. The batch is taken by now
-    (`_apply_records`), so the list is read from parts no upload replaces. A snapshot
-    that holds no record is named (`_name`) before its first round here.
+    finds fewer paths to retire. None once none is left; else why the pass stops: while
+    it reads the list (`_listed_paths`), once it has read it, or before a round. The
+    batch is taken by now (`_apply_records`), so the list is read from parts no upload
+    replaces. A snapshot that holds no record is named (`_name`) before its first round
+    here.
 
     The list is held to the records first, by their number and by the digest the cursor
     carries: a list that names another path than a record would retire the path that
     record wrote and keep one the snapshot does not hold."""
     listed, why = await _listed_paths(run)
     if why or not run.header.complete:
+        return why
+    # Reading the list may have used up the budget: the pass is asked again before it
+    # retires or publishes anything, also when nothing is left to retire.
+    if why := await run.pass_ends():
         return why
     if len(listed) != run.header.paths:
         raise ValidationError(

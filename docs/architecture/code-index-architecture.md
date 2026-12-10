@@ -694,8 +694,9 @@ moves after the round's rows are written. A round holds a path once: a record of
 it already holds starts the next round. A pass starts no round after three quarters of
 its 15 minutes; the next pass continues at the cursor. The list of live paths that ends
 a complete snapshot is read under the same budget: the pass is asked before the list's
-first line and whenever the next line starts in another part, and a pass that stops
-there publishes nothing. The cursor stays at the list's first line. The paths to retire
+first line, whenever the next line starts in another part, and once more when the list
+is read, and a pass that stops there publishes nothing, also when no path is left to
+retire. The cursor stays at the list's first line. The paths to retire
 are the live ones the whole list lacks, so the next pass reads the list again from that
 line with a whole budget, and a list that one pass cannot read inside its budget is
 never applied.
