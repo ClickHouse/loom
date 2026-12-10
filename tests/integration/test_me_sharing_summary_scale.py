@@ -4,7 +4,6 @@ costs at most a fifth more over 100,000 events."""
 
 from __future__ import annotations
 
-import statistics
 import uuid
 from typing import Any
 
@@ -148,8 +147,9 @@ async def test_the_summary_over_100k_events_stays_within_a_fifth_of_before(
 ) -> None:
     """Fails when, over 100,000 event rows of one organization of which one in twenty
     is a pack row, the statement the route builds takes more than a fifth longer than
-    the statement without the pack predicate and aggregates (medians of five runs each
-    by `system.query_log`, with 25 ms of slack for a statement of a few milliseconds)."""
+    the statement without the pack predicate and aggregates (the fastest of nine runs
+    each by `system.query_log`, the run a busy machine disturbed least, with 25 ms of
+    slack for a statement of a few milliseconds)."""
     from server.core.ch import get_client, query_tag
 
     namespaces = [f"ns-{n}" for n in range(4)]
@@ -184,7 +184,7 @@ async def test_the_summary_over_100k_events_stays_within_a_fifth_of_before(
     try:
         answers: dict[str, list[dict[str, Any]]] = {}
         # In turns, so a busy moment of the machine falls on both.
-        for _ in range(5):
+        for _ in range(9):
             for name, sql in statements.items():
                 with query_tag(f"{tag}-{name}"):
                     answers[name] = await client.query_all(sql, params=params)
@@ -201,17 +201,15 @@ async def test_the_summary_over_100k_events_stays_within_a_fifth_of_before(
 
     ch_client.command("SYSTEM FLUSH LOGS query_log")
 
-    def median_ms(name: str) -> float:
+    def fastest_ms(name: str) -> int:
         rows = ch_client.query(
             "SELECT query_duration_ms FROM system.query_log WHERE log_comment = {tag:String}"
             " AND type = 'QueryFinish' AND event_date >= yesterday()",
             parameters={"tag": f"{tag}-{name}"},
         ).result_rows
-        assert len(rows) == 5, (name, rows)
-        return statistics.median(int(ms) for (ms,) in rows)
+        assert len(rows) == 9, (name, rows)
+        return min(int(ms) for (ms,) in rows)
 
-    without, with_packs = median_ms("without"), median_ms("with")
-    print(
-        f"median over five runs: without the pack rows {without:.0f} ms, with them {with_packs:.0f} ms"
-    )
+    without, with_packs = fastest_ms("without"), fastest_ms("with")
+    print(f"fastest of nine runs: without the pack rows {without} ms, with them {with_packs} ms")
     assert with_packs <= max(1.2 * without, without + 25), (without, with_packs)
