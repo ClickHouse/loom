@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 221 tables + 5 views + 22 materialized views.
+-- Counts: 222 tables + 5 views + 22 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (221)
+-- Tables (222)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -5030,6 +5030,22 @@ ENGINE = ReplacingMergeTree(credited_at)
 ORDER BY pair_sha256
 TTL first_write + toIntervalDay(3)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.usage_meter
+CREATE TABLE IF NOT EXISTS loom.usage_meter
+(
+    `org` LowCardinality(String),
+    `day` Date,
+    `meter` LowCardinality(String),
+    `process` UUID,
+    `version` UInt64,
+    `value` Int64
+)
+ENGINE = ReplacingMergeTree(version)
+PARTITION BY toYYYYMM(day)
+ORDER BY (org, day, meter, process)
+TTL day + toIntervalDay(400)
+SETTINGS ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.user_state
 CREATE TABLE IF NOT EXISTS loom.user_state

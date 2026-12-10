@@ -32,7 +32,7 @@ from server.auth.jwt import AuthInfo
 from server.code.app.common import (
     schedule_code_trace_validation_failure,
 )
-from server.core import idempotency, llm_free
+from server.core import idempotency, llm_free, request_work
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
@@ -368,6 +368,7 @@ async def _idempotency_gate(
         response.headers["X-Idempotent-Replay"] = "true"
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
+        request_work.mark_replayed()  # no handler ran: the usage meter bills it once
         _emit_event(op, request_id, raw_body, elapsed_ms, success=True, error_code="")
     return replay
 

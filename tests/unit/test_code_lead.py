@@ -1413,6 +1413,10 @@ def test_reads_every_request_keeps_run_outside_a_full_lane(monkeypatch, real_cli
             return [{"one": 1}]
         if "state_value != ''" in sql:
             return []  # the marks read: no file is marked stale
+        if "AS name_detail" in sql:
+            return [
+                {**ctor, "name_detail": "", "target": "", "completed": False, "name_revision": ""}
+            ]
         if "FROM loom.code_index_state" in sql and "state_key IN" not in sql:
             return [ctor]
         if "FROM loom.qa_sources" in sql:
@@ -1468,6 +1472,10 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
             return ledger
         if "SELECT 1 AS one" in sql:
             return [{"one": 1}]
+        if "AS name_detail" in sql:
+            return [
+                {**ctor, "name_detail": "", "target": "", "completed": False, "name_revision": ""}
+            ]
         if "FROM loom.code_index_state" in sql and "state_key IN" not in sql:
             return [ctor]
         if "count() OVER () AS total" in sql:  # a grep_files read: the control's

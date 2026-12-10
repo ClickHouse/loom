@@ -16,6 +16,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request
 
+from server.auth.context import caller_org
 from server.auth.default_namespace import auth_off_subject
 from server.auth.delegation import Delegated, ceiling_role, delegate
 from server.auth.jwt import AuthInfo
@@ -27,7 +28,7 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BACKEND_NOT_NOW
 from server.core.grant_sql import LIVE_GRANT
 from server.identity.app import me_callers, namespace_classification, token_grants
-from server.identity.app.caller_home import caller_org, default_namespace, star_home
+from server.identity.app.caller_home import default_namespace, star_home
 from server.identity.app.restricted_access import note_restricted_grants
 from server.identity.app.token_clients import client_configs
 from server.identity.app.token_saves_to import asked_saves_to, saves_to_target

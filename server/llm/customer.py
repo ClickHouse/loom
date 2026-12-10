@@ -58,8 +58,9 @@ _system: contextvars.ContextVar[bool] = contextvars.ContextVar(
 # Inside a `loom` command (server/cli/dispatch.py), which names its namespace or none.
 _cli: contextvars.ContextVar[bool] = contextvars.ContextVar("loom_model_call_cli", default=False)
 
-# Not an org: the identity tuple's "none", and an org-wide token's wildcard.
-_NO_ORG = ("", "-", "*")
+# Not an org: the identity tuple's "none", a cell's blanked org and an org-wide token's
+# wildcard.
+NOT_AN_ORG = ("", "-", "*")
 
 log = logging.getLogger(__name__)
 # A missed call path is logged once a minute per feature, not on every call.
@@ -196,7 +197,7 @@ def attribution() -> Attribution:
     """Whom the current model call is for: what `for_org` names, else the
     request's identity and its token's subject; empty when neither names an org."""
     named = _attribution.get()
-    if named is not None and named.org not in _NO_ORG:
+    if named is not None and named.org not in NOT_AN_ORG:
         return named
     org = genai.request_org()
     if not org:
@@ -210,6 +211,18 @@ def attribution() -> Attribution:
         subject=(auth.subject or "") if auth is not None else "",
         user_id=ident.get("user_id", ""),
     )
+
+
+def named_org() -> str:
+    """The org `for_org` or `attributed` names for the current model call; "" when none
+    does (a request's org is its admission's, not read here)."""
+    named = _attribution.get()
+    return named.org if named is not None and named.org not in NOT_AN_ORG else ""
+
+
+def is_system() -> bool:
+    """Whether the current model call is the deployment's own (`system`)."""
+    return _system.get()
 
 
 def job_call() -> bool:
@@ -324,19 +337,10 @@ def feature() -> str:
 async def groups(rows: Iterable[Attribution]) -> dict[Attribution, list[int]]:
     """The positions of `rows` grouped by whom a call for them is, in first-seen
     order: one model call per group (`attributed`), since a call names a single
-    customer and identity. With no customer or identity header nothing reads
-    whom a call is for, so every position is one group, unless an org among
-    them is switched off: then each org is its own group, so the switch refuses
-    that org's call and the others go on."""
+    org and identity. Each org is its own group even when no header reads it: the
+    usage meter bills a call's spend to the org it names, and the switch refuses
+    one org's call while the others go on."""
     rows = list(rows)
-    if not rows:
-        return {}
-    if (
-        not settings.inference_customer_header
-        and not splits()
-        and {r.org for r in rows}.isdisjoint(await switched_off_orgs())
-    ):
-        return {Attribution(): list(range(len(rows)))}
     # One group per rendered identity: rows of two namespaces one agent owns share a
     # call. An identity that cannot be read is its own group, held where it is called.
     keys: dict[Attribution, tuple[str, object]] = {}
