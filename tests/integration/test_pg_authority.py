@@ -2081,8 +2081,9 @@ async def test_a_request_whose_key_a_retry_took_over_cannot_commit_under_it(
 
 
 async def _blocked_by(watcher: Any, pid: int) -> int:
-    """A backend waiting on a lock `pid` holds (0 for none), read from another connection
-    than the holder's: inside an open transaction pg_stat_activity is one snapshot."""
+    """A backend waiting on a lock `pid` holds (0 for none). `watcher` may be the holder:
+    the snapshot is cleared first, as pg_stat_activity is read once per transaction."""
+    await watcher.execute("SELECT pg_stat_clear_snapshot()")
     blocked = await watcher.fetchval(
         "SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))", pid
     )
@@ -8254,16 +8255,12 @@ _STAMP_SQL = "SELECT stamp FROM loom.namespace_write_stamps WHERE org = $1 AND n
 async def _until_lock_waited(holder: Any, waiter: asyncio.Task[Any]) -> None:
     """Wait until another session waits on a lock `holder` holds. `waiter` is the task
     meant to wait: should it end first, its own error is raised."""
+    pid = holder.get_server_pid()
     for _ in range(200):
         if waiter.done():
             waiter.result()
             raise AssertionError("the task ended without waiting on the held lock")
-        # pg_stat_activity is read once per transaction unless its snapshot is cleared.
-        await holder.execute("SELECT pg_stat_clear_snapshot()")
-        if await holder.fetchval(
-            "SELECT count(*) FROM pg_stat_activity "
-            "WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))"
-        ):
+        if await _blocked_by(holder, pid):
             return
         await asyncio.sleep(0.05)
     raise AssertionError("no session waited on the held lock")
