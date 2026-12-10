@@ -217,7 +217,8 @@ def freshness_status(lag: int, stale: bool) -> str:
     """One word an agent can read without arithmetic:
     `fresh` (at the tip), `behind` (trails by a few merged commits, under the
     stale threshold), `stale` (over it), `unknown` (no watermark or the clone
-    was unreadable, lag -1)."""
+    was unreadable, lag -1). A block whose `stale_reason` is `shipment_unfinished`
+    says `stale` whatever its lag, which is then -1 (`index_as_of`)."""
     if lag < 0:
         return "unknown"
     if stale:
@@ -580,7 +581,7 @@ class AsOfAcross:
                 return {}  # noted where the marks were read
             if since.moved(later):
                 block["stale"], block["stale_reason"] = True, "shipment_unfinished"
-                block["status"] = freshness_status(block["lag_commits"], True)
+                block["status"] = "stale"  # the word of every block with this reason
         return block
 
     def __await__(self) -> Generator[Any, None, dict[str, Any]]:

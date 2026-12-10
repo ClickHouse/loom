@@ -982,6 +982,34 @@ def test_no_published_lag_is_filled_in_while_a_shipment_is_half_applied() -> Non
     assert index_status.published_lags(state, marks, tip, shipped=True) == {"git_head": 2}
 
 
+async def test_a_block_made_stale_by_a_shipment_to_another_namespace_says_stale() -> None:
+    """An answer that reads a second namespace (the base namespace of
+    `code.verify_citations`) takes that namespace's marks before its rows, and its own
+    block is stale when a shipment moved there since. That block says `stale`, the word
+    every block with the reason `shipment_unfinished` says, also when its own lag is
+    unknown."""
+    from server.code.app import common
+
+    state: dict[str, Any] = {"git_head": {"value": HEAD}, "index_shipment": {"value": "b-1"}}
+
+    class Repo:
+        async def state_rows(self, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+            return {key: state[key] for key in keys if key in state}
+
+    async def own_block(repo: Any, org: str, ns: str, **kw: Any) -> dict[str, Any]:
+        return {"commit": "c" * 40, "lag_commits": -1, "stale": False, "status": "unknown"}
+
+    across = common.AsOfAcross(own_block, Repo(), ORG, "code-lead", None)  # type: ignore[arg-type]
+    await across.also(NS)
+    state["index_shipment_unfinished"] = {"value": "b-2"}  # a shipment there began
+    block = await across.after()
+    assert (block["stale"], block["stale_reason"], block["status"]) == (
+        True,
+        "shipment_unfinished",
+        "stale",
+    )
+
+
 async def test_a_mirror_command_refuses_an_externally_indexed_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
