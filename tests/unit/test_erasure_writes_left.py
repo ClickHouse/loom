@@ -128,7 +128,8 @@ def test_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> No
 
 def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> None:
     """Under the Postgres authority the heads are counted by the writer in their stored row,
-    with the same visibility; a user id Postgres cannot store sends nothing."""
+    and the writes held for a later admission by theirs, a key once, with the same
+    visibility; a user id Postgres cannot store sends nothing."""
     seen: list[tuple[str, tuple[object, ...]]] = []
 
     async def _fetch(sql, *args):
@@ -152,6 +153,14 @@ def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> Non
     assert "FROM loom.service_accounts WHERE org = $1 AND (lower(created_by) = ANY($3)" in sql
     assert "unnest(lineage) AS s WHERE lower(s) = ANY($3)" in sql
     assert "revoked_at" not in sql and "expires_at" not in sql
+    assert (
+        "UNION SELECT namespace, agent, user_id, session_id, memory_key "
+        "FROM loom.memory_held_writes WHERE org = $1 AND user_id <> $2 "
+        "AND (lower(regexp_replace(actor, '^(human:(user:)?|process:)', '')) = ANY($3) "
+        "OR lower(actor) IN (SELECT lower('process:' || sa_subject)"
+    ) in sql
+    assert "AND verdict = 'held' AND NOT (namespace = ANY($5::text[]))" in sql
+    assert sql.count("NOT (namespace = ANY($5::text[]))") == 2
     assert args[:4] == (ORG, USER, [USER], writes_left.NAMESPACES_MAX + 1)
     assert args[4] == ["vault"]
     assert asyncio.run(writes_left.memories_written_left(ORG, "u\x00", ["u"], shown=Shown())) == (

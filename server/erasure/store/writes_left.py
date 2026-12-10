@@ -50,7 +50,8 @@ async def memories_written_left(
     (`spellings`, lower-cased) or a token they made wrote and filed under another user id,
     deleted ones included, by name, at most `NAMESPACES_MAX`; and whether more namespaces
     hold one. Under the Postgres authority its heads and token rows are read, so a write
-    ClickHouse has not received is counted."""
+    ClickHouse has not received is counted, and so is a write Postgres holds for a later
+    admission, which commits under the writer's account once admitted."""
     if pg.enabled():
         rows = await _pg_counts(org, user_id, spellings, shown)
     else:
@@ -85,14 +86,15 @@ async def _pg_counts(
     if pg.unstorable((org, user_id)):
         return []
     shown_sql, shown_args = shown.pg_clause(5)
+    heads = _pg_keys_written("loom.memory_current", "row->>'actor'")
+    held = _pg_keys_written("loom.memory_held_writes", "actor")
+    # UNION: a key held beside its head, or held more than once, is one memory.
     return [
         dict(r)
         for r in await pg.fetch(
-            "SELECT namespace, count(*) AS n FROM loom.memory_current "
-            "WHERE org = $1 AND user_id <> $2 "
-            f"AND (lower(regexp_replace(row->>'actor', '{PRINCIPAL_KINDS}', '')) = ANY($3) "
-            f"OR lower(row->>'actor') IN ({_PG_TOKENS_MADE}))"
-            f"{shown_sql} GROUP BY namespace ORDER BY namespace LIMIT $4",
+            f"SELECT namespace, count(*) AS n FROM ({heads}{shown_sql} "
+            f"UNION {held} AND verdict = 'held'{shown_sql}) AS w "
+            "GROUP BY namespace ORDER BY namespace LIMIT $4",
             org,
             user_id,
             [w for w in spellings if not pg.unstorable(w)],
@@ -100,3 +102,14 @@ async def _pg_counts(
             *shown_args,
         )
     ]
+
+
+def _pg_keys_written(table: str, actor: str) -> str:
+    """The keys of `table` filed under another user id whose writer, `actor`, is the
+    person."""
+    return (
+        f"SELECT namespace, agent, user_id, session_id, memory_key FROM {table} "
+        "WHERE org = $1 AND user_id <> $2 "
+        f"AND (lower(regexp_replace({actor}, '{PRINCIPAL_KINDS}', '')) = ANY($3) "
+        f"OR lower({actor}) IN ({_PG_TOKENS_MADE}))"
+    )
