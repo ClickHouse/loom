@@ -1763,6 +1763,82 @@ PYTHONPATH=$PWD .venv/bin/python bench/scale_load.py drain --namespaces 50 --bac
 drained before the timer starts, so the held-document read, the head re-read and the old
 vectors' retirement do real work.
 
+#### Namespace write contention
+
+`bench/write_contention.py` measures the [release
+gate](../architecture/storage-authority.md#release-gates) on concurrent writes to one
+namespace over several serving processes. Eight closed-loop clients send a mix weighted 40
+`memory.get`, 20 `memory.set`, 15 `memory.search`, 4 `memory.delete`, 2 `memory.bulk_set` of
+50 entries, 2 `memory.pin` and 6 working-memory calls, round-robin over 2 or 4 processes, to
+five orgs whose first namespace, seeded with 2,000 memories, takes most of the writes. One
+profile spreads the writes over user ids; the other leaves every write's user id at `'-'`. A
+materialized view sleeps 100 ms on each insert into `loom.memory_embeddings`, so each
+search-document send holds its heads, or under the ClickHouse authority its KeeperMap fence,
+100 ms longer. The ClickHouse authority on the same build is the control, judged on its
+answers alone.
+
+- **Holds**: probes in each process time a commit from its refusal locks to the end of its
+  transaction (a `memory.bulk_set` commit apart) and a search-document send from its head
+  lock to the end of its transaction, and mark each commit that rolled back.
+- **Waits**: Postgres logs each lock wait that passes 200 ms (`log_lock_waits`,
+  `deadlock_timeout` 200 ms); the gate reads those on `memory_current` and
+  `scope_generations`.
+- **Bulk returns**: the passes a `memory.bulk_set` call made through its verdicts after its
+  first.
+- **Saturation**: each run counts the statements ClickHouse refused for memory in its window
+  and records the host's 1-minute load; a run with a refusal is no verdict.
+
+The runs used one host with 32 cores shared with other workloads (the most 1-minute load
+each saw is in the table), ClickHouse latest in Docker with 3 GiB, `postgres:16` with no
+standby, both stores on tmpfs with `fsync` and Postgres's `synchronous_commit` off, the fake
+embedder and LLM, the background workers on the first process, and fresh stores for each run
+of 90 seconds. No run had a statement refused for memory. Times in ms, every figure in
+[`bench/results/write_contention.json`](../../bench/results/write_contention.json):
+
+| Authority  | Processes | User ids | Requests a second | Most load | ClickHouse memory refusals | Most 503s (op) | `memory.set` p50 / p99 | 503 codes                                                         | Gated waits over 200 ms (ms) | Commit hold p50 / p99 | Bulk commit hold p50 / p99 | Send head hold p50 / p99 | Commits rolled back | Bulk returns to verdicts | Gate   |
+| ---------- | --------- | -------- | ----------------- | --------- | -------------------------- | -------------- | ---------------------- | ----------------------------------------------------------------- | ---------------------------- | --------------------- | -------------------------- | ------------------------ | ------------------- | ------------------------ | ------ |
+| Postgres   | 2         | spread   | 29.4              | 19.9      | 0                          | set 0.17%      | 210.2 / 2531.2         | ADMISSION_CONTENDED 1                                             | 0                            | 10.4 / 285.7          | 28.3 / 272.5               | 129.1 / 354.1            | 315 of 1030         | 0 of 64                  | fails  |
+| Postgres   | 2         | `'-'`    | 33.3              | 20.4      | 0                          | bulk_set 1.49% | 179.4 / 2772.3         | PROJECTION_BEHIND 3, PUBLICATION_PENDING 1, ADMISSION_CONTENDED 1 | 0                            | 9.2 / 178.5           | 23.6 / 184.3               | 127.7 / 405.7            | 399 of 1213         | 0 of 67                  | fails  |
+| Postgres   | 4         | spread   | 32.2              | 38.8      | 0                          | bulk_set 1.32% | 251.1 / 3026.9         | ADMISSION_CONTENDED 7                                             | 0                            | 5.5 / 223             | 18.6 / 282.5               | 124.4 / 293              | 573 of 1346         | 1 of 76                  | fails  |
+| Postgres   | 4         | `'-'`    | 39.9              | 37.6      | 0                          | bulk_set 5.26% | 191 / 3017.4           | ADMISSION_CONTENDED 11                                            | 0                            | 4.9 / 96.2            | 13.7 / 111.8               | 123.3 / 247.8            | 732 of 1651         | 1 of 76                  | fails  |
+| ClickHouse | 2         | spread   | 33                | 18.4      | 0                          | none           | 424.9 / 1569.8         | none                                                              | –                            | –                     | –                          | –                        | –                   | 0 of 60                  | passes |
+| ClickHouse | 2         | `'-'`    | 37.2              | 21.4      | 0                          | none           | 426.2 / 1209.8         | none                                                              | –                            | –                     | –                          | –                        | –                   | 0 of 67                  | passes |
+| ClickHouse | 4         | spread   | 39.1              | 22.5      | 0                          | none           | 413.3 / 1097.2         | none                                                              | –                            | –                     | –                          | –                        | –                   | 0 of 63                  | passes |
+| ClickHouse | 4         | `'-'`    | 38                | 25.6      | 0                          | none           | 414.3 / 1107.3         | none                                                              | –                            | –                     | –                          | –                        | –                   | 0 of 78                  | passes |
+
+**The gate fails under the Postgres authority** at both process counts and in both profiles:
+every run answered at least one write `ADMISSION_CONTENDED`, and three of the four passed 1%
+503s on `memory.bulk_set`. No lock wait passed 200 ms on `memory_current` or
+`scope_generations` in any run: commit holds reached 96 to 286 ms at p99, and none kept
+another commit waiting past the bar. What fails is the gap rule. A commit whose namespace
+moved since its capture reads the rows committed in between, and a row another process
+committed cannot be ruled out on this process's copy of the vectors, so the commit rolls
+back, waits for that row to reach ClickHouse and reaches its verdict again
+(`server/memory/app/pg_admission.py`). About a third of the commits rolled back at 2
+processes and over two fifths at 4; a write still moving at `LOOM_PG_ADMISSION_DEADLINE_MS`
+(3,000 ms) answers `ADMISSION_CONTENDED`, and `memory.set`'s p99, 2.5 to 3.0 s, sits at that
+deadline. Locking heads before advancing the generation would shorten a wait these runs did
+not see; it would not change what fails.
+
+**The ClickHouse control passes**: no 503 in any run, and `memory.set` at 1.1 to 1.6 s p99.
+Its writes take no namespace-wide lock and reach no verdict again at commit: same-key writes
+wait on the key's fence, and a write takes one stripe of each refusal scope (a forget every
+stripe of its user's), so the slowed send holds back only the writes that share a stripe
+with it.
+
+```bash
+B="env PYTHONPATH=$PWD .venv/bin/python bench/write_contention.py"
+$B serve --port 7961 --probe probe_7961.jsonl   # one per process, workers on the first
+$B slow-send --ms 100
+$B load --ports 7961 7962
+$B run --ports 7961 7962 --mode users --seconds 90 --out users.json   # or --mode dash
+$B report --run users.json --probe probe_*.jsonl --pg-log pg.log     # no --pg-log: control
+```
+
+The Postgres log is the server's output over the run's window, and each probe file holds
+only the lines the run added; the control's servers run with
+`LOOM_STORAGE_AUTHORITY=clickhouse` and no `LOOM_PG_DSN`.
+
 ### Documents at scale
 
 `bench/documents_scale.py` loads a synthetic document corpus straight into ClickHouse

@@ -1996,17 +1996,18 @@ local qualification is one host, ClickHouse latest in Docker, `postgres:16` with
 synchronous standby, the fake embedder, concurrency 5, 30 s per op
 (`scripts/ops/benchmark.py`). Control: the ClickHouse authority on the same build.
 
-| Gate                      | Threshold                                                                                                                                                                                          |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Isolation and correctness | no disclosure, lost acknowledged write, skipped protection, duplicate logical effect or resurrected erased content in the suites                                                                   |
-| Semantic admission        | concurrent writes of one fact under different keys: exactly one new fact                                                                                                                           |
-| `memory.get` latency      | p99 at most the control's, p50 at most 15 ms                                                                                                                                                       |
-| `memory.set` latency      | p99 below the control's                                                                                                                                                                            |
-| `memory.bulk_set` latency | p99 at most 1.10 × the control's                                                                                                                                                                   |
-| Parts                     | new parts of `loom.memory` and `loom.memory_embeddings` while `memory.set` runs: at most 1000 / `LOOM_PG_PUBLISH_INTERVAL_MS` a second each, per serving process and month of `created_at` written |
-| `memory.search` latency   | p99 at most 1.15 × the control's                                                                                                                                                                   |
-| Errors                    | no 5xx but explicit overload answers                                                                                                                                                               |
-| Delivery drain rate       | revisions `pg_delivery` publishes a second: below 116 fails; 116 to 347 passes below peak, recording (347 − rate) × 3,600, the backlog a peak hour adds; 347 or more keeps up at peak              |
+| Gate                       | Threshold                                                                                                                                                                                                                          |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Isolation and correctness  | no disclosure, lost acknowledged write, skipped protection, duplicate logical effect or resurrected erased content in the suites                                                                                                   |
+| Semantic admission         | concurrent writes of one fact under different keys: exactly one new fact                                                                                                                                                           |
+| `memory.get` latency       | p99 at most the control's, p50 at most 15 ms                                                                                                                                                                                       |
+| `memory.set` latency       | p99 below the control's                                                                                                                                                                                                            |
+| `memory.bulk_set` latency  | p99 at most 1.10 × the control's                                                                                                                                                                                                   |
+| Parts                      | new parts of `loom.memory` and `loom.memory_embeddings` while `memory.set` runs: at most 1000 / `LOOM_PG_PUBLISH_INTERVAL_MS` a second each, per serving process and month of `created_at` written                                 |
+| `memory.search` latency    | p99 at most 1.15 × the control's                                                                                                                                                                                                   |
+| Errors                     | no 5xx but explicit overload answers                                                                                                                                                                                               |
+| Delivery drain rate        | revisions `pg_delivery` publishes a second: below 116 fails; 116 to 347 passes below peak, recording (347 − rate) × 3,600, the backlog a peak hour adds; 347 or more keeps up at peak                                              |
+| Namespace write contention | the mixed concurrent-write profile at 2 and at 4 serving processes, each search-document send slowed 100 ms: every op under 1% 503s, no `ADMISSION_CONTENDED`, no lock wait over 200 ms on `memory_current` or `scope_generations` |
 
 The delivery drain rate is read over 20,000 new keys' deliveries interleaved over 500
 namespaces, so each claim batch spans 500 namespaces, from the worker's first pass until
@@ -2017,3 +2018,14 @@ measured](../benchmarks/results.md#delivery-drain-rate)). It is a drain, not an 
 concurrency and time per op do not apply, and it has no control, since its thresholds are
 absolute. They are a cell's write rate: a billion requests a day, a fifth of them writes,
 over 20 cells is 116 a second, and 347 at a peak of three times that.
+
+The namespace write-contention gate runs two profiles, writes spread over user ids and every
+write's user id left at `'-'`, each at 2 and at 4 serving processes behind a round-robin
+client, each run on fresh stores; a run in which ClickHouse refused a statement for memory
+is no verdict ([how it is measured](../benchmarks/results.md#namespace-write-contention)).
+Its control runs the same profile under the ClickHouse authority, judged on its answers
+alone, since that authority's writes wait on KeeperMap fences, not on Postgres rows. A wait
+over 200 ms on `scope_generations` or `memory_current` is a commit queued behind another's
+generation row or heads: a commit advances its namespace's generation before it locks its
+heads, so one held by a search-document send keeps the namespace's other commits waiting. A
+503 or an `ADMISSION_CONTENDED` is a write refused under load that a caller has to retry.

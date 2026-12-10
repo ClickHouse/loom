@@ -383,6 +383,15 @@ Latency, throughput and storage at scale.
   `make write-parity [BASE=<rev>] [AUTHORITY=clickhouse|postgres] [OUT=<file>]`
   (each authority in turn without `AUTHORITY`); `--noise-only`, `--keys`,
   `--versions-per-key` and `--calls-divisor` make a smaller run.
+- **`write_contention.py`** — namespace write contention: the mixed concurrent-write
+  profile over several server processes, with each insert into `loom.memory_embeddings`
+  slowed by a materialized view so a search-document send holds its heads (its KeeperMap
+  fence under the ClickHouse authority, the control) longer. Probes in each process time
+  how long memory commits and search-document sends hold their locks and count each
+  `memory.bulk_set` call's passes through its verdicts; the report adds the Postgres lock
+  waits past 200 ms and ClickHouse's memory refusals, and judges the release gate. Free
+  with the fake providers; point it only at a private ClickHouse and Postgres
+  ([results](../docs/benchmarks/results.md#namespace-write-contention)).
 - **`scale_load.py`** — memory at scale: loads synthetic memories straight into
   ClickHouse (`loom.memory`, `loom.memory_versions`, `loom.memory_embeddings`) and
   copies them into the Postgres authority's heads and revisions, in one namespace or
