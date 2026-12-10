@@ -43,7 +43,7 @@ def _fake_completion(
 ) -> list[tuple[float, dict[str, str]]]:
     from contextlib import asynccontextmanager
 
-    from server.core import pg
+    from server.core import pg, write_stamps
     from server.memory.store import pg_memory
 
     lag = _Instrument()
@@ -59,11 +59,13 @@ def _fake_completion(
 
     @asynccontextmanager
     async def transaction() -> Any:
-        yield _Conn()
+        with write_stamps.collecting():  # a clear notes its namespaces' stamps
+            yield _Conn()
         if not commits:
             raise pg.PostgresUnavailableError("the commit failed")
 
     monkeypatch.setattr(pg, "transaction", transaction)
+    locked = [{"org": "o", "namespace": "n", **r} for r in locked]
     try:
         asyncio.run(pg_memory.complete([("o", "n", 1)], pg_memory.SEARCH_DOC))
     except pg.PostgresUnavailableError:

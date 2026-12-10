@@ -3030,6 +3030,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_cli_curator.py` check how N reads N-1's answer; the mixed-version
      gate does not check this rule.
 
+164. **A namespace's write stamp** (`loom.namespace_write_stamps`, a Postgres table N-1
+     never reads, rules 1 and 9): N raises it before the commit of each clear of a
+     searched target and of each transaction that holds a direct ClickHouse write, and
+     after any other direct write. N-1 raises none, so while N-1 serves, a write it
+     cleared or wrote directly leaves no stamp. N keeps setting and reading the KeeperMap
+     write key, and keeps the re-reads that catch such a write, until N-1 no longer
+     serves: N+1 stops reading the key, and N+2 drops it under rule 8. A rollback needs
+     no step: N-1 ignores the table. `tests/unit/test_write_stamps.py` checks when N
+     raises it, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

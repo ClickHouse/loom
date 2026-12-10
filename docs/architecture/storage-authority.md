@@ -179,6 +179,7 @@ that moves it.
 | `loom.memory_revisions`                 | `(org, namespace, seq)`                                    | every committed row, append-only (a redaction scrubs one in place, and with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` the clearing pass clears a delivered one's payload past the horizon: [payload clearing](#payload-clearing)), with its hash-only audit row and its metadata in typed columns ([revision metadata](#revision-metadata))                                                       |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token; deleted when the last target lands                                                                                                                                                                   |
 | `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                              |
+| `loom.namespace_write_stamps`           | `(org, namespace)`                                         | when the namespace last received ClickHouse rows, on the Postgres clock, only raised ([search](#search))                                                                                                                                                                                                                                                                                |
 | `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, a lease and its token                                                                                                                                                                                                                                                       |
 | `loom.erased_memories`                  | `(org, namespace, memory_id)`                              | deletion evidence: the namespace and id of each memory an erasure removed, when, and when its publishers are quiet; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                                   |
 | `loom.idempotency_fences`               | `org`                                                      | when an erasure last removed the org's replay answers: the bound of its residue census                                                                                                                                                                                                                                                                                                  |
@@ -797,6 +798,28 @@ ClickHouse retrieves and ranks; Postgres says what is current
   ([lifecycle](memory-architecture.md#lifecycle)): one pass over the namespace's owed
   deliveries through the same index, each matched to its revision by primary key, lists the
   key's owed revisions; the wait then reads and claims only those, by primary key.
+- **Write stamp.** `loom.namespace_write_stamps` holds, per namespace, when it last
+  received ClickHouse rows, on the Postgres clock every replica shares
+  (`server/core/write_stamps.py`). The transaction that clears a delivery's memory row or
+  search document raises the stamps of the cleared deliveries' namespaces to
+  `GREATEST(stamp, statement_timestamp())`, after ClickHouse acknowledged the rows: not
+  `now()`, the transaction's start. A direct write, a ClickHouse insert no delivery
+  publishes (`loom.shared`, chunks, evidence, records, session summaries and the
+  `scope = 'shared'` vectors), raises its namespace's stamp on the connection of the
+  `pg.transaction()` block it runs in, before that block commits, so it takes no second
+  pooled connection; outside any block it raises it in a transaction of its own before
+  the insert returns. A raise leaves a stamp within a second (`SLACK_S`) of its
+  statement's time as it is: a raise holds the row's lock through the commit's standby
+  wait, so raising on every write would commit a namespace's writers one at a time. A
+  stamp may trail the namespace's last write by that second, so a reader must widen its
+  window by as much. A stamp Postgres does not answer fails the write with 503
+  `POSTGRES_UNAVAILABLE`, and a block that raises sends none. The stamp statement is the
+  last of its transaction and takes its rows in byte order, after every refusal,
+  delivery and head lock, so two writers cannot deadlock over stamps. A stamp is only
+  raised, never lowered or deleted, and holds no content, so erasure leaves it. It is
+  kept for the barrier's choice of sequential reads; until the barrier reads it, the
+  KeeperMap write key and the re-reads make that choice
+  ([rolling-upgrade rule 164](rolling-upgrades.md#the-rules)).
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
   rejected, `high` nor redacted, and the revision its document was built from, the

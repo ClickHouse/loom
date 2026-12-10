@@ -641,6 +641,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "no tenant data; swept a day after the process stops reading."
     ),
     "loom.scope_generations": "a counter per (org, scope); no content.",
+    "loom.namespace_write_stamps": (
+        "the last ClickHouse write time per (org, namespace) on the Postgres clock; no "
+        "content; erasure raises and deletes none."
+    ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
         "content; deleted by erasure (`_erase_once`) and, when a racing fold adds one "
