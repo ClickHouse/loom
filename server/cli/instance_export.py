@@ -533,11 +533,12 @@ async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[s
     with w.section("memory_refusals") as sink:
         for org, names in content.items():
             if pg.enabled():
+                # Hint rows stay behind: the importer's insert writes its own.
                 async with pg.transaction() as conn:
                     async for r in conn.cursor(
                         f"SELECT {cols} FROM loom.memory_refusals WHERE org = $1 AND "
-                        "(scope_kind = 'user_id' OR (scope_kind = ANY($2::text[]) "
-                        "AND scope_value = ANY($3::text[])))",
+                        "kind <> 'unmarked' AND (scope_kind = 'user_id' OR "
+                        "(scope_kind = ANY($2::text[]) AND scope_value = ANY($3::text[])))",
                         org,
                         list(_NAMESPACE_SCOPES),
                         names,
