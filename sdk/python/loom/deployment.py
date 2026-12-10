@@ -88,6 +88,10 @@ class DeploymentClient:
     async def retry_models(self, config_id: str) -> dict[str, Any]:
         return await self._call("POST", "/v1/admin/models/retry", {"config_id": config_id})
 
+    async def discard_models(self, config_id: str) -> dict[str, Any]:
+        """Give up a failed model change that never replaced a live table."""
+        return await self._call("POST", "/v1/admin/models/discard", {"config_id": config_id})
+
     async def release_claim(self, org: str, namespace: str, reason: str) -> dict[str, Any]:
         """Release a self-signup claim: revoke its grants, clear the owner, deactivate it."""
         return await self._call(

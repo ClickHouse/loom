@@ -198,14 +198,24 @@ def _per_namespace(
         return default
     cases: list[str] = []
     for ovr in with_days:
-        cases.append(
-            f"org = {_sql_quote(ovr['org'])} AND namespace = {_sql_quote(ovr['namespace'])}"
-        )
+        cases.append(_namespace_case(ovr["org"], ovr["namespace"]))
         cases.append(per_row_expr(int(ovr[field])))
     for org, days in orgs:
         cases.append(f"org = {_sql_quote(org)}")
         cases.append(per_row_expr(days))
     return f"multiIf({', '.join(cases)}, {default})"
+
+
+def _namespace_case(org: str, namespace: str) -> str:
+    return f"org = {_sql_quote(org)} AND namespace = {_sql_quote(namespace)}"
+
+
+def _expires(target: RetentionTarget, days: int) -> str:
+    """When a row of `target` expires under a retention of `days`."""
+    if target.table == "loom.memory":
+        # caller expires_at wins; operator N-day backstops rows without one
+        return f"coalesce(expires_at, created_at + INTERVAL {days} DAY)"
+    return f"{target.ttl_column_expr} + INTERVAL {days} DAY"
 
 
 def _retention_clause(
@@ -216,18 +226,11 @@ def _retention_clause(
     org_defaults: dict[str, int] | None = None,
 ) -> str | None:
     """DELETE-side TTL expression; None if nothing should expire."""
-
-    def per_row_expr(days: int) -> str:
-        if target.table == "loom.memory":
-            # caller expires_at wins; operator N-day backstops rows without one
-            return f"coalesce(expires_at, created_at + INTERVAL {days} DAY)"
-        return f"{target.ttl_column_expr} + INTERVAL {days} DAY"
-
     expr = _per_namespace(
         namespace_overrides,
         "retention_days",
         global_days=global_days,
-        per_row_expr=per_row_expr,
+        per_row_expr=lambda days: _expires(target, days),
         org_defaults=org_defaults,
     )
     return None if expr is None else f"{expr} DELETE"
@@ -700,15 +703,38 @@ async def current_ttl_matches(ch: Any, table: str, alter_sql: str) -> bool | Non
     boot piles up TTL mutations per table and draws code 517 ("previous
     mutations not finished") once a rewrite outlives the next restart."""
     try:
-        current = await current_ttl(ch, table)
-        if not current:
+        have = await installed_ttl(ch, table)
+        if not have:
             return False
         want = await _formatted(ch, alter_sql)
-        have = await _formatted(ch, f"ALTER TABLE {table} MODIFY TTL {current}")
         return bool(want) and want == have
     except Exception as e:  # noqa: BLE001 — the comparison never blocks the ALTER
         log.warning("retention/tiering: TTL comparison failed for %s (%s); applying", table, e)
         return None
+
+
+async def installed_ttl(ch: Any, table: str) -> str:
+    """`table`'s installed TTL after ClickHouse's formatter, as `retention_case` is;
+    '' when it has none. Raises when it cannot be read."""
+    current = await current_ttl(ch, table)
+    return await _formatted(ch, f"ALTER TABLE {table} MODIFY TTL {current}") if current else ""
+
+
+async def retention_case(ch: Any, table: str, org: str, namespace: str, days: int) -> str:
+    """The case that gives (`org`, `namespace`) a retention of `days` in `table`'s clause
+    that names each namespace, after ClickHouse's formatter. `carries` finds it in an
+    installed TTL whatever the rest of the clause holds, which depends on the other
+    namespaces and on the settings of the process that planned it."""
+    target = next(t for t in TARGETS if t.table == table)
+    case = f"{_namespace_case(org, namespace)}, {_expires(target, days)}"
+    formatted = await _formatted(ch, f"SELECT multiIf({case}, 0)")
+    return formatted.removeprefix("SELECT multiIf(").removesuffix(", 0)")
+
+
+def carries(installed: str, case: str) -> bool:
+    """Whether a formatted TTL (`installed_ttl`) holds a formatted case: the first of a
+    `multiIf` or a later one, always followed by another argument."""
+    return f"multiIf({case}, " in installed or f", {case}, " in installed
 
 
 MATERIALIZE_OFF = " SETTINGS materialize_ttl_after_modify = 0"
@@ -866,11 +892,13 @@ __all__ = [
     "alter_statement",
     "apply",
     "backfilled_stamps",
+    "carries",
     "compute_alters",
     "current_ttl",
     "current_ttl_matches",
     "fetch_namespace_overrides",
     "fetch_org_defaults",
+    "installed_ttl",
     "lengthens_retention",
     "lowers_retention",
     "namespace_retention_applies",
@@ -878,6 +906,7 @@ __all__ = [
     "org_lowers_retention",
     "planned_alters",
     "reading_stamps",
+    "retention_case",
     "stamp_targets",
     "warm_volume_tables",
 ]

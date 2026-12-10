@@ -184,7 +184,7 @@ nothing. `--ablation with-without`, the default when the plugin resolves, report
 often the same prompt without the plugin trips the same graders.
 
 The framework has no script grader, so the namespace-level grade is a second command.
-With `--mocks off --allow-real-servers --allow-tools "mcp__plugin_loom_loom__*"`, a
+With `--mocks off --allow-real-servers --allow-tools "mcp__plugin_clickhouse-loom_loom__*"`, a
 writer token in `LOOM_API_KEY` and no `--scaffold` (its scripts refuse where a server
 answers), the agent writes to the case's namespace, and
 `bench/skill_eval.py --task <case> --runner manual --audit-only` grades it. In such a run

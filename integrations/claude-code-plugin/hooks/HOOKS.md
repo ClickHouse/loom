@@ -2433,7 +2433,7 @@ its `run.complete` and exits at once.
 
 ## Settings
 
-Install-time options (`claude plugin install loom@loom --config key=value`)
+Install-time options (`claude plugin install clickhouse-loom@loom --config key=value`)
 reach the hooks as `CLAUDE_PLUGIN_OPTION_<KEY>`: `server_url`, `token`,
 `local_first`, `prompt_pack`, `prompt_recall`, `prompt_context` ([what a prompt
 gets](#what-a-prompt-gets)), `stop_test_gate` (**loom-test-gate**, above),

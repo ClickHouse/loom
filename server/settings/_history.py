@@ -210,4 +210,29 @@ DEFAULT_CHANGES: tuple[DefaultChange, ...] = (
             "ones it keeps idle. The first statement after an idle spell pays the connect."
         ),
     ),
+    DefaultChange(
+        version="1.5.0",
+        name="observe_skip_tools",
+        old=(
+            "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,"
+            "loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,"
+            "ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,"
+            "TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree"
+        ),
+        new=(
+            "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,"
+            "loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,"
+            "loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,"
+            "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,"
+            "ExitPlanMode,EnterWorktree,ExitWorktree"
+        ),
+        why=(
+            "Claude Code names this plugin's tools mcp__plugin_clickhouse-loom_loom__*, "
+            "which mcp__plugin_loom* does not match. mcp__plugin_loom* stays, so "
+            "mcp__plugin_loom_loom__* from the Codex plugin and from a Claude Code "
+            "install recorded as loom@loom is still stored content-less. A deployment "
+            "that sets LOOM_OBSERVE_SKIP_TOOLS keeps its own list and should add "
+            "mcp__plugin_clickhouse-loom*."
+        ),
+    ),
 )

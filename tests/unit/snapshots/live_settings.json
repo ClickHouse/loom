@@ -81,6 +81,8 @@
  "conversation_search_excerpt_chars",
  "conversation_search_min_similarity",
  "copy_rule_runs_enabled",
+ "copy_rule_runs_max_runs_per_pass",
+ "copy_rule_runs_pass_seconds",
  "cost_budget_alert_share",
  "curator_cadence_seconds",
  "curator_cap_share",

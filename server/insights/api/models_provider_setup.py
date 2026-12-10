@@ -150,6 +150,10 @@ class ProviderRetryInput(SetupModel):
     config_id: UUID
 
 
+class ProviderDiscardInput(SetupModel):
+    config_id: UUID
+
+
 class ProviderCheck(SetupModel):
     role: Literal["llm", "embedding"]
     provider: str

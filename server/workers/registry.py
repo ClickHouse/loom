@@ -375,8 +375,15 @@ _WORKERS: tuple[_Worker, ...] = (
     _Worker("namespace_reminder", "server.memory.workers.namespace_reminder", None, 3600),
     # Always on: each pass reads the live switch `copy_rule_runs_enabled`, which a row
     # here would read once at boot. A pass with no rule due is two statements: the fleet
-    # read and the due read.
-    _Worker("copy_rule_runs", "server.memory.workers.copy_rule_runs", None, 900),
+    # read and the due read. A pass that left due rules and moved them is followed by
+    # the next one after the behind interval.
+    _Worker(
+        "copy_rule_runs",
+        "server.memory.workers.copy_rule_runs",
+        None,
+        900,
+        behind_interval="copy_rule_runs_behind_interval_seconds",
+    ),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",

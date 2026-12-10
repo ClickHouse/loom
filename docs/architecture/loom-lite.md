@@ -154,18 +154,19 @@ names it as `LOOM_ENV_FILE`, and `loom lite` reads no start-directory `.env`) an
 settings file each win over them, and the model settings saved in the dashboard and the
 live settings changed under Admin → Settings win over all of those.
 
-| Setting                          | Value                        | Why                                                     |
-| -------------------------------- | ---------------------------- | ------------------------------------------------------- |
-| `LOOM_AUTH_REQUIRED`             | `false`                      | one user, no sign-in; the server binds `127.0.0.1`      |
-| `LOOM_SELF_SIGNUP`               | `open`                       | with sign-in on, people sign up in the dashboard        |
-| `LOOM_EMBEDDING_MODEL`           | `local`                      | fastembed on the CPU, no API key                        |
-| `LOOM_LOCAL_EMBEDDING_MODEL_DIR` | `~/.loom/models`             | one copy of a model for every directory                 |
-| `LOOM_BACKGROUND_WORKERS`        | `on`                         | the one process runs the workers                        |
-| `LOOM_SHUTDOWN_READY_DELAY_S`    | `0`                          | no load balancer to drain                               |
-| `LOOM_ASSISTANT_ENABLED`         | `true`                       | Ask AI, free on the machine's own model server          |
-| `LOOM_ASSISTANT_PROVIDER`        | `local`                      | Ollama's address, the `LOOM_LOCAL_LLM_BASE_URL` default |
-| `LOOM_ASSISTANT_MODEL`           | `qwen3:8b`                   | calls tools and cites on a laptop                       |
-| `LOOM_CODE_REPOS_ROOT`           | `<data>/var/code_repos/self` | not wherever `loom lite` was started                    |
+| Setting                                       | Value                        | Why                                                                  |
+| --------------------------------------------- | ---------------------------- | -------------------------------------------------------------------- |
+| `LOOM_AUTH_REQUIRED`                          | `false`                      | one user, no sign-in; the server binds `127.0.0.1`                   |
+| `LOOM_SELF_SIGNUP`                            | `open`                       | with sign-in on, people sign up in the dashboard                     |
+| `LOOM_EMBEDDING_MODEL`                        | `local`                      | fastembed on the CPU, no API key                                     |
+| `LOOM_LOCAL_EMBEDDING_MODEL_DIR`              | `~/.loom/models`             | one copy of a model for every directory                              |
+| `LOOM_BACKGROUND_WORKERS`                     | `on`                         | the one process runs the workers                                     |
+| `LOOM_SHUTDOWN_READY_DELAY_S`                 | `0`                          | no load balancer to drain                                            |
+| `LOOM_ASSISTANT_ENABLED`                      | `true`                       | Ask AI, free on the machine's own model server                       |
+| `LOOM_ASSISTANT_PROVIDER`                     | `local`                      | Ollama's address, the `LOOM_LOCAL_LLM_BASE_URL` default              |
+| `LOOM_ASSISTANT_MODEL`                        | `qwen3:8b`                   | calls tools and cites on a laptop                                    |
+| `LOOM_CODE_REPOS_ROOT`                        | `<data>/var/code_repos/self` | not wherever `loom lite` was started                                 |
+| `LOOM_COPY_RULE_RUNS_BEHIND_INTERVAL_SECONDS` | `900`                        | requests share the one process: a copy rule backlog waits 15 minutes |
 
 The code plane's other working directories (`LOOM_CODE_SCIP_CHECKOUT_DIR`,
 `LOOM_CODE_SCIP_LOCK_DIR`, `LOOM_CODE_SCIP_GO_MODCACHE`) move under `<data>/var/` too

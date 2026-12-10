@@ -29,8 +29,9 @@ from scripts.codegen.common import ROOT
 SOURCE = ROOT / "integrations" / "claude-code-plugin" / "skills"
 _FRONTMATTER = re.compile(r"\A---\n.*?\n---\n+", re.DOTALL)
 # What only the plugin gives: its hooks, the primer they print, the plugin
-# itself, its slash commands (`/loom-…`, `/loom:…`, `$loom-…`) and its scripts.
-_PLUGIN_ONLY = r"\bhooks?\b|\bprimer\b|\bplugin|[/$]loom[-:]|\.mjs\b|\.sh\b"
+# itself, its slash commands (`/loom-…`, `/clickhouse-loom:…`, `/loom:…`,
+# `$loom-…`) and its scripts.
+_PLUGIN_ONLY = r"\bhooks?\b|\bprimer\b|\bplugin|/clickhouse-loom:|[/$]loom[-:]|\.mjs\b|\.sh\b"
 
 
 class Edit(NamedTuple):

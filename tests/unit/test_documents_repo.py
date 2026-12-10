@@ -585,3 +585,111 @@ async def test_under_postgres_an_address_check_reads_heads_without_their_rows(
     assert (("kb://head", "") in known) is owed
     assert all("h.row" not in sql for sql in statements)
     assert all("content" not in sql for sql, _ in ch.query_all_calls)
+
+
+@pytest.fixture
+def tally(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The ClickHouse authority with a documents limit, the org's tally at 1 (usage clamps
+    at zero, so a -1 shows only above it), and a head read that answers `heads` in order."""
+    from server.core import org_quota, pg
+    from server.knowledge.store import documents
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    org_quota.set_limit("o", org_quota.DOCUMENTS, 5)
+    org_quota.record("o", org_quota.DOCUMENTS, 1)
+    state: dict[str, Any] = {"heads": [], "reads": 0}
+
+    async def head(*args: Any, **kwargs: Any) -> DocumentRow | None:
+        state["reads"] += 1
+        answer = state["heads"].pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(documents, "get_one", head)
+    yield state
+    org_quota.reset()
+
+
+def _head(version: int, *, deleted: bool = False) -> DocumentRow:
+    fields = {**_doc_row(), "org": "o", "version": version}
+    if deleted:
+        fields["superseded_at"] = datetime(2026, 5, 2)
+    return DocumentRow.model_validate(fields)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("head", "counted"), [(4, True), (5, False), (None, False)])
+async def test_head_is_counted_compares_the_heads_version(
+    tally: dict[str, Any], head: int | None, counted: bool
+) -> None:
+    from server.knowledge.store import documents
+
+    tally["heads"] = [_head(head) if head is not None else None]
+    assert await documents.head_is_counted("o", "ns", "u", 4) is counted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [True, False])
+async def test_head_is_counted_reads_nothing_without_a_tally_to_correct(
+    tally: dict[str, Any], monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Under the Postgres authority drop_version counts the head off; with no limit the
+    tally counts nothing."""
+    from server.core import org_quota, pg
+    from server.knowledge.store import documents
+
+    if postgres:
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+    else:
+        org_quota.clear_limit("o", org_quota.DOCUMENTS)
+    assert await documents.head_is_counted("o", "ns", "u", 4) is False
+    assert tally["reads"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("head", "usage"),
+    [
+        (None, 0),
+        (_head(3, deleted=True), 0),  # the row the deleted version went over
+        (_head(5), 1),  # a write landed over it: the take's +1 counts that source
+        (_head(5, deleted=True), 1),  # a delete over it counted itself off
+    ],
+)
+async def test_count_off_counts_a_source_off_only_when_nothing_else_did(
+    tally: dict[str, Any], head: DocumentRow | None, usage: int
+) -> None:
+    from server.core import org_quota
+    from server.knowledge.store import documents
+
+    tally["heads"] = [head]
+    await documents.count_off("o", "ns", "u", 4)
+    assert org_quota.usage("o", org_quota.DOCUMENTS) == usage
+
+
+@pytest.mark.asyncio
+async def test_a_head_read_that_fails_counts_nothing_and_raises_nothing(
+    tally: dict[str, Any],
+) -> None:
+    from server.core import org_quota
+    from server.knowledge.store import documents
+
+    tally["heads"] = [TimeoutError("read timed out"), TimeoutError("read timed out")]
+    assert await documents.head_is_counted("o", "ns", "u", 4) is False
+    await documents.count_off("o", "ns", "u", 4)
+    assert org_quota.usage("o", org_quota.DOCUMENTS) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_of_the_head_read_still_propagates(tally: dict[str, Any]) -> None:
+    import asyncio
+
+    from server.knowledge.store import documents
+
+    tally["heads"] = [asyncio.CancelledError(), asyncio.CancelledError()]
+    with pytest.raises(asyncio.CancelledError):
+        await documents.head_is_counted("o", "ns", "u", 4)
+    with pytest.raises(asyncio.CancelledError):
+        await documents.count_off("o", "ns", "u", 4)

@@ -1319,10 +1319,12 @@ def test_loom_connect_installs_the_claude_code_plugin(
     assert result.returncode == 0, result.stderr
     calls = claude.read_text().splitlines()
     assert "plugin marketplace add ClickHouse/loom" in calls
-    assert (
-        "plugin install loom@loom --config "
-        "server_url=http://localhost:28977/mcp?toolset=coding&schema_profile=plugin" in calls
+    plugin_install = (
+        "plugin install clickhouse-loom@loom --config "
+        "server_url=http://localhost:28977/mcp?toolset=coding&schema_profile=plugin"
     )
+    # a marketplace added before may not list clickhouse-loom until it is refreshed
+    assert calls.index("plugin marketplace update loom") < calls.index(plugin_install)
     assert "mcp list" not in calls
     assert "Claude Code: connected to http://localhost:28977" in result.stdout
     assert "Connected: Claude Code." in result.stdout
@@ -1341,11 +1343,41 @@ def test_a_claude_plugin_from_before_is_left_as_it_is(
     assert result.returncode == 0, result.stderr
     assert claude.read_text().splitlines() == ["plugin list"]
     assert (
-        f'--config "server_url=http://localhost:{port}/mcp?toolset=coding&schema_profile=plugin"` points it here'
+        "claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom "
+        f'--config "server_url=http://localhost:{port}/mcp?toolset=coding&schema_profile=plugin"'
         in result.stdout
     )
+    assert "both load" in result.stdout
     assert "Connected:" not in result.stdout
     assert "Your agents keep the Loom setup they had." in result.stdout
+
+
+def test_both_claude_plugins_listed_name_the_old_one(
+    install, installer_env: dict[str, str]
+) -> None:
+    run, _ = install
+    _start_stubs(installer_env)
+    listing = "  ❯ clickhouse-loom@loom\\n  ❯ loom@loom\\n    Status: ✔ enabled"
+    _agent_cli(installer_env, "claude", listing)
+    result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
+    assert result.returncode == 0, result.stderr
+    assert "claude plugin uninstall loom@loom" in result.stdout
+
+
+def test_a_clickhouse_loom_plugin_is_left_as_it_is(install, installer_env: dict[str, str]) -> None:
+    """An install of the renamed plugin is reconfigured in place, not removed."""
+    run, _ = install
+    _start_stubs(installer_env)
+    claude = _agent_cli(installer_env, "claude", "  ❯ clickhouse-loom@loom\\n    Status: ✔ enabled")
+    result = run(LOOM_SKIP_START="0", LOOM_CONNECT="claude-code", LOOM_PORT="7777")
+    assert result.returncode == 0, result.stderr
+    assert claude.read_text().splitlines() == ["plugin list"]
+    assert "uninstall" not in result.stdout
+    assert (
+        'claude plugin install clickhouse-loom@loom --config "server_url='
+        'http://localhost:7777/mcp?toolset=coding&schema_profile=plugin"` points it here'
+        in result.stdout
+    )
 
 
 def test_without_a_terminal_or_loom_connect_no_agent_is_changed(
@@ -1445,7 +1477,7 @@ def test_loom_connect_all_connects_every_client(install, installer_env: dict[str
     result = run(LOOM_SKIP_START="0", LOOM_CONNECT="all")
     assert result.returncode == 0, result.stderr
     assert (
-        "plugin install loom@loom --config "
+        "plugin install clickhouse-loom@loom --config "
         "server_url=http://localhost:7777/mcp?toolset=coding&schema_profile=plugin"
         in (claude.read_text().splitlines())
     )
@@ -1579,7 +1611,7 @@ def test_a_linux_terminal_with_no_display_opens_no_dashboard(installer_env: dict
         (
             "claude",
             "claude-code",
-            "claude plugin marketplace add ClickHouse/loom; claude plugin install loom@loom"
+            "claude plugin marketplace add ClickHouse/loom; claude plugin install clickhouse-loom@loom"
             ' --config "server_url=http://localhost:7777/mcp?toolset=coding&schema_profile=plugin"',
         ),
         (
@@ -1613,7 +1645,7 @@ def test_a_terminal_is_asked_before_an_agent_is_connected(
     seen = _on_terminal({**env, "LOOM_SKIP_START": "0"}, [], b"[Y/n]", answer)
     assert b"Connect Claude Code to Loom? [Y/n]" in seen
     installed = (
-        "plugin install loom@loom --config "
+        "plugin install clickhouse-loom@loom --config "
         "server_url=http://localhost:7777/mcp?toolset=coding&schema_profile=plugin"
     )
     assert (installed in claude.read_text().splitlines()) == installs
