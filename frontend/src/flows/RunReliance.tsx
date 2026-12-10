@@ -399,25 +399,24 @@ function itemRow(item: Placed, home: string, elsewhere: boolean, text: boolean, 
       { label: label ? <Badge text={label} state="neutral" size="sm" ellipsisContent={false} /> : null },
       { label: <ListTime time={item.last_served_at} quiet className="text-text-muted" /> },
       ...(text ? [{ label: <AsServed item={item} /> }, { label: <Now item={item} /> }] : []),
-      ...(run ? [{ label: reportable(item) ? <ReportItem item={item} run={run} /> : null }] : []),
+      ...(run ? [{ label: reportable(item) ? <ReportItem item={item} home={home} run={run} /> : null }] : []),
     ],
   };
 }
 
 /** "Report a problem…" on a row. The list holds what the run read, not what the item holds
  *  now, so the write it hands over names no revision: the dialog reads the item and files
- *  the revision it has now, with the run's id and the revisions the run read. A memory is
+ *  the revision it has now, with the revisions the run read of a document. A memory is
  *  read under every agent, as its chip opens it. */
-function ReportItem({ item, run }: { item: Placed; run: Run }) {
-  // A revision on record without its version may be the one the item has now: the list
-  // then hands over no revisions, and the dialog does not say that the item changed.
-  const read = useMemo(
-    () =>
-      item.revisions.some((revision) => revision.versions.length === 0)
-        ? null
-        : item.revisions.flatMap((revision) => revision.versions),
-    [item.revisions],
-  );
+function ReportItem({ item, home, run }: { item: Placed; home: string; run: Run }) {
+  // A memory's recorded version can be its search document's or a shared copy's, which
+  // memory.get never serves: only a document's revision shows a change. A revision on
+  // record without its number may be the one the document has now: the list then hands
+  // over no revisions, and the dialog does not say that the item changed.
+  const read =
+    item.kind !== "document" || item.revisions.some((revision) => revision.versions.length === 0)
+      ? null
+      : item.revisions.flatMap((revision) => revision.versions);
   return (
     <ReportProblemButton
       place={{ org: run.org, namespace: item.namespace }}
@@ -427,7 +426,8 @@ function ReportItem({ item, run }: { item: Placed; run: Run }) {
       read={{
         write: item.kind === "document" ? { kind: "document", docId: "", revision: 0 } : { kind: "memory", sha256: "" },
       }}
-      run={{ id: run.id, read }}
+      // A report names a run of its own namespace: the server refuses another's as not found.
+      run={{ id: item.namespace === home ? run.id : undefined, read }}
     />
   );
 }

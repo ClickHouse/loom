@@ -3458,9 +3458,9 @@ document row of a run's [read list](runs.md#what-a-run-read). The dialog asks wh
 item is incorrect or out of date, what is wrong and, optionally, what it should say. It
 files the report in the namespace that holds the item, about the revision on screen, and
 changes nothing else. It then says whether the report was filed, was already filed and is
-still open, or was not filed because a report in the same words is closed, and links to
-the report. It takes the writer role on the namespace that holds the item
-([how the dashboard files a report](../architecture/knowledge-reports.md#dashboard)).
+taken or waits for evidence, or was not filed because a report in the same words is
+closed, and links to the report. It takes the writer role on the namespace that holds the
+item ([how the dashboard files a report](../architecture/knowledge-reports.md#dashboard)).
 
 In the dashboard, the Review queue's [Reports tab](dashboard.md#the-review-queue) opens a
 report with the acts its state allows. An admin takes or releases it, asks its reporter

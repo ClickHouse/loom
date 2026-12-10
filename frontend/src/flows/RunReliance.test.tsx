@@ -746,6 +746,8 @@ describe("RunReliance", () => {
         }),
       );
     }
+    const AS_NOW = "This report is about the item as it reads now.";
+    const SINCE = "This item changed since the run read it.";
     const filed = () => Response.json({ report_id: "rep-1", state: "open", version: 1 });
     /** The memory as `memory.get` serves it now, at `version`. */
     const memoryNow = (version: string) => () =>
@@ -824,28 +826,42 @@ describe("RunReliance", () => {
       expect(sentTo("knowledge.reports.submit")[0].target_version).toBe(V2);
     });
 
-    // Fails when the sentence shows for an item the run read as it is now, or is missing
+    // Fails when the sentence shows for a document the run read as it is now, or is missing
     // for one that changed.
-    it("says the item changed since the run read it", async () => {
-      const AS_NOW = "This report is about the item as it reads now.";
-      const SINCE = "This item changed since the run read it.";
-      serve({ "memory.get": memoryNow(V2) });
-      getRunReliance.mockResolvedValue(answer([item({ revisions: [{ versions: [V1] }] })]));
+    it("says a document changed since the run read it", async () => {
+      const guide = (revisions: RunRelianceItem["revisions"]) =>
+        answer([item({ kind: "document", key: "file:///guide.md", revisions })]);
+      serve({
+        "knowledge.get": () =>
+          Response.json({ found: true, source_uri: "file:///guide.md", doc_id: "doc-4", revision: 4 }),
+      });
+      getRunReliance.mockResolvedValue(guide([{ versions: ["3"] }]));
       render(<RunReliance identity={identity} runId="r1" />);
-      await report("deploy_window");
+      await report("file:///guide.md");
       expect(await screen.findByText(`${AS_NOW} ${SINCE}`)).toBeVisible();
       cleanup();
 
-      // The second of two revisions the run read is the one the item has now.
-      getRunReliance.mockResolvedValue(answer([item({ revisions: [{ versions: [V2] }, { versions: [V1] }] })]));
+      // The second of two revisions the run read is the one the document has now.
+      getRunReliance.mockResolvedValue(guide([{ versions: ["4"] }, { versions: ["3"] }]));
       render(<RunReliance identity={identity} runId="r1" />);
-      await report("deploy_window");
+      await report("file:///guide.md");
       expect(await screen.findByText(AS_NOW)).toBeVisible();
       expect(screen.queryByText(SINCE, { exact: false })).toBeNull();
       cleanup();
 
-      // A read on record without its version may be of the revision the item has now.
-      getRunReliance.mockResolvedValue(answer([item({ revisions: [{ versions: [] }, { versions: [V1] }] })]));
+      // A read on record without its revision may be of the one the document has now.
+      getRunReliance.mockResolvedValue(guide([{ versions: [] }, { versions: ["3"] }]));
+      render(<RunReliance identity={identity} runId="r1" />);
+      await report("file:///guide.md");
+      expect(await screen.findByText(AS_NOW)).toBeVisible();
+      expect(screen.queryByText(SINCE, { exact: false })).toBeNull();
+    });
+
+    // Fails when a memory's recorded version is compared with the row's: a search hit
+    // records the search document's version and a shared-scope hit the shared copy's.
+    it("never says a memory changed since the run read it", async () => {
+      serve({ "memory.get": memoryNow(V2) });
+      getRunReliance.mockResolvedValue(answer([item({ revisions: [{ versions: [V1] }] })]));
       render(<RunReliance identity={identity} runId="r1" />);
       await report("deploy_window");
       expect(await screen.findByText(AS_NOW)).toBeVisible();
@@ -900,7 +916,8 @@ describe("RunReliance", () => {
       expect(sentTo("knowledge.reports.submit")).toEqual([]);
     });
 
-    // Fails when an item of another namespace is read or reported in the run's namespace.
+    // Fails when an item of another namespace is read or reported in the run's namespace,
+    // or when its report names the run: the server refuses a run of another namespace.
     it("reports an item of another namespace in that namespace", async () => {
       useStore.setState({ myNamespaces: [mine("team", { role: "writer" }), mine("platform", { role: "writer" })] });
       serve({
@@ -929,7 +946,6 @@ describe("RunReliance", () => {
           target_doc_id: "doc-4",
           target_version: 4,
           problem: "The window is Tuesday.",
-          run_id: "r1",
         },
       ]);
     });

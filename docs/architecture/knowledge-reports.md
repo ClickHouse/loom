@@ -548,22 +548,26 @@ passage found in another place and an item a run read in another namespace are r
 there, and the control is unavailable, with the role it needs, to a person who is not a
 writer of that namespace. What names the revision depends on where the dialog opens:
 
-| Opened from                               | The report names                                                                                                                                               |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A memory's **More** menu                  | The row on screen under its identity tuple, with the `version_text` and `content_sha256` the drawer's `memory.get` served. The dialog reads nothing.           |
-| A hit of the Library's **Find a passage** | The revision the hit cites, and the `doc_id` the dialog reads with `knowledge.get` in the hit's namespace, since a hit carries none.                           |
-| A row of a run's **What this run read**   | The item as it reads now: the dialog reads it with `memory.get` (under every agent) or `knowledge.get` and sends that revision, with the run's id as `run_id`. |
+| Opened from                               | The report names                                                                                                                                                                                       |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| A memory's **More** menu                  | The row on screen under its identity tuple, with the `version_text` and `content_sha256` the drawer's `memory.get` served. The dialog reads nothing.                                                   |
+| A hit of the Library's **Find a passage** | The revision the hit cites, and the `doc_id` the dialog reads with `knowledge.get` in the hit's namespace, since a hit carries none.                                                                   |
+| A row of a run's **What this run read**   | The item as it reads now: the dialog reads it with `memory.get` (under every agent) or `knowledge.get` and sends that revision, with the run's id as `run_id` when the run's namespace holds the item. |
 
 A memory's version is sent as the decimal text the read served and never passes through a
-number. From a run's read list the dialog says that the report is about the item as it
-reads now, and that the item changed since the run read it when the revision it read is
-not among those the run was served. It says the first alone when a read of the item is on
-record without its version, since that read may be of the revision the item has now. The
-report names the item as it reads now because the read record holds no `doc_id`, and for
-a shared copy it holds the copy's version, so the record cannot name what a report is
-about. A row with no revision listed, and a row that is neither a memory nor a document,
-offers no report. An item that the read no longer finds shows that it is gone and files
-nothing.
+number. A report names a run of its own namespace, and the server refuses another's as
+not found, so a report filed in a namespace other than the run's sends no `run_id`. From
+a run's read list the dialog says that the report is about the item as it reads now, and
+for a document that it changed since the run read it when the revision the dialog read is
+not among those the run was served. It says the first alone for a document with a read on
+record without its revision, since that read may be of the revision the document has now,
+and for every memory: a memory's recorded version can be its search document's or a
+shared copy's ([the version and the hash](read-receipts.md#the-version-and-the-hash)),
+which `memory.get` never serves, so it cannot show that the memory changed. The report
+names the item as it reads now for the same reason, and because the read record holds no
+`doc_id`: the record cannot name what a report is about. A row with no revision listed,
+and a row that is neither a memory nor a document, offers no report. An item that the
+read no longer finds shows that it is gone and files nothing.
 
 The dialog sends an `Idempotency-Key` that it keeps for as long as the words stay the
 same, so a second press and a retry after a failure file nothing more; other words take

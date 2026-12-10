@@ -248,11 +248,14 @@ run's namespace alone.
 
 Each memory and document row with a revision listed offers **Report a problem…**, which
 files a [problem report](knowledge.md#knowledge-reports) about the item in the namespace
-that holds it, with the run's id. The report is about the item as it reads now, not the
-revision the run was served: the dialog reads the item, sends the revision it has now,
-and says when that revision is not among those the run read, unless a read of the item
-is on record without its version. A row with no revision listed and a skill's row offer
-no report, and an item that is gone files none.
+that holds it. A report of an item the run's namespace holds names the run; one filed in
+another namespace names none, since a report names a run of its own namespace. The report
+is about the item as it reads now, not the revision the run was served: the dialog reads
+the item, sends the revision it has now, and for a document says when that revision is
+not among those the run read, unless a read of it is on record without its revision. For
+a memory it says only that the report is about the item as it reads now: a recorded
+version can be its search document's or a shared copy's. A row with no revision listed
+and a skill's row offer no report, and an item that is gone files none.
 
 ### What is listed
 

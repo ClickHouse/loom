@@ -80,10 +80,11 @@ export interface ReportProblemProps {
   read: { write: ReviewedWrite };
   /** The user and session of a memory row that is not the namespace's shared one. */
   owner?: { user_id: string; session_id: string };
-  /** A report from a run's read list: the run's id, and the revisions the run read. `read`
-   *  is null when a read is on record without its version: the record then cannot show
-   *  that the item changed. */
-  run?: { id: string; read: readonly string[] | null };
+  /** A report from a run's read list: the run's id when the run's namespace holds the
+   *  item, and the revisions the run read. `read` is null when the record cannot show that
+   *  the item changed: for a memory, and for a document with a read on record without its
+   *  revision. */
+  run?: { id?: string; read: readonly string[] | null };
   onClose: () => void;
 }
 
@@ -157,9 +158,10 @@ async function readNow(
  * nothing else: the item stays as it is until an administrator of that namespace acts.
  *
  * After the submit it says what the server answered: a report that is filed, a report the
- * person filed before in the same words that is still open, or nothing filed because that
- * earlier report is closed. A report the server refuses because the item changed is said
- * and never sent again with a newer revision. A failure keeps what was typed.
+ * person filed before in the same words that is taken or waits for evidence, or nothing
+ * filed because that earlier report is closed. A report the server refuses because the
+ * item changed is said and never sent again with a newer revision. A failure keeps what
+ * was typed.
  *
  * One idempotency key covers one report: a second press, or a retry after a lost answer,
  * files nothing more. Other words are another report and take another key.
@@ -215,7 +217,7 @@ export function ReportProblemDialog({ place, target, name, read, owner, run, onC
       kind,
       problem: words,
       ...(fix ? { suggested_correction: fix } : {}),
-      ...(run ? { run_id: run.id } : {}),
+      ...(run?.id ? { run_id: run.id } : {}),
     };
     const body = JSON.stringify(report);
     if (sent.current.body !== body) sent.current = { body, key: randomId() };
