@@ -74,8 +74,12 @@ def _isolated(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(code_fan_in, "top_under", _no_hubs)
 
 
+def _rendered(repo: _Repo, prefix: str = "", budget: int = 2000, ns: str = "n") -> Any:
+    return asyncio.run(hc._render_map(repo, "o", ns, prefix, budget))  # type: ignore[arg-type]
+
+
 def _render(repo: _Repo, prefix: str = "", budget: int = 2000, ns: str = "n") -> str:
-    return asyncio.run(hc._render_map(repo, "o", ns, prefix, budget)).text  # type: ignore[arg-type]
+    return str(_rendered(repo, prefix, budget, ns).text)
 
 
 def test_the_map_reads_with_the_embedder_model_and_lists_the_hubs() -> None:
@@ -305,21 +309,24 @@ def shipped(monkeypatch: pytest.MonkeyPatch) -> _ShippedRepo:
 
 
 def test_a_map_of_a_half_applied_shipment_is_not_the_repaired_indexs_map(
-    shipped: _ShippedRepo,
+    shipped: _ShippedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A shipment fails part way, and a complete snapshot of the commit the index is at
     repairs it: the head never moves. The map is cached by the head, so a render over
     the half-applied rows, kept there, would be served for the repaired index. While
     the entry's state names the shipment the map is rendered on every call and not
-    kept; with no shipment unfinished the cache works as it did."""
+    kept, and it names no commit: its rows are of two. With no shipment unfinished the
+    cache works as it did, and the map names the head."""
     repo = shipped
     repo.unfinished = "batch-2"
-    assert "src/half" in _render(repo) and len(hc._MAP_CACHE) == 0
+    half = _rendered(repo)
+    assert "src/half" in half.text and half.commit_sha == "" and len(hc._MAP_CACHE) == 0
     assert "src/half" in _render(repo) and len(repo.summary_reads) == 2  # rendered again
 
     repo.unfinished, repo.summaries = "", [_summary("src/whole")]  # repaired, at the same head
-    whole = _render(repo)
-    assert "src/whole" in whole and "src/half" not in whole
+    repaired = _rendered(repo)
+    whole = repaired.text
+    assert "src/whole" in whole and "src/half" not in whole and repaired.commit_sha == repo.head
     assert len(hc._MAP_CACHE) == 1 and len(repo.summary_reads) == 3
     assert _render(repo) == whole and len(repo.summary_reads) == 3  # from the cache
 
@@ -327,6 +334,8 @@ def test_a_map_of_a_half_applied_shipment_is_not_the_repaired_indexs_map(
     repo.unfinished, repo.summaries = "batch-3", [_summary("src/next")]
     assert "src/next" in _render(repo) and len(repo.summary_reads) == 4
     assert len(hc._MAP_CACHE) == 0  # that render is not kept, and the kept map is dropped
+    out, _ = _handle(monkeypatch, repo)  # the operation's answer leaves the commit unknown
+    assert "src/next" in out.map and out.commit_sha == ""
 
 
 def test_a_map_kept_before_a_shipment_is_not_the_map_after_it(shipped: _ShippedRepo) -> None:
@@ -356,8 +365,8 @@ def test_a_shipment_that_begins_while_the_map_is_rendered_is_not_kept(
     shipped: _ShippedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The state names a shipment before its first row of the index is written, so the
-    read after the render finds it: the map is served and not kept, and a map kept for
-    the head before is dropped."""
+    read after the render finds it: the map is served without a commit and not kept,
+    and a map kept for the head before is dropped."""
     repo = shipped
     assert "src/half" in _render(repo) and len(hc._MAP_CACHE) == 1  # kept before it began
     top_summaries = repo.top_summaries
@@ -367,7 +376,9 @@ def test_a_shipment_that_begins_while_the_map_is_rendered_is_not_kept(
         return await top_summaries(*args, **kwargs)
 
     monkeypatch.setattr(repo, "top_summaries", begins)
-    assert "src/half" in _render(repo, prefix="src/") and len(hc._MAP_CACHE) == 0
+    across = _rendered(repo, prefix="src/")
+    assert "src/half" in across.text and len(hc._MAP_CACHE) == 0
+    assert across.commit_sha == ""  # the read after the render found the shipment
 
 
 def test_a_map_rendered_across_a_whole_shipment_is_rendered_again(

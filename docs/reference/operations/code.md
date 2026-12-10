@@ -1027,7 +1027,7 @@ PageRank-ordered orientation map of the indexed repository with per-file summary
 | --- | --- | --- |
 | `map` | `str` | The repository map as Markdown: module cards and call-graph hubs, then the most-called symbols when the fan-in stats exist. |
 | `tokens_used` | `int` | Estimated tokens of `map`. |
-| `commit_sha` | `str` | The fast-tier watermark (`git_head`) the map reflects; '' before the first pass. |
+| `commit_sha` | `str` | The fast-tier watermark (`git_head`) the map reflects; '' before the first pass, and while a shipped index is half applied: the map then holds rows of two commits. |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
 
 ## `code.outcome`

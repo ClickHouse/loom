@@ -300,7 +300,9 @@ async def _render_map(
     what the cache holds for that head (`_drop_maps`). A shipment that reaches its end
     while the map is rendered is an index advance as a moved head is, also when it is a
     complete snapshot of the head's own commit, which names no shipment before the
-    render nor after it: the map is rendered again."""
+    render nor after it: the map is rendered again. A map rendered while a shipment is
+    unfinished, as the read before the render or the one after it finds, names no
+    commit: its rows are not the head's alone, and `commit_sha` is ''."""
     set_query_tag(current_query_tag() or "code.map")
     for _ in range(settings.code_map_render_attempts):
         at, mixed = await _map_head(repo, org, ns)
@@ -319,7 +321,8 @@ async def _render_map(
         after, mixed_after = await _map_head(repo, org, ns)
         if after != at:
             continue
-        artifact = _MapArtifact(text=text, commit_sha=head, shipment=at[1])
+        commit = "" if mixed or mixed_after else head
+        artifact = _MapArtifact(text=text, commit_sha=commit, shipment=at[1])
         if mixed_after:  # a shipment began while the map was rendered
             _drop_maps(org, ns, head)
         elif kept and not mixed:
