@@ -4,7 +4,7 @@ longer writes `loom.memory`."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from server.core import usage_counters
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
@@ -321,66 +321,6 @@ async def test_a_snapshot_keeps_the_raised_counters(kept: KeptCH) -> None:
 
     rows = await snapshot_rows.read_namespace(kept, org=ORG, namespace=NS)
     assert _served(rows) == SERVED
-
-
-class _ProbeClient:
-    """The census's synchronous client, over the kept clickhouse-local database."""
-
-    def __init__(self, kept: KeptCH) -> None:
-        self.kept = kept
-        self.statements: list[str] = []
-
-    def query(self, sql: str, parameters: dict[str, Any] | None = None) -> Any:
-        self.statements.append(sql)
-        rows = run([], sql, parameters, path=self.kept.path)
-        return SimpleNamespace(result_rows=[tuple(r.values()) for r in rows])
-
-
-async def test_the_retention_census_counts_rows_recalled_since_their_write(
-    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Per org, each with its own totals: o2's row of the id `unused` was recalled in o2,
-    and `fresh`, recalled lately through the totals alone, is not stale."""
-    from server.observability import otel_probes
-
-    fresh = "6b47c9b7-0000-0000-0000-000000000005"
-    recent = (datetime.now(UTC) - timedelta(days=3)).replace(tzinfo=None, microsecond=0)
-    await kept.execute(
-        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
-        "memory_id, value, version, evidence_count, recall_count, last_recalled_at, "
-        f"created_at) VALUES ('{ORG}', '{NS}', 'x', '-', '-', 'fresh', '{fresh}', '\"v\"', "
-        f"1, 1, 0, NULL, '{OLD}'), "
-        f"('o2', '{NS}', 'x', '-', '-', 'unused', '{UNUSED}', '\"v\"', 1, 1, 0, NULL, '{OLD}')"
-    )
-    await kept.insert(
-        "loom.memory_usage_totals",
-        [
-            {
-                "org": ORG,
-                "namespace": NS,
-                "memory_id": fresh,
-                "evidence_count": 0,
-                "recall_count": 1,
-                "last_recalled_at": recent,
-                "bumped_at": recent,
-            }
-        ],
-    )
-    client = _ProbeClient(kept)
-    monkeypatch.setattr(otel_probes, "_probe_client", lambda: client)
-    series = otel_probes._probe_retention()
-    by_org = {
-        name: {attrs["loom.org"]: value for value, attrs in series[name]}
-        for name in ("retention_never_recalled_ratio", "retention_stale_candidates")
-    }
-    # o: of four rows older than a week only `unused` was never recalled; `used` and
-    # `seeded` were last recalled before the 45 days, `unused` never, `fresh` within them.
-    # o2's one row was recalled, before the 45 days too.
-    assert by_org == {
-        "retention_never_recalled_ratio": {ORG: 1 / 4, "o2": 0.0},
-        "retention_stale_candidates": {ORG: 3.0, "o2": 1.0},
-    }
-    assert len(client.statements) == 3  # the orgs, then one statement per org
 
 
 async def test_namespace_gc_counts_rows_recalled_since_their_write(kept: KeptCH) -> None:

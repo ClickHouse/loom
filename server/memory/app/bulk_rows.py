@@ -71,7 +71,7 @@ def _with_attribute_tags(tags: Any, value: str, namespace: str) -> list[str]:
         from server.memory.domain.sensitivity import attribute_tags
 
         extra = attribute_tags(value, base)
-        count_attribute_tags(namespace, extra)
+        count_attribute_tags(extra)
         return [*base, *extra]
     except Exception:  # noqa: BLE001 — tagging is optional; base tags
         return base

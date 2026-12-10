@@ -84,6 +84,7 @@ server/code/app/index/scip_delta.py::_indexable_prefixes::1                     
 server/code/app/index/scip_delta.py::_path_refusal::1                                  logged_only_nonanswer  # the SCIP apply's repo entry, a worker pass
 server/code/app/index/tier_health.py::forget::1                                        write  # dropping a tier-health record of a tier the entry no longer runs
 server/code/app/index/tier_health.py::note_unavailable::1                              write  # a tier-health record write; the pass it describes is whole
+server/code/app/index/tier_health.py::owned::1                                         write  # an ok tier-health record of a not-due entry; the pass it describes is whole
 server/code/app/index/tier_health.py::record::1                                        write  # a tier-health record write; the ingest or CLI pass it describes is whole
 server/code/app/index/tier_health.py::refresh_failing::1                               logged_only_nonanswer  # the registry refresh timer's failing-tier snapshot keeps its last reading
 server/code/app/index_status.py::_commit_missing::1                                    noted_by_caller  # _lag_between notes git_mirror: lag_unknown

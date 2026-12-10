@@ -1132,17 +1132,16 @@ async def _bulk_audit(
         log.warning("bulk_set: audit row failed (non-fatal): %s", e)
 
 
-def _bulk_record_write_metrics(input: MemoryBulkSetInput, state: _BulkWriteState) -> None:
+def _bulk_record_write_metrics(state: _BulkWriteState) -> None:
     """Phase 12: one `loom.memory.writes` tick per entry outcome."""
     # Count the write outcomes for this path too: this bulk/extract path inserts into
     # loom.memory directly and skips blacklisted/pinned entries with a log line rather than
-    # raising, so without these ticks a namespace ingesting steadily through
-    # memory.set_from_messages or the observe worker would read as no traffic on the panel
-    # that answers whether anything new is going in.
+    # raising, so without these ticks writes through memory.set_from_messages or the observe
+    # worker would read as no traffic on the panel that answers whether anything new is
+    # going in.
     try:
         from server.observability.metrics import record_memory_write
 
-        ns = input.namespace
         # `skipped_unchanged` is a byte-identical restatement, the same shape `merged` means
         # on the point-write path, so use the same outcome rather than inventing a second name.
         for outcome, count in (
@@ -1158,7 +1157,7 @@ def _bulk_record_write_metrics(input: MemoryBulkSetInput, state: _BulkWriteState
             ("deduplicated", len(state.identity_duplicates)),
         ):
             for _ in range(count):
-                record_memory_write(namespace=ns, outcome=outcome)
+                record_memory_write(outcome=outcome)
     except Exception:  # noqa: BLE001 — telemetry must not fail an ingest
         pass
 
@@ -1639,7 +1638,7 @@ async def _bulk_follow_ups(
     supersession, projections, row supersessions."""
     if state.strict_append:
         # Fresh episodic occurrences have no semantic or graph projections to settle.
-        _bulk_record_write_metrics(input, state)
+        _bulk_record_write_metrics(state)
         await _bulk_audit(input, state, plan)
         return
     await _record_intra_batch_retirements(input, state, intra_pairs)
@@ -1652,7 +1651,7 @@ async def _bulk_follow_ups(
 
     clock.mark("value_updates")
 
-    _bulk_record_write_metrics(input, state)
+    _bulk_record_write_metrics(state)
 
     await _bulk_run_projections(
         ch, input, state, plan, embedder, entity_resolution, entity_embeddings

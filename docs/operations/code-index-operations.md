@@ -1647,11 +1647,13 @@ The record is read where each reader already looks:
   [restricted](../architecture/security.md#restricted-namespaces); a restricted one reads
   as "a restricted entry", as does one whose classification cannot be read. Any other
   caller reads no entry, since `/v1/health` answers without a token;
-- for push alerting, the `loom.code.tier_failing` and `loom.code.tier_lag_commits`
-  gauges carry each tier the `code_tier_failing` problem reports
-  ([telemetry](../features/observability/telemetry.md)), with an alert in
-  `deploy/dashboards/code_plane.json` and, for Prometheus, the chart's rule
-  ([alert rules](./kubernetes.md#alert-rules)).
+- for push alerting, the `loom.code.tiers_failing` gauge counts the entries the
+  `code_tier_failing` problem reports, by tier, kind, owner and severity, beside
+  `loom.code.tier_entries` ([telemetry](../features/observability/telemetry.md)), with an
+  alert in `deploy/dashboards/code_plane.json` and, for Prometheus, the chart's rules
+  ([alert rules](./kubernetes.md#alert-rules)). They fire on many entries across orgs
+  failing for a cause the operator owns or may own, never on one entry, and never on a
+  kind the tenant owns.
 
 The kinds (`_KINDS`) and their fixes (`fix_for`) are in
 [`server/code/domain/index/tier_health.py`](../../server/code/domain/index/tier_health.py).
@@ -1676,9 +1678,10 @@ the output to read.
 | branch force-pushed (watermark no longer an ancestor)                                                               | watermark reset to the new head, logged                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `loom code backfill` to re-derive                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | weekly graph stats fail                                                                                             | last week's ranks keep serving                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | the next weekly pass                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
-The code index's gauges (`loom.code.index_lag_commits`, `loom.code.stale_files`,
-`loom.code.tier_lag_seconds`, `loom.code.embed_backlog`, `loom.code.files_errored`) are
-catalogued in [telemetry](../features/observability/telemetry.md); what to alert on is in
+The code index's fleet gauges (`loom.code.tiers_behind`, `loom.code.tiers_failing`,
+`loom.code.entries_with_stale_files` and their denominators) are catalogued in
+[telemetry](../features/observability/telemetry.md); one entry's lag and errored files
+are in `code.status` and `code.coverage`; what to alert on is in
 [monitoring](./monitoring.md#what-to-alert-on), and the "Loom — Code Plane" dashboard is
 defined in `deploy/dashboards/code_plane.json`.
 

@@ -1,19 +1,22 @@
 """Writes an entry's tier-health record (`server.code.domain.index.tier_health`).
 
-A failure appends to the run of failures; a success after a failure clears it. A
-success over a record that is already ok writes nothing, so a healthy entry costs one
-state read per tier per pass (two for a current Go entry, which reads its record
-first). A tier the entry no longer runs drops its record (`forget`), so a failure it
-left does not read as failing for ever. Recording never fails the pass it describes.
+A failure appends to the run of failures; a success after a failure clears it. An
+entry a compiler tier owns holds a record whether or not it ever failed: the first
+success writes an ok record, and an owned entry the tier found not due gets one
+(`owned`), so the records of a tier are the entries it runs. A success over a record
+that is already ok writes nothing, so a healthy entry costs one state read per tier per
+pass (two for a current Go entry, which reads its record first). A tier the entry no
+longer runs drops its record (`forget`), so a failure it left does not read as failing
+for ever. Recording never fails the pass it describes.
 
-It also keeps this process's snapshot of the failing tiers (`refresh_failing`, on the
-code_repos refresh timer), which the `code_tier_failing` health problem reads
-(`problem_rows`) without a ClickHouse read in the health probe.
+It also keeps this process's snapshot of the failing tiers and of how many entries and
+orgs run each tier (`refresh_failing`, on the code_repos refresh timer), which the
+`code_tier_failing` health problem (`problem_rows`) and the fleet tier gauges
+(`fleet_counts`) read without a ClickHouse read.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -69,7 +72,7 @@ async def record(
     try:
         prev = tier_health.parse(tier, await repo.get_state(org, ns, key))
         if error is None:
-            if prev is None or prev.state == "ok":
+            if prev is not None and prev.state == "ok":
                 return None
             new = tier_health.recovered(tier, utc_now())
         else:
@@ -111,10 +114,32 @@ async def note_unavailable(repo: CodeRepo, org: str, ns: str, tier: str, error: 
     logger.warning("tier %s of %s/%s: %s. %s", tier, org, ns, new.error, new.fix)
 
 
+# (org, namespace, tier) of the entries this process saw holding a record (`owned`).
+_HELD: set[tuple[str, str, str]] = set()
+
+
+async def owned(repo: CodeRepo, org: str, ns: str, tier: str) -> None:
+    """Give an entry the tier owns, and found not due, an ok record when it holds none,
+    so the tier's records count every entry it runs. One state read per entry and tier
+    in a process's lifetime; a write only for an entry with no record."""
+    if (org, ns, tier) in _HELD:
+        return
+    key = tier_health.state_key(tier)
+    try:
+        if not await repo.get_state(org, ns, key):
+            new = tier_health.recovered(tier, utc_now())
+            await repo.set_state(org, ns, key, new.to_json(), detail=new.kind)
+    except Exception as e:  # noqa: BLE001 — a health record never fails the pass it describes
+        logger.warning("tier health %s/%s %s not recorded: %s", org, ns, tier, e)
+        return
+    _HELD.add((org, ns, tier))
+
+
 async def forget(repo: CodeRepo, org: str, ns: str, tiers: tuple[str, ...]) -> None:
     """Drop the records of `tiers` on an entry that no longer runs them. One state read
     per tier; a write only where a record is left."""
     for tier in tiers:
+        _HELD.discard((org, ns, tier))
         key = tier_health.state_key(tier)
         try:
             if await repo.get_state(org, ns, key):
@@ -141,24 +166,28 @@ class FailingTier:
 # The failing tiers of every entry, as this process last read them: the health probe
 # reads this snapshot and never ClickHouse. None until the first read.
 _FAILING: tuple[FailingTier, ...] | None = None
+# tier -> (entries running it, their distinct orgs), read with `_FAILING`.
+_RUNNING: dict[str, tuple[int, int]] = {}
 
 
 async def refresh_failing(ch: Any | None = None) -> None:
-    """Re-read the tier-health records of every configured entry and, for the failing
-    ones, how far behind the entry's last published status counted each
-    (`_published_lag`) and whether the entry is restricted. Two small reads, and the
-    classification once per org a cache period; called on the code_repos refresh timer.
-    A record of an entry no longer configured (removed from the config, or retired), or
-    kept while code intelligence is off, is not a problem: nothing runs it. Until the
-    registry is first read, which entries are configured is unknown, and the snapshot
-    stays as it was. Never raises: a failed read keeps the last snapshot."""
-    global _FAILING
-    from server.code.domain.index.repos import configured_repos, derived_once
+    """Re-read the tier-health records in one statement and keep the configured
+    entries': per tier, how many entries and orgs hold one, and the failing records;
+    then, for the failing ones, how far behind each is (`_published_lag`) and whether
+    the entry is restricted. Fetch and ingest run on every configured entry this deployment indexes
+    itself, counted from the configuration; a compiler tier on the entries holding its
+    record; clang_full on clang's. Called on the code_repos refresh timer. A record of an
+    entry no longer configured (removed from the config, or retired), or kept while code
+    intelligence is off, is not a problem: nothing runs it. Until the registry is first
+    read, which entries are configured is unknown, and the snapshot stays as it was.
+    Never raises: a failed read keeps the last snapshot."""
+    global _FAILING, _RUNNING
+    from server.code.domain.index.repos import configured_repos, derived_once, externally_indexed
     from server.code.store.index import CodeRepo
     from server.settings import settings
 
     if not settings.code_intel_enabled:
-        _FAILING = ()  # nothing runs a tier: no record is a live failure
+        _FAILING, _RUNNING = (), {}  # nothing runs a tier: no record is a live failure
         return
     from server.code.app.index import repo_registry
 
@@ -169,15 +198,22 @@ async def refresh_failing(ch: Any | None = None) -> None:
         # the entries are listed, then each failing tier's entry is asked whether it is restricted
         with derived_once():
             configured = {(c.org, c.namespace): c for c in configured_repos()}
+            local = [c for c in configured.values() if not externally_indexed(c)]
+            running = dict.fromkeys(("fetch", "ingest"), (len(local), len({c.org for c in local})))
             failing: list[tuple[str, str, tier_health.TierHealth]] = []
-            for row in await store.state_rows_with_prefix(tier_health.STATE_PREFIX):
-                org, ns = str(row["org"]), str(row["namespace"])
+            held: dict[str, set[tuple[str, str]]] = {}
+            for row in await store.tier_records(tier_health.STATE_PREFIX):
+                org, ns, tier = str(row["org"]), str(row["namespace"]), str(row["tier"])
                 if (org, ns) not in configured:
                     continue
-                tier = str(row["state_key"])[len(tier_health.STATE_PREFIX) :]
-                health = tier_health.parse(tier, str(row.get("state_value") or ""))
+                held.setdefault(tier, set()).add((org, ns))
+                health = tier_health.parse(tier, str(row["failing"] or ""))
                 if health is not None and health.failing:
                     failing.append((org, ns, health))
+            for tier, entries in held.items():
+                if tier not in ("fetch", "ingest"):
+                    running[tier] = (len(entries), len({org for org, _ in entries}))
+            running["clang_full"] = running.get("clang", (0, 0))
             states = await store.all_state_many(sorted({(o, n) for o, n, _ in failing}))
             out = []
             for org, ns, health in failing:
@@ -194,6 +230,7 @@ async def refresh_failing(ch: Any | None = None) -> None:
                     )
                 )
         _FAILING = tuple(sorted(out, key=lambda f: (f.org, f.namespace, f.health.tier)))
+        _RUNNING = {tier: n for tier, n in running.items() if n[0] > 0}
     except Exception as e:  # noqa: BLE001 — the health signal keeps its last reading
         logger.warning("tier health: failing tiers not re-read: %s", e)
 
@@ -210,29 +247,63 @@ async def _restricted(org: str, ns: str) -> bool:
 
 
 def _published_lag(state: IndexState, tier: str) -> int:
-    """How far the watermark `tier` advances trailed the fetched tip when the entry's
-    status was last published, while that watermark has not moved since: a lower bound
-    of the lag now (the tip only advances), enough for the error threshold. -1 for the
-    fetch tier or when unknown."""
-    from server.code.app.index_status import STATUS_SNAPSHOT_KEY, published_lags
+    """How far the watermark `tier` advances trails the tip the ingest pass last fetched,
+    as that pass counted it (`tier_lags.known_lag`). -1 for the fetch tier or when
+    unknown."""
+    from server.code.domain.index import tier_lags
+    from server.settings import settings
 
     key = tier_health.WATERMARK_FOR_TIER.get(tier, "")
-    mark = str((state.get(key) or {}).get("value") or "") if key else ""
-    if not mark:
+    if not key:
         return -1
-    try:
-        snap = json.loads(str((state.get(STATUS_SNAPSHOT_KEY) or {}).get("value") or "{}"))
-    except ValueError:
-        return -1
-    # The snapshot's own tip: `published_lags` then checks only that the watermark is
-    # the one it counted from, not that the tip has not moved since.
-    tip = str(snap.get("clone_head") or "") if isinstance(snap, dict) else ""
-    return published_lags(state, {key: mark}, tip)[key]
+    return tier_lags.known_lag(state, key, utc_now(), settings.code_tier_lags_max_age_s)
 
 
 def reset_for_tests() -> None:
-    global _FAILING
-    _FAILING = None
+    global _FAILING, _RUNNING
+    _FAILING, _RUNNING = None, {}
+    _HELD.clear()
+
+
+def fleet_counts(now: datetime | None = None) -> dict[str, dict[str, Any]] | None:
+    """Per tier this deployment runs: the entries and orgs running it, the entries the
+    `code_tier_failing` problem reports per (kind, owner, severity), every kind and both
+    severities listed with their zeros, and the distinct orgs with an operator or shared
+    failing entry. Entry counts only, never which entry. None until the first read."""
+    from server.settings import settings
+
+    snap = _FAILING
+    if snap is None:
+        return None
+    at = now or utc_now()
+    out: dict[str, dict[str, Any]] = {}
+    for tier, (entries, orgs) in _RUNNING.items():
+        failing = {
+            (kind, owner, level): 0
+            for kind, owner in tier_health.OWNER_BY_KIND.items()
+            for level in ("warn", "error")
+        }
+        out[tier] = {"entries": entries, "orgs": orgs, "failing": failing, "failing_orgs": set()}
+    for f in snap:
+        counts = out.get(f.health.tier)
+        level = tier_health.severity(
+            f.health,
+            f.lag_commits,
+            at,
+            warn_passes=settings.code_tier_failing_warn_passes,
+            warn_hours=settings.code_tier_failing_warn_hours,
+            error_lag_commits=settings.code_tier_failing_error_lag_commits,
+        )
+        if counts is None or not level:
+            continue
+        kind = tier_health.fleet_kind(f.health.kind)
+        owner = tier_health.owner(kind)
+        counts["failing"][(kind, owner, level)] += 1
+        if owner != "tenant":
+            counts["failing_orgs"].add(f.org)
+    for counts in out.values():
+        counts["failing_orgs"] = len(counts["failing_orgs"])
+    return out
 
 
 def problem_rows(now: datetime | None = None) -> tuple[dict[str, Any], ...] | None:

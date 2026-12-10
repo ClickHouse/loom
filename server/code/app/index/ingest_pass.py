@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
-from server.code.app.index import erasing, history_bound
+from server.code.app.index import erasing, history_bound, tier_lags
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -454,7 +454,10 @@ async def _run_repo(
     # running `git rev-parse` per repository on every cold open. Soft: a pass
     # never fails on this row.
     await _publish_clone_head(repo, org, ns, head, cfg.git_branch)
-    watermark = await repo.get_state(org, ns, "git_head")
+    # The watermarks, read once: each is counted against the tip just fetched (`tier_lags`).
+    marks = await repo.get_states(org, ns, tier_lags.STATE_KEYS)
+    await tier_lags.publish(repo, cfg, head, marks)
+    watermark = marks.get("git_head", "")
     result.head = head
     plan = RepoPass(cfg, repo, head, watermark, self_service, walk=bool(watermark))
     if not watermark:
@@ -658,8 +661,9 @@ async def _maybe_reconcile(
     """Once per `code_reconcile_interval_seconds` per namespace: measure the
     paths whose chunks predate their last change and heal a bounded batch.
     The count lands in code_index_state (key `reconcile`, value = stale
-    count, detail = JSON) so the `loom.code.stale_files` gauge reads it
-    without re-running git. Failures are logged, never fatal to the pass."""
+    count, detail = JSON) so the `loom.code.entries_with_stale_files` gauge
+    reads it without re-running git. Failures are logged, never fatal to the
+    pass."""
     import json
 
     if not settings.code_reconcile_enabled:

@@ -557,18 +557,18 @@ async def test_a_suite_refusal_counts_as_rejected_not_error(
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import write
 
-    counted: list[tuple[str, str]] = []
+    counted: list[str] = []
 
     async def _refused(*_a: Any, **_k: Any) -> Any:
         raise ChecksRequiredError([_held(high=True)])
 
     monkeypatch.setattr(write, "_handle_memory_set", _refused)
-    monkeypatch.setattr(write, "count_write", lambda ns, outcome: counted.append((ns, outcome)))
+    monkeypatch.setattr(write, "count_write", counted.append)
     with pytest.raises(ChecksRequiredError) as refused:
         await write.handle_memory_set(
             MemorySetInput(org="o", namespace="ns", agent="a", memory_key="k", value=_NEW)
         )
-    assert counted == [("ns", "rejected")]
+    assert counted == ["rejected"]
     assert refused.value.value_carried
     assert refused.value.to_detail()["held"][0]["content_sha256"] == "c" * 64
 

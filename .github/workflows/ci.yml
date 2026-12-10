@@ -746,6 +746,9 @@ jobs:
       # The server-fault SLO expression monitoring.md states, run as a recording rule.
       - name: server-fault SLO rule tests
         run: python3 -m scripts.gates.server_fault_promtool
+      # The code-tier fleet rules: each fires and stays quiet where it should.
+      - name: code-tier rule tests
+        run: python3 -m scripts.gates.code_tier_promtool
 
   agent-plugins:
     needs: validate-ref

@@ -230,7 +230,7 @@ async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> 
             async with _trust_held(m) as trust:
                 if await _made(org, m["name"]) >= trust["max_agents"]:
                     # A broken or compromised issuer could name agents without end.
-                    metrics.record_agent_provisioned(org, m["name"], outcome="at_cap")
+                    metrics.record_agent_provisioned(outcome="at_cap")
                     raise machines.Refused(
                         "invalid_grant", f"trust {m['name']} has made its agents"
                     )
@@ -247,7 +247,7 @@ async def ensure_namespace(m: machines.Machine, agent: str, *, by: str = "") -> 
     if made:
         from server.observability import audit
 
-        metrics.record_agent_provisioned(org, m["name"], outcome="made")
+        metrics.record_agent_provisioned(outcome="made")
         await audit.emit(
             "auth.agent_provisioned",
             org=org,
