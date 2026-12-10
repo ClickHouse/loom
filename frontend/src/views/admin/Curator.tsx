@@ -818,7 +818,7 @@ export function CuratorPanel() {
           // copy holds it: the line names none of them as the cause.
           if (!row.found || row.namespace !== identity.namespace) say(UNOPENED);
           else {
-            // The drawer unfolds the section named here when it opens, and clears it.
+            // The drawer unfolds the section named here and clears it.
             useStore.setState({ inspectedSection: section });
             inspect(row.memory_key, { agent: row.agent, userId: row.user_id, sessionId: row.session_id });
           }

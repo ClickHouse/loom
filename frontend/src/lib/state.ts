@@ -500,7 +500,7 @@ export interface AppState {
    *  its History, and the key they are versions of; null opens a memory with none. */
   inspectedCompare: { key: string; versions: [string, string] } | null;
   /** The section a memory opens with unfolded, set by the page that opens it beside its
-   *  `inspect`; the drawer reads it when it opens and clears it. Optional, with no initial
+   *  `inspect`; the drawer takes it whenever it is set and clears it. Optional, with no initial
    *  value and no line in `inspect`: the hand-off adds nothing to the index chunk. */
   inspectedSection?: "served";
   // Tag-chip navigation target; Recent.tsx filters by it.
