@@ -253,20 +253,14 @@ async def _undo(
     """Take back what this call wrote and retire its ingestions again at the delete's time:
     its row deleted under a purge, else the newest row written back retired."""
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
+    landed = False
     if purge:
         # A restored head that landed counted as a live source against the org's limit.
-        landed = org_quota.headroom(org, org_quota.DOCUMENTS) is not None and (
-            documents_repo.version_of(
-                await documents_repo.get_one(org, ns, uri, include_superseded=True)
-            )
-            == restored
-        )
+        landed = await documents_repo.counted_head(org, ns, uri, restored)
         # Under the Postgres authority the restored head and any delivery of it go first,
         # so no publication brings the row back.
         await documents_repo.drop_committed(org, ns, uri, restored)
         await restore_repo.delete_row(org, ns, uri, restored)
-        if landed:
-            org_quota.record(org, org_quota.DOCUMENTS, -1)
     else:
         newest = await documents_repo.get_one(org, ns, uri, include_superseded=True)
         if newest is not None and newest.revision == doc.revision:
@@ -286,6 +280,8 @@ async def _undo(
             except (HeadMoved, DocumentErased):
                 pass  # a later write took the source, or an erasure removed it
     await _relist(doc, ingestions, at)
+    if landed:  # last, once the chunks are retired again
+        await documents_repo.count_off(org, ns, uri, restored)
 
 
 async def _relist(doc: DocumentRow, ingestions: list[int], at: datetime) -> None:

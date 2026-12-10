@@ -85,7 +85,12 @@ processes admitted since the last count they all read: at most one
 that restarts loses its tally, so the writes it admitted since the last count are invisible
 for the same window. Usage drifts the other way where a delete is not counted by the process
 that made it (a namespace delete, a retention sweep, an erasure): the org is refused early
-until the next count.
+until the next count. A write its own op takes back (a move's copy, a restore under a purge)
+is counted off when its row landed and, after the delete, the source is neither live nor
+deleted by another write since, as a delete counts itself off; while its row may still land
+it stays counted, an early refusal until the next count. A write or delete that lands over
+it after that check, or a limit set while the op ran, can leave usage one source low until
+the next count.
 
 When the measure stops, the counts age and the overshoot window grows with them, which is
 what `loom.org_usage.measure_age_s` reports ([monitoring](../operations/monitoring.md#org-usage-measure-behind)).

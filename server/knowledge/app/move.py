@@ -78,6 +78,8 @@ class _Copy:
     tables: list[dict[str, Any]]
     # The embedding models of the chunks it copied: its take-back retires each.
     models: list[str]
+    # What its row's insert counted on the org's tally: its take-back counts it off.
+    sources_added: int
 
 
 async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutput:
@@ -351,7 +353,8 @@ async def _copy(
     revision = writes.next_revision(there)
     catalogs = await datasets_repo.at_version(doc.org, doc.namespace, doc.source_uri, doc.version)
     models = await chunks_repo.embedding_models(doc.org, doc.namespace, doc.source_uri)
-    copy = _Copy(doc, dst, version, _tables_of(catalogs, dst, version), models)
+    tables = _tables_of(catalogs, dst, version)
+    copy = _Copy(doc, dst, version, tables, models, documents_repo.new_source(there))
     # The mover is the actor of every row the move writes; the author, the content's
     # class and the ingest time stay, as the move rewrites no content.
     row = documents_repo.build_document_row(
@@ -393,7 +396,7 @@ async def _copy(
                 await documents_repo.insert_one(
                     row,
                     over=over,
-                    sources_added=documents_repo.new_source(there),
+                    sources_added=copy.sources_added,
                     retire_older=True,
                     chunked=True,
                 )
@@ -478,19 +481,25 @@ async def _take_back_held(copy: _Copy) -> None:
 
 async def _remove_copy(copy: _Copy) -> None:
     """Remove what a move wrote where it goes: its row (and under the Postgres authority
-    its commit), its chunks and its tables. Its originals stay for the sweep."""
+    its commit), its chunks and its tables, and under the ClickHouse authority count its
+    source off the org's tally when its row landed and the source is not live after the
+    delete. Its originals stay for the sweep."""
     org, dst, uri, version = copy.doc.org, copy.dst, copy.doc.source_uri, copy.version
     # The chunks are retired first, in one statement that ends inside the claims' TTL, so
     # a later move reads the copy short (failure-and-recovery.md, "Knowledge move").
     await chunks_repo.retire_versions(
         org, dst, [(uri, version)], embedding_models=copy.models, when=naive_utc_now()
     )
+    # Read while the row is still there: a copy over a live row took nothing.
+    counted = copy.sources_added > 0 and await documents_repo.counted_head(org, dst, uri, version)
     await documents_repo.drop_committed(org, dst, uri, version)
     await restore_repo.delete_row(org, dst, uri, version)
     await chunks_repo.delete_versions(org, dst, [(uri, version)])
     await datasets_repo.forget(org, dst, [uri], only=version)
     for t in copy.tables:
         await datasets_repo.forget_snapshot(t)
+    if counted:  # last, once nothing of the copy serves
+        await documents_repo.count_off(org, dst, uri, version)
 
 
 async def _store_originals(doc: DocumentRow, dst: str) -> dict[str, Any]:

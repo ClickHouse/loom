@@ -65,6 +65,7 @@ READS: dict[str, frozenset[str]] = {
             "committed_lists",
             "copies_owed",
             "copies_owed_at",
+            "counted_head",
             "current_document_counts",
             "current_document_tally",
             "document_heads",
@@ -155,6 +156,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "agent_opens",  # the `knowledge.get` calls of the event log, at any address
             "build_document_row",
             "check_storable",
+            "count_off",  # reads the head only to correct the org's tally
             "drop_committed",
             "insert_many",
             "insert_one",
@@ -278,6 +280,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move._copy": "writer",
     "knowledge.app.move._head_is": "writer",
     "knowledge.app.move._move": "writer",
+    "knowledge.app.move._remove_copy": "writer",
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",
     "knowledge.app.pg_serving.stale": "retirement and sync",
