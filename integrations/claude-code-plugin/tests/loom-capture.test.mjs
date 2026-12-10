@@ -24,6 +24,49 @@ test("an observation carries the server's canonical fields, bounded", () => {
   for (const k of ["files", "is_error", "content"]) assert.equal(k in body, false);
 });
 
+test("an observation keeps the call's duration, id and agent from the host payload", () => {
+  const body = buildObservation(
+    "PostToolUse",
+    {
+      session_id: "s1",
+      tool_name: "Bash",
+      tool_input: { command: "ls" },
+      tool_response: { stdout: "a" },
+      duration_ms: 1234.6,
+      tool_use_id: "toolu_01",
+      agent_id: "agent-7",
+      agent_type: "Explore",
+    },
+    scope,
+  );
+  assert.equal(body.metadata.duration_ms, 1235);
+  assert.equal(body.metadata.tool_use_id, "toolu_01");
+  assert.equal(body.metadata.agent_id, "agent-7");
+  assert.equal(body.metadata.agent_type, "Explore");
+});
+
+test("an observation cuts a host id at 200 characters and leaves out a negative duration", () => {
+  const body = buildObservation(
+    "PostToolUse",
+    { session_id: "s1", tool_name: "Bash", tool_input: {}, tool_use_id: "x".repeat(300), duration_ms: -5 },
+    scope,
+  );
+  assert.equal(body.metadata.tool_use_id.length, 200);
+  assert.equal("duration_ms" in body.metadata, false);
+});
+
+test("an observation leaves out a host field that is missing or the wrong kind", () => {
+  const body = buildObservation(
+    "PostToolUse",
+    { session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" }, duration_ms: "slow", tool_use_id: 5 },
+    scope,
+  );
+  for (const k of ["duration_ms", "tool_use_id", "agent_id", "agent_type"]) assert.equal(k in body.metadata, false);
+  // `Number(null)` is 0, so a null duration must not read as a call that took no time.
+  const empty = buildObservation("PostToolUse", { session_id: "s1", tool_name: "Bash", duration_ms: null }, scope);
+  assert.equal("duration_ms" in empty.metadata, false);
+});
+
 test("a failed tool call carries its error text", () => {
   const body = buildObservation(
     "PostToolUseFailure",

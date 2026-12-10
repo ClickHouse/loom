@@ -181,6 +181,21 @@ function scrubbedEnds(value, max, head = 0, token = resolveToken()) {
   return truncate(text(safe), max);
 }
 
+/** The call's own identity and cost, as the host sent them: how long it took,
+ *  which call it was, and which subagent made it. A field the host leaves out,
+ *  or sends as the wrong kind, is left out here too. */
+function hostCallFields(payload) {
+  const text = (v) => (typeof v === "string" && v ? v.slice(0, 200) : undefined);
+  const duration = typeof payload.duration_ms === "number" ? payload.duration_ms : NaN;
+  const fields = {
+    duration_ms: Number.isFinite(duration) && duration >= 0 ? Math.round(duration) : undefined,
+    tool_use_id: text(payload.tool_use_id),
+    agent_id: text(payload.agent_id),
+    agent_type: text(payload.agent_type),
+  };
+  return Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined));
+}
+
 export function buildObservation(event, payload, scope) {
   const toolName = payload.tool_name || "unknown";
   const toolInput = payload.tool_input || {};
@@ -219,6 +234,7 @@ export function buildObservation(event, payload, scope) {
       ...(scope.repo ? { repo_id: scope.repo.id, repo_slug: scope.repo.slug } : {}),
       ...(scope.relDir ? { rel_dir: scope.relDir } : {}),
       event,
+      ...hostCallFields(payload),
     },
     observed_at: new Date().toISOString(),
   };
