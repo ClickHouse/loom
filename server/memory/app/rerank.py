@@ -364,6 +364,9 @@ async def _rerank_with_builtin_openai(
         # keeps a separate cache entry per (provider, model).
         if model_override:
             client = get_llm_client_for_model(model_override)
+        # Before the deadline, which bounds the model call only; the client's own
+        # check then finds the switch and the identity already read.
+        await customer.require()
         with llm_stage("inline_rerank"):
             async with asyncio.timeout(timeout_s):
                 result = await client.complete(

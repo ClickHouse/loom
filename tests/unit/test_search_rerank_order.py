@@ -561,7 +561,7 @@ def _failing() -> dict[str, bool]:
 async def test_a_stalled_reranker_keeps_the_input_order_within_its_timeout(
     stalled, monkeypatch: pytest.MonkeyPatch, endpoint: str, label: str
 ) -> None:
-    """The timeout covers the whole call, connect included, and reads in `degraded` and
+    """The timeout covers the provider call, connect included, and reads in `degraded` and
     provider health as that reranker's own failure does; its next answer clears it."""
     import httpx
 
@@ -620,8 +620,9 @@ async def test_a_switched_off_org_still_fails_the_search(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["ops", "builtin:cohere", "builtin:openai"])
 async def test_a_slow_identity_check_is_not_cut_as_the_rerankers_failure(
-    stalled, monkeypatch: pytest.MonkeyPatch
+    stalled, monkeypatch: pytest.MonkeyPatch, endpoint: str
 ) -> None:
     """The timeout bounds the provider call only: a slow identity check is waited for and
     the reranker's answer is used, with no degradation and no failing health entry."""
@@ -631,19 +632,33 @@ async def test_a_slow_identity_check_is_not_cut_as_the_rerankers_failure(
     from server.memory.app import rerank as rerank_mod
     from server.observability import degradations
 
+    reads: list[str] = []
+
     async def _slow_require() -> Any:
-        await asyncio.sleep(0.15)
+        # A cold read stalls; the copies it fills answer the next check at once.
+        if not reads:
+            reads.append("cold")
+            await asyncio.sleep(0.15)
         return None
 
     async def _answers(url: str, body: Any, headers: Any) -> httpx.Response:
         ranked = [{"memory_key": "user_editor", "namespace": "n", "rank_score": 0.9}]
-        return httpx.Response(200, json={"ranked": ranked}, request=httpx.Request("POST", url))
+        payload = {"ranked": ranked, "results": [{"index": 1}, {"index": 0}]}
+        return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
+
+    async def _complete(**_k: Any) -> Any:
+        await customer.require()  # as the LLM client's own check does
+        return SimpleNamespace(text='{"ranked": [1, 0]}')
 
     monkeypatch.setattr(customer, "require", _slow_require)
     monkeypatch.setattr(customer, "headers", lambda who: {})
     monkeypatch.setattr(rerank_mod, "_post", _answers)
+    monkeypatch.setattr(
+        "server.llm.client.get_llm_client", lambda: SimpleNamespace(complete=_complete)
+    )
     ctx = _ctx([_hit("user_name", 0.40), _hit("user_editor", 0.37)])
-    ctx.endpoint = "ops"
+    ctx.endpoint = endpoint
     await ranking._run_external_rerank(ctx)
     assert [h.memory_key for h in ctx.all_hits] == ["user_editor", "user_name"]
-    assert degradations.current() == [] and _failing() == {"rerank": False}
+    assert degradations.current() == []
+    assert not any(_failing().values())

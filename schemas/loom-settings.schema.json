@@ -5495,7 +5495,7 @@
         "memory_search_embed_bound_s": {
           "default": 2.5,
           "type": "number",
-          "description": "Per-attempt bound (seconds) on every embed a search makes. After the retries the query embed answers 503 EMBED_TIMEOUT, and a side leg's embed (sub-query, set-expansion phrase, entity boost, date-difference operand) drops its leg. 0 = unbounded."
+          "description": "Per-attempt bound (seconds) on every embed a search makes. After the retries the query embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion phrase, date-difference operand) drops its leg, and an entity's embed drops that entity's boost. 0 = unbounded."
         },
         "memory_search_entity_boost_max_pairs": {
           "default": 400,

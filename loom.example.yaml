@@ -4930,9 +4930,9 @@ settings:
   # memory_search_floor_mode: "readmit"
 
   # Per-attempt bound (seconds) on every embed a search makes. After the retries the
-  # query embed answers 503 EMBED_TIMEOUT, and a side leg's embed (sub-query,
-  # set-expansion phrase, entity boost, date-difference operand) drops its leg. 0 =
-  # unbounded. [live]
+  # query embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion
+  # phrase, date-difference operand) drops its leg, and an entity's embed drops that
+  # entity's boost. 0 = unbounded. [live]
   # memory_search_embed_bound_s: 2.5
 
   # Retries of a search's embed after a timed-out first attempt, each bounded by
