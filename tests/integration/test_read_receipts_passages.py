@@ -310,8 +310,11 @@ async def test_the_run_lists_the_document_a_pack_served(
         await _landed(ch_client, ns, ORG, run_id=run)
         answer = await a.run.reliance(run)
     assert answer["found"] is True
-    listed = [(i["kind"], i["key"], i["state"], i["revisions"]) for i in answer["items"]]
-    assert listed == [("document", uri, "returned", [{"versions": [str(hit["revision"])]}])]
+    listed = [
+        (i["kind"], i["key"], i["state"], [r["versions"] for r in i["revisions"]])
+        for i in answer["items"]
+    ]
+    assert listed == [("document", uri, "returned", [[str(hit["revision"])]])]
 
 
 async def test_a_private_mirrors_passage_gets_none(
@@ -728,8 +731,10 @@ async def test_the_run_lists_the_document_an_ask_was_given(
         assert out["source"] == "synthesized"
         await _landed(ch_client, ns, ORG, run_id=run)
         answer = await a.run.reliance(run)
-    listed = {(i["kind"], i["key"]): i["revisions"] for i in answer["items"]}
-    assert listed[("document", uri)] == [{"versions": [str(hit["revision"])]}]
+    listed = {
+        (i["kind"], i["key"]): [r["versions"] for r in i["revisions"]] for i in answer["items"]
+    }
+    assert listed[("document", uri)] == [[str(hit["revision"])]]
     assert set(listed) == {("document", uri), ("memory", "leave_policy")}
 
 
