@@ -385,6 +385,17 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         "org_usage_measure_interval_s",
     ),
+    # Always on: with the ClickHouse authority a pass runs no statement. A pass may run two
+    # timed-out recounts besides its budget: the headroom is the timeout's upper bound, the
+    # pass budget (PASS_BUDGET_S) and a minute for connects and locks.
+    _Worker(
+        "org_usage_recount",
+        "server.identity.workers.org_usage_recount",
+        None,
+        60,
+        max_pass_setting="org_usage_recount_timeout_s",
+        max_pass_headroom=420.0,
+    ),
     # Always on: the exports and imports a platform admin queued over the API, one a pass.
     _Worker(
         "instance_transfers",
@@ -877,6 +888,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
     "org_usage_measure": "counts every org's live rows into its own table; writes no org's rows",
+    "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
 }
 
 _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")

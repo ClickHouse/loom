@@ -3380,15 +3380,29 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      projection and the settings stay. `tests/integration/test_run_as_served.py`
      checks that a row inserted without the column reads as a current read, and the
      mixed-version gate does not check this rule.
+181. **The receipt of a document passage a packed answer shows** (rows of
+     `loom.read_receipts`, no migration, no column): N writes one receipt for each
+     document passage that a `context.pack` or a `memory.stack` prints and for each
+     passage of the block a `memory.ask` or a `memory.brief` gave the model
+     ([read receipts](read-receipts.md#documents)). N-1 writes the memory rows of those
+     four answers and no passage receipt, so a run it served lists no document from
+     them, and nothing is written for those reads later. While both serve, such a
+     passage has a receipt or none by the replica that answered, and a missing receipt
+     means "not recorded". Both builds read and erase the rows: a passage row has the
+     columns of any receipt N writes, and N-1 names none it does not know (rule 180). No
+     gate holds the rollout and a rollback has nothing to undo.
+     `tests/unit/test_read_receipts.py` and
+     `tests/integration/test_read_receipts_passages.py` check N's side, and the
+     mixed-version gate checks both (`passage_receipts_across`).
 
-181. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
+182. **A shipped index** (`code.paths_ingest`, `code.paths_status`,
      `loom.code_paths_batches` and `loom.code_paths_parts`, migration
-     `182_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
+     `183_code_paths_staging.sql`, `LOOM_CODE_PATHS_APPLY_ENABLED`): N-1 answers both
      operations as unknown, reads and writes neither table and has no worker that
      applies a batch. Its ingest pass and tier workers treat an entry another Loom
      instance indexes as their own (rule 152) and write the state the apply writes, and
      its answers do not say that a shipment is half applied. So while any live replica's
-     schema version is below 182, or no heartbeat has been read, N refuses
+     schema version is below 183, or no heartbeat has been read, N refuses
      `code.paths_ingest` with a 503 and a 30-second retry: no batch exists before the
      fleet is on N. The apply worker asks the same check before it takes a batch,
      because a replica of N-1 can join after a batch was staged, as in a rollback: a
@@ -3436,6 +3450,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - `memory.amend` on this build writes a correction and the head's copy two stamps
   above it; a base build that has no such op answers 404 and serves the amended key's
   current text (rule 149);
+- a `context.pack` with documents and a `memory.ask` that this build serves under a run
+  leave a receipt for the document passage each shows, which `run.reliance` lists on
+  either build; the same reads served by a base build that writes no passage receipt
+  list the run's memory and no document (`passage_receipts_across`, rule 181);
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);
@@ -3453,7 +3471,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the reference (rule 145; skipped where the base build has no report table);
 - while a base build without the staging tables serves, this build, configured with an
   entry another Loom instance indexes, refuses a part sent to `code.paths_ingest` with a
-  503 and a 30-second retry, and the base build answers the op as 404 (rule 181);
+  503 and a 30-second retry, and the base build answers the op as 404 (rule 182);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

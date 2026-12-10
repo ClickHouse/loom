@@ -6441,6 +6441,19 @@
           "type": "integer",
           "description": "Seconds between counts of every org's live memories and sources, with no router under the ClickHouse authority; counted only while a limit is set. At least 60."
         },
+        "org_usage_recount_interval_s": {
+          "default": 604800,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between recounts of an org's live memories and sources under the Postgres authority, which correct its usage counters; at least 3600. An org is first counted once it changes what it holds, and its limit is checked from then on."
+        },
+        "org_usage_recount_timeout_s": {
+          "default": 120,
+          "maximum": 300,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Seconds one org's recount may run, 10 to 300: its snapshot holds back the Postgres vacuum horizon meanwhile. `loom org-usage recount` counts a larger org with none."
+        },
         "org_usage_refresh_s": {
           "default": 30,
           "minimum": 5,
@@ -7116,7 +7129,7 @@
           "default": 604800,
           "minimum": 86400,
           "type": "integer",
-          "description": "Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, or every table without lightweight updates); one such run does the daily and the hold work together."
+          "description": "Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, a table without the block-number columns, or every table where lightweight updates are off); one such run does the daily and the hold work together."
         },
         "retention_restamp_statements_per_run": {
           "default": 50,

@@ -84,8 +84,8 @@ def _refused(status: int, *, code: str, message: str) -> HTTPException:
 
 
 def _gate() -> None:
-    """The routes' one gate: on, on the first cell or with no router, with mail; with no
-    router, with the default org limits set."""
+    """The routes' one gate: on, on the first cell or with no router, with the default org
+    limits set, with mail."""
     here = org_admins.local() or (bool(settings.cell) and cell.is_first() is not False)
     if not settings.self_signup_new_org or not here:
         raise _refused(
@@ -93,10 +93,8 @@ def _gate() -> None:
             code="ORG_SIGNUP_DISABLED",
             message="org sign-up is off; ask a platform admin for an org",
         )
-    if org_admins.local() and not (
-        settings.org_default_max_memories and settings.org_default_max_documents
-    ):
-        # Every signed-up org is held to the default limits: with no router both are set.
+    if not (settings.org_default_max_memories and settings.org_default_max_documents):
+        # Every signed-up org is held to the default limits: both are set.
         raise _refused(
             503,
             code="ORG_SIGNUP_NEEDS_QUOTA",

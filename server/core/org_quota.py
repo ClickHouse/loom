@@ -9,8 +9,9 @@ override (/v1/admin/tenant_quota.set), which every process adopts with the other
 Usage, with the ClickHouse authority: the last count of every org's live heads, which the
 `org_usage_measure` worker writes to loom.org_usage and every process reads every
 `org_usage_refresh_s`, plus what this process admitted since (its tally). No request reads a
-store for it. Under the Postgres authority the memories and documents limits are not
-enforced yet: nothing here counts or refuses them there.
+store for it. Under the Postgres authority each commit keeps an exact count and checks the
+limit in its own transaction (`server.core.usage_counts`); a process refuses early only an
+org it saw at its limit (its hints), after one read of the org's count.
 """
 
 from __future__ import annotations
@@ -84,6 +85,11 @@ _tally: dict[tuple[str, str], dict[int, int]] = {}
 # consolidation's members, the source of a move): they count against what it adds.
 _retiring: ContextVar[int] = ContextVar("org_quota_retiring", default=0)
 
+# Under the Postgres authority, the (org, unit) pairs this process saw at or past their
+# limit, oldest first: only these are refused before a write spends work.
+_HINTS_CAP = 10_000  # not a setting: a bound on memory
+_hints: dict[tuple[str, str], None] = {}
+
 
 def adopt(snapshot: ro.Snapshot) -> None:
     """Take the org limits of a `runtime_overrides.load()` snapshot; a row that is not
@@ -130,9 +136,9 @@ def limit(org: str, unit: str) -> int:
     return settings.code_self_service_max_repos
 
 
-def counted() -> bool:
-    """Whether the memories and documents limits are enforced here: under the ClickHouse
-    authority. Under the Postgres authority they wait for its own counters."""
+def measure_mode() -> bool:
+    """Whether usage is the ClickHouse measure plus this process's tally: under the
+    ClickHouse authority. Under the Postgres authority the commits count it."""
     return not pg.enabled()
 
 
@@ -161,7 +167,7 @@ def headroom(org: str, unit: str) -> int | None:
     """How many more live heads of `unit` the org may add, or None when it has no limit
     here."""
     cap = limit(org, unit)
-    if cap <= 0 or not counted():
+    if cap <= 0 or not measure_mode():
         return None
     return cap - usage(org, unit)
 
@@ -178,7 +184,7 @@ def check(org: str, unit: str, n: int) -> None:
     that adds none is admitted whatever the org holds, so an org over its limit can merge
     or move its way back under it."""
     n -= _retiring.get()
-    if n <= 0 or not counted():
+    if n <= 0 or not measure_mode():
         return
     cap = limit(org, unit)
     if cap > 0 and usage(org, unit) + n > cap:
@@ -195,7 +201,7 @@ def take(org: str, unit: str, n: int) -> None:
 
 def record(org: str, unit: str, delta: int) -> None:
     """Count `delta` live heads of `unit` written for `org` (negative for deletes)."""
-    if not delta or not counted() or limit(org, unit) <= 0:
+    if not delta or not measure_mode() or limit(org, unit) <= 0:
         return
     buckets = _tally.setdefault((org, unit), {})
     now = int(time.time() // BUCKET_S) * BUCKET_S
@@ -206,6 +212,86 @@ def record(org: str, unit: str, delta: int) -> None:
     if len(old) > 1:
         total = sum(buckets.pop(b) for b in old)
         buckets[max(old)] = total
+
+
+COUNT_SQL = (
+    "SELECT coalesce(sum(n), 0)::bigint FROM loom.org_usage_counts WHERE org = $1 AND unit = $2"
+)
+_COUNTED_SQL = (
+    "SELECT coalesce(sum(n), 0)::bigint AS n, max(counted_at) IS NOT NULL AS counted "
+    "FROM loom.org_usage_counts WHERE org = $1 AND unit = $2"
+)
+
+
+async def counted_usage(org: str, unit: str) -> int | None:
+    """Under the Postgres authority, the org's count of `unit` (`server.core.usage_counts`)
+    in one primary-key read; None while the org is not counted, when its commits check
+    nothing either and the sum may be off either way."""
+    row = await pg.fetchrow(_COUNTED_SQL, org, unit)
+    return int(row["n"]) if row["counted"] else None
+
+
+async def refuse(org: str, unit: str, n: int, *, read: bool = False) -> None:
+    """The early refusal, before a write that adds `n` live heads of `unit` spends work:
+    `check` under the ClickHouse authority. Under the Postgres authority the commit is
+    the check, so this reads the org's count only for an org this process saw at its
+    limit, or always with `read` (a bulk op that commits in batches), refuses only a
+    counted org, as the commit does, and drops the hint once the org has room or is not
+    counted."""
+    if measure_mode():
+        check(org, unit, n)
+        return
+    n -= _retiring.get()
+    cap = limit(org, unit)
+    if n <= 0 or cap <= 0 or not (read or (org, unit) in _hints):
+        return
+    count = await counted_usage(org, unit)
+    if count is not None and count + n > cap:
+        hold(org, unit)
+        raise QuotaExceededError(unit, cap, count, n, datetime.now(UTC).isoformat())
+    _hints.pop((org, unit), None)
+
+
+async def room(org: str, unit: str, *, read: bool = False) -> int | None:
+    """How many more live heads of `unit` the org may add, or None when it has no limit
+    here: `headroom` under the ClickHouse authority. Under the Postgres authority the
+    org's count is read only for an org this process saw at its limit, or always with
+    `read`; otherwise, or while the org is not counted, None, so nothing is held back
+    before the commit checks."""
+    if measure_mode():
+        return headroom(org, unit)
+    cap = limit(org, unit)
+    if cap <= 0 or not (read or (org, unit) in _hints):
+        return None
+    count = await counted_usage(org, unit)
+    if count is None or count < cap:
+        _hints.pop((org, unit), None)
+    return None if count is None else cap - count
+
+
+def refuse_past_room(org: str, unit: str, n: int, left: int) -> None:
+    """Refuse a write that adds `n` live heads of `unit` with QUOTA_EXCEEDED when they do
+    not fit in `left`, the room `room` returned, at no further read. One that adds none
+    is admitted, even to an org past its limit."""
+    n -= _retiring.get()
+    if n > 0 and n > left:
+        cap = limit(org, unit)
+        if measure_mode():
+            raise _refusal(org, unit, cap, n)
+        raise QuotaExceededError(unit, cap, cap - left, n, datetime.now(UTC).isoformat())
+
+
+def hold(org: str, unit: str) -> None:
+    """Note, under the Postgres authority, that `org` reached its limit in `unit`."""
+    _hints.pop((org, unit), None)
+    _hints[(org, unit)] = None
+    if len(_hints) > _HINTS_CAP:
+        del _hints[next(iter(_hints))]
+
+
+def retiring_heads() -> int:
+    """The live heads the running op retires after its write (`retiring`)."""
+    return _retiring.get()
 
 
 @contextmanager
@@ -222,11 +308,9 @@ def retiring(n: int) -> Iterator[None]:
 
 async def load_once() -> None:
     """What a process with no refresh loop (a CLI command) reads before it writes: the
-    org limits and, while one is counted, the counts."""
-    if not counted():
-        return
+    org limits and, under the ClickHouse authority while one is set, the counts."""
     adopt(await ro.load())
-    if limits_set():
+    if measure_mode() and limits_set():
         await refresh()
 
 
@@ -258,7 +342,7 @@ def measure_age_s() -> float:
     """Seconds since the start of the last count this process read, or, before it read
     any, since it found a limit set; 0 where no limit is counted."""
     since = _pass_at or _limited_since
-    if not counted() or not limits_set() or not since:
+    if not measure_mode() or not limits_set() or not since:
         return 0.0
     return max(0.0, time.time() - since)
 
@@ -277,20 +361,12 @@ def start_refresh_loop() -> asyncio.Task[None]:
 
         global _limited_since
         set_query_tag("org_quota.refresh")
-        warned = False
         while True:
-            limited = counted() and limits_set()
+            limited = measure_mode() and limits_set()
             if not limited:
                 _limited_since = 0.0
             elif not _limited_since:
                 _limited_since = time.time()
-            if not counted() and limits_set() and not warned:
-                warned = True
-                log.warning(
-                    "LOOM_ORG_DEFAULT_MAX_MEMORIES, LOOM_ORG_DEFAULT_MAX_DOCUMENTS and the "
-                    "memories and documents org limits are not enforced under the Postgres "
-                    "authority yet: they take effect with its usage counters"
-                )
             if limited:
                 try:
                     await refresh()
@@ -306,6 +382,7 @@ def reset() -> None:
     global _pass_at, _cursor, _limited_since
     _limits.clear()
     _unusable.clear()
+    _hints.clear()
     _measures.clear()
     _tally.clear()
     _pass_at, _cursor, _limited_since = 0.0, 0, 0.0
@@ -313,4 +390,9 @@ def reset() -> None:
 
 def _state() -> dict[str, Any]:
     """Test hook: what this process holds."""
-    return {"measures": dict(_measures), "pass_at": _pass_at, "tally": dict(_tally)}
+    return {
+        "measures": dict(_measures),
+        "pass_at": _pass_at,
+        "tally": dict(_tally),
+        "hints": list(_hints),
+    }

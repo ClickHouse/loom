@@ -926,7 +926,7 @@ A build that does not read an entry's `indexer` treats an entry of
 remote, and indexes the entry from its indexed commit once it has one, or reports its
 fetch tier failing where it cannot reach the remote. Remove such an entry before the
 rollback to avoid the clone (rule 152).
-Before rolling back to a build before `182_code_paths_staging.sql`, stop the apply of
+Before rolling back to a build before `183_code_paths_staging.sql`, stop the apply of
 shipped indexes with no shipment half applied: that build answers from the index without
 saying that one is. Set `LOOM_CODE_PATHS_APPLY_ENABLED=false` on every process, which
 stops the `code_paths_apply` worker and refuses uploads with `SHIPMENTS_OFF`. Then read
@@ -941,7 +941,7 @@ runs to its end.
 After the rollback, an index another Loom instance shipped stays at its last applied
 shipment: the pending batches are not applied and expire, both operations answer as
 unknown, and the older build's workers take the entry over as the paragraph above says
-(rule 181).
+(rule 182).
 Turn `LOOM_PG_PAYLOAD_CLEAR_ENABLED` off before rolling back, and on again no sooner
 than one clearing horizon after the newer build serves alone again; once a clearing pass
 has run, run `loom reconcile` only with a build that carries

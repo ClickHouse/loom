@@ -1,6 +1,6 @@
 """An org's limits on live memories and knowledge sources: the ClickHouse authority checks
-each write against the last measure plus this process's tally; the Postgres authority
-counts and refuses nothing for them yet."""
+each write against the last measure plus this process's tally, which nothing under the
+Postgres authority keeps or reads (its commits count, test_org_usage_counts.py)."""
 
 from __future__ import annotations
 
@@ -223,7 +223,7 @@ def test_old_buckets_fold_into_one(fresh: ManualClock) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_postgres_authority_counts_and_refuses_nothing(
+async def test_the_postgres_authority_keeps_no_measure_or_tally(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)

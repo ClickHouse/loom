@@ -986,6 +986,16 @@ settings:
   # Seconds between each process's reads of those counts, at least 5. [restart]
   # org_usage_refresh_s: 30
 
+  # Seconds between recounts of an org's live memories and sources under the Postgres
+  # authority, which correct its usage counters; at least 3600. An org is first counted
+  # once it changes what it holds, and its limit is checked from then on. [restart]
+  # org_usage_recount_interval_s: 604800
+
+  # Seconds one org's recount may run, 10 to 300: its snapshot holds back the Postgres
+  # vacuum horizon meanwhile. `loom org-usage recount` counts a larger org with none.
+  # [restart]
+  # org_usage_recount_timeout_s: 120
+
   # The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address
   # (quote a display name with `,` or `;`), else refused at load. Empty sends none.
   # [restart]
@@ -6046,8 +6056,9 @@ settings:
   # retention_restamp_pairs_per_org: 10000
 
   # Seconds between the restamp runs of a table restamped by rewriting its parts
-  # (memory_embeddings and chunks, or every table without lightweight updates); one such
-  # run does the daily and the hold work together. [live]
+  # (memory_embeddings and chunks, a table without the block-number columns, or every
+  # table where lightweight updates are off); one such run does the daily and the hold
+  # work together. [live]
   # retention_restamp_rewrite_interval_s: 604800
 
   # Seconds between the hold restamps of a table, which restamp the namespaces whose

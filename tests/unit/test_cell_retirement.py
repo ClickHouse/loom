@@ -733,7 +733,7 @@ async def test_shutdown_budget_does_not_wait_for_cancellation_deferring_drains(m
     monkeypatch.setattr(instances, "stop", AsyncMock())
     monkeypatch.setattr(main, "_shutdown_drains", drains)
     monkeypatch.setattr(boot, "leave_deployment", leave)
-    monkeypatch.setattr(boot, "SHUTDOWN_DRAIN_BUDGET_S", 0.01)
+    monkeypatch.setattr(instances, "SHUTDOWN_DRAIN_BUDGET_S", 0.01)
     monkeypatch.setattr(barrier, "record_retirement", AsyncMock())
     started = time.monotonic()
     try:

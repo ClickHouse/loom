@@ -55,14 +55,15 @@ async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeInges
     documents_repo.check_storable(
         [{"org": input.org, "namespace": input.namespace, "source_uri": input.source_uri, **author}]
     )
-    room = org_quota.headroom(input.org, org_quota.DOCUMENTS)
+    room = await org_quota.room(input.org, org_quota.DOCUMENTS)
     if room is not None and room <= 0:
         # A new source of an org at its documents limit is refused before the job is
         # queued; a new version of a live one is not.
         prior = await documents_repo.get_one(
             input.org, input.namespace, input.source_uri, include_superseded=True
         )
-        org_quota.check(input.org, org_quota.DOCUMENTS, documents_repo.new_source(prior))
+        new = documents_repo.new_source(prior)
+        org_quota.refuse_past_room(input.org, org_quota.DOCUMENTS, new, room)
     upload_id = _uuid(input.upload_id)
     upload = (
         await ingestions.get_upload(input.org, input.namespace, upload_id) if upload_id else None

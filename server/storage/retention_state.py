@@ -316,17 +316,27 @@ async def note_defaults(ch: Any, defaults: dict[str, int]) -> None:
         )
 
 
-async def lightweight_updates(ch: Any) -> bool:
-    """Whether the server runs lightweight updates (`enable_lightweight_update`)."""
+async def lightweight_tables(ch: Any) -> frozenset[str]:
+    """The tables a lightweight UPDATE can patch: none where the server runs none
+    (`enable_lightweight_update`), else those that carry the block-number columns a
+    patch part names its rows by. A table created without them keeps that layout on a
+    ClickHouse that sets them only at creation (`server/core/schema/block_columns.py`)."""
+    from server.core.ch_names import SCHEMA, database
+    from server.core.schema.block_columns import CARRIERS_SQL
+
     row = await ch.query_one(
         "SELECT value FROM system.settings WHERE name = 'enable_lightweight_update'"
     )
-    return str((row or {}).get("value")) in ("1", "true")
+    if str((row or {}).get("value")) not in ("1", "true"):
+        return frozenset()
+    rows = await ch.query_all(CARRIERS_SQL, params={"db": database()})
+    return frozenset(f"{SCHEMA}.{r['name']}" for r in rows)
 
 
-def rewrite_path(table: str, lightweight: bool) -> bool:
-    """Whether a restamp of `table` rewrites its parts instead of writing a patch."""
-    return not lightweight or table in REWRITE_TABLES
+def rewrite_path(table: str, lightweight: frozenset[str]) -> bool:
+    """Whether a restamp of `table` rewrites its parts instead of writing a patch;
+    `lightweight` is what `lightweight_tables` answered."""
+    return table not in lightweight or table in REWRITE_TABLES
 
 
 # Readings of the retention workers, for the state gauges: {name: {table: value}},
@@ -369,7 +379,7 @@ __all__ = [
     "backfilled",
     "eligibility_delay_s",
     "holds",
-    "lightweight_updates",
+    "lightweight_tables",
     "note_defaults",
     "older_build_live",
     "publish",

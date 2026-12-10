@@ -440,7 +440,8 @@ sequenceDiagram
    (the organizations' refusal locks, then the namespaces' and the users', sorted;
    shared, except a forget's user scope, which it takes exclusively; then the policy
    scopes' advisory locks, sorted and shared; then generation rows by `(org, scope)`;
-   then heads by key; then deliveries by seq). The organization and namespace refusal
+   then heads by key; then deliveries by seq; then the idempotency key's row; then the
+   orgs' `loom.org_usage_counts` rows by org). The organization and namespace refusal
    locks are not waited for: only an erasure takes them exclusively, and while one holds
    or waits for them the commit answers 503 POSTGRES_UNAVAILABLE at once
    (`refusals.RefusalLocked`). Each later lock is waited for at most

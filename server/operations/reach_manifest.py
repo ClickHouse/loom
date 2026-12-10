@@ -1311,6 +1311,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "run.reliance": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "run.retract_credit": ("sdk_method",),

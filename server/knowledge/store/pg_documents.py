@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence, Set
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import org_registry, pg, pg_lease
+from server.core import org_quota, org_registry, pg, pg_lease, usage_counts
 from server.core.datetimes import to_naive_utc_second
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
@@ -126,7 +126,7 @@ def restore_text(val: Any) -> Any:
 
 
 _LOCK_HEADS = (
-    "SELECT source_uri, version FROM loom.knowledge_heads "
+    "SELECT source_uri, version, deleted FROM loom.knowledge_heads "
     "WHERE org = $1 AND namespace = $2 AND source_uri = ANY($3::text[]) "
     f"{_KEY_ORDER} FOR UPDATE"
 )
@@ -200,10 +200,9 @@ async def commit(
         await conn.execute(
             f"SELECT pg_advisory_xact_lock_shared({pg.KNOWLEDGE_LOCK_KEY})", org, namespace
         )
-        held = {
-            r["source_uri"]: int(r["version"])
-            for r in await conn.fetch(_LOCK_HEADS, org, namespace, uris)
-        }
+        locked = await conn.fetch(_LOCK_HEADS, org, namespace, uris)
+        held = {r["source_uri"]: int(r["version"]) for r in locked}
+        was_live = {r["source_uri"] for r in locked if not r["deleted"]}
         # Read after the heads' locks, which an erasure holds until it commits.
         if await conn.fetchval(
             ERASED,
@@ -252,6 +251,10 @@ async def commit(
                 int(targets[uri]),
                 lease_s,
             )
+        # Last, so the counter row is the last lock taken and held only to the commit.
+        live = {u for u in uris if by_uri[u].get("superseded_at") is None}
+        delta = len(live - was_live) - len(was_live - live)
+        await usage_counts.apply(conn, org, org_quota.DOCUMENTS, delta, key=uris[0])
     return pg_lease.lease_deadline(lease_s, started)
 
 
@@ -459,16 +462,20 @@ async def drop_unbacked(org: str, namespace: str, source_uri: str, version: int)
     """Delete the source's head at `version` when it owes ClickHouse nothing: a head
     whose published row ClickHouse no longer holds was erased by a build that keeps no
     heads, and must neither serve nor hold back the source's next write."""
-    await pg.execute(
-        "DELETE FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = $2 "
-        "AND h.source_uri = $3 AND h.version = $4 AND NOT EXISTS "
-        "(SELECT 1 FROM loom.knowledge_deliveries d WHERE (d.org, d.namespace, d.source_uri) "
-        "= (h.org, h.namespace, h.source_uri) AND NOT d.settled)",
-        org,
-        namespace,
-        source_uri,
-        version,
-    )
+    async with pg.transaction() as conn:
+        live = await conn.fetchval(
+            "DELETE FROM loom.knowledge_heads h WHERE h.org = $1 AND h.namespace = $2 "
+            "AND h.source_uri = $3 AND h.version = $4 AND NOT EXISTS "
+            "(SELECT 1 FROM loom.knowledge_deliveries d "
+            "WHERE (d.org, d.namespace, d.source_uri) = (h.org, h.namespace, h.source_uri) "
+            "AND NOT d.settled) RETURNING NOT h.deleted",
+            org,
+            namespace,
+            source_uri,
+            version,
+        )
+        if live:
+            await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
 
 
 async def committed_revision(
@@ -728,9 +735,9 @@ async def drop_version(org: str, namespace: str, source_uri: str, version: int) 
     lease (`pg.LEASE_LEFT_S`), which the writer waits out before it cleans ClickHouse:
     a holder of it may still land the row."""
     async with pg.transaction() as conn:
-        await conn.execute(
+        live = await conn.fetchval(
             "DELETE FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 "
-            "AND source_uri = $3 AND version = $4",
+            "AND source_uri = $3 AND version = $4 RETURNING NOT deleted",
             org,
             namespace,
             source_uri,
@@ -744,6 +751,8 @@ async def drop_version(org: str, namespace: str, source_uri: str, version: int) 
             source_uri,
             version,
         )
+        if live:
+            await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -1, key=source_uri)
     return [float(r["left_s"]) for r in left]
 
 
