@@ -663,6 +663,21 @@ def test_a_revision_without_evidence_adds_no_line_to_the_plan(
     assert json.loads(capsys.readouterr().out)["replaces"]["evidence_count"] == 0
 
 
+def test_plan_counts_a_withheld_entry_as_dropped() -> None:
+    """Fails if the plan is silent when this save cites every entry the token was
+    answered and the revision cites one more in a namespace the token cannot read."""
+    kept = {"kind": "run", "namespace": "team", "id": "run-2f4d8f0c"}
+    got = {
+        "revision": 2,
+        "evidence_count": 2,
+        "evidence": [{"position": 1, **kept, "available": True}],
+        "evidence_withheld": True,
+    }
+    assert cli_skill.evidence_drop_line(got, [kept]) == (
+        "Revision 2 cites 2 entries; this save cites 1."
+    )
+
+
 def _saved(**fields: Any) -> dict[str, Any]:
     """A written save as `skill.save` answers it."""
     answer = {"written": True, "namespace": "team", "name": "deploy-notes", "revision": 1}

@@ -466,7 +466,9 @@ The tab says "fetched" throughout: Loom does not know whether a session followed
 
 A skill that is stale carries a label, on its row of the list and beside its name on its
 page, with one line that says what the label means. **Long wait for review**: a draft has
-waited for review for more than 14 days, shown to a writer. **Names an unknown
+waited for review for more than 14 days, shown to a writer. **Draft evidence gone**: a
+draft names evidence that no longer exists, so it cannot be published; save it again
+without that evidence. Shown to a writer. **Names an unknown
 operation**: the published revision names an operation this server does not serve.
 **Original changed**: the skill this one was forked from now serves another revision; fork
 it again to take the new text, or keep the skill as the namespace's own. **Original

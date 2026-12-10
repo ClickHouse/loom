@@ -417,11 +417,18 @@ async def test_usage_checks_open_drafts_only(store: Skills) -> None:
     store.add(NAME, 2, "publish", 1, A, at=_ago(days=29))
     store.add("notes", 1, "save", 1, B, at=_ago(days=3), origin=origin)
     store.add("notes", 2, "reject", 1, B, at=_ago(days=2))
+    store.add("zeta", 1, "save", 1, C, at=_ago(days=1), origin=origin)
 
     answer = await _usage(WRITER)
 
-    assert [s["stale"] for s in answer["skills"]] == [[], []]
-    assert store.origins_asked == [] and store.evidence_reads == []
+    assert {s["name"]: s["stale"] for s in answer["skills"]} == {
+        NAME: [],
+        "notes": [],
+        "zeta": ["draft_evidence_gone"],
+    }
+    # The open draft's row alone is asked for, and its one memory read.
+    assert store.origins_asked == [[("zeta", 1)]]
+    assert store.evidence_reads == [("memory", False)]
 
 
 async def test_a_namespace_without_a_draft_or_an_import_adds_no_statement(store: Skills) -> None:
