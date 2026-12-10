@@ -332,6 +332,8 @@ async def _advice(
         .on("FROM loom.memory_usage_totals", [])
         .on("{pairs:Array(Tuple(UUID, UInt64))}", [])
         .on("FROM loom.knowledge_suites ", [])
+        # No two keys hold one text.
+        .on("groupArraySorted", [])
         .on("FROM loom.memory FINAL", rows)
     )
     monkeypatch.setattr(proposals, "policy_for", _policy)

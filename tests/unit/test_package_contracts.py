@@ -69,6 +69,8 @@ CORE_IO = (
     "server.core.webhooks",
     "server.core.leases",
     "server.core.object_store",
+    "server.core.vectors.index.state",
+    "server.core.vectors.index.build",
 )
 
 

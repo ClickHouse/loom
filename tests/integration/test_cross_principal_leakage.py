@@ -6959,6 +6959,63 @@ def test_a_narrowed_token_is_served_no_source_ref_outside_its_scope(
     assert thread not in served and run not in served and candidate not in served
 
 
+def test_a_narrowed_token_is_named_no_same_text_key_outside_its_scope(
+    control_plane_url: str,
+) -> None:
+    """`memory.proposals` names the other keys under which a pending proposal holds the
+    same text. A token narrowed to one user lists its proposal whose text another user
+    also proposed under another key. Fails when the answer carries that key, a total
+    above 0 or the reason, under any filter of the listing."""
+    from server.auth.jwt import mint_token
+
+    org, ns = unique_org("leak-proposal-same-text"), "desk"
+    scope = {"org": org, "namespace": ns}
+
+    def token(**claims: Any) -> str:
+        return mint_token(
+            subject=f"sa:proposal-same-text-{uuid.uuid4().hex[:6]}",
+            org=org,
+            namespaces=[ns],
+            roles=["writer"],
+            ttl_seconds=900,
+            is_service_account=True,
+            **claims,
+        )
+
+    def ok(who: str, body: dict[str, Any], op: str = "memory.proposals") -> dict[str, Any]:
+        r = _post(control_plane_url, who, op, {**scope, **body})
+        assert r.status_code == 200, (op, r.text[:300])
+        return dict(r.json())
+
+    writer = token()
+    narrowed = token(read_scope="own_user", read_user_id="u-1")
+    theirs, text = f"refunds-{_canary()}", f"Refunds are paid within {_canary()} days"
+    for user, key in (("u-1", "refund_window"), ("u-2", theirs)):
+        wrote = ok(
+            writer,
+            {"agent": "a", "user_id": user, "memory_key": key, "value": text, "proposed": True},
+            "memory.set",
+        )
+        assert wrote["status"] == "proposed", wrote
+
+    def named(who: str) -> dict[str, tuple[list[str], int]]:
+        return {
+            p["memory_key"]: (p["same_text_keys"], p["same_text_total"])
+            for p in ok(who, {})["proposals"]
+        }
+
+    # The whole namespace reads the pair: each row names the other user's key.
+    pair = {"refund_window": ([theirs], 1), theirs: (["refund_window"], 1)}
+    wait_until(lambda: named(writer) == pair, description="the pair named to the namespace")
+    for asked in ({}, {"memory_keys": ["refund_window", theirs]}, {"prefix": "refund"}):
+        answer = ok(narrowed, asked)
+        [own] = answer["proposals"]
+        assert own["memory_key"] == "refund_window", asked
+        assert (own["same_text_keys"], own["same_text_total"]) == ([], 0), asked
+        assert "same_text_pending" not in [r["code"] for r in own["advice_reasons"]], asked
+        assert theirs not in json.dumps(answer), asked
+
+
 def test_a_previewed_cluster_is_applied_only_by_a_writer_of_its_namespace(
     control_plane_url, mint_test_token
 ) -> None:

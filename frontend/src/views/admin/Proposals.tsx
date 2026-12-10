@@ -42,6 +42,7 @@ import type { SuiteResults } from "../../api/suiteResults";
 import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
 import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
+import { ProposalSameText } from "./ProposalSameText";
 import { ProposalSourceRow } from "./ProposalSource";
 
 const HEADERS = [
@@ -411,6 +412,11 @@ export function ProposalsPanel() {
             reader={whoami?.subject ?? ""}
             opinion={opinions.get(review.proposal.memory_id)}
             citations={review.citations}
+            // The read by key opens that proposal's review, or says why it opens none.
+            onOpen={(key) => {
+              setViewParam("key", key);
+              setLinked({ key });
+            }}
           />
         )}
         {review?.error ? (
@@ -675,17 +681,19 @@ function copySource(proposal: MemoryProposal): string | null {
  *  the copy rule a rule-made copy came from, who proposed it, through which agent, since
  *  when, how the graded runs that used its key went, the advice on it, its citations as
  *  the read by key counted them (`citations`) and, for an administrator, the model's
- *  opinion. */
+ *  opinion. `onOpen` opens the proposal under another key that holds the same text. */
 function ProposalFacts({
   proposal,
   reader,
   opinion,
   citations,
+  onOpen,
 }: {
   proposal: MemoryProposal;
   reader: string;
   opinion?: OpinionOnProposal;
   citations?: CitationRead;
+  onOpen: (key: string) => void;
 }) {
   const actor = proposal.actor ?? "";
   const graded = proposal.graded_passes + proposal.graded_fails > 0;
@@ -697,6 +705,7 @@ function ProposalFacts({
       </MetaRow>
       {source && <MetaRow label="Copied from">{source}</MetaRow>}
       <ProposalSourceRow proposal={proposal} />
+      <ProposalSameText proposal={proposal} onOpen={onOpen} />
       {actor && (
         <MetaRow label="Proposed by">
           <Proposer actor={actor} reader={reader} />
