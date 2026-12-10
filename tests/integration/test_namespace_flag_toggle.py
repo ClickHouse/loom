@@ -101,8 +101,8 @@ async def test_a_register_that_names_one_setting_keeps_the_rest(
             rerank_endpoint="builtin:cohere",
             default_conflict_policy="manual_review",
         )
-        # `retention_days` and not `warm_days`: a ClickHouse with no warm volume, as this
-        # suite's, refuses a `warm_days`.
+        # `namespace.register` refuses `warm_days` where no table has the warm volume, as in
+        # this suite.
         await a.namespaces.register(owner_email="t@example.com", retention_days=30)
         info = await a.namespaces.get()
         assert info is not None

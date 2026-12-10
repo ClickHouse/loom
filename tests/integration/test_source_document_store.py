@@ -195,7 +195,7 @@ async def test_list_projection_and_count_stay_in_one_live_copy(content: str) -> 
     ]
     try:
         await ch.connect()
-        await ch.insert("loom.documents", [row])
+        await ch.insert("loom.documents", [{**row}])
         await ch.insert(
             "loom.chunks",
             [*chunks, {**chunks[0], "chunk_idx": 99, "chunk_metadata": '{"revision":1}'}],
