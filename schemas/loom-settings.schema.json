@@ -2710,10 +2710,31 @@
           "type": "integer",
           "description": "Only threads with a turn in the last this-many hours are titled."
         },
+        "copy_rule_runs_behind_interval_seconds": {
+          "default": 60,
+          "maximum": 900,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds the copy rule schedule worker waits, instead of its 900, after a pass that stopped at a bound with due rules left and moved them (1 to 900)."
+        },
         "copy_rule_runs_enabled": {
           "default": true,
           "type": "boolean",
           "description": "Scheduled and requested runs of copy rules: a run made with nobody signed in, on the authority of the rule's owner. Off: the schedule's worker runs no rule from its next pass on, and a service account's `memory.copy_rule.run` is refused; an owner's consent to a schedule is still stored, and the owner still runs the rule by hand."
+        },
+        "copy_rule_runs_max_runs_per_pass": {
+          "default": 50,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most scheduled runs one pass of the copy rule schedule worker makes (1 to 1000); the rules left are due at its next pass, the longest due first."
+        },
+        "copy_rule_runs_pass_seconds": {
+          "default": 60,
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds after which a pass of the copy rule schedule worker starts no further run (1 to 600). A run in flight ends inside its claim, so the pass ends inside its deadline."
         },
         "cors_origins": {
           "default": "",

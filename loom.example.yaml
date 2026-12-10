@@ -4294,6 +4294,19 @@ settings:
   # [live]
   # copy_rule_runs_enabled: true
 
+  # Most scheduled runs one pass of the copy rule schedule worker makes (1 to 1000); the
+  # rules left are due at its next pass, the longest due first. [live]
+  # copy_rule_runs_max_runs_per_pass: 50
+
+  # Seconds after which a pass of the copy rule schedule worker starts no further run (1
+  # to 600). A run in flight ends inside its claim, so the pass ends inside its
+  # deadline. [live]
+  # copy_rule_runs_pass_seconds: 60
+
+  # Seconds the copy rule schedule worker waits, instead of its 900, after a pass that
+  # stopped at a bound with due rules left and moved them (1 to 900). [restart]
+  # copy_rule_runs_behind_interval_seconds: 60
+
   # --- code-linked memories ---
 
   # Link memories to the code they name (symbols and files of the repository their

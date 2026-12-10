@@ -20,6 +20,10 @@ from server.settings import settings
 from server.workers import pass_context
 
 ORG, TEAM = "acme", "team"
+RAN = UnattendedRun("recorded", outcome="ran")
+FAILED = UnattendedRun("recorded", outcome="failed", reason="error")
+REFUSED = UnattendedRun("recorded", outcome="refused", reason="conditions_unreadable")
+RAISES = RuntimeError("the claim was lost")
 IDLE = {
     "rules": 0,
     "runs": 0,
@@ -32,6 +36,10 @@ IDLE = {
     "stopped_at": "",
     "still_due": 0,
 }
+
+
+def _max_runs() -> int:
+    return settings.copy_rule_runs_max_runs_per_pass
 
 
 class _World:
@@ -48,6 +56,9 @@ class _World:
         self.clock = 0.0
         # Seconds one run takes on the pass's clock.
         self.run_seconds = 0.0
+        # What each pass told the supervisor: the keywords of a behind mark, "idle".
+        self.behind: list[dict[str, Any]] = []
+        self.idle: list[str] = []
 
 
 @pytest.fixture
@@ -74,6 +85,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(worker, "run_unattended", run_unattended)
     monkeypatch.setattr(worker, "fleet_at", fleet_at)
     monkeypatch.setattr(worker, "get_client", lambda: None)
+    monkeypatch.setattr(pass_context, "mark_behind", lambda **named: w.behind.append(named))
+    monkeypatch.setattr(pass_context, "mark_idle", lambda: w.idle.append("idle"))
     # The pass's own clock, not the process's: the event loop reads the real one.
     monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: w.clock))
     monkeypatch.setattr(settings, "copy_rule_runs_enabled", True)
@@ -115,7 +128,7 @@ async def test_a_pass_counts_each_run_by_what_it_recorded(world: _World) -> None
         "retries": 1,
     }
     assert [run["rule_id"] for run in world.ran] == world.due
-    assert world.limits == [worker.MAX_RUNS + 1]
+    assert world.limits == [_max_runs() + 1]
     assert world.fleet == [COPY_RULE_RUNS_MIGRATION]
 
 
@@ -148,22 +161,24 @@ async def test_a_pass_that_is_turned_off_or_waits_for_the_rollout_reads_no_rule(
 
 
 async def test_a_pass_stops_at_its_bound_of_runs_and_says_work_was_left(world: _World) -> None:
-    world.due = [f"rule-{n:03d}" for n in range(worker.MAX_RUNS + 30)]
+    world.due = [f"rule-{n:03d}" for n in range(_max_runs() + 30)]
     done = await worker.run_pass()
     assert done == {
         **IDLE,
-        "rules": worker.MAX_RUNS,
-        "runs": worker.MAX_RUNS,
-        "ran": worker.MAX_RUNS,
+        "rules": _max_runs(),
+        "runs": _max_runs(),
+        "ran": _max_runs(),
         "stopped_at": "runs",
         "still_due": 1,
     }
-    assert [run["rule_id"] for run in world.ran] == world.due[: worker.MAX_RUNS]
-    # Exactly the bound due: every one runs and nothing is left.
+    assert [run["rule_id"] for run in world.ran] == world.due[: _max_runs()]
+    assert world.behind == [{"despite_failures": True}]
+    # Exactly the bound due: every one runs, nothing is left and the pass is not behind.
     del world.ran[:]
-    world.due = world.due[: worker.MAX_RUNS]
+    world.due = world.due[: _max_runs()]
     done = await worker.run_pass()
-    assert (done["runs"], done["stopped_at"], done["still_due"]) == (worker.MAX_RUNS, "", 0)
+    assert (done["runs"], done["stopped_at"], done["still_due"]) == (_max_runs(), "", 0)
+    assert world.behind == [{"despite_failures": True}]
 
 
 async def test_a_pass_starts_no_run_after_its_seconds(world: _World) -> None:
@@ -181,6 +196,74 @@ async def test_a_pass_starts_no_run_after_its_seconds(world: _World) -> None:
         "still_due": 2,
     }
     assert [run["rule_id"] for run in world.ran] == ["a", "b", "c"]
+    assert world.behind == [{"despite_failures": True}]
+
+
+@pytest.mark.parametrize(
+    ("answer", "behind", "idle"),
+    [
+        pytest.param(lambda n, last: RAN, True, False, id="all_ran"),
+        # Refusals are decided before a store that can be down is read for live memory.
+        pytest.param(lambda n, last: REFUSED, True, False, id="all_refused"),
+        # One rule raises on every pass: the others still move.
+        pytest.param(lambda n, last: RAISES if n == 0 else RAN, True, False, id="one_raised"),
+        # One evaluation ran, so the store answered: the failed rules are due in an hour.
+        pytest.param(
+            lambda n, last: RAN if n == last else FAILED, True, False, id="failed_and_ran"
+        ),
+        # A store outage records `failed` runs: no pass every minute against it.
+        pytest.param(lambda n, last: FAILED, False, False, id="all_failed"),
+        pytest.param(
+            lambda n, last: REFUSED if n == last else FAILED, False, False, id="failed_and_refused"
+        ),
+        pytest.param(lambda n, last: RAISES, False, True, id="all_raised"),
+        # A lease handover is not work moved.
+        pytest.param(lambda n, last: UnattendedRun("busy"), False, True, id="all_busy"),
+    ],
+)
+async def test_a_pass_stopped_at_its_bound_is_behind_only_when_it_moved_work(
+    world: _World, answer: Any, behind: bool, idle: bool
+) -> None:
+    """A pass that left due rules is behind when a run reached the evaluation (`ran` or
+    `waiting`) or every recorded run was refused, even when another run raised."""
+    world.due = [f"rule-{n:03d}" for n in range(_max_runs() + 5)]
+    world.answers = {rule: answer(n, _max_runs() - 1) for n, rule in enumerate(world.due)}
+    done = await worker.run_pass()
+    assert (done["stopped_at"], done["still_due"]) == ("runs", 1)
+    assert world.behind == ([{"despite_failures": True}] if behind else [])
+    assert world.idle == (["idle"] if idle else [])
+
+
+async def test_the_bounds_are_read_at_each_pass(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "copy_rule_runs_max_runs_per_pass", 3)
+    monkeypatch.setattr(settings, "copy_rule_runs_pass_seconds", 10)
+    world.due = [f"rule-{n}" for n in range(10)]
+    done = await worker.run_pass()
+    assert (world.limits, done["rules"], done["runs"], done["stopped_at"]) == ([4], 3, 3, "runs")
+    # Runs of 6 seconds: the third would start at 12, past the 10.
+    monkeypatch.setattr(settings, "copy_rule_runs_max_runs_per_pass", 5)
+    world.run_seconds = 6.0
+    done = await worker.run_pass()
+    assert (world.limits[-1], done["runs"], done["stopped_at"]) == (6, 2, "seconds")
+
+
+async def test_a_bound_changed_during_a_pass_applies_from_the_next(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "copy_rule_runs_max_runs_per_pass", 3)
+    world.due = [f"rule-{n}" for n in range(10)]
+    run = worker.run_unattended
+
+    async def lowering(rule: dict[str, Any], **named: Any) -> UnattendedRun:
+        monkeypatch.setattr(settings, "copy_rule_runs_max_runs_per_pass", 1)
+        return await run(rule, **named)
+
+    monkeypatch.setattr(worker, "run_unattended", lowering)
+    assert (await worker.run_pass())["runs"] == 3
+    assert (await worker.run_pass())["runs"] == 1
+    assert world.limits == [4, 2]
 
 
 async def test_a_stop_ends_the_pass_before_the_next_rule(
