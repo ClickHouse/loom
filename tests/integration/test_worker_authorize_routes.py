@@ -44,6 +44,14 @@ _START, _FINISH, _ENROLL = "/v1/authorize/start", "/v1/authorize/finish", "/v1/e
 _UNAVAILABLE = (200, {"status": "unavailable"})
 
 
+def _deletes(header: str, cookie: str) -> bool:
+    """Whether a finish's `Set-Cookie` header deletes the cookie (`name=value`) a start set."""
+    morsels = list(SimpleCookie(header).values())
+    return [(m.key, m["max-age"], m["path"]) for m in morsels] == [
+        (cookie.partition("=")[0], "0", "/v1/worker-connect/finish")
+    ]
+
+
 def _json(body: dict[str, Any], status: int = 200) -> httpx.Response:
     # A stream, as a worker's answer arrives: the channel reads it in bounded chunks.
     stream = httpx.ByteStream(json.dumps(body).encode())
@@ -441,10 +449,7 @@ async def test_finish_links_the_account_at_generation_one(
     assert tuple(origin) == ("-", "-", "session-alice", "human:alice", "asserted")
     assert world.worker.codes == ["the-code"]
     assert world.worker.calls == [_START, _FINISH, _ENROLL]
-    # The cookie is deleted on the answer.
-    (morsel,) = SimpleCookie(header).values()
-    assert morsel.key == cookie.partition("=")[0] and morsel["max-age"] == "0"
-    assert morsel["path"] == "/v1/worker-connect/finish"
+    assert _deletes(header, cookie)  # the attempt ended
 
 
 @pytest.mark.asyncio
@@ -453,12 +458,13 @@ async def test_a_finish_without_the_cookie_or_by_another_person_links_nothing(
 ) -> None:
     alice, bob = world.person("alice"), world.person("bob")
     state, cookie = await world.started(alice)
-    expired = (200, {"status": "expired"})
-    assert (await world.finish(alice, state, ""))[:2] == expired
+    # A refused finish answers no `Set-Cookie`: the browser keeps the owner's cookie.
+    expired = (200, {"status": "expired"}, "")
+    assert await world.finish(alice, state, "") == expired
     name = cookie.partition("=")[0]
-    assert (await world.finish(alice, state, f"{name}=another-value"))[:2] == expired
+    assert await world.finish(alice, state, f"{name}=another-value") == expired
     # Another member with the owner's cookie learns nothing, not even the namespace.
-    assert (await world.finish(bob, state, cookie))[:2] == expired
+    assert await world.finish(bob, state, cookie) == expired
     assert world.worker.calls == [_START] and await world.accounts(pg_conn) == {}
     # No refused request spent the entry: the owner's own finish connects.
     assert (await world.finish(alice, state, cookie))[:2] == world.connected
@@ -469,7 +475,7 @@ async def test_a_state_is_spent_once(world: _World, pg_conn: Connection) -> None
     alice = world.person("alice")
     state, cookie = await world.started(alice)
     assert (await world.finish(alice, state, cookie))[:2] == world.connected
-    assert (await world.finish(alice, state, cookie))[:2] == (200, {"status": "expired"})
+    assert await world.finish(alice, state, cookie) == (200, {"status": "expired"}, "")
     assert world.worker.count(_FINISH) == 1 and len(await world.accounts(pg_conn)) == 1
 
 
@@ -493,10 +499,11 @@ async def test_a_declined_consent_links_nothing_and_calls_no_worker(
 ) -> None:
     alice = world.person("alice")
     state, cookie = await world.started(alice)
-    status, body, _header = await world.finish(alice, state, cookie, code=None)
+    status, body, header = await world.finish(alice, state, cookie, code=None)
     assert (status, body) == (200, {"status": "declined", "namespace": world.namespace})
     assert world.worker.calls == [_START] and await world.accounts(pg_conn) == {}
     assert await world.entry(state) is None  # spent
+    assert _deletes(header, cookie)
 
 
 @pytest.mark.asyncio
@@ -528,9 +535,11 @@ async def test_standing_lost_between_start_and_finish_links_nothing_and_calls_no
         assert changed > entry["approval_generation"]
     else:
         world.provision(person_authorization=False)
-    assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
+    status, body, header = await world.finish(alice, state, cookie)
+    assert (status, body) == world.unavailable
     assert world.worker.calls == [_START] and await world.accounts(pg_conn) == {}
     assert await world.entry(state) is None  # spent before the standing was read
+    assert _deletes(header, cookie)
 
 
 @pytest.mark.asyncio
@@ -665,7 +674,7 @@ async def test_an_on_behalf_header_is_refused(world: _World, pg_conn: Connection
     assert world.worker.calls == []
     state, cookie = await world.started(alice)
     refused = await world.finish(alice, state, cookie, on_behalf=True)
-    assert refused[:2] == (200, {"status": "expired"})
+    assert refused == (200, {"status": "expired"}, "")  # and the cookie is not deleted
     assert world.worker.calls == [_START] and await world.accounts(pg_conn) == {}
     # The entry is left for the owner's own request.
     assert (await world.finish(alice, state, cookie))[:2] == world.connected

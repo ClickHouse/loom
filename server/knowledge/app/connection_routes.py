@@ -212,7 +212,9 @@ async def worker_finish(request: Request) -> JSONResponse:
                     arrived=arrived,
                 )
             response = _worker_answer(finished.status, namespace=finished.namespace)
-            response.delete_cookie(name, path=_WORKER_FINISH_PATH)
+            # A refused request leaves the attempt and its cookie for the owner.
+            if finished.spent:
+                response.delete_cookie(name, path=_WORKER_FINISH_PATH)
             return response
 
 

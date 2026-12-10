@@ -511,7 +511,7 @@ profile that is not provisioned read alike.
 `{state, code}`, or `{state, error}` for a declined consent. Any other body answers 400
 `{"status": "invalid"}` without echoing it. The request is private work, as the native
 callback is, so the code reaches no event row, log line or span. A finish answers 200
-with one of four words, and deletes the cookie:
+with one of four words, and deletes the cookie when it spent the entry:
 
 | `status`      | Meaning                                                                                                                                                                                                                            |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

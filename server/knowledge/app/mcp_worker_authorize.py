@@ -120,6 +120,8 @@ class Finished:
     status: FinishStatus
     # Answered only to the subject who started the flow in it.
     namespace: str | None = None
+    # Whether this request spent the pending entry, which ends the attempt.
+    spent: bool = False
 
 
 async def _authority(auth: AuthInfo, key: approvals.ApprovalKey) -> EnrollmentAuthority | None:
@@ -252,13 +254,13 @@ async def finish(
             return Finished("expired")  # another request spent it first
         namespace = str(entry["namespace"])
         if code is None:
-            return Finished("declined", namespace)
+            return Finished("declined", namespace, spent=True)
         try:
             linked = await _link(auth, entry, subject, code, arrived)
         except Exception:  # noqa: BLE001 — any failure links nothing, and its text may carry the code
             linked = False
         if not linked:
-            return Finished("unavailable", namespace)
+            return Finished("unavailable", namespace, spent=True)
         await audit.emit(
             "worker_account.connected",
             org=org,
@@ -270,7 +272,7 @@ async def finish(
                 "connection_id": entry["connection_id"],
             },
         )
-        return Finished("connected", namespace)
+        return Finished("connected", namespace, spent=True)
 
 
 async def _link(
