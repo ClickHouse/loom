@@ -1135,6 +1135,7 @@
 6bbb4ff4a614	SELECT count() AS n FROM loom.stewardship_events WHERE org = {org:String} AND (has({spellings:Array(String)}, steward) OR actor IN {label_actors:Array(String)}) AND ?
 6bca66927292	SELECT min(ts) AS first_ts, count() AS n FROM loom.audit_log
 6bd286428512	SELECT count() AS n FROM loom.agent_runs FINAL WHERE org = {org:String} AND namespace = {ns:String} AND grade = ? AND NOT match(run_id, ?)
+6beb04fbc221	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, toString(value_json), value) AS value, -- The stored bytes, for version rows
 6c01467fef28	ALTER TABLE loom.skills DELETE WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} AND seq < {seq:UInt32} AND revision = {rev:UInt32} AND act IN {acts:Array(String)} AND ({ta
 6c17c9f6e702	SELECT org, namespace, agent, thread_id, msg_id, role, content, reasoning, user_id, run_id, metadata, tokens, ts FROM loom.conversations WHERE org = {org:String} AND namespace IN {nss:Array(String)} A
 6c1cb0579e58	SELECT entity, community_id FROM loom.entity_communities FINAL WHERE org = {org:String} AND namespace IN {nss:Array(String)} AND level = ? AND entity IN {ents:Array(String)} AND (namespace, computed_a
@@ -2132,7 +2133,6 @@ c165eb8bf32a	SELECT worker, argMax(failures, finished) AS consecutive_failures, 
 c169a496882f	SELECT count() AS n FROM loom.llm_response_cache WHERE org = {org:String} AND namespace = {ns:String}
 c16e06ab36a7	SELECT chunk_id, path, scope, kind, start_line, end_line, embedding_dim, arraySum( arrayMap( (tok, idf) -> idf * countSubstrings( concat(?, lexemes, ?), concat(?, tok, ?) ), {tokens:Array(String)}, {i
 c179bc6034b0	WITH (SELECT max(ingested_hwm) FROM loom.agent_spend_hourly WHERE org = ? AND namespace = ? AND scope = ?) AS mark, toStartOfHour(now() - INTERVAL ? DAY) AS since SELECT org, namespace, sumIf(cost, sc
-c1a007b6d1d1	SELECT item_key, content_sha256, groupUniqArray(?)(lowerUTF8(if(user_id = ?, actor, user_id))) AS readers FROM loom.read_receipts WHERE org = {org:String} AND namespace = {ns:String} AND kind = ? AND
 c1aa2dbb7a43	SELECT count() AS n FROM loom.llm_response_cache WHERE org = {org:String} AND hasAny(window_keys, {keys:Array(String)})
 c1dd61e21ceb	SELECT window_start, window_end, row_count, toString(rows_digest) AS rows_digest, toString(prev_checkpoint_hash) AS prev_checkpoint_hash, toString(checkpoint_hash) AS checkpoint_hash FROM loom.audit_c
 c1f9002b82f4	SELECT chunk_id, path, scope, kind, start_line, end_line, content, symbol_ids, context_description, arraySum(arrayMap((tok, idf) -> idf * countSubstrings(concat(?, lexemes, ?), concat(?, tok, ?)), {to
@@ -2535,6 +2535,7 @@ e2a5ca0fe84f	SELECT count() AS n FROM loom.knowledge_suites WHERE org = {org:Str
 e2ac0ebae738	SELECT ? FROM loom.conflict_allowlist FINAL WHERE org = {org:String} AND namespace = {ns:String} AND memory_key_a = {a:String} AND memory_key_b = {b:String} AND tombstoned_at IS NULL LIMIT ?
 e2b0bf26bd07	SELECT count() AS n FROM loom.knowledge_ingestions WHERE org = {org:String} AND namespace IN {ns:Array(String)}
 e2b366085ee8	SELECT toString(candidate_id) AS candidate_id, proposed_value FROM loom.learnings_queue FINAL WHERE org = {org:String} AND namespace = {ns:String} AND source_kind IN {kinds:Array(String)} AND proposed
+e2b3eaeb86ed	SELECT item_key, content_sha256, groupUniqArray(?)(lowerUTF8(if(user_id = ?, actor, user_id))) AS readers FROM loom.read_receipts WHERE org = {org:String} AND namespace = {ns:String} AND kind = ? AND
 e2b5eb67509b	SELECT count() AS n FROM loom.scim_users FINAL WHERE deleted = ?
 e2be9835616c	SELECT agent, user_id, session_id, memory_key, version_now, tombstoned_now, version_at FROM ( SELECT agent, user_id, session_id, memory_key, version AS version_now, toUInt8(tombstoned_at IS NOT NULL)
 e2cd846858ed	SELECT toYYYYMM(ts) AS partition, ts, event_type, org, namespace, actor, subject, request_id, row_hash FROM loom.audit_log WHERE ts >= fromUnixTimestamp64Milli({a:Int64}, ?) AND ts < fromUnixTimestamp

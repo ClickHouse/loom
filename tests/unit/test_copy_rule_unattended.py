@@ -348,8 +348,8 @@ SERVED = '{"served_to":{"readers":2,"within_days":30},"tags_all":["runbook"]}'
 def _readers(world: Any, monkeypatch: pytest.MonkeyPatch, answer: Any) -> None:
     """The receipts read of a `served_to` rule answers `answer`, or raises it."""
 
-    async def readers_by_key(org: str, namespace: str, keys: Any, **named: Any) -> Any:
-        world.calls.append(("readers_by_key", org, namespace, list(keys), named["since"]))
+    async def readers_by_key(org: str, namespace: str, pairs: Any, **named: Any) -> Any:
+        world.calls.append(("readers_by_key", org, namespace, list(pairs), named["since"]))
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -385,9 +385,57 @@ async def test_receipts_off_records_refused_usage_unavailable(
         "readers_by_key",
         ORG,
         SOURCE,
-        ["a", "b"],
+        [("a", H1), ("b", H1)],
         later - timedelta(days=30),
     )
+
+
+async def test_a_failing_receipts_read_proposes_nothing(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A preview and the owner's run of a `served_to` rule answer the backend's error as
+    it is when the receipts read fails, and a requested run records it. None of them
+    proposes the candidate, which the same run proposes once the read answers."""
+    world.rules["runbooks"] = _scheduled(conditions=SERVED)
+    world.read = [_memory("a", actor="human:alice")]
+    down = BackendUnavailableError("the receipts did not answer")
+    _readers(world, monkeypatch, down)
+    for call in ({}, {"dry_run": False, "revision": 3}):
+        with pytest.raises(BackendUnavailableError) as raised:
+            await run(ALICE, **call)
+        assert raised.value is down
+    requested = await unattended(world)
+    assert (requested.outcome, requested.reason) == ("failed", "usage_unavailable")
+    assert world.written == []
+
+    _readers(world, monkeypatch, {("a", H1): frozenset({"bob", "carol"})})
+    assert (await run(ALICE, dry_run=False, revision=3)).applied == 1
+    assert world.written == ["a"]
+
+
+async def test_a_served_to_rule_is_too_wide_by_the_count_that_takes_the_writer_in(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bound of 1,000 is judged on the candidates read, whose count of readers takes
+    the writer in. 1,001 memories that reach the rule's two readers only with their
+    writer counted are a truncated preview that matches nothing and a run refused as
+    too wide, though none of them meets the condition."""
+    world.rules["runbooks"] = _scheduled(conditions=SERVED)
+    world.read = [_memory(f"k{n:04d}", actor="human:alice") for n in range(MAX_CANDIDATES + 1)]
+    own = {(row.memory_key, H1): frozenset({"alice", "bob"}) for row in world.read}
+    _readers(world, monkeypatch, own)
+    preview = await run(ALICE)
+    assert (preview.truncated, preview.matched, preview.rows) == (True, 0, [])
+    with pytest.raises(ValidationError) as wide:
+        await run(ALICE, dry_run=False, revision=3)
+    assert wide.value.extra == {"reason": "rule_too_wide"}
+    requested = await unattended(world)
+    assert (requested.outcome, requested.reason) == ("refused", "rule_too_wide")
+    assert world.written == []
+    # One memory fewer is the whole of what the candidates read selects: it runs.
+    world.read = world.read[:MAX_CANDIDATES]
+    whole = await run(ALICE)
+    assert (whole.truncated, whole.matched) == (False, 0)
 
 
 async def test_a_failed_evaluation_of_a_served_to_rule_records_failed_usage_unavailable_and_another_rules_records_error(

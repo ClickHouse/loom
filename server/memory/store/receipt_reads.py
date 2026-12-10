@@ -5,8 +5,8 @@ the dashboard included. A count of what an item was served to leaves those looks
 through these fragments, so every such count agrees on who read and which reads count.
 `revision_pairs` and `revision_counts` are the two reads of one item's served receipts;
 `broad_readers` counts the readers of every memory key of a namespace. `readers_by_key`
-names the readers of some memory keys for a copy rule's `served_to` condition, which
-counts every reader, whichever client made the read.
+names the readers of some memory keys at one content each for a copy rule's `served_to`
+condition, which counts every reader, whichever client made the read.
 """
 
 from __future__ import annotations
@@ -50,9 +50,10 @@ BREADTH_MAX_SECONDS = 1
 # What a cap says narrows a read made for a copy rule's `served_to` condition.
 SERVED_TO_NARROW = "a shorter served_to window or a narrower rule"
 
-# The readers of each content some memory keys were served with since `since`, at most
-# one more than a `served_to` condition can ask for: enough to decide that many readers
-# other than the writer. Each key is a point in the sort key.
+# The readers some memory keys were served to since `since`, each key at one content: at
+# most one more than a `served_to` condition can ask for, which is enough to decide that
+# many readers other than the writer. Each key is a point in the sort key, and the pairs
+# keep the answer to one row a pair asked for, whatever else a key was served with.
 _READERS_BY_KEY_SQL = f"""
     SELECT item_key, content_sha256,
            groupUniqArray({MAX_SERVED_READERS + 1})({READER}) AS readers
@@ -60,6 +61,7 @@ _READERS_BY_KEY_SQL = f"""
     WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind = 'memory'
       AND ts >= {{since:DateTime}} AND content_sha256 != ''
       AND item_key IN {{keys:Array(String)}}
+      AND (item_key, content_sha256) IN {{pairs:Array(Tuple(String, String))}}
     GROUP BY item_key, content_sha256
 """
 
@@ -238,22 +240,28 @@ async def broad_readers(
 async def readers_by_key(
     org: str,
     namespace: str,
-    keys: Sequence[str],
+    pairs: Sequence[tuple[str, str]],
     *,
     since: datetime,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, str], frozenset[str]]:
-    """For each of the namespace's memory `keys` and each content hash it was served
-    with since `since`, the readers the receipts name (`READER`), at most
-    `MAX_SERVED_READERS + 1` of them. A receipt that recorded no content hash is left
-    out, and a key with no receipt has no entry. No keys: no statement. The statement
-    runs under the caller-shaped ceilings."""
-    if not keys:
+    """For each of `pairs`, a memory key of the namespace and a content hash, the
+    readers the receipts name (`READER`) as served that content of the key since
+    `since`, at most `MAX_SERVED_READERS + 1` of them. A receipt that recorded no
+    content hash is left out, and a pair with no receipt has no entry. No pairs: no
+    statement. The statement runs under the caller-shaped ceilings."""
+    if not pairs:
         return {}
     with caller_shaped(SERVED_TO_NARROW):
         rows = await (ch or _default_client()).query_all(
             _READERS_BY_KEY_SQL,
-            params={"org": org, "ns": namespace, "since": since, "keys": list(keys)},
+            params={
+                "org": org,
+                "ns": namespace,
+                "since": since,
+                "keys": sorted({key for key, _ in pairs}),
+                "pairs": [tuple(pair) for pair in pairs],
+            },
         )
     return {
         (str(r["item_key"]), str(r["content_sha256"])): frozenset(str(n) for n in r["readers"])

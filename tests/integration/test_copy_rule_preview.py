@@ -399,7 +399,7 @@ def test_a_row_three_others_read_matches_and_one_two_others_read_does_not(
     at = {"org": pair.org, "namespace": pair.source, "agent": "w"}
 
     def read(key: str) -> int:
-        """Whoever has no receipt for `key` yet reads it; the readers recorded so far."""
+        """Each reader of `key` reads it again; the readers recorded so far."""
         seen = {"org": pair.org, "ns": pair.source, "key": key}
         for name, token in readers.items():
             if key == "share/popular" or name != "dan":
@@ -600,6 +600,44 @@ def test_a_rule_with_a_condition_this_build_does_not_know_is_unreadable(
         assert (r.status_code, r.json()["detail"]["code"]) == (422, "VALIDATION_FAILED"), r.text
         assert "cannot evaluate the conditions" in r.json()["detail"]["message"]
         assert "matched" not in r.text
+
+
+def test_a_rule_with_served_to_runs_under_the_postgres_authority(
+    control_plane_url: str, ch_client: Any
+) -> None:
+    """Where Postgres holds live memory each candidate is replaced by the authority's
+    head, and the receipts are looked up by that head's content hash. A memory three
+    others were served matches and one two others were served does not. After an edit
+    the receipts of the earlier content stop counting, and a run proposes the memory
+    once its new content was served."""
+    with httpx.Client(base_url=control_plane_url, timeout=10.0) as c:
+        if c.get("/v1/health").json().get("storage_authority") != "postgres":
+            pytest.skip("the server under test is not of the Postgres authority")
+    pair = _Served(control_plane_url, ch_client)
+    first = pair.write("share/read", "the staging cluster drains before a deploy")
+    quiet = pair.write("share/quiet", "the build cache is cleared on fridays")
+    rule = {"rule_id": "shared", "from_namespace": pair.source, "conditions": _SERVED}
+    enabled = {**pair.scope, **rule, "enabled": True}
+    ok(control_plane_url, pair.alice, "memory.copy_rule.set", enabled)
+    # The hash each write answered: the store's own copy of the row may be behind.
+    pair.serve("share/read", "bob", "carol", "dan", sha=first["content_sha256"])
+    pair.serve("share/quiet", "bob", "carol", sha=quiet["content_sha256"])
+    assert pair.matched() == ["share/read"]
+
+    edited = pair.write("share/read", "the staging cluster drains after a deploy")
+    assert edited["content_sha256"] != first["content_sha256"]
+    assert pair.matched() == []
+    pair.serve("share/read", "bob", "carol", "dan", sha=edited["content_sha256"])
+    r = pair.run(dry_run=False, revision=1)
+    assert r.status_code == 200, r.text
+    ran = r.json()
+    assert (ran["matched"], ran["applied"], ran["failed"]) == (1, 1, 0)
+    [row] = ran["rows"]
+    assert (row["memory_key"], row["status"], row["content_sha256"]) == (
+        "share/read",
+        "applied",
+        edited["content_sha256"],
+    )
 
 
 def test_a_busy_source_previews_inside_the_statement_ceilings(

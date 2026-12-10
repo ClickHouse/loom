@@ -306,10 +306,9 @@ async def test_served_to_selects_the_content_enough_readers_were_served() -> Non
     current hash, inside the window, in the source namespace. Fails when repeats count,
     when a receipt with another or no hash counts, and when the window is not applied."""
 
-    async def selected(readers: int, days: int = 30) -> list[str]:
-        parsed = CopyRuleConditions.model_validate(
-            {"key_prefix": "r", "served_to": {"readers": readers, "within_days": days}}
-        )
+    async def selected(readers: int, days: int = 30, **stated: Any) -> list[str]:
+        served = {"served_to": {"readers": readers, "within_days": days}}
+        parsed = CopyRuleConditions.model_validate({**(stated or {"key_prefix": "r"}), **served})
         local = LocalCH(*_WITH_RECEIPTS)
         rows = await store.candidates(
             ORG, SOURCE, parsed, now=NOW, scope=WHOLE_NAMESPACE, limit=100, ch=local
@@ -326,22 +325,31 @@ async def test_served_to_selects_the_content_enough_readers_were_served() -> Non
         "runbook/of-a-session",
         "runbook/rollback",
     ]
+    # A rule that states no key prefix reads the receipts of the whole namespace, and
+    # one that states a longer prefix those under it: each selects by the same counts.
+    assert await selected(3, tags_any=["runbook"]) == ["runbook/deploy", "runbook/rollback"]
+    assert await selected(1, key_prefix="runbook/r") == ["runbook/rollback"]
 
 
-async def test_readers_by_key_names_the_readers_of_each_content() -> None:
+async def test_readers_by_key_names_the_readers_of_each_pair_asked_for() -> None:
     """Fails when the read is not scoped to the namespace, counts a receipt with no
-    hash, or reads a key it was not given."""
+    hash, or answers a key or an earlier content of a key that it was not asked for."""
     read = await receipt_reads.readers_by_key(
         ORG,
         SOURCE,
-        ["runbook/rollback", "runbook/of-a-session", "note/standup"],
+        [
+            ("runbook/rollback", H1),
+            ("runbook/of-a-session", H1),
+            ("runbook/of-a-session", ""),
+            ("note/standup", H1),
+        ],
         since=NOW - timedelta(days=30),
         ch=LocalCH(*_WITH_RECEIPTS),
     )
+    # `runbook/of-a-session` was also served at `H2`, which no pair names.
     assert read == {
         ("runbook/rollback", H1): frozenset({"bob", "carol", "erin"}),
         ("runbook/of-a-session", H1): frozenset({"bob"}),
-        ("runbook/of-a-session", H2): frozenset({"dan"}),
     }
     assert await receipt_reads.readers_by_key(ORG, SOURCE, [], since=NOW, ch=None) == {}
 

@@ -136,9 +136,9 @@ USAGE_UNAVAILABLE = (
 
 
 def _refuse_without_receipts(conditions: CopyRuleConditions) -> None:
-    """Refuse `conditions` that hold `served_to` while read receipts are off, before
-    anything is read or stored: with no receipt recorded the condition would read as
-    one nothing matches."""
+    """Refuse `conditions` that hold `served_to` while read receipts are off, before a
+    save stores them or an evaluation reads a memory: with no receipt recorded the
+    condition would read as one nothing matches."""
     if conditions.served_to is not None and not settings.read_receipts_enabled:
         raise ValidationError(USAGE_UNAVAILABLE, reason="usage_unavailable")
 
@@ -159,7 +159,9 @@ _RUN_SUBJECT: ContextVar[dict[str, Any] | None] = ContextVar("copy_rule_run_subj
 
 async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleSetOutput:
     """Store the rule, or replace the caller's own, with the schedule the save leaves
-    (`_schedule_left`). A refusal stores nothing."""
+    (`_schedule_left`). A refusal stores nothing. Conditions that hold `served_to` are
+    not stored while read receipts are off; a save that leaves a stored rule's
+    conditions as they are is not refused for them."""
     if input.from_namespace == input.namespace:
         raise ValidationError("a copy rule reads another namespace than the one it writes into")
     for name in (input.namespace, input.from_namespace):
@@ -180,7 +182,6 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
             input.org,
             input.from_namespace,
         )
-    _refuse_without_receipts(input.conditions)
     conditions = canonical(input.conditions)
     # A save is three reads and one insert, four reads for a new rule, which also counts
     # the namespace's live rules; a consent adds the reads of the owner's standing. The
@@ -196,12 +197,17 @@ async def handle_copy_rule_set(input: MemoryCopyRuleSetInput) -> MemoryCopyRuleS
             if stored["from_namespace"] != input.from_namespace:
                 raise PreconditionFailedError("a rule keeps its source: delete it and save another")
             revised = stored["conditions"] != conditions
+            if revised:
+                # A pause, a resume or a schedule change stores no conditions and passes,
+                # so the owner can stop the recorded runs of a rule nothing can evaluate.
+                _refuse_without_receipts(input.conditions)
             revision, created_at = int(stored["revision"]) + int(revised), stored["created_at"]
             kept = _Schedule() if revised else _stored_schedule(stored)
             schedule = _schedule_left(input, kept, revised=revised, revision=revision, now=now)
             if not revised and bool(stored["enabled"]) == input.enabled and schedule == kept:
                 return MemoryCopyRuleSetOutput(rule=_view(stored), revised=False)
         else:
+            _refuse_without_receipts(input.conditions)
             if await repo.live_count(input.org, input.namespace) >= MAX_RULES:
                 raise PreconditionFailedError(
                     f"a namespace holds at most {MAX_RULES} copy rules: delete one first"
@@ -756,8 +762,8 @@ async def _served(
     since = served_since(conditions, now)
     if since is None:
         return rows
-    keys = sorted({row.memory_key for row in rows})
-    readers = await receipt_reads.readers_by_key(org, source, keys, since=since, ch=ch)
+    pairs = sorted({(row.memory_key, row.content_sha256) for row in rows})
+    readers = await receipt_reads.readers_by_key(org, source, pairs, since=since, ch=ch)
     return [
         row
         for row in rows

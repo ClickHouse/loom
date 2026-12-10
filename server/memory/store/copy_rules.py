@@ -39,16 +39,26 @@ _COLUMNS = (
     "schedule_hours, schedule_revision, schedule_consented_at"
 )
 _AT = "org = {org:String} AND namespace = {ns:String}"
-# A `served_to` condition over the columns of `loom.memory`: the memory's key and current
-# content hash are among the pairs the source namespace's receipts show at least
-# `served_readers` readers were served since `served_since`. The count is kept to
-# `MAX_SERVED_READERS` names a pair and includes the memory's writer, so it selects a
-# superset of what the condition does. The receipt's hash is a string and the memory's a
-# fixed-width column, compared as a string. The read covers the namespace's memory
-# receipts in the monthly parts of the window.
-_SERVED_TO = f"""(memory_key, toString(content_sha256)) IN (
+
+
+def _served_to(conditions: CopyRuleConditions) -> str:
+    """The `served_to` of `conditions` over the columns of `loom.memory`: the memory's
+    key and current content hash are among the pairs the source namespace's receipts
+    show at least `served_readers` readers were served since `served_since`. The count
+    is kept to `MAX_SERVED_READERS` names a pair and includes the memory's writer, so it
+    selects a superset of what the condition does. The receipt's hash is a string and
+    the memory's a fixed-width column, compared as a string.
+
+    The read covers the namespace's memory receipts in the monthly parts of the window.
+    A rule that states `key_prefix` reads only those under it: no other key can be a
+    candidate, and `item_key` follows `(org, namespace, kind)` in the receipts' sort
+    key, so the read is the key range of the prefix."""
+    under = (
+        " AND startsWith(item_key, {c_prefix:String})" if conditions.key_prefix is not None else ""
+    )
+    return f"""(memory_key, toString(content_sha256)) IN (
               SELECT item_key, content_sha256 FROM loom.read_receipts
-              WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind = 'memory'
+              WHERE org = {{org:String}} AND namespace = {{ns:String}} AND kind = 'memory'{under}
                 AND ts >= {{served_since:DateTime}} AND content_sha256 != ''
               GROUP BY item_key, content_sha256
               HAVING uniqUpTo({MAX_SERVED_READERS})({READER}) >= {{served_readers:UInt8}})"""
@@ -259,10 +269,10 @@ async def candidates(
     leave the reach of that user's erasure. `limit` bounds the rows returned: the order
     is not the table's, so the read covers the source's whole `(org, namespace)` range.
 
-    A rule with `served_to` also selects by the source's read receipts (`_SERVED_TO`),
-    counting the writer among the readers: its caller drops the rows whose readers
-    besides the writer are too few. Only such a rule's read runs under the caller-shaped
-    ceilings."""
+    A rule with `served_to` also selects by the source's read receipts (`_served_to`),
+    those under its `key_prefix` when it states one, counting the writer among the
+    readers: its caller drops the rows whose readers besides the writer are too few.
+    Only such a rule's read runs under the caller-shaped ceilings."""
     params: dict[str, Any] = {"org": org, "ns": from_namespace, "lim": limit}
     where = [
         _AT,
@@ -273,7 +283,7 @@ async def candidates(
     ]
     served = conditions.served_to
     if served is not None:
-        where.append(_SERVED_TO)
+        where.append(_served_to(conditions))
         params["served_since"] = served_since(conditions, now)
         params["served_readers"] = served.readers
     with caller_shaped(SERVED_TO_NARROW) if served is not None else nullcontext():

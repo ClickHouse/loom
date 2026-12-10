@@ -387,9 +387,9 @@ when it is evaluated: the receipts of kind `memory` in the rule's source namespa
 key and content hash, inside the rule's window. It counts distinct readers, where a
 reader is `lowerUTF8(if(user_id = '-', actor, user_id))`, the expression every count of
 readers uses. A receipt with no content hash is not counted. While
-`read_receipts_enabled` is off such a rule is refused when it is saved, previewed or run,
-and its unattended run is recorded `refused`, `usage_unavailable`: stored receipts alone
-would undercount.
+`read_receipts_enabled` is off such a rule is refused when its conditions are saved and
+when it is previewed or run, and its unattended run is recorded `refused`,
+`usage_unavailable`: stored receipts alone would undercount.
 
 Which runs were served a revision, by its hash:
 

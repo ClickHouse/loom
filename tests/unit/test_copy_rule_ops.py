@@ -776,6 +776,40 @@ async def test_a_save_with_served_to_is_refused_while_receipts_are_off(
     assert out.rule.conditions == _SERVED and out.rule.readable
 
 
+async def test_a_stored_served_to_rule_is_paused_and_unscheduled_while_receipts_are_off(
+    rules: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save that stores no conditions is not refused: with receipts off the owner
+    pauses a stored rule that holds the condition, resumes it and ends its schedule, so
+    its recorded runs can be stopped without deleting it. A save that stores conditions
+    holding it, over the same id or a deleted one, is refused."""
+    await save(ALICE, conditions=_SERVED, enabled=True)
+    assert (await save(ALICE, conditions=_SERVED, **CONSENT)).rule.schedule.live
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+
+    paused = await save(ALICE, conditions=_SERVED, enabled=False)
+    assert (paused.revised, paused.rule.enabled, paused.rule.revision) == (False, False, 1)
+    resumed = await save(ALICE, conditions=_SERVED, enabled=True)
+    assert resumed.rule.enabled and resumed.rule.schedule.live
+    ended = await save(ALICE, conditions=_SERVED, enabled=True, schedule_hours=0)
+    assert ended.rule.schedule is None and ended.rule.conditions == _SERVED
+
+    fewer = {**_SERVED, "served_to": {"readers": 2, "within_days": 30}}
+    for conditions in (fewer, {**_SERVED, "pinned": True}):
+        error = await refused(rules, ValidationError, ALICE, "runbooks", conditions=conditions)
+        assert error.extra == {"reason": "usage_unavailable"}
+    assert rules.rows[(ORG, TEAM, "runbooks")]["revision"] == 1
+    await delete(ALICE)
+    again = await refused(rules, ValidationError, ALICE, "runbooks", conditions=_SERVED)
+    assert again.extra == {"reason": "usage_unavailable"}
+    # The condition taken out of the stored rule is a save like any other.
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    await save(ALICE, conditions=_SERVED)
+    monkeypatch.setattr(settings, "read_receipts_enabled", False)
+    plain = await save(ALICE, conditions={"tags_all": ["runbook"]})
+    assert (plain.revised, plain.rule.conditions) == (True, {"tags_all": ["runbook"]})
+
+
 class _Statements:
     """A client that answers no row and keeps each statement with whether it ran under
     the caller-shaped ceilings."""
@@ -840,3 +874,17 @@ async def test_an_evaluation_without_served_to_makes_no_receipts_read(
     with pytest.raises(ValidationError) as refusal:
         await _evaluated(_SERVED, monkeypatch)
     assert refusal.value.extra == {"reason": "usage_unavailable"}
+
+
+async def test_a_served_to_rule_with_a_key_prefix_reads_the_receipts_under_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The receipts a rule's candidates are selected by are those under its
+    `key_prefix`, a range of the receipts' sort key, so a longer prefix reads fewer. A
+    rule that states none reads the namespace's."""
+    monkeypatch.setattr(settings, "read_receipts_enabled", True)
+    [(under, _), _] = (await _evaluated({**_SERVED, "key_prefix": "runbook/"}, monkeypatch)).seen
+    receipts = under.split("FROM loom.read_receipts")[1]
+    assert "kind = 'memory' AND startsWith(item_key, {c_prefix:String})" in receipts
+    [(whole, _), _] = (await _evaluated(_SERVED, monkeypatch)).seen
+    assert "FROM loom.read_receipts" in whole and "c_prefix" not in whole
