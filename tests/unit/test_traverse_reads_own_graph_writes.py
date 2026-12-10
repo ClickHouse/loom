@@ -475,10 +475,9 @@ async def test_settle_is_bounded() -> None:
 
 def test_graph_table_inserts_mark_the_namespace_and_memory_tables_do_not() -> None:
     rows = [{"org": "o", "namespace": "n", "src": "a", "dst": "b"}]
-    assert recent_writes.namespaces_of_rows("loom.entity_edges", rows, graph=True) == {("o", "n")}
-    assert recent_writes.namespaces_of_rows("loom.entity_triples", rows, graph=True) == {("o", "n")}
-    assert recent_writes.namespaces_of_rows("loom.memory", rows, graph=True) == set()
-    assert recent_writes.namespaces_of_rows("loom.entity_edges", rows) == set()
+    assert recent_writes.namespaces_of_rows("loom.entity_edges", rows) == {("o", "n")}
+    assert recent_writes.namespaces_of_rows("loom.entity_triples", rows) == {("o", "n")}
+    assert recent_writes.namespaces_of_rows("loom.memory", rows) == set()
 
 
 @pytest.mark.asyncio

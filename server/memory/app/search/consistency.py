@@ -1,4 +1,4 @@
-"""Read-your-writes for search: a namespace written moments ago, a hit ingested
+"""Read-your-writes for search: a namespace whose write key is fresh, a hit ingested
 seconds ago or an empty pool re-runs the search under sequential consistency.
 
 The re-run enters through the package's `handle_memory_search`, imported at call
@@ -15,35 +15,18 @@ from server.core.ch import sequential_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.core.errors import VectorInputTooLargeError, caller_text
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.app.recent_writes import written_recently
 from server.memory.app.search.context import SearchContext
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
 
 
-def _fresh_namespace_read(
-    org: str, namespace: str, *, already_sequential: bool, enabled: bool, window_s: float
-) -> bool:
-    """Read-your-writes up front: this process wrote `namespace` within the replication window,
-    so every leg of this search reads with sequential consistency instead of hoping the SELECT
-    lands on the replica that has the part. Catches the partial view the empty-pool retry
-    cannot — a replica with SOME of the fresh parts returns a shorter list and nothing looks
-    wrong."""
-    return (
-        enabled
-        and not already_sequential
-        and window_s > 0
-        and written_recently(org, namespace, window_s)
-    )
-
-
 async def _written_elsewhere(
     org: str, namespace: str, *, already_sequential: bool, enabled: bool, window_s: float
 ) -> bool:
-    """The same question for every other process: the namespace's write key, which
-    a write sets before it answers (where the server has a Keeper). A failed read
-    is no evidence either way: False."""
+    """Read-your-writes up front: the namespace's write key, which a write sets before it
+    answers (where the server has a Keeper), is within the replication window. A failed
+    read is no evidence either way: False."""
     if already_sequential or not enabled or window_s <= 0 or not org or not namespace:
         return False
     from server.core import namespace_write_marks
@@ -76,10 +59,10 @@ def _newest_hit_age_s(hits: list[Any], *, now: datetime | None = None) -> float:
 def _fresh_hit_reread_wanted(
     hits: list[Any], *, already_sequential: bool, enabled: bool, window_s: float
 ) -> bool:
-    """Cross-process partial-view guard. The process-local write registry sees a write on one
-    web worker in four; a search on another worker has no registry entry, but a hit ingested
-    seconds ago says the namespace is being written NOW — re-read once with sequential
-    consistency so the parts this replica has not seen yet are in the pool. Old namespaces
+    """Partial-view guard: a hit ingested within the window says the namespace is being
+    written now — re-read once with sequential consistency so the parts this replica has
+    not seen yet are in the pool. It catches a delivery a process of the previous build
+    cleared (which raises no write stamp) and replica lag past the window. Old namespaces
     never pay."""
     return (
         bool(hits)
@@ -105,11 +88,11 @@ def _sequential_retry_wanted(
 
 
 async def _fresh_namespace_reread(input: MemorySearchInput) -> MemorySearchOutput | None:
-    """Phase 2: read-your-writes up front. A namespace this process wrote
-    within the replication window is searched again under sequential
-    consistency; the caller returns that result. None = carry on."""
-    # A namespace this process wrote moments ago is read with sequential consistency from the
-    # first statement.
+    """Phase 2: read-your-writes up front. A namespace whose write key is within
+    the replication window is searched again under sequential consistency; the
+    caller returns that result. None = carry on."""
+    # A namespace whose write key is within the window is read with sequential consistency
+    # from the first statement.
     from server.memory.app.search import handle_memory_search
     from server.memory.store import read_your_writes_enabled
     from server.settings import settings as _rw_settings
@@ -117,9 +100,7 @@ async def _fresh_namespace_reread(input: MemorySearchInput) -> MemorySearchOutpu
     org, ns = str(input.org or ""), str(input.namespace or "")
     window_s = float(_rw_settings.ch_read_your_writes_window_s)
     already, enabled = sequential_reads_active(), read_your_writes_enabled()
-    if _fresh_namespace_read(
-        org, ns, already_sequential=already, enabled=enabled, window_s=window_s
-    ) or await _written_elsewhere(
+    if await _written_elsewhere(
         org, ns, already_sequential=already, enabled=enabled, window_s=window_s
     ):
         log.info(

@@ -230,14 +230,19 @@ async def test_head_by_key_of_one_identity(fake: _PG) -> None:
 @pytest.mark.asyncio
 async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> None:
     fake.rows = [{"scope": "n", "generation": 4}]
-    assert await pg_memory.unsearchable_through("o", ["n", NUL]) == {"n": 4}
+    seen = await pg_memory.barrier("o", ["n", NUL], pg_memory.SEARCHED, 0.0)
+    assert seen == pg_memory.Barrier({"n": 4}, False)
     sql, args = fake.only()
     assert args[2] == ["n"] and "g.scope = ANY($3::text[])" in sql
+    assert "namespace_write_stamps" not in sql  # no window, no stamps
     fake.calls.clear()
-    await pg_memory.unsearchable_through("o", None)
+    await pg_memory.barrier("o", None, pg_memory.SEARCHED, 0.0)
     sql, args = fake.only()
     assert len(args) == 2 and "ANY(" not in sql
-    assert await pg_memory.unsearchable_through(NUL, None) == {}
+    assert await pg_memory.barrier(NUL, None, pg_memory.SEARCHED, 20.0) == pg_memory.Barrier(
+        {}, False
+    )
+    assert len(fake.calls) == 1  # Postgres holds no such org: nothing sent
 
 
 @pytest.mark.asyncio
