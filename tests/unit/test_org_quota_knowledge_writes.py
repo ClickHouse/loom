@@ -217,6 +217,37 @@ def test_a_sync_holds_a_new_file_back_while_the_org_has_no_room(
     assert turn.state_error.startswith("quota_exceeded: 1 new files")
 
 
+def test_under_postgres_a_sync_reads_a_hinted_orgs_room_once_a_turn(
+    funnel: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _source()
+    reads: list[str] = []
+
+    async def _read(org: str, unit: str) -> int | None:
+        reads.append(org)
+        return 1
+
+    monkeypatch.setattr(org_quota, "measure_mode", lambda: False)
+    monkeypatch.setattr(org_quota, "counted_usage", _read)
+    fetched: list[str] = []
+
+    async def fetch_and_write() -> str:
+        fetched.append("x")
+        return "written"
+
+    # No hint: nothing read and nothing held back; the commit checks.
+    assert not asyncio.run(sync._org_full(src.org, sync.TurnResult(room=5))) and reads == []
+    org_quota.hold(src.org, org_quota.DOCUMENTS)  # a commit of this process was refused
+    turn = sync.TurnResult(room=5)
+    for i in range(3):
+        f = _file(f"f{i}", DOCS, "r1")
+        uri = str(f["webViewLink"])
+        assert asyncio.run(
+            sync.sync_item(src, f, uri, None, SimpleNamespace(), turn, fetch_and_write)
+        )
+    assert turn.quota_held == 3 and reads == [src.org] and fetched == []
+
+
 def test_a_write_the_org_limit_refuses_after_the_fetch_is_held_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -245,3 +276,4 @@ def test_a_write_the_org_limit_refuses_after_the_fetch_is_held_back(
         )
     )
     assert (outcome, turn.quota_held, turn.waits) == ("skipped", 1, {})
+    assert turn.org_room == 0  # the rest of the turn holds new files back unread

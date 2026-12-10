@@ -11,8 +11,9 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   checkpoint's `steps_completed`, or the `pg_steps` the Postgres ledger row records in
   each Postgres step's own transaction. After a ClickHouse restore the steps are every
   one but the Postgres authority's own (they hold, and running them again would delete
-  what the user wrote after the erasure) and `memory.refusals.delivered`, which
-  rolling-upgrade rule 153 explains; its ClickHouse row reads `failed` with
+  what the user wrote after the erasure), `memory.refusals.delivered`, which
+  rolling-upgrade rule 153 explains, and `worker_credentials.revoke`, which would ask a
+  worker about accounts written after the erasure; its ClickHouse row reads `failed` with
   REPLAY_PENDING_REASON while they run, a row the recovery worker never resumes, and
   the saga's `completed` row and `erasure.completed` audit row (actor REPLAY_ACTOR)
   once all ran. After a Postgres restore only the Postgres steps run, on the restored

@@ -1745,8 +1745,8 @@ refuses it with no router), the first cell, or with no router every process, ser
 sign-up of its own (`server/identity/app/org_signup.py`). It mints no token and makes no
 account, so it skips self-signup's gate and is served under both sign-in methods, whatever
 `LOOM_SELF_SIGNUP` is; the owner's account is made only at the claim's redeem. Its routes
-answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email, and with no router
-503 `ORG_SIGNUP_NEEDS_QUOTA` until both `LOOM_ORG_DEFAULT_MAX_MEMORIES` and
+answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email, and 503
+`ORG_SIGNUP_NEEDS_QUOTA` until both `LOOM_ORG_DEFAULT_MAX_MEMORIES` and
 `LOOM_ORG_DEFAULT_MAX_DOCUMENTS` are set, so every signed-up org is held to a limit
 ([org quotas](org-quotas.md)).
 

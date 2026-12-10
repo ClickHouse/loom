@@ -58,6 +58,7 @@ from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import pg_ledger as erasure_pg_ledger
 from server.erasure.store.provider_copies import fold_census
 from server.erasure.store.rows import CheckpointRow, RequestRow, VerifyColumns, census_kept
+from server.knowledge.app.mcp_worker_credentials import CleanupProgressed
 from server.memory.app import webhooks
 from server.memory.app.provenance import writer_actor
 from server.memory.app.run_feedback import ClaimBusyError
@@ -83,9 +84,13 @@ def _gives_back_attempt(e: BaseException) -> bool:
     does not queue behind, then still ends the saga abandoned for a person to see.
     A step that found this process's Postgres connections or sessions all in use
     (`pg.PgPoolBusyError`, `pg.PgSessionBusyError`) does not count either: their holders
-    all end, and overload never abandons a deletion."""
+    all end, and overload never abandons a deletion. Nor does a worker-credential pass
+    that deleted rows and left more (`CleanupProgressed`): each such pass leaves fewer
+    accounts, so the passes end."""
     cause = getattr(e, "cause", None)
     if isinstance(cause, ClaimBusyError) and cause.by_erasure:
+        return True
+    if isinstance(cause, CleanupProgressed):
         return True
     busy = (pg.PgPoolBusyError, pg.PgSessionBusyError)
     return isinstance(e, busy) or isinstance(cause, busy)
@@ -525,7 +530,8 @@ async def run_saga(
                 )
             census = _census(verify)
             completed_at = datetime.now(UTC).replace(tzinfo=None)
-            if _gives_back_attempt(e):  # another erasure's work, not this one's failure
+            # a wait on another's work or a pass that progressed, not a failure to count
+            if _gives_back_attempt(e):
                 row["attempts"] = max(0, int(row["attempts"]) - 1)
             await checkpoint(
                 row=row,

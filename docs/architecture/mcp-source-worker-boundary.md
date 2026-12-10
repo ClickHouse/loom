@@ -445,6 +445,41 @@ the answer is sent. This is not a guarantee that nothing is retained anywhere: t
 records above exist, and the worker's credential backend, the upstream server and the
 client that receives the answer each keep what they keep.
 
+## Listing and search
+
+The source worker can say what an account sees upstream, so that a selection can name
+resources by ids the account can read. Its `POST /v1/list` route answers one page of ids
+and titles for a listing grant; no Loom operation issues that grant, so the route is the
+worker's half of the boundary alone.
+
+**What the grant binds.** A listing grant is signed by the issuer key of a read grant,
+for the same worker audience, and lives at most 30 seconds. It binds the request, the
+operation (`list` or `search`), the organization, the namespace, the requester, the
+connection and its generation and the profile digest, and it carries the query (empty
+for `list`) and the cursor. It names no source, no selection and no resource, and it
+carries no credential, URL or tool argument other than the query and the cursor. The
+worker resolves the connection record as it does for a read and refuses a grant whose
+worker, organization, requester, connection, generation or profile digest differs from
+the record's, so a listing with one person's grant never reads another person's
+account. The grant models forbid unknown fields: a read grant is `denied` on the listing
+route and a listing grant is `denied` on the read routes.
+
+**What crosses the boundary.** Towards the upstream: `initialize`, then one
+`resources/list` with the cursor, or tool discovery and one call of the profile's
+reviewed search tool with its fixed arguments, the query and the cursor. Nothing the
+upstream returns selects a tool, an endpoint or an identity. Towards Loom: the status,
+the request id, each row's id and title, the next cursor and `complete`. No text, link,
+revision, type or tool output leaves the worker, and a refusal is one status word. The
+worker stores and logs nothing of a listing.
+
+A listing answers the statuses of a [live read](#live-read-statuses) with the worker's
+meanings: `unsupported` is a profile that lacks the operation (a server without
+resources, a profile that reads by a mapped tool, or no `search` mapping for a query), a
+reply of another shape or a page past a limit. The upstream's own 403 is `denied`
+without the `upstream_access` reason, which is a verdict about one resource. The
+[source worker](mcp-source-worker.md#reads) page has the rules for rows, titles,
+cursors and `complete`.
+
 ## Account enrollment
 
 An authenticated owner selects an externally provisioned connection. Loom issues a short
@@ -985,23 +1020,90 @@ every key and lookup uses, and the identity tuple's `user_id` is `-`. An approva
 collection's and names no subject; the approving administrator is its `actor`. Erasure
 follows that ownership:
 
-- A namespace erasure (`pg_knowledge.delete`) removes every row of the namespace.
+- A namespace erasure (`pg_knowledge.delete`) removes every row of the namespace. The
+  step before it, `worker_credentials.revoke`, has each account's worker delete the
+  account's token first.
 - An owner's deletion, the canonical-owner lifecycle SCIM deprovisioning runs
   (`connected_accounts.stop_subjects` with `erase_owner`), removes the accounts,
   challenges and reader links of every owner the deleted user's spellings name or a
   verified alias ties to them, in every namespace of every org that holds one
-  (`pg_mcp_worker_enrollment.erase_subject`). It runs after the connected accounts are
-  stopped and their provider revocations have run, so its failure cannot keep a
-  credential live, and a retry finds the same owners. As for connected accounts, a row
-  written at or after the owner's revocation cutoff is kept, and an owner with no
-  revocation keeps every row. It takes each namespace's document lock in sorted order,
-  which a live frame holds shared until its handoff. The same owners' worker sources in
-  the source registry go next, by the same cutoff on when each was registered, each
-  namespace's under its source lease and Postgres source lock, so a frame whose
-  handoff follows the delete finds no source ([owner
+  (`pg_mcp_worker_enrollment.erase_subject`), after each account's worker has deleted
+  the account's token (`mcp_worker_credentials.revoke_for_owner`). It runs after the
+  connected accounts are stopped and their provider revocations have run, so its failure
+  cannot keep a connected account's credential live, and a retry finds the same owners.
+  As for connected accounts, a row written at or after the owner's revocation cutoff is
+  kept, and an owner with no revocation keeps every row. It takes each namespace's
+  document lock in sorted order, which a live frame holds shared until its handoff. The
+  same owners' worker sources in the source registry go next, by the same cutoff on when
+  each was registered, each namespace's under its source lease and Postgres source lock,
+  so a frame whose handoff follows the delete finds no source ([owner
   erasure](document-sources.md#erasure-and-audit)).
 - A user erasure removes none: an end user's id that equals some subject is another
   principal.
+
+An account row is the only record of where a person's upstream token is, so both
+erasures ask the worker to delete the token before they delete the row
+(`mcp_worker_credentials.revoke_accounts`). The accounts are read 200 at a time in
+connection order, a namespace erasure's by organization and namespace and an owner's by
+organization and subject under the owner's cutoff, so an account written at or after the
+cutoff is neither asked about nor deleted. An account its owner disconnects while an
+owner's pass is between the worker's answer and the delete is written after the cutoff
+and kept: it is inactive and its token is deleted, which is what the disconnect leaves,
+so a read through it answers the owner `reconnect` and the owner connects again. Each
+account is asked about in turn with the `authorize_revoke` grant a disconnect sends. A
+row whose worker answered `deleted` or `kept` is deleted at once, under its namespace's
+document lock, so a retry asks only about the accounts not yet confirmed and an erasure
+of any size completes over retries. While an account is unconfirmed the erasure fails
+with the retryable error `worker-credential cleanup is incomplete; retry` and keeps
+every row that still names a token: an owner's deletion stops before the owner's other
+worker rows, sources and copies, and a namespace erasure records the step as failed
+without a checkpoint, so the recovery worker runs it again. The namespace step stops
+asking after 30 seconds, and the owner pass one second before the owner erasure's window
+(`knowledge_connected_stop_timeout_s`) ends, or halfway through a window shorter than
+two seconds. A namespace pass that deleted rows and left more does not count against the
+erasure's attempts (`CleanupProgressed`), so a namespace that needs more passes than the
+attempts budget still ends; a pass that deleted none counts, so a worker that never
+confirms ends the erasure abandoned. A process whose routes file is configured and not
+loaded fails the same way and asks nobody. The step runs only under the Postgres
+authority, and a restore replay never runs it: a worker's secret mount is not a restored
+store.
+
+Three kinds of account are skipped, and the delete that follows removes their rows: an
+account on a profile no person authorizes, whose record is the operator's; an account
+whose worker or profile the routes file no longer names, logged as
+`worker_credential_unreached` with the worker's id, once for each worker and page; and
+every account of a deployment with no routes file. An operator who removes a worker or a
+profile from the routes file deletes its records under the worker's mount path
+([source worker](../../source_worker/README.md#a-persons-own-authorization)).
+
+A browser finish whose connection Loom did not link has its token deleted too. When the
+worker answered the finish `ok` and the link then failed or was refused, or when the
+worker's answer was a timeout, a failure or unreadable, Loom sends the worker an
+`authorize_revoke` grant for that connection at generation 1 before it answers
+`unavailable`: up to three times, 200 ms apart, for 3 seconds at most. The 3 seconds
+count from the failure: a call in flight is not cut when the finish's 30 seconds for
+retries end, so the failure can come after them. Loom's half goes first, as in a
+disconnect. A link whose commit the finish did not hear (its answer was lost, or the
+request was cancelled or timed out as it committed) may have left the account row
+active, so the cleanup revokes that row at generation 1 before it asks the worker: the
+account ends disconnected, not connected with no token. The cleanup waits for Postgres
+one second at most: a revocation Postgres has not answered by then is given up, and one
+it refused ends the wait at once. The worker is asked either way, with the rest of the 3
+seconds. A row Postgres did not revoke stays active with its token deleted until its
+owner disconnects it, and the worker refuses a read through it. A request cancelled once
+the code was sent (the server is stopping) does the same: the cleanup runs to its end in
+a task of its own, however often the request is cancelled meanwhile, and the
+cancellation is raised once it is done. The 3 seconds are inside the 5 seconds a
+stopping server waits for such work, and that wait covers a cleanup that has yet to
+start, because a cancelled link spends its enrollment challenge first. The worker's
+revocation marks or creates the revoked binding record, so a finish still running there
+stores nothing that stays. Nothing is asked after `denied` or `overloaded`: a worker
+that answers either left no token. Only the worker's answer `deleted` ends the cleanup
+without a record. After any other outcome (three asks unanswered, the 3 seconds over, a
+record the worker kept, or routes that do not name the worker or the profile or give the
+profile no person's authorization) the token may stay in the worker's mount and Loom
+writes one audit row, `worker_account.orphaned`, with the worker's and the connection's
+ids; the operator deletes that token record.
 
 ## Stored copies and refresh
 
