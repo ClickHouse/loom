@@ -342,8 +342,9 @@ class WorkerSourceSetup(BaseModel):
     replaces: UUID | None = Field(
         default=None,
         description="The ID of the caller's own source of this name whose selection this"
-        " replaces (`worker.source_id` on its list entry). Every other field must be the"
-        " source's own; the source keeps its ID and the copies of the resources that stay.",
+        " replaces (`worker.source_id` on its list entry); every other field must be the"
+        " source's own, and the source keeps its ID and the copies of the resources that"
+        " stay.",
     )
 
     @model_validator(mode="after")

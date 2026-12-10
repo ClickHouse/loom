@@ -1558,7 +1558,7 @@ Preview a worker source on the caller's linked account; nothing is written.
 | `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
 | `team_access` | `bool` | `False` | Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
-| `replaces` | `UUID \| None` | `None` | The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry). |
+| `replaces` | `UUID \| None` | `None` | The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry); every other field must be the source's own, and the source keeps its ID and the copies of the resources that stay. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1613,7 +1613,7 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
 | `team_access` | `bool` | `False` | Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
-| `replaces` | `UUID \| None` | `None` | The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry). |
+| `replaces` | `UUID \| None` | `None` | The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry); every other field must be the source's own, and the source keeps its ID and the copies of the resources that stay. |
 | `fingerprint` | `str` | required | The preview's `fingerprint`. |
 | `evidence` | `str` | required | The preview's `evidence`. |
 

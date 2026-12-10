@@ -6747,7 +6747,7 @@ export interface KnowledgeSourceWorkerPreviewInput {
   team_access?: boolean;
   /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
   selection: ResourceIdentity[];
-  /** The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry). Every other field must be the source's own; */
+  /** The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry); every other field must be the source's own, */
   replaces?: string | null;
 }
 
@@ -6844,7 +6844,7 @@ export interface KnowledgeSourceWorkerRegisterInput {
   team_access?: boolean;
   /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
   selection: ResourceIdentity[];
-  /** The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry). Every other field must be the source's own; */
+  /** The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry); every other field must be the source's own, */
   replaces?: string | null;
   /** The preview's `fingerprint`. */
   fingerprint: string;
