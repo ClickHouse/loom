@@ -1059,7 +1059,8 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   `match: "none"` unless the history holds its content hash. The 32 passages are those
   of the newest ingestions the run read, and a revision whose passages all fall past
   them answers `match: "none"`.
-- `run.list` with `served_key` reads the newest 1,000 runs that were served the item.
+- `run.list` with `served_key` reads the newest 1,000 runs that were served the item,
+  those served in the same second in the order of their ids.
 - `run.revision_runs` lists at most 50 revisions a call, reads a window of at most 190
   days (30 by default), and reads at most 512 served pairs of version and content of
   the item, the newest first. It takes at most 100 names in `run_namespaces` and lists

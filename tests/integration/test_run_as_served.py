@@ -596,6 +596,28 @@ async def test_run_list_by_served_key(control_plane_url: str, ch_client: Any) ->
         assert answer["coverage"] is not None
 
 
+async def test_a_cut_list_of_served_runs_keeps_the_same_runs_on_every_read(ch_client: Any) -> None:
+    """More runs than a list by served item keeps were served one item in the same
+    second. The list is cut and keeps the runs first by id, whatever order their
+    receipts were written in. Fails when the statement orders by the stamp alone, which
+    leaves the runs the cut keeps to the order ClickHouse returns them in."""
+    from server.core.ch import CHClient
+    from server.tasks.store.runs import SERVED_RUNS, runs_served
+
+    ns, stamp = _ns("many-runs"), _now()
+    runs = [f"r-{n:05d}" for n in range(SERVED_RUNS + 50)]
+    receipts = [[stamp, ORG, ns, "memory", "read-by-many", 1, "", run] for run in reversed(runs)]
+    ch_client.insert("loom.read_receipts", receipts, column_names=_COLUMNS)
+    store = CHClient()
+    await store.connect()
+    try:
+        kept, cut = await runs_served(store, ORG, ns, "memory", "read-by-many")
+    finally:
+        await store.disconnect()
+    assert cut is True
+    assert kept == runs[:SERVED_RUNS]
+
+
 async def test_reliance_writes_nothing(control_plane_url: str, ch_client: Any) -> None:
     ns = _ns("reads")
     request_id = f"ras-{uuid.uuid4().hex[:12]}"

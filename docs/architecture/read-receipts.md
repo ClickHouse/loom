@@ -809,11 +809,13 @@ FROM loom.read_receipts
 WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}
   AND item_key = {key:String} AND run_id != '-'
 GROUP BY run_id
-ORDER BY last_served DESC
+ORDER BY last_served DESC, run_id
 LIMIT {lim:UInt32}
 ```
 
-It reads one range of the primary key.
+It reads one range of the primary key. A receipt's stamp is a whole second, so the
+runs served in one second are ordered by id, and a cut keeps the same runs on every
+read.
 
 ### The op that reads an item's revisions
 

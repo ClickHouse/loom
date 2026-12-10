@@ -852,7 +852,9 @@ SERVED_RUNS = 1000
 async def runs_served(ch: Any, org: str, ns: str, kind: str, key: str) -> tuple[list[str], bool]:
     """The ids of the runs whose receipts name the item, last served first, and whether
     the list is cut at SERVED_RUNS. One range of the table's primary key. A read made
-    inside an MCP session carries its session's run."""
+    inside an MCP session carries its session's run. A receipt's stamp is a whole
+    second, so runs served in one second are ordered by id: a cut keeps the same runs on
+    every read."""
     with caller_shaped("an item that fewer runs were served"):
         rows = await ch.query_all(
             """
@@ -861,7 +863,7 @@ async def runs_served(ch: Any, org: str, ns: str, kind: str, key: str) -> tuple[
             WHERE org = {org:String} AND namespace = {ns:String} AND kind = {kind:String}
               AND item_key = {key:String} AND run_id != '-'
             GROUP BY run_id
-            ORDER BY last_served DESC
+            ORDER BY last_served DESC, run_id
             LIMIT {lim:UInt32}
             """,
             params={"org": org, "ns": ns, "kind": kind, "key": key, "lim": SERVED_RUNS + 1},
