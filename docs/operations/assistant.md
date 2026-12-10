@@ -43,8 +43,11 @@ With `LOOM_ASSISTANT_PROVIDER=vertex`, select a Gemini model such as
 route: while `LOOM_INFERENCE_GATEWAY_REQUIRED`, `LOOM_INFERENCE_TOKEN_URL` or
 `LOOM_INFERENCE_WORKLOAD_TOKEN_MODE=bearer` sends model calls through the gateway, the
 `assistant` readiness check reports `bedrock_requires_direct_route` or
-`vertex_requires_direct_route`. Unset those, or set `LOOM_ASSISTANT_PROVIDER` to
-`anthropic` or `openai` to answer through the gateway. See [Vertex AI setup](../getting-started/models-and-keys.md#vertex-ai)
+`vertex_requires_direct_route`. To answer through the gateway, set
+`LOOM_ASSISTANT_PROVIDER` to `anthropic` or `openai`, or to `local` with
+`LOOM_LOCAL_LLM_BASE_URL` at a host `LOOM_INFERENCE_GATEWAY_HOSTS` lists. To use Bedrock
+or Vertex directly, unset those settings; they cover every model call, not only the
+assistant's. See [Vertex AI setup](../getting-started/models-and-keys.md#vertex-ai)
 for workload and local credentials.
 An unknown price or missing credential refuses an answer. With auth off, so does a
 revocation list or signing keyring this process has not read within
@@ -55,10 +58,10 @@ checked against both. The `assistant` readiness check reports it as
 `retryable: false`): `revocation_list_unready` clears once the process next reads
 `loom.revoked_tokens` from ClickHouse, and `signing_keyring_unready` once it reads
 `loom.signing_keys`. The required checks stay ready. A price reference
-records an estimate from the configured rate, not a provider invoice. A zero ceiling
-refuses calls; `LOOM_ASSISTANT_ANSWER_CEILING_USD` at zero refuses every answer, and the
-readiness check reports `budget_required`. Model calls never send temperature by default and do not retry a paid
-400 to learn which fields an endpoint supports. A provider must support the streaming tool
+records an estimate from the configured rate, not a provider invoice.
+`LOOM_ASSISTANT_ANSWER_CEILING_USD` at zero refuses every answer, and the readiness check
+reports `budget_required`. Model calls never send temperature by default and do not retry
+a paid 400 to learn which fields an endpoint supports. A provider must support the streaming tool
 contract; an incompatible endpoint fails closed.
 
 Configure the total deadline, model steps, tool count, context, output, token and

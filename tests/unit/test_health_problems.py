@@ -860,7 +860,7 @@ def test_the_assistant_fix_names_every_reason_configuration_error_gives(
     found = _by_code(collect_problems(_settings(monkeypatch), state), "assistant_service_failing")
     assert [r for r in sorted(reasons) if r not in found.fix] == []
     assert "LOOM_ASSISTANT_ANSWER_CEILING_USD above zero" in found.fix
-    assert "set LOOM_ASSISTANT_PROVIDER to anthropic or openai" in found.fix
+    assert "LOOM_ASSISTANT_PROVIDER to anthropic or openai, or to local with" in found.fix
 
 
 @pytest.mark.parametrize(("live", "shown"), [(True, None), (False, "warn")])
