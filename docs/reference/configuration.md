@@ -1216,9 +1216,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_CONFLICT_RESOLVER_RECHECK_IDLE_SECONDS` | `float` | `300.0` | live | Seconds before the re-check of unjudged `conflicted` rows runs again once its read came back short; the read scans every `conflicted` row. |
 | `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` | `int` | `200` |  | Entries per bulk call that get the conflict check; later entries are written unchecked and counted. 0 = none are checked. memory.import checks every entry whatever this says. |
 | `LOOM_MEMORY_BULK_FOLLOW_MAX_PAIRS` | `int` | `1024` | live | Supersession pairs one bulk write follows on the triple plane in the request; the rest are recorded for the projection repair to follow. 0 = the repair follows all. |
-| `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` | `int` | `8` |  | Similarity reads one request runs at once (at least 1): a bulk write's conflict checks, and a coding capture's reads of the stored memories nearest its facts. |
-| `LOOM_MEMORY_WRITE_CANDIDATE_BATCH` | `int` | `6` |  | Facts per batched candidate lookup (conflict and value-update peers) on the write path; matches the per-fact concurrency so wall time stays flat. 0 = one statement per fact. |
-| `LOOM_MEMORY_BULK_PEER_READ` | `'batched' \| 'per_fact'` | `'batched'` |  | How a bulk write reads each fact's conflict and value-update peers: batched = one join per memory_write_candidate_batch facts; per_fact = memory.set's codes-first read per fact, for large namespaces (it may pick another last peer where distances tie). |
+| `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` | `int` | `8` |  | Similarity reads one request runs at once (at least 1): a bulk write's conflict checks and value-update peer reads, and a coding capture's reads of the stored memories nearest its facts. |
 | `LOOM_DUPLICATE_THRESHOLD` | `float` | `0.97` |  | Cosine ≥ this with a canonical-form mismatch marks a write 'duplicate' with a duplicate_of pointer instead of 'conflicted'. Per-namespace override: loom.namespaces.duplicate_threshold. |
 
 ### Blacklist cache
@@ -1790,10 +1788,12 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_OPS_INCIDENTS_MIN_REQUESTS` | `int` | `20` |  | Requests of one SLO class in the window, other than ops.incidents' own, before ops.incidents judges its share. |
 | `LOOM_AUDIT_VERIFIER_ENABLED` | `bool` | `True` |  | Periodic re-hash of audit rows; a mismatch writes `audit.tamper_detected`. Per-row detection, not a hash chain (see server/observability/audit.py). |
 | `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between audit verifier passes (row re-hash and checkpoint sealing). |
-| `LOOM_AUDIT_CHECKPOINT_WINDOW_SECONDS` | `int` | `3600` |  | Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted every pass: a short recount is a deletion, which per-row hashes cannot see. |
+| `LOOM_AUDIT_CHECKPOINT_WINDOW_SECONDS` | `int` | `3600` |  | Length, seconds, of one audit window. Each closed window is sealed as a chained checkpoint once `audit_checkpoint_grace_seconds` old, and the last `audit_checkpoint_verify_windows` are recounted at most once per `audit_verifier_interval_seconds`: a short recount is a deletion, which per-row hashes cannot see. |
 | `LOOM_AUDIT_CHECKPOINT_GRACE_SECONDS` | `int` | `600` |  | Seconds after a window closes before it is sealed. |
-| `LOOM_AUDIT_CHECKPOINT_VERIFY_WINDOWS` | `int` | `24` |  | Most recent sealed windows recounted every pass (at least 1). |
+| `LOOM_AUDIT_CHECKPOINT_VERIFY_WINDOWS` | `int` | `24` |  | Most recent sealed windows recounted, at most once per `audit_verifier_interval_seconds` (at least 1). |
 | `LOOM_AUDIT_CHECKPOINT_MAX_SEAL_PER_PASS` | `int` | `48` |  | Most windows one pass seals; a backlog is sealed over later passes. |
+| `LOOM_AUDIT_VERIFY_SPAN_WINDOWS` | `int` | `24` |  | Most audit windows the verifier walks in one keyset read (a span); a merged part is read about once per span instead of once per window (at least 1). |
+| `LOOM_AUDIT_VERIFIER_BEHIND_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between audit verifier passes while closed windows wait to be verified (a catch-up), instead of `audit_verifier_interval_seconds`. |
 | `LOOM_OTEL_EXPORTER` | `'' \| 'ch' \| 'otlp'` | `''` |  | OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same service, "otlp" ships to otel_exporter_otlp_endpoint (headers: comma-separated K=V), "" = auto (otlp when the endpoint is set, else ch). |
 | `LOOM_OTEL_CODE_COUNTS_CACHE_S` | `int` | `3600` |  | Seconds between refreshes of the per-namespace code-plane COUNT gauges (one FINAL scan each of code_files, code_chunks, code_symbols, code_edges and memory_code_links, on the lease holder). The counts move once an index run, so an hour is enough; each refresh reads every live code row. 0 = every export. |
 | `LOOM_OTEL_CODE_GREP_REPLAY_CACHE_S` | `int` | `3600` |  | Seconds between recounts of the code.grep wrong-abstain gauge (a `content` scan per namespace with abstains). 0 = gauge off. |
@@ -1840,7 +1840,7 @@ Telemetry, audit, tracing and the ops surface.
 | `LOOM_CAPACITY_READ_MAX_EXECUTION_S` | `float` | `2.0` |  | Native capacity statement deadline, seconds, in ClickHouse and Postgres; 1 ms..1 h, capped at LOOM_CAPACITY_OBSERVATION_TIMEOUT_S. |
 | `LOOM_CAPACITY_READ_MAX_BYTES` | `int` | `67108864` |  | Bytes one capacity read may scan or allocate in ClickHouse; at least 1 byte. |
 | `LOOM_CAPACITY_PG_WORK_MEM_MIB` | `int` | `4` |  | MiB of Postgres working memory for capacity statements; at least 1 MiB. |
-| `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` | `int` | `500000` | live | Most audit rows one verifier pass checks; past it the newest go unchecked and the pass says so. |
+| `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` | `int` | `500000` | live | Most audit rows one verifier pass checks; the rest waits for the next pass, which comes after `audit_verifier_behind_interval_seconds`. |
 
 ## Provider
 

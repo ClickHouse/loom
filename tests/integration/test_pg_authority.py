@@ -6798,8 +6798,9 @@ async def test_a_redaction_leaves_the_restored_copy_of_its_version_alone(
 async def test_an_outbox_row_clickhouse_keeps_refusing_is_parked_and_retried_by_hand(
     call: Any, pg_conn: Any, org: str, control_plane_url: str
 ) -> None:
-    """An audit row ClickHouse refuses LOOM_PG_DELIVERY_MAX_ATTEMPTS times is parked,
-    counted in /v1/health, and published once the documented reset makes it due."""
+    """An audit row ClickHouse refuses LOOM_PG_DELIVERY_MAX_ATTEMPTS times is parked
+    by the claim after its last one's bound, counted in /v1/health, and published once
+    the documented reset makes it due, its window queued for the audit verifier first."""
     from server.core import pg
     from server.core.ch import get_client
     from server.memory.app.pg_delivery import publish_audit_outbox
@@ -6823,6 +6824,21 @@ async def test_an_outbox_row_clickhouse_keeps_refusing_is_parked_and_retried_by_
         await publish_audit_outbox(100)  # or the server's own pass
         await _until(
             pg_conn,
+            "SELECT attempts >= $2 AND last_error <> '' FROM loom.audit_outbox WHERE org = $1",
+            org,
+            settings.pg_delivery_max_attempts,
+        )
+        # Its last send can land until its claim's bound: it stays owed, not parked.
+        assert await pg_conn.fetchval(
+            "SELECT due_at < 'infinity' FROM loom.audit_outbox WHERE org = $1", org
+        )
+        await pg_conn.execute(
+            "UPDATE loom.audit_outbox SET due_at = now() - interval '1 second' WHERE org = $1",
+            org,
+        )
+        await publish_audit_outbox(100)
+        await _until(
+            pg_conn,
             "SELECT due_at = 'infinity' AND last_error <> '' FROM loom.audit_outbox WHERE org = $1",
             org,
         )
@@ -6835,14 +6851,24 @@ async def test_an_outbox_row_clickhouse_keeps_refusing_is_parked_and_retried_by_
             "WHERE org = $1",
             org,
         )
+        # Every refused attempt queued the window too: only a later requeue row is the retry's.
+        (before,) = await ch.query_all("SELECT toUnixTimestamp64Milli(now64(3)) AS ms")
         await pg_conn.execute(
             "UPDATE loom.audit_outbox SET attempts = 0, due_at = now() WHERE org = $1", org
         )
         await publish_audit_outbox(100)
+        await _until(pg_conn, "SELECT count(*) = 0 FROM loom.audit_outbox WHERE org = $1", org)
+        # Its 2026-01-01 window, which the verifier may have passed, was queued.
+        queued = await ch.query_all(
+            "SELECT subject FROM loom.audit_log WHERE org = '-' AND namespace = '-' "
+            "AND event_type = 'audit.verify_requeue' "
+            "AND toUnixTimestamp64Milli(ts) >= {ms:Int64}",
+            params={"ms": before["ms"]},
+        )
+        assert any(1767225600 in json.loads(r["subject"])["starts"] for r in queued)
     finally:
         await ch.disconnect()
         await pg.close_pool()
-    await _until(pg_conn, "SELECT count(*) = 0 FROM loom.audit_outbox WHERE org = $1", org)
 
 
 async def _until(pg_conn: Any, sql: str, *args: Any) -> None:

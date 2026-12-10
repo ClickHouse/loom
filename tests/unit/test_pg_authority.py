@@ -317,8 +317,8 @@ def _outbox_pass(
     dropped: list[str] = []
     failed: list[str] = []
 
-    async def _claim(limit: int) -> tuple[list[dict[str, str]], float]:
-        return (claims.pop(0) if claims else []), 0.0
+    async def _claim(limit: int) -> tuple[list[dict[str, str]], int, float]:
+        return (claims.pop(0) if claims else []), 0, 0.0
 
     async def _insert(batch: Any, **_: Any) -> None:
         for r in batch:
@@ -394,6 +394,80 @@ async def test_an_outbox_pass_claims_at_most_its_limit_when_every_row_is_refused
     dropped, failed = _outbox_pass(monkeypatch, claims, lambda r: RuntimeError("refused"))
     assert await pg_delivery.publish_audit_outbox(2) == 0
     assert (dropped, failed, len(claims)) == ([], ["x", "y"], 1)
+
+
+@pytest.mark.asyncio
+async def test_a_claim_that_only_parks_rows_does_not_end_the_outbox_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.app import pg_delivery
+    from server.memory.store import pg_publish
+
+    claims = [([], 3, 0.0), ([{"row_hash": "b"}], 0, 0.0), ([], 0, 0.0)]
+    published: list[str] = []
+
+    async def _claim(limit: int) -> tuple[list[dict[str, str]], int, float]:
+        return claims.pop(0)
+
+    async def _insert(rows: list[dict[str, str]], **_: object) -> None:
+        published.extend(r["row_hash"] for r in rows)
+
+    async def _drop(rows: object) -> None:
+        return None
+
+    monkeypatch.setattr(pg_memory, "claim_outbox", _claim)
+    monkeypatch.setattr(pg_memory, "drop_outbox", _drop)
+    monkeypatch.setattr(pg_publish, "insert_audit_rows", _insert)
+    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    assert await pg_delivery.publish_audit_outbox(100) == 1
+    assert published == ["b"] and claims == []
+
+
+@pytest.mark.asyncio
+async def test_the_hold_read_is_one_statement_over_both_queues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[tuple[str, tuple]] = []
+
+    async def _fetchval(sql: str, *args: object) -> None:
+        sent.append((sql, args))
+
+    monkeypatch.setattr(pg, "fetchval", _fetchval)
+    assert await pg_memory.oldest_owed_audit_ts() is None
+    ((sql, args),) = sent
+    assert "loom.audit_outbox" in sql and "loom.memory_deliveries" in sql
+    assert "loom.memory_revisions" in sql and sql.count("audit ? 'ts'") == 2
+    # Owed: leased, held by reconcile, or parked while its last send can still land.
+    assert "d.lease_until < 'infinity' OR d.last_error = $1" in sql
+    assert "d.fenced_until > now() - make_interval(secs => $2)" in sql
+    assert "o.due_at < 'infinity'" in sql
+    assert args[0] == pg_lease.HELD_BY_RECONCILE
+
+
+@pytest.mark.asyncio
+async def test_an_outbox_row_parks_at_the_claim_after_its_last_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[str] = []
+
+    async def _execute(sql: str, *args: object) -> str:
+        sent.append(sql)
+        return "UPDATE 1"
+
+    async def _fetch(sql: str, *args: object) -> list[dict[str, object]]:
+        sent.append(sql)
+        return [
+            {"audit": {"org": "o", "namespace": "n", "row_hash": "a"}, "parks": True},
+            {"audit": {"org": "o", "namespace": "n", "row_hash": "b"}, "parks": False},
+        ]
+
+    monkeypatch.setattr(pg, "execute", _execute)
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    await pg_memory.fail_outbox([{"org": "o", "namespace": "n", "row_hash": "a"}], OSError())
+    assert "due_at" not in sent[0]  # a refused row keeps its claim's bound
+    rows, parked, _ = await pg_memory.claim_outbox(10)
+    assert [r["row_hash"] for r in rows] == ["b"] and parked == 1
+    assert "o.attempts >= $3 AS parks" in sent[1] and "WHEN due.parks" in sent[1]
 
 
 @pytest.mark.parametrize(
@@ -537,10 +611,66 @@ async def test_a_retried_audit_row_clickhouse_already_holds_is_not_written_again
         async def insert(self, table: str, rows: Any, **_: Any) -> None:
             _CH.inserted.extend(r["row_hash"] for r in rows)
 
-    ts = datetime(2026, 1, 1, tzinfo=UTC)
+    ts = datetime.now(UTC)
     audits = [{"org": "o", "namespace": "n", "ts": ts, "row_hash": h} for h in ("h1", "h2")]
     await pg_publish.insert_audit_rows(audits, ch=_CH(), retried=True)
     assert _CH.inserted == ["h2"]
+
+
+class _AuditCH:
+    def __init__(self) -> None:
+        self.inserts: list[list[dict]] = []
+
+    async def insert(self, table: str, rows: list[dict], **_: object) -> None:
+        assert table == "loom.audit_log"
+        self.inserts.append(rows)
+
+    async def query_all(self, sql: str, **_: object) -> list[dict]:
+        return []
+
+
+@pytest.mark.asyncio
+async def test_a_row_published_after_its_window_closed_queues_the_window_first() -> None:
+    """A parked row retried by hand, or a restore's row published again, lands with the
+    ts of its first commit, in a window the verifier may have passed."""
+    from server.insights.domain.audit_verify import REQUEUE_EVENT
+    from server.memory.store import pg_publish
+    from server.observability.audit import audit_row
+
+    start = int(time.time()) // 3600 * 3600 - 30 * 3600
+    old = audit_row("memory.revision", "o", "n", "a", {}, ts=datetime.fromtimestamp(start, tz=UTC))
+    fresh = audit_row("memory.revision", "o", "n", "a", {"i": 1})
+    ch = _AuditCH()
+    await pg_publish.insert_audit_rows([fresh], ch=ch, retried=True)
+    assert len(ch.inserts) == 1  # a row of a window still open queues nothing
+    ch.inserts.clear()
+    await pg_publish.insert_audit_rows(
+        [old, fresh], ch=ch, retried=True, start_by=time.monotonic() + 60
+    )
+    (requeue,), rows = ch.inserts
+    assert requeue["event_type"] == REQUEUE_EVENT and requeue["org"] == "-"
+    assert json.loads(requeue["subject"]) == {"starts": [start]}
+    assert [r["row_hash"] for r in rows] == [old["row_hash"], fresh["row_hash"]]
+
+
+@pytest.mark.asyncio
+async def test_a_claim_whose_dedup_read_ran_past_its_bound_queues_no_window() -> None:
+    from server.memory.store import pg_publish
+    from server.observability.audit import audit_row
+
+    class _SlowCH(_AuditCH):
+        async def query_all(self, sql: str, **_: object) -> list[dict]:
+            await asyncio.sleep(0.05)
+            return []
+
+    start = int(time.time()) // 3600 * 3600 - 30 * 3600
+    old = audit_row("memory.revision", "o", "n", "a", {}, ts=datetime.fromtimestamp(start, tz=UTC))
+    ch = _SlowCH()
+    with pytest.raises(pg_publish.ClaimExpired):
+        await pg_publish.insert_audit_rows(
+            [old], ch=ch, retried=True, start_by=time.monotonic() + 0.01
+        )
+    assert ch.inserts == []
 
 
 @pytest.mark.asyncio
@@ -1284,9 +1414,9 @@ async def test_the_delivery_worker_claims_its_batch_and_idles_without_postgres(
 
     monkeypatch.setattr(pg_memory, "claim_due", _claim)
 
-    async def _claim_outbox(limit: int) -> tuple[list[object], float]:
+    async def _claim_outbox(limit: int) -> tuple[list[object], int, float]:
         asked.append(limit)
-        return [], 0.0
+        return [], 0, 0.0
 
     monkeypatch.setattr(pg_memory, "claim_outbox", _claim_outbox)
     assert (await worker.run_pass()).claimed == 0
@@ -5010,10 +5140,9 @@ async def test_an_audit_insert_is_sent_under_its_claim() -> None:
             sent_under.append(rmt_carry._lease_end.get())
 
     start_by = time.monotonic() + 30
-    await pg_publish.insert_audit_rows([{"row_hash": "h"}], ch=_CH(), retried=False)
-    await pg_publish.insert_audit_rows(
-        [{"row_hash": "h"}], ch=_CH(), retried=False, start_by=start_by
-    )
+    row = {"row_hash": "h", "ts": datetime.now(UTC)}
+    await pg_publish.insert_audit_rows([row], ch=_CH(), retried=False)
+    await pg_publish.insert_audit_rows([row], ch=_CH(), retried=False, start_by=start_by)
     assert sent_under == [None, start_by]
 
 

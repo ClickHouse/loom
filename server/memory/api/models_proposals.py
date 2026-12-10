@@ -8,8 +8,10 @@ relied on it (from `run.grade`), the self-reported usage counters, what the
 namespace owner's policy thresholds say (`ready`), `advice` with the reasons
 for it: advice, not a decision, the state of the checks of the regression suite
 that covers its key (`checks`), for text a copy rule's run wrote the namespace and
-the rule it came from (`copied_from`, `copy_rule`), and for a proposal written with
-`citations` their verdicts as the caller's own check reads them (`citation_check`).
+the rule it came from (`copied_from`, `copy_rule`), for a proposal written with
+`citations` their verdicts as the caller's own check reads them (`citation_check`), and
+where its writer said the text came from and whether the caller can still read that
+source (`source`).
 `memory.proposal_decide`
 requires an administrator; acceptance requires an authenticated human independent
 of the proposer, and satisfied checks where the suite that covers the key is required.
@@ -23,6 +25,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from server.memory.domain.proposal_policy import ProposalPolicy
+from server.memory.domain.provenance import SourceState
 
 
 class MemoryProposalsInput(BaseModel):
@@ -56,7 +59,8 @@ class MemoryProposalsInput(BaseModel):
 class ProposalAdviceReason(BaseModel):
     # What holds for the proposal: `policy_ready`, `policy_reject`, `contradicts_fact`,
     # `harm_reported`, `usage_unread`, `sensitive`, `checks_required`, `policy_unmet`,
-    # `untested` or `stale`. A client shows a code it does not know by its title.
+    # `untested`, `stale` or `source_unavailable`. A client shows a code it does not know
+    # by its title.
     code: str
     # The words for it, at most 30 characters.
     title: str
@@ -117,6 +121,28 @@ class ProposalCitationCheck(BaseModel):
     documents: list[CitedDocument] = Field(default_factory=list)
 
 
+class ProposalSource(BaseModel):
+    """Where the proposal's writer said its text came from. Loom stores the trace a
+    write carried and does not verify that the text came from it."""
+
+    # The class the server stamped on the row: `asserted`, `extracted`, `observed`,
+    # `derived`, `imported` or `external`; "" for a row with none.
+    source_class: str = ""
+    # What the trace names: `conversation`, `learning`, `run`, `contrast` (two sessions
+    # compared), `document`, `extracted`, `observed`, `consolidated`, `app` (an
+    # application's own `<scheme>://` trace), `other`, or `manual` for a row with no trace.
+    kind: str = ""
+    # The ids the trace names, in its order: a thread, a candidate, a run, two sessions
+    # or a document address. Empty unless `state` is `readable`.
+    refs: list[str] = Field(default_factory=list, max_length=2)
+    # `readable`: the caller can read every id of `refs`. `unavailable`: at least one
+    # does not exist or the caller may not read it; the two are not told apart.
+    # `none`: the kind has nothing Loom can look up, or the trace names no id.
+    # `not_recorded`: the row has no trace. "" when the state could not be read
+    # (`degraded` then names `sources_unread`).
+    state: SourceState = ""
+
+
 class MemoryProposal(BaseModel):
     memory_key: str
     memory_id: str
@@ -175,6 +201,10 @@ class MemoryProposal(BaseModel):
     # listing did not read answers `unavailable`, never None. Advice for the reviewer:
     # it changes no `advice` and nothing `memory.proposal_decide` allows.
     citation_check: ProposalCitationCheck | None = None
+    # The source the proposal's writer stated and whether the caller can read it now. A
+    # `high` row lists it too: a reference is an id, never content. It changes no
+    # `advice`.
+    source: ProposalSource | None = None
 
 
 class MemoryProposalsOutput(BaseModel):

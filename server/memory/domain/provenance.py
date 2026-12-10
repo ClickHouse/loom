@@ -25,10 +25,11 @@ otherwise dropped before the row.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Final, Literal, TypeGuard, get_args
+from typing import Final, Literal, NamedTuple, TypeGuard, get_args
 
 from server.core.errors import ValidationError
 from server.memory.domain.delete_marks import AMEND_TRACE
@@ -70,6 +71,103 @@ _TRACE_PREFIXES: Final[tuple[tuple[str, str], ...]] = (
     ("okf:", "imported"),
     ("curated_doc://", "imported"),
 )
+
+
+# The address a curated import stores in its trace when its caller named none.
+CURATED_DOC_UNNAMED: Final = "curated_doc"
+
+# not a setting: the longest id a source read binds; a longer one names no source
+_REF_MAX_CHARS = 512
+
+# The kinds whose references a read can look up.
+LOOKUP_KINDS: Final[frozenset[str]] = frozenset(
+    {"conversation", "learning", "run", "contrast", "document"}
+)
+# What a read of a stated source answers; "" when the state could not be read.
+SourceState = Literal["readable", "unavailable", "none", "not_recorded", ""]
+
+
+class TraceSource(NamedTuple):
+    """What a `source_trace` says of a row's source: its kind and the ids it names."""
+
+    kind: str
+    refs: tuple[str, ...]
+
+
+def _ref(text: str) -> str:
+    """`text` as a reference: stripped, or '' for one that is empty or too long to bind."""
+    ref = text.strip()
+    return ref if 0 < len(ref) <= _REF_MAX_CHARS else ""
+
+
+def _candidate_ref(text: str) -> str:
+    """`text` as a candidate id, a UUID in the canonical text its row serves; '' for
+    any other."""
+    ref = _ref(text)
+    try:
+        return ref if ref and str(uuid.UUID(ref)) == ref else ""
+    except ValueError:
+        return ""
+
+
+def _contrast_refs(text: str) -> tuple[str, ...]:
+    """Both sessions of `<session><<session>`, in that order; none unless both are named.
+    The session `-` is the row of no session."""
+    first, _, second = text.partition("<")
+    refs = (_ref(first), _ref(second))
+    return refs if all(r and r != "-" for r in refs) else ()
+
+
+def _document_refs(text: str) -> tuple[str, ...]:
+    """The address of `<address>#<heading>`: the text up to the first `#`."""
+    address = _ref(text.partition("#")[0])
+    return (address,) if address and address != CURATED_DOC_UNNAMED else ()
+
+
+def classify_trace(source_trace: str) -> TraceSource:
+    """The kind of source `source_trace` states, and the ids it names. The first rule
+    that matches the stripped trace decides. `refs` is empty for a kind no read can
+    look up, and for a trace of a kind in `LOOKUP_KINDS` that names nothing: an empty
+    or over-long id, a candidate id that is no UUID, a contrast without two sessions, a
+    curated import with no address. The trace is what the writer stated; nothing here
+    verifies it."""
+    s = (source_trace or "").strip()
+    if not s:
+        return TraceSource("manual", ())
+    if s.startswith("conversation:"):
+        ref = _ref(s.removeprefix("conversation:"))
+        return TraceSource("conversation", (ref,) if ref else ())
+    if s.startswith("learning:"):
+        ref = _candidate_ref(s.removeprefix("learning:"))
+        return TraceSource("learning", (ref,) if ref else ())
+    if s.startswith("run:"):
+        ref = _ref(s.removeprefix("run:"))
+        return TraceSource("run", (ref,) if ref else ())
+    if s.startswith("contrast:"):
+        return TraceSource("contrast", _contrast_refs(s.removeprefix("contrast:")))
+    if s.startswith("curated_doc://"):
+        return TraceSource("document", _document_refs(s.removeprefix("curated_doc://")))
+    if s.startswith(("extract:", "pipeline:set_from_messages")):
+        return TraceSource("extracted", ())
+    if s.startswith("observe"):
+        return TraceSource("observed", ())
+    if s.startswith(("consolidate", "memory.consolidate", "profile.fold")):
+        return TraceSource("consolidated", ())
+    if "://" in s:
+        return TraceSource("app", ())
+    return TraceSource("other", ())
+
+
+def settled_state(source: TraceSource) -> Literal["not_recorded", "none"] | None:
+    """The state of a source no read decides: `not_recorded` for a row with no trace,
+    `none` for a kind Loom can look nothing up for and for a trace that names no
+    reference. None when the references decide it: `readable` when the caller can read
+    every one, else `unavailable`."""
+    if source.kind == "manual":
+        return "not_recorded"
+    if source.kind not in LOOKUP_KINDS or not source.refs:
+        return "none"
+    return None
 
 
 # The principal a pipeline stage acts FOR when no request is in flight. The extraction-queue

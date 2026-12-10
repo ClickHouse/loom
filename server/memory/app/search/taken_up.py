@@ -1,0 +1,291 @@
+"""`namespace_scope: taken_up`: up to three hits of the namespaces the caller took up,
+answered in `taken_up_results`, apart from the home results.
+
+`launch_take_up_read` asks which namespaces the caller took up, beside the pass's other
+scope reads. `launch` reads those namespaces beside the home legs, and `finish` joins the
+read after the home answer's page, trace, knowledge-gap and exposure records are
+written, so those and `results` are the ones of scope `this`. From then on the home
+answer waits `BUDGET_S` at most for the reads still running and the row read together.
+A failed or slow read answers fewer taken-up hits: never a wider read, and never a
+failed search.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+from server.core.background import create_deferred_task, gather_or_cancel
+from server.identity.app.request_scope import request_narrowed
+from server.memory.api.models_search import (
+    MemorySearchInput,
+    MemorySearchOutput,
+    _MemorySearchHit,
+)
+from server.memory.app.search import pg_validation, vector_legs, verdict
+from server.memory.app.search.context import SearchContext
+from server.memory.app.search.guidance import _memory_evidence
+from server.memory.app.search.scope import _retain_task_result
+from server.memory.store.reads import guidance_heads
+from server.memory.store.rows import IdentityKey
+from server.observability import degradations
+
+log = logging.getLogger(__package__)
+
+# Bounds of the feature, not settings: the list is a short addition to the home
+# results, and a read that does not finish inside the budget is dropped.
+TAKEN_UP_NAMESPACES = 3  # not a setting: the taken-up namespaces one search reads
+HITS_PER_NAMESPACE = 3  # not a setting: the rows one namespace's read returns
+TAKEN_UP_HITS = 3  # not a setting: the hits `taken_up_results` answers
+# not a setting: the documented 300 ms the scope adds at most, less room to build the answer
+BUDGET_S = 0.25
+# not a setting: the end of the budget kept for the row read, its p95 beside three reads
+ROW_READ_RESERVE_S = 0.1
+
+# Accepted rows only: the caller's widening flags stay with the home read.
+_ACCEPTED_ONLY = {
+    "include_proposed": False,
+    "include_superseded": False,
+    "include_duplicates": False,
+}
+
+
+@dataclass(slots=True)
+class _Read:
+    """The taken-up read of one search, filled while its task runs so that `finish` can
+    cut it: the namespaces it reads and the ones past the third, in fan-out order, the
+    kept hits of each namespace that answered, the counters of its dense reads, and the
+    notes it made, which `finish` lists in the request's own."""
+
+    work: dict[str, Any]
+    task: asyncio.Task[None] | None = None
+    # None until the take-up read answered: the namespaces it reads, the first three.
+    read: list[str] | None = None
+    skipped: list[str] = field(default_factory=list)
+    # The kept hits of each namespace whose read ended; None for one that failed.
+    answers: dict[str, list[_MemorySearchHit] | None] = field(default_factory=dict)
+    noted: list[Any] = field(default_factory=list)
+
+
+def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | None:
+    """Start the read of which memory namespaces the caller took up, for the settled
+    `input`. None when the request gets no taken-up hit: another scope, a read below the
+    whole namespace, a promoted-scope read, whose rows have no head `_writers` reads, a
+    pass its parent merges, or a re-read of the home pool, whose parent holds the one
+    taken-up read of the request."""
+    from server.identity.app.namespace_membership import taken_up_memory_namespaces
+
+    if (
+        input.namespace_scope != "taken_up"
+        or input.read_scope != "namespace"
+        or input.scope == "shared"
+        or request_narrowed()
+        or input._merged_into_parent
+        or input._pass_depth
+    ):
+        return None
+    task = create_deferred_task(taken_up_memory_namespaces(input.org, input.namespace))
+    task.add_done_callback(_retain_task_result)
+    return task
+
+
+def launch(
+    ctx: SearchContext, namespaces: asyncio.Task[list[str]] | None
+) -> asyncio.Task[None] | None:
+    """Start the read of the caller's taken-up namespaces, which `namespaces` names, beside
+    the home legs; `ctx.taken_up` keeps it for `finish`. None when the request gets no
+    taken-up hit."""
+    if namespaces is None:
+        return None
+    # The dense leg alone, so a hit's distance is a cosine its namespace's verdict can
+    # judge, and no reinforcement or recency weight: the rows are ranked by that cosine,
+    # so the leg is one statement. The request's query vector and filters, and counters
+    # of its own.
+    nested = replace(
+        ctx,
+        input=ctx.input.model_copy(
+            update={
+                "search_mode": "semantic",
+                "include_top_n_unmatched": 0,
+                "reinforcement_weight": 0.0,
+                "recency_pool_weight": 0.0,
+                **_ACCEPTED_ONLY,
+            }
+        ),
+        search_plan=replace(ctx.search_plan, planes=["fact"]),
+        pool_top_k=HITS_PER_NAMESPACE,
+        actual_work={"vector_queries": 0},
+    )
+    read = _Read(work=nested.actual_work)
+    read.task = create_deferred_task(_read(read, nested, namespaces))
+    read.task.add_done_callback(_retain_task_result)
+    ctx.taken_up = read
+    return read.task
+
+
+async def _read(
+    read: _Read, nested: SearchContext, taken_up_namespaces: asyncio.Task[list[str]]
+) -> None:
+    # Notes of its own until `finish` lists them: the home pool's notes are parked with
+    # its pages, and this read runs while that pool is built.
+    with degradations.scoped() as read.noted:
+        try:
+            namespaces = await taken_up_namespaces
+        except Exception as e:  # noqa: BLE001 — a failed take-up read answers no taken-up hit
+            log.warning("memory.search: the taken-up namespaces were not read: %r", e)
+            degradations.partial("memory.search", "taken_up_unread", e)
+            return
+        asked = read.read = namespaces[:TAKEN_UP_NAMESPACES]
+        read.skipped = namespaces[TAKEN_UP_NAMESPACES:]
+        await asyncio.gather(*(_guarded(read, nested, ns) for ns in asked))
+
+
+async def _guarded(read: _Read, nested: SearchContext, ns: str) -> None:
+    """One namespace's kept hits, onto `read.answers`; None when its read failed."""
+    try:
+        read.answers[ns] = await _namespace_hits(nested, ns)
+    except Exception as e:  # noqa: BLE001 — one namespace's read never fails the search
+        log.warning("memory.search: taken-up namespace %s dropped: %r", ns, e)
+        read.answers[ns] = None
+
+
+async def _namespace_hits(nested: SearchContext, ns: str) -> list[_MemorySearchHit]:
+    """The hits of one taken-up namespace that its own verdict keeps: none when it
+    abstains, else the ones at or above its abstain threshold, less the ones the
+    Postgres authority no longer serves."""
+    from server.memory.app.embedder_calibration import (
+        effective_abstain_threshold,
+        resolve_calibration,
+    )
+    from server.memory.domain.retrieval_calibration import calibrate_retrieval
+    from server.settings import settings
+
+    input = nested.input
+    # The calibration is read while the dense read runs: neither needs the other's answer,
+    # and neither outlives the other's failure.
+    dense = asyncio.ensure_future(vector_legs._search_one(nested, ns))
+    calibrated = asyncio.ensure_future(resolve_calibration(input.org, ns))
+    await gather_or_cancel(dense, calibrated)
+    (_, leg_hits), calibration = dense.result(), calibrated.result()
+    hits = [
+        vector_legs._wire_hit(
+            nested,
+            ns,
+            h,
+            rank_score=1.0 - h.distance,
+            score_components={"foreign": 1.0},
+            include_tags=input.include_tags,
+        )
+        for h in leg_hits
+    ]
+    threshold = effective_abstain_threshold(settings.memory_search_abstain_threshold, calibration)
+    abstain, _, _ = verdict._finalize_abstain(
+        hits,
+        calibration=calibrate_retrieval(
+            top_similarity=verdict._gate_top_sim(hits) or 0.0,
+            second_similarity=1.0 - hits[1].distance if len(hits) > 1 else 0.0,
+            result_count=len(hits),
+            abstain_threshold=threshold,
+        ),
+        abstain_threshold=threshold,
+        query_text=input.query,
+    )
+    if abstain:
+        return []
+    hits = [h for h in hits if not h.below_threshold]
+    stale = await pg_validation.stale_flags(input.org, ns, hits)
+    return [h for h, gone in zip(hits, stale, strict=True) if not gone]
+
+
+async def finish(ctx: SearchContext, output: MemorySearchOutput) -> None:
+    """Join the read `launch` started and set `taken_up_results`, the namespaces it
+    searched and skipped, and the two `retrieval_work` counters on `output`. The home
+    answer is built when this runs, and waits `BUDGET_S` from here at most: a namespace
+    with no answer `ROW_READ_RESERVE_S` before that end is cut and named, and the rest of
+    the budget is the row read's. That one read of the current rows of the hits says
+    which hit is still served and who wrote it; without it no taken-up hit is answered."""
+    read: _Read | None = ctx.taken_up
+    if read is None or read.task is None:
+        return
+    input = ctx.input
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + BUDGET_S
+    await asyncio.wait([read.task], timeout=BUDGET_S - ROW_READ_RESERVE_S)
+    cut = not read.task.done()
+    if cut:
+        read.task.cancel()
+        await asyncio.wait([read.task])
+    else:
+        read.task.result()
+    degradations.restore(read.noted)
+    if cut and read.read is None:
+        degradations.partial("memory.search", "taken_up_unread", TimeoutError())
+    kept = {ns: read.answers.get(ns) for ns in read.read or []}
+    searched = [ns for ns, hits in kept.items() if hits is not None]
+    for ns in kept:
+        if ns not in read.answers:
+            log.warning("memory.search: taken-up namespace %s dropped: no answer in time", ns)
+        if kept[ns] is None:
+            degradations.partial("memory.search", "taken_up_namespace_dropped", ns)
+    # By similarity, a tie in the order the hits came: a namespace's fan-out position,
+    # then its leg's order.
+    hits = sorted((h for ns in searched for h in kept[ns] or []), key=lambda h: -h.similarity)
+    writers: dict[int, str] = {}
+    if hits:
+        try:
+            writers = await asyncio.wait_for(_writers(input, hits), deadline - loop.time())
+        except Exception as e:  # noqa: BLE001 — without its row a hit's sensitivity is unknown
+            log.warning("memory.search: the rows of the taken-up hits were not read: %r", e)
+            degradations.partial("memory.search", "taken_up_rows_unread", e)
+    output.taken_up_results = _answered(hits, output.results, writers)
+    output.namespaces_searched = [*output.namespaces_searched, *searched]
+    output.namespaces_skipped = [*output.namespaces_skipped, *read.skipped]
+    # A new dict: the trace row was built from the home pass's counters.
+    work = output.retrieval_work
+    output.retrieval_work = {
+        **work,
+        "vector_queries": int(work.get("vector_queries") or 0) + int(read.work["vector_queries"]),
+        "taken_up_namespaces": len(searched),
+    }
+
+
+async def _writers(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> dict[int, str]:
+    """The recorded writer of each hit, by its position, whose current row is accepted and
+    holds the body the hit read. A hit is left out when its leg read no row identity, when
+    its row is gone, expired, redacted, graded high or of a status a search does not
+    serve, and when the row holds another body, or is another revision of a hit whose
+    vector row carries no hash."""
+    keys: dict[int, IdentityKey] = {
+        i: (input.org, *pg_validation.doc_key(h, input.namespace))
+        for i, h in enumerate(hits)
+        if h._row_identity is not None
+    }
+    heads = await guidance_heads(sorted(set(keys.values())))
+    accepted = input.model_copy(update=_ACCEPTED_ONLY)
+    _, served = _memory_evidence(accepted, hits, keys, heads, parked=False)
+    return {i: str(row.get("actor") or "") for i, row in served.items()}
+
+
+def _answered(
+    hits: list[_MemorySearchHit], home: Sequence[Any], writers: dict[int, str]
+) -> list[_MemorySearchHit]:
+    """The first `TAKEN_UP_HITS` of `hits`, in their order, each with its `author`. A hit
+    `writers` does not name is left out, and so is a copy: a hit whose content hash is
+    that of a home hit or of a taken-up hit before it. A hit whose vector row holds no
+    hash matches nothing."""
+    seen = {h._row_content_sha256 for h in home} - {""}
+    out: list[_MemorySearchHit] = []
+    for i, hit in enumerate(hits):
+        digest = hit._row_content_sha256
+        if i not in writers or digest in seen:
+            continue
+        if digest:
+            seen.add(digest)
+        hit.author = writers[i]
+        out.append(hit)
+        if len(out) == TAKEN_UP_HITS:
+            break
+    return out

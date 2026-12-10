@@ -5019,6 +5019,8 @@ pub struct MemorySearchHit {
     pub below_threshold: Option<bool>,
     #[serde(default = "default_memory_search_hit_governed")]
     pub governed: Option<bool>,
+    #[serde(default = "default_memory_search_hit_author")]
+    pub author: Option<String>,
     #[serde(default = "default_memory_search_hit_tags")]
     pub tags: Option<Vec<String>>,
     #[serde(default = "default_memory_search_hit_reinforcement_count")]
@@ -5127,6 +5129,8 @@ pub struct MemorySearchHit {
 #[non_exhaustive]
 pub struct MemorySearchOutput {
     pub results: Vec<MemorySearchHit>,
+    #[serde(default = "default_memory_search_output_taken_up_results")]
+    pub taken_up_results: Vec<MemorySearchHit>,
     #[serde(default = "default_memory_search_output_coverage")]
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_search_output_code_note")]
@@ -50421,6 +50425,34 @@ pub struct ProposalChecks {
     pub required: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ProposalSourceState {
+    #[serde(rename = "readable")]
+    Readable,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "not_recorded")]
+    NotRecorded,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ProposalSource {
+    #[serde(default = "default_proposal_source_source_class")]
+    pub source_class: String,
+    #[serde(default = "default_proposal_source_kind")]
+    pub kind: String,
+    #[serde(default = "default_proposal_source_refs")]
+    pub refs: Vec<String>,
+    #[serde(default = "default_proposal_source_state")]
+    pub state: ProposalSourceState,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryProposal {
@@ -50468,6 +50500,8 @@ pub struct MemoryProposal {
     pub copy_rule: String,
     #[serde(default = "default_memory_proposal_citation_check")]
     pub citation_check: Option<ProposalCitationCheck>,
+    #[serde(default = "default_memory_proposal_source")]
+    pub source: Option<ProposalSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75999,6 +76033,9 @@ fn default_memory_search_hit_below_threshold() -> Option<bool> {
 fn default_memory_search_hit_governed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_search_hit_author() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_search_hit_tags() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -76148,6 +76185,9 @@ fn default_memory_search_hit_score_components() -> std::collections::HashMap<Str
 }
 fn default_memory_search_hit_resolved_from() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_output_taken_up_results() -> Vec<MemorySearchHit> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_search_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
@@ -82826,6 +82866,21 @@ fn default_memory_proposal_copy_rule() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_proposal_citation_check() -> Option<ProposalCitationCheck> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_proposal_source_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_proposal_source_kind() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_proposal_source_refs() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_proposal_source_state() -> ProposalSourceState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_proposal_source() -> Option<ProposalSource> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {

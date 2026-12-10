@@ -54,51 +54,46 @@ def test_is_value_update_on_the_measured_pair() -> None:
     assert not vu.is_value_update("User likes tea", "User likes coffee")
 
 
-def _peer(
-    mid: str, key: str, value: str, valid_at: str | None, created: str = "2026-01-01"
-) -> dict[str, Any]:
+def _peer(mid: str, key: str, value: str, valid_at: str | None) -> dict[str, Any]:
     return {
         "memory_id": mid,
         "memory_key": key,
         "value": value,
         "valid_at": datetime.fromisoformat(valid_at) if valid_at else None,
-        "created_at": datetime.fromisoformat(created),
         "cos": 0.82,
     }
 
 
 def test_decide_links_marks_the_older_side() -> None:
     peers = [_peer("p1", "user_running_personal_best", OLD, "2023-05-23")]
-    links = vu.decide_links(
-        "n1", "user_5k_personal_best_time", NEW, "2023-05-30", "2026-01-02", peers
-    )
+    links = vu.decide_links("n1", "user_5k_personal_best_time", NEW, "2023-05-30", peers)
     assert len(links) == 1 and links[0].older_id == "p1" and links[0].newer_id == "n1"
     # The new row can be the OLDER one (backfilled): then it is superseded.
-    links = vu.decide_links(
-        "n1", "k", OLD, "2023-05-23", "2026-01-02", [_peer("p2", "k2", NEW, "2023-05-30")]
-    )
+    links = vu.decide_links("n1", "k", OLD, "2023-05-23", [_peer("p2", "k2", NEW, "2023-05-30")])
     assert links[0].older_id == "n1" and links[0].newer_id == "p2"
+
+
+def test_decide_links_links_every_older_peer() -> None:
+    peers = [
+        _peer("p1", "k1", "User's personal best for 5k is 25 minutes", "2023-05-23"),
+        _peer("p2", "k2", "User's personal best for 5k is 27 minutes", "2023-05-10"),
+    ]
+    new = "User's personal best for 5k is 22 minutes"
+    links = vu.decide_links("n1", "k", new, "2023-05-30", peers)
+    assert [(ln.older_id, ln.newer_id) for ln in links] == [("p1", "n1"), ("p2", "n1")]
 
 
 def test_decide_links_needs_a_strictly_later_day() -> None:
     # Undated on either side: no link (an update happens across time).
-    assert (
-        vu.decide_links("n1", "k", NEW, "2023-05-30", "2026-01-02", [_peer("p1", "k1", OLD, None)])
-        == []
-    )
-    assert (
-        vu.decide_links("n1", "k", NEW, None, "2026-01-03", [_peer("p1", "k1", OLD, "2023-05-23")])
-        == []
-    )
+    assert vu.decide_links("n1", "k", NEW, "2023-05-30", [_peer("p1", "k1", OLD, None)]) == []
+    assert vu.decide_links("n1", "k", NEW, None, [_peer("p1", "k1", OLD, "2023-05-23")]) == []
     # Same day: an enumeration ("Article 12 …" / "Article 13 …"), not an update.
     assert (
-        vu.decide_links("n1", "k", NEW, "2023-05-30", None, [_peer("p1", "k1", OLD, "2023-05-30")])
-        == []
+        vu.decide_links("n1", "k", NEW, "2023-05-30", [_peer("p1", "k1", OLD, "2023-05-30")]) == []
     )
     # Same memory_key is a rewrite, never a link.
     assert (
-        vu.decide_links("n1", "k", NEW, "2023-05-30", None, [_peer("p1", "k", OLD, "2023-05-23")])
-        == []
+        vu.decide_links("n1", "k", NEW, "2023-05-30", [_peer("p1", "k", OLD, "2023-05-23")]) == []
     )
 
 
@@ -111,6 +106,9 @@ def test_is_value_update_rejects_same_template_enumerations_by_overlap_floor() -
 
 
 class _FakeCH:
+    """Answers the codes-first peer read from `rows`, each with its `cos`: stage A the
+    rows' vectors, stage B the rows."""
+
     def __init__(self, rows: list[dict[str, Any]] | Exception) -> None:
         self.rows = rows
         self.calls: list[dict[str, Any]] = []
@@ -121,7 +119,9 @@ class _FakeCH:
         self.calls.append(params or {})
         if isinstance(self.rows, Exception):
             raise self.rows
-        return self.rows
+        if "IN {ids:" in sql:
+            return self.rows
+        return [{"memory_key": r["memory_key"], "dist": 1 - r["cos"]} for r in self.rows]
 
 
 async def test_link_value_updates_writes_supersession_on_the_older_row(
@@ -164,7 +164,7 @@ async def test_link_value_updates_writes_supersession_on_the_older_row(
         ch=ch,
     )
     assert rep.checked == 1 and len(rep.links) == 1 and rep.errors == 0
-    assert ch.calls[0]["min_cos"] == pytest.approx(0.75) and ch.calls[0]["dim"] == 2
+    assert ch.calls[0]["max_dist"] == pytest.approx(0.25) and ch.calls[0]["dim"] == 2
     ids, overrides = writes[0]
     assert ids == ["p1"]
     assert overrides["status"] == "superseded" and overrides["superseded_by"] == "n1"
@@ -242,6 +242,70 @@ async def test_duplicate_rows_do_not_link(monkeypatch: pytest.MonkeyPatch) -> No
         org="o", namespace="ns", rows=rows, embeddings_by_key={"k": [0.1]}, agent="a", ch=ch
     )
     assert rep.links == [] and ch.calls == []
+
+
+async def test_a_value_update_leaves_an_older_row_rewritten_as_a_definition(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from server.memory import store as memory_repo
+
+    skips: list[Any] = []
+
+    async def fake_write(org: str, ids: list[str], update: Any, **kw: Any) -> int:
+        skips.append(kw["skip"])
+        return 0
+
+    monkeypatch.setattr(memory_repo, "write_versions_by_ids", fake_write)
+    old = "User's personal best for 5k is 25 minutes"
+    ch = _FakeCH([_peer("p1", "user_running_personal_best", old, "2023-05-23")])
+    row = {
+        "memory_id": "n1",
+        "memory_key": "user_5k_personal_best_time",
+        "memory_type": "semantic",
+        "value": "User's personal best for 5k is 22 minutes",
+        "valid_at": datetime(2023, 5, 30),
+        "created_at": datetime(2026, 1, 2),
+    }
+    await vu.link_value_updates(
+        org="o",
+        namespace="ns",
+        rows=[row],
+        embeddings_by_key={"user_5k_personal_best_time": [0.3, 0.4]},
+        agent="a",
+        ch=ch,
+    )
+    # The older row's current version, re-read before the write, is now a session's definition.
+    reread = SimpleNamespace(
+        status="active",
+        pinned=False,
+        lock_mode="",
+        memory_type="definition",
+        agent="a",
+        user_id="u",
+        session_id="s1",
+    )
+    assert skips and skips[0](reread)
+
+
+async def test_link_value_updates_reads_no_peer_for_a_definition() -> None:
+    ch = _FakeCH([])
+    row = {
+        "memory_id": "n1",
+        "memory_key": "definition/arr",
+        "memory_type": "definition",
+        "value": "ARR is annual recurring revenue",
+        "valid_at": datetime(2026, 1, 2),
+        "created_at": datetime(2026, 1, 2),
+    }
+    rep = await vu.link_value_updates(
+        org="o",
+        namespace="ns",
+        rows=[row],
+        embeddings_by_key={"definition/arr": [0.1, 0.2]},
+        agent="a",
+        ch=ch,
+    )
+    assert ch.calls == [] and rep.links == []
 
 
 async def test_set_from_messages_starts_its_link_count_at_zero(

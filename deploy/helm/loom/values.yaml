@@ -204,7 +204,8 @@ podDisruptionBudget:
 
 # Alert rules for the Prometheus Operator (a PrometheusRule), for a deployment that
 # exports Loom's metrics over OTLP into Prometheus. Off by default: the chart
-# installs no CRD. The thresholds are the LOOM_CODE_TIER_FAILING_* settings.
+# installs no CRD. The code-tier thresholds are the LOOM_CODE_TIER_FAILING_* settings;
+# the audit verifier alert fires past four hours of lag.
 alerts:
   prometheusRule:
     enabled: false

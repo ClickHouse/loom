@@ -17333,6 +17333,7 @@ class MemorySearchHit(TypedDict, total=False):
     similarity: Required[float]
     below_threshold: NotRequired[Optional[bool]]
     governed: NotRequired[Optional[bool]]
+    author: NotRequired[Optional[str]]
     tags: NotRequired[Optional[list[str]]]
     reinforcement_count: NotRequired[Optional[int]]
     used_count: NotRequired[Optional[int]]
@@ -20238,6 +20239,7 @@ class MemoryProposal(TypedDict, total=False):
     copied_from: NotRequired[str]
     copy_rule: NotRequired[str]
     citation_check: NotRequired[Optional["ProposalCitationCheck"]]
+    source: NotRequired[Optional["ProposalSource"]]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -20253,6 +20255,15 @@ class ProposalChecks(TypedDict, total=False):
     failed: Required[int]
     unavailable: Required[int]
     required: NotRequired[bool]
+
+
+class ProposalSource(TypedDict, total=False):
+    "Where the proposal's writer said its text came from. Loom stores the trace a"
+
+    source_class: NotRequired[str]
+    kind: NotRequired[str]
+    refs: NotRequired[list[str]]
+    state: NotRequired[Literal["readable", "unavailable", "none", "not_recorded", ""]]
 
 
 class ProposalPolicy(TypedDict, total=False):
@@ -20745,7 +20756,7 @@ class MemorySearchInput(TypedDict, total=False):
     ]
     tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
-    namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    namespace_scope: NotRequired[Optional[Literal["this", "all_mine", "taken_up"]]]
     search_mode: NotRequired[
         Literal[
             "semantic", "lexical", "hybrid", "bm25_hybrid", "related", "graph", "rrf", "temporal"
@@ -20837,7 +20848,7 @@ class MemorySearchBody(TypedDict, total=False):
     ]
     tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
-    namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    namespace_scope: NotRequired[Optional[Literal["this", "all_mine", "taken_up"]]]
     search_mode: NotRequired[
         Literal[
             "semantic", "lexical", "hybrid", "bm25_hybrid", "related", "graph", "rrf", "temporal"
@@ -20918,6 +20929,7 @@ class MemorySearchBody(TypedDict, total=False):
 
 class MemorySearchOutput(TypedDict, total=False):
     results: Required[list["MemorySearchHit"]]
+    taken_up_results: NotRequired[list["MemorySearchHit"]]
     coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
     reader_block: NotRequired[str]

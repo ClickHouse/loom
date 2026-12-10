@@ -35,6 +35,7 @@ _ORDER = [
     "policy_unmet",
     "untested",
     "stale",
+    "source_unavailable",
 ]
 # A row at the pass threshold that nothing blocks.
 _READY: dict[str, Any] = {
@@ -168,6 +169,16 @@ def test_stale_is_fourteen_unused_days_and_moves_no_advice() -> None:
     # The label moves no advice: each advice with and without it.
     for over in ({}, {"ready": "reject"}, {"ready": "", "graded_passes": 1}):
         assert _codes(**over, **unused, created_at=_OLD)[0] == _codes(**over)[0]
+
+
+def test_source_unavailable_blocks_no_advice() -> None:
+    """Fails when a source that cannot be read empties `accept`, moves any other advice,
+    drops a reason, or is listed anywhere but last."""
+    for row in _every_row():
+        advice, codes = _codes(**row)
+        assert _codes(**row, source_unavailable=True) == (advice, [*codes, "source_unavailable"])
+    assert _codes(source_unavailable=True) == ("accept", ["policy_ready", "source_unavailable"])
+    assert "source_unavailable" not in proposal_advice._BLOCKERS
 
 
 def test_every_code_has_a_title_that_fits() -> None:

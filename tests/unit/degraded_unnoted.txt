@@ -241,7 +241,6 @@ server/memory/app/bulk_rows.py::_bulk_contextualize::1                          
 server/memory/app/bulk_rows.py::_with_attribute_tags::1                                write
 server/memory/app/bulk_rows.py::_with_sensitivity_tag::1                               write
 server/memory/app/bulk_set.py::_audit_bulk_write::1                                    write
-server/memory/app/bulk_set.py::_batched_peers::1                                       cache_fallback
 server/memory/app/bulk_set.py::_bulk_audit::1                                          write
 server/memory/app/bulk_set.py::_bulk_follow_row_supersessions::1                       write
 server/memory/app/bulk_set.py::_bulk_intra_batch_pairs::1                              write
@@ -280,7 +279,6 @@ server/memory/app/conflicts.py::_substitution_verdict::1                        
 server/memory/app/conflicts.py::apply_refines::1                                       write
 server/memory/app/conflicts.py::apply_refines::2                                       write
 server/memory/app/conflicts.py::auto_reinforce_peer::1                                 write
-server/memory/app/conflicts.py::candidate_rows_many::gather::1                         cache_fallback
 server/memory/app/conflicts.py::prefetch_write_config::1                               cache_fallback
 server/memory/app/conflicts.py::same_key_mark::1                                       write
 server/memory/app/consolidate.py::_ask_merge::1                                        write
@@ -440,6 +438,7 @@ server/memory/app/search/output.py::_serve_parked_page::1                       
 server/memory/app/search/payload.py::_fill_hit_tags::2                                 full_answer_fallback
 server/memory/app/search/request.py::apply_explain_default::1                          full_answer_fallback
 server/memory/app/search/scoring.py::asserted_component::1                             full_answer_fallback
+server/memory/app/search/taken_up.py::_guarded::1                                      noted_by_caller  # finish names each namespace whose read failed or was cut
 server/memory/app/search/telemetry.py::_build_query_node_row::1                        write
 server/memory/app/search/telemetry.py::_build_trace_row::1                             telemetry
 server/memory/app/search/telemetry.py::_ledger_run_label::1                            telemetry
@@ -483,7 +482,6 @@ server/memory/app/triple_projections.py::_write_stated_relations::2             
 server/memory/app/triple_projections.py::reconcile_row_facts::1                        write
 server/memory/app/value_updates.py::link_value_updates._one::1                         write
 server/memory/app/value_updates.py::link_value_updates::1                              write
-server/memory/app/value_updates.py::link_value_updates::gather::1                      cache_fallback
 server/memory/app/verify.py::_mirror_verified_to_embeddings::1                         write
 server/memory/app/webhooks.py::handle_webhook_register::timeout::1                     write  # a host unresolved within the ack bound is refused: ValidationError raised below
 server/tracker/app/binding.py::bindings::1                                             settings  # a malformed bindings setting binds nothing, logged once at error

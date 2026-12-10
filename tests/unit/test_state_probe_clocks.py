@@ -31,7 +31,7 @@ class _Client:
 
 
 def test_fast_probe_merges_the_cached_invariants(monkeypatch: pytest.MonkeyPatch) -> None:
-    fast = _Client([(643122, 5, 0, 139644, 1764375, 0.0)])
+    fast = _Client([(643122, 5, 0, 1_700_000_000, 139644, 1764375, 0.0)])
     monkeypatch.setattr(otel_probes, "_probe_client", lambda: fast)
     monkeypatch.setattr(
         otel_probes,
@@ -49,6 +49,9 @@ def test_fast_probe_merges_the_cached_invariants(monkeypatch: pytest.MonkeyPatch
     assert out["vectors_total"] == 643122 and out["usearch_adds_total"] == 1764375
     # The vector table's patch-part count rides the fast probe.
     assert out["memory_embeddings_patch_parts"] == 5
+    # The audit verifier's oldest open window rides the one statement.
+    assert out["audit_verify_open_since"] == 1_700_000_000
+    assert "event_type = 'audit.verify_progress'" in fast.queries[0]
     assert "startsWith(name, 'patch')" in fast.queries[0]
     assert out["embed_pending"] == 3 and out["orphan_vectors"] == 1
     sql = fast.queries[0]
@@ -343,3 +346,33 @@ def test_a_failed_census_keeps_its_last_reading(monkeypatch: pytest.MonkeyPatch)
     cache._refresh()
     cache._refresh()  # the probe fails: the holder's last reading stands
     assert _observed(cache, "agent_trust_agents") == [3.0]
+
+
+def test_the_audit_verify_lag_reads_the_durable_progress(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    from server.observability import metrics_gauges
+    from server.settings import settings
+
+    class _Cache:
+        def __init__(self, data: object) -> None:
+            self.data = data
+
+        def get(self) -> object:
+            return self.data
+
+    monkeypatch.setattr(settings, "audit_verifier_enabled", True)
+    since = time.time() - 5000
+    (lag,) = metrics_gauges._audit_verify_lag_reading(_Cache({"audit_verify_open_since": since}))(
+        None
+    )
+    assert 5000 <= lag.value < 5100
+    # No progress row: the seconds since this process started.
+    (lag,) = metrics_gauges._audit_verify_lag_reading(_Cache({"audit_verify_open_since": 0}))(None)
+    assert abs(lag.value - (time.time() - metrics_gauges._PROCESS_STARTED)) < 5
+    assert metrics_gauges._audit_verify_lag_reading(_Cache(None))(None) == []
+    monkeypatch.setattr(settings, "audit_verifier_enabled", False)
+    assert (
+        metrics_gauges._audit_verify_lag_reading(_Cache({"audit_verify_open_since": since}))(None)
+        == []
+    )
