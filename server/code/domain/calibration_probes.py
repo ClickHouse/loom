@@ -99,13 +99,41 @@ def _own_text(line: str) -> str:
     return _CLOSER.sub("", _LEADER.sub("", line)).strip()
 
 
+def _opens(line: str) -> bool:
+    """Whether a line opens a comment block or a docstring, its indent aside."""
+    return line.strip().startswith(_OPENING_LINES)
+
+
+def _closes(line: str) -> bool:
+    """Whether a line closes a comment block or a docstring."""
+    return line.strip().endswith(_CLOSING_LINES)
+
+
+def _run_end(texts: list[str], doc: list[str], start: int) -> int:
+    """One past the line where `doc` ends when it opens at `start` in order, or -1.
+    A blank line, or a closer standing on a line of its own, may sit inside the run;
+    any other line that is not the next doc line means this is not the doc block."""
+    k = 0
+    i = start
+    while i < len(texts) and k < len(doc):
+        if texts[i] == doc[k]:
+            k += 1
+        elif texts[i]:
+            return -1
+        i += 1
+    return i if k == len(doc) else -1
+
+
 def without_doc(context_text: str, doc_comment: str) -> str | None:
-    """`context_text` with the doc comment's lines removed from its body, so a probe's
-    positive does not contain its own query; None when they cannot go cleanly. The doc
-    comes out only where its lines stand on lines of their own, in at most the two
-    copies a chunk carries (ahead of the declaration and in the source), and its text
-    occurs nowhere else in the body. A unit whose doc shares a line with code, or whose
-    body repeats the text, is not a probe: the caller draws another."""
+    """`context_text` with its doc comment taken off, so a probe's positive does not
+    contain its own query; None when that cannot be done without touching code.
+
+    A doc block comes off only where it stands as a comment block of its own: at the
+    head of the chunk's text, ahead of the declaration, or fenced, as a docstring is
+    inside its declaration. A doc line anywhere else is a line of the body that reads
+    like the doc — a string literal, a returned template — so nothing is taken from it,
+    and a body left holding any line of the doc makes the unit not a probe: the caller
+    draws another. Nothing is ever rewritten inside a string."""
     doc = [_own_text(line) for line in doc_comment.strip().splitlines() if _WORD.search(line)]
     if not doc:
         return context_text
@@ -114,33 +142,31 @@ def without_doc(context_text: str, doc_comment: str) -> str | None:
         head, body = "", context_text
     lines = body.splitlines()
     texts = [_own_text(line) for line in lines]
-    drop: set[int] = set()
+    kept: list[str] = []
     copies = 0
     i = 0
     while i < len(lines):
-        if texts[i] != doc[0]:
+        end = _run_end(texts, doc, i) if texts[i] == doc[0] else -1
+        if end < 0:
+            kept.append(lines[i])
             i += 1
             continue
-        last, k = i, 1
-        while k < len(doc):
+        first, last = i, end - 1
+        if last + 1 < len(lines) and not texts[last + 1] and _closes(lines[last + 1]):
             last += 1
-            if last >= len(lines) or (texts[last] and texts[last] != doc[k]):
-                return None
-            k += texts[last] == doc[k]
-        first = i
-        if last + 1 < len(lines) and lines[last + 1].strip() in _CLOSING_LINES:
-            last += 1
-            if i and lines[i - 1].strip() in _OPENING_LINES:
-                first = i - 1
-        drop.update(range(first, last + 1))
+        if first and not texts[first - 1] and _opens(lines[first - 1]):
+            first -= 1
+            kept.pop()
+        # at the head of the chunk's text when only lines that say nothing precede it
+        anchored = not any(texts[:first]) or (_opens(lines[first]) and _closes(lines[last]))
+        if not anchored or copies == _MAX_DOC_COPIES:
+            return None
         copies += 1
         i = last + 1
-    if copies > _MAX_DOC_COPIES or any(
-        doc[0] in line for n, line in enumerate(lines) if n not in drop
-    ):
+    if any(line_text in line for line_text in doc for line in kept):
         return None
-    kept = "\n".join(line for n, line in enumerate(lines) if n not in drop)
-    return f"{head}{sep}{kept}" if sep else kept
+    stripped = "\n".join(kept)
+    return f"{head}{sep}{stripped}" if sep else stripped
 
 
 def stratum(path: str) -> tuple[str, str]:

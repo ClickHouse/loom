@@ -230,11 +230,12 @@ def test_without_doc_refuses_a_doc_it_cannot_remove_by_itself(path: str, source:
 @pytest.mark.parametrize(
     "before", ['label = "x"', "total = 1  #", "x = a *", "path = base /", "n = 1 -"]
 )
-def test_without_doc_leaves_the_line_before_a_doc_at_column_zero_alone(before: str) -> None:
+def test_without_doc_refuses_a_doc_that_does_not_open_the_body(before: str) -> None:
+    # A doc block ahead of the declaration opens the chunk's text or is fenced. Behind a
+    # line that says something it cannot be told from the body, so the unit is not a
+    # probe; no line of either side is rewritten.
     text = f"a.py · x\ntotal()\n---\n{before}\n{_SUM}\ndef total():\n    return 1\n"
-    assert (
-        without_doc(text, _SUM) == f"a.py · x\ntotal()\n---\n{before}\ndef total():\n    return 1"
-    )
+    assert without_doc(text, _SUM) is None
 
 
 def test_without_doc_keeps_a_multi_line_docstring_apart_from_the_code_around_it() -> None:
@@ -247,6 +248,46 @@ def test_without_doc_keeps_a_multi_line_docstring_apart_from_the_code_around_it(
     )
     text, doc = _chunked("a.py", source)
     assert without_doc(text, doc) == "a.py · x\ntotal()\n---\ndef total(a, b):\n    return a + b"
+
+
+def test_without_doc_refuses_a_doc_line_a_returned_template_literal_holds() -> None:
+    # The body reads the doc's line, inside a template literal. It is body, not doc:
+    # nothing is taken from it, and the unit is not a probe.
+    source = (
+        f"/**\n * {_SUM}\n */\nexport function total(): string {{\n  return `\n{_SUM}\n`;\n}}\n"
+    )
+    text, doc = _chunked("a.ts", source)
+    assert without_doc(text, doc) is None
+
+
+def test_without_doc_refuses_a_later_doc_line_the_body_still_holds() -> None:
+    # Only the doc's first line is gone from the body; a later line the body repeats
+    # would leave part of the query in its own positive, so the unit is not a probe.
+    later = "The label is what a missing row reads as."
+    source = (
+        "/**\n"
+        f" * {_SUM}\n"
+        f" * {later}\n"
+        " */\n"
+        "export function total(): string {\n"
+        f'  return "{later}";\n'
+        "}\n"
+    )
+    text, doc = _chunked("a.ts", source)
+    assert without_doc(text, doc) is None
+
+
+def test_without_doc_removes_every_line_of_a_multi_line_doc() -> None:
+    # The control for the two refusals above: a doc block ahead of the declaration goes
+    # whole, every line of it, when the body does not read it.
+    later = "The label is what a missing row reads as."
+    source = (
+        f'/**\n * {_SUM}\n * {later}\n */\nexport function total(): string {{\n  return "x";\n}}\n'
+    )
+    text, doc = _chunked("a.ts", source)
+    assert without_doc(text, doc) == (
+        'a.ts · x\ntotal()\n---\nexport function total(): string {\n  return "x";\n}'
+    )
 
 
 def _unit(path: str, n: int) -> Unit:
