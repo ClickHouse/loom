@@ -167,14 +167,15 @@ async def _serve_requests(opted: list[dict[str, str]], began: float, done: dict[
 
 async def _waiting(opted: list[dict[str, str]]) -> list[tuple[str, str]]:
     """The namespaces among `opted` (by org and name) that hold an `active` request
-    row among their newest `REQUEST_ROWS_A_TICK`, the one whose oldest such request was
-    filed first going first."""
+    row among their newest `REQUEST_ROWS_A_TICK` of the last `REQUEST_TICK_BACK_SECONDS`,
+    the one whose oldest such request was filed first going first."""
     oldest: dict[tuple[str, str], int] = {}
+    lower = int(time.time()) - codes.REQUEST_TICK_BACK_SECONDS
     for org, rows in groupby(opted, key=lambda r: r["org"]):
         names = sorted(r["namespace"] for r in rows)
         for at in range(0, len(names), _NAMESPACES_A_READ):
             page = names[at : at + _NAMESPACES_A_READ]
-            for row in await run.request_rows(org, page, codes.REQUEST_ROWS_A_TICK):
+            for row in await run.request_rows(org, page, lower, codes.REQUEST_ROWS_A_TICK):
                 if str(row["status"]) == "active":
                     # Newest first: the last active row of a namespace is its oldest.
                     oldest[org, str(row["namespace"])] = request_filed_s(str(row["run_id"]))
@@ -192,10 +193,12 @@ async def _request(org: str, namespace: str) -> tuple[int, int]:
         return 0, 0
     async with cluster_lease(f"curator:{org}:{namespace}", ttl_s=codes.PASS_SECONDS):
         # As of every write that landed: a request another replica just took is seen.
+        now_s, closed = int(time.time()), 0
         with sequential_reads():
             mode = await store.pass_mode(org, namespace)
-            rows = await run.request_rows(org, [namespace], codes.REQUEST_ROWS_A_TICK)
-        now_s, closed = int(time.time()), 0
+            rows = await run.request_rows(
+                org, [namespace], now_s - codes.REQUEST_TICK_BACK_SECONDS, codes.REQUEST_ROWS_A_TICK
+            )
         queued: tuple[Any, codes.RequestFacts] | None = None
         for row in rows:  # newest first: the last queued row is the oldest
             if str(row["status"]) != "active":

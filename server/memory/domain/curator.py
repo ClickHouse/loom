@@ -449,6 +449,10 @@ REQUEST_LOOKBACK_ROWS = 100
 # at a time, and the rows before it are closed.
 # not a setting: a read bound; a row past it reads `expired` or `abandoned` unclosed
 REQUEST_ROWS_A_TICK = 5
+# How far back a tick reads request rows, so its read does not grow with the requests
+# the ledger keeps. A request older than REQUEST_QUEUED_SECONDS is no longer served.
+# not a setting: a read bound; an open row before it reads `expired` or `abandoned` unclosed
+REQUEST_TICK_BACK_SECONDS = 86_400
 
 # Why the model work of a request stopped before its last proposal, in words: the
 # `MODEL_` codes that end the work early.

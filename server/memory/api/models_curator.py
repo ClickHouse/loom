@@ -487,9 +487,9 @@ class CuratorStatusOutput(BaseModel):
     # Pinned facts with no `used` label in 30 days, then, while the other pins are over
     # the budget, the least used of them first.
     unpin: CuratorFindings | None = None
-    # What the deployment's model answered about each pending proposal, from the passes
-    # of a namespace in `assist` mode; empty in any other mode, without a guide and
-    # with no pending proposal.
+    # What the model answered about each pending proposal of a namespace in `assist`
+    # mode, from its passes and requests for opinions, and its newest request; both
+    # lists are empty in any other mode, without a guide and with no pending proposal.
     opinions: CuratorOpinions | None = None
     # The namespace's daily cost cap and its spend over the current hour and the 24 before
     # it, with the curator's share of each.

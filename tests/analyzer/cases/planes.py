@@ -1239,7 +1239,7 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The curator worker's read of pass rows: no op reaches it.
     await runs.pass_rows(ch, ORG, [NS], 1_700_000_000, 10)
     # And its read of the rows of requests for opinions, which `curator.status` shares.
-    await runs.request_rows(ch, ORG, [NS], 5)
+    await runs.request_rows(ch, ORG, [NS], 1_700_000_000, 5)
 
 
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -432,9 +432,9 @@ def _store(
         assert (org, namespaces, lower, limit) == (ORG, [NS], 0, 1)
         return [newest] if newest else []
 
-    async def request_rows(org: str, namespaces: list[str], each: int) -> list[Any]:
-        # The newest request, of this namespace alone: one statement.
-        assert (org, namespaces, each) == (ORG, [NS], 1)
+    async def request_rows(org: str, namespaces: list[str], lower: int, each: int) -> list[Any]:
+        # The newest request of any age, of this namespace alone: one statement.
+        assert (org, namespaces, lower, each) == (ORG, [NS], 0, 1)
         return [request] if request else []
 
     async def opinion_rows(org: str, ns: str, *, limit: int, **_: Any) -> list[Any]:

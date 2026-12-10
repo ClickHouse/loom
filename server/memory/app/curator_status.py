@@ -279,7 +279,7 @@ async def _request(org: str, ns: str) -> CuratorRequest | None:
     none. Its state is derived now, from the row's status and two times, so a row no
     worker closed reads as one a worker closed. A metadata that is no JSON object
     reads as empty: the request still answers, with zeros."""
-    rows = await run.request_rows(org, [ns], 1)
+    rows = await run.request_rows(org, [ns], 0, 1)
     if not rows:
         return None
     row = rows[0]

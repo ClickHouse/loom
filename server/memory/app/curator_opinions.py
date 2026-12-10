@@ -197,7 +197,7 @@ async def _lookback(org: str, namespace: str) -> list[dict[str, Any]]:
     request uses, so an opinion planted under an id of either shape is never read."""
     passes, requests = await asyncio.gather(
         run.pass_rows(org, [namespace], 0, codes.OPINION_LOOKBACK_ROWS),
-        run.request_rows(org, [namespace], codes.REQUEST_LOOKBACK_ROWS),
+        run.request_rows(org, [namespace], 0, codes.REQUEST_LOOKBACK_ROWS),
     )
     # Each statement answers newest first: one merge of the two, no sort.
     rows = heapq.merge(requests, passes, key=_written_s, reverse=True)

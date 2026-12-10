@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import authz
 from server.auth.directory import ClassificationUnavailable
 from server.core.errors import NotFoundError
 from server.core.leases import LeaseBusy
@@ -42,6 +43,7 @@ from server.tasks.api.models_run import (
     RunGetInput,
     RunGradeInput,
     RunRelianceInput,
+    RunRetractCreditInput,
 )
 from server.tasks.app import run
 from server.tasks.domain.session_runs import (
@@ -83,8 +85,8 @@ class _Ledger:
 
     def __init__(self) -> None:
         self.versions: list[dict[str, Any]] = []
-        # What each read of requests asked for: (namespaces, rows of each).
-        self.request_reads: list[tuple[list[str], int]] = []
+        # What each read of requests asked for: (namespaces, lower bound, rows of each).
+        self.request_reads: list[tuple[list[str], int, int]] = []
 
     async def insert_runs(self, ch: Any, rows: list[Any]) -> None:
         self.versions += [dict(r) for r in rows]
@@ -111,19 +113,19 @@ class _Ledger:
         return sorted(rows, key=lambda r: r["run_id"], reverse=True)[:limit]
 
     async def request_rows(
-        self, ch: Any, org: str, namespaces: list[str], each: int
+        self, ch: Any, org: str, namespaces: list[str], lower: int, each: int
     ) -> list[dict[str, Any]]:
-        """As `request_rows` reads: the id range, the version floor, the newest `each`
-        of each namespace."""
+        """As `request_rows` reads: the id range from `lower`, the version floor, the
+        newest `each` of each namespace."""
         rows = [
             r
             for r in self.final()
             if r["org"] == org
             and r["namespace"] in namespaces
-            and "curq-" <= r["run_id"] < "curq."
+            and request_run_id(max(lower, 0)) <= r["run_id"] < "curq."
             and r["version"] >= PASS_VERSION_BASE
         ]
-        self.request_reads.append((list(namespaces), each))
+        self.request_reads.append((list(namespaces), lower, each))
         kept: dict[str, int] = {}
         out = []
         for r in sorted(rows, key=lambda r: r["run_id"], reverse=True):
@@ -1524,16 +1526,24 @@ async def test_the_pass_statement_never_reads_a_request_row(
     )
     passes = await run.pass_rows(ORG, ["team", "other"], 0, 10)
     assert [r["run_id"] for r in passes] == [pass_run_id(NOW - 30)]
-    requests = await run.request_rows(ORG, ["team", "other"], 2)
+    requests = await run.request_rows(ORG, ["team", "other"], 0, 2)
     # The newest two of each namespace, newest first, and no row under the floor.
     assert [(r["namespace"], r["run_id"]) for r in requests] == [
         ("team", request_run_id(NOW)),
         ("other", request_run_id(NOW - 5)),
         ("team", request_run_id(NOW - 10)),
     ]
-    assert [r["run_id"] for r in await run.request_rows(ORG, ["other"], 5)] == [
+    assert [r["run_id"] for r in await run.request_rows(ORG, ["other"], 0, 5)] == [
         request_run_id(NOW - 5)
     ]
+    # From a second on: the rows filed at it or later, and none before it.
+    since = await run.request_rows(ORG, ["team", "other"], NOW - 10, 5)
+    assert [(r["namespace"], r["run_id"]) for r in since] == [
+        ("team", request_run_id(NOW)),
+        ("other", request_run_id(NOW - 5)),
+        ("team", request_run_id(NOW - 10)),
+    ]
+    assert await run.request_rows(ORG, ["team", "other"], NOW + 1, 5) == []
 
 
 @pytest.mark.asyncio
@@ -1739,6 +1749,7 @@ async def test_a_request_shaped_id_is_refused_to_a_caller(
         "metadata": "{}",
     }
     opened: list[str] = []
+    looked_up: list[list[Any]] = []
 
     async def fetch_run(ch: Any, org: str, ns: str, run_id: str, **_: Any) -> Any:
         return dict(held) if run_id == request_id else None
@@ -1753,6 +1764,13 @@ async def test_a_request_shaped_id_is_refused_to_a_caller(
     async def readable(org: str, namespace: str, namespaces: list[str]) -> list[str]:
         return [namespace]
 
+    async def existing_run_ids(ch: Any, org: str, pairs: list[Any]) -> set[Any]:
+        looked_up.append(list(pairs))
+        return set(pairs)  # the ledger holds a row under every id it is asked for
+
+    async def not_an_admin(org: str, namespace: str, role: Any) -> bool:
+        return False
+
     def no_read() -> Any:
         raise AssertionError("the ledger was read for a request-shaped id")
 
@@ -1760,6 +1778,7 @@ async def test_a_request_shaped_id_is_refused_to_a_caller(
     monkeypatch.setattr(run, "get_client", lambda: None)
     monkeypatch.setattr(runs_store, "fetch_run", fetch_run)
     monkeypatch.setattr(runs_store, "runs_to_grade", runs_to_grade)
+    monkeypatch.setattr(runs_store, "existing_run_ids", existing_run_ids)
     monkeypatch.setattr(run, "_open_run", open_run)
     monkeypatch.setattr(run, "readable_namespaces", readable)
     # run.begin remaps the id to the caller's own, and the same one on a retry.
@@ -1774,11 +1793,21 @@ async def test_a_request_shaped_id_is_refused_to_a_caller(
     # run.grade takes no such row, by its id or by its session.
     graded = RunGradeInput(**scope, run_id=request_id, grade="pass")
     assert await run._runs_to_grade(None, graded) == []
+    # Of the pairs a reader outside the ledger names, the request's is never held.
+    asked = {("team", request_id), ("team", "r1")}
+    assert await run.existing_run_ids(ORG, asked) == {("team", "r1")}
+    assert looked_up == [[("team", "r1")]]
     # run.get and run.reliance answer `found: false` before any read of the ledger.
     monkeypatch.setattr(run, "get_client", no_read)
     assert (await run.handle_run_get(RunGetInput(**scope, run_id=request_id))).found is False
     reliance = await run.handle_run_reliance(RunRelianceInput(**scope, run_id=request_id))
     assert reliance.found is False
+    # A reader outside the ledger that names a run is told the same, before any read.
+    assert await run.run_exists(ORG, "team", request_id) is False
+    # run.retract_credit answers a caller who is no admin as for a missing run.
+    monkeypatch.setattr(authz, "row_reach", not_an_admin)
+    with pytest.raises(NotFoundError):
+        await run.handle_run_retract_credit(RunRetractCreditInput(**scope, run_id=request_id))
 
 
 def test_the_queued_age_is_the_tick_plus_the_supervisors_bound() -> None:
@@ -1852,8 +1881,34 @@ async def test_the_worker_reads_requests_two_hundred_namespaces_a_statement(
     for name in world.modes:
         _passed(world, name)
     await worker.run_pass()
-    assert [(len(names), each) for names, each in world.ledger.request_reads] == [
+    assert [(len(names), each) for names, _, each in world.ledger.request_reads] == [
         (200, codes.REQUEST_ROWS_A_TICK),
         (200, codes.REQUEST_ROWS_A_TICK),
         (50, codes.REQUEST_ROWS_A_TICK),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_tick_reads_the_requests_of_the_last_day_alone(world: _World, step: _Step) -> None:
+    """The ledger keeps every request ever filed: a tick that read the whole range of
+    each namespace would read more at every tick, in thousands of namespaces, to find
+    the one request that waits."""
+    assert codes.REQUEST_TICK_BACK_SECONDS == DAY > codes.REQUEST_QUEUED_SECONDS
+    world.modes = {"team": "assist", "idle": "assist"}
+    for name in world.modes:
+        _passed(world, name)
+    # One no tick reached for more than a day, and one filed now.
+    stale = await _file(world, "idle", 1, age_s=DAY + 1)
+    await _file(world, "team", 2)
+    done = await worker.run_pass()
+    assert (done["requests"], done["requests_closed"]) == (1, 0)
+    assert step.asked() == [("team", _chosen(2))]
+    # The selection, then the read under the lease of the namespace that has one.
+    assert world.ledger.request_reads == [
+        (["idle", "team"], NOW - DAY, codes.REQUEST_ROWS_A_TICK),
+        (["team"], NOW - DAY, codes.REQUEST_ROWS_A_TICK),
+    ]
+    # The row the tick did not read stays as filed, and reads as a closed one would.
+    (row,) = world.ledger.requests("idle")
+    assert (row["run_id"], row["status"]) == (stale["run_id"], "active")
+    assert _state(world, row) == "expired"

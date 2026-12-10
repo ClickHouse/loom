@@ -3143,7 +3143,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      and counts and no key or text; N leaves it out of both. A run a caller opens under
      such an id on N-1 is written below the version floor and is never read as a
      request. N-1's `curator.status` answers no `opinions.request`, which a client of N
-     reads as no request. No gate holds the rollout. A rollback needs no step: the rows
+     reads as no request. N-1 reads no request row for opinions either: its
+     `curator.status` serves none that a request stored, and a pass it runs asks about
+     such a proposal again and stores its own opinion, at most 20 calls a pass under the
+     namespace's cost cap. No gate holds the rollout. A rollback needs no step: the rows
      stay in the ledger as runs, and no build reads them as passes.
      `tests/unit/test_curator_worker.py` and `tests/unit/test_pass_run_id.py` check N's
      side, and the mixed-version gate does not check this rule.

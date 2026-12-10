@@ -739,7 +739,7 @@ async def test_opinions_on_proposals_of_one_instant_come_in_one_order(
         metadata = json.dumps({"prompt_version": 1, "opinions": stored})
         return [{"run_id": pass_run_id(1), "metadata": metadata}]
 
-    async def no_request(org: str, namespaces: list[str], each: int) -> list[Any]:
+    async def no_request(org: str, namespaces: list[str], lower: int, each: int) -> list[Any]:
         return []
 
     monkeypatch.setattr(store, "_default_client", lambda: ch)
@@ -965,9 +965,9 @@ async def test_the_lookback_reads_each_range_with_its_own_bound(
         reads.append(("passes", org, list(namespaces), lower, limit))
         return await pass_rows(org, namespaces, lower, limit)
 
-    async def requests(org: str, namespaces: list[str], each: int) -> list[Any]:
-        reads.append(("requests", org, list(namespaces), each))
-        return await request_rows(org, namespaces, each)
+    async def requests(org: str, namespaces: list[str], lower: int, each: int) -> list[Any]:
+        reads.append(("requests", org, list(namespaces), lower, each))
+        return await request_rows(org, namespaces, lower, each)
 
     monkeypatch.setattr(run, "pass_rows", passes)
     monkeypatch.setattr(run, "request_rows", requests)
@@ -991,7 +991,7 @@ async def test_the_lookback_reads_each_range_with_its_own_bound(
     lookback = await opinions._lookback(ORG, NS)
     assert sorted(reads) == [
         ("passes", ORG, [NS], 0, codes.OPINION_LOOKBACK_ROWS),
-        ("requests", ORG, [NS], codes.REQUEST_LOOKBACK_ROWS),
+        ("requests", ORG, [NS], 0, codes.REQUEST_LOOKBACK_ROWS),
     ]
     order = [int(m["opinions"][0]["memory_id"][-12:]) for m in lookback]
     # The newest row first, a request before the pass of its second, and the old pass
@@ -1015,10 +1015,10 @@ async def test_the_step_reads_the_lookback_as_of_every_landed_write(
             reads.append(("passes", sequential_reads_active()))
         return await pass_rows(org, namespaces, lower, limit)
 
-    async def requests(org: str, namespaces: list[str], each: int) -> list[Any]:
+    async def requests(org: str, namespaces: list[str], lower: int, each: int) -> list[Any]:
         if each == codes.REQUEST_LOOKBACK_ROWS:
             reads.append(("requests", sequential_reads_active()))
-        return await request_rows(org, namespaces, each)
+        return await request_rows(org, namespaces, lower, each)
 
     monkeypatch.setattr(run, "pass_rows", passes)
     monkeypatch.setattr(run, "request_rows", requests)

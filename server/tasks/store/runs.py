@@ -24,7 +24,7 @@ from server.memory.domain.read_receipts import MEMORY
 from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.tasks.domain.reliance import Served
-from server.tasks.domain.session_runs import PASS_VERSION_BASE, pass_run_id
+from server.tasks.domain.session_runs import PASS_VERSION_BASE, pass_run_id, request_run_id
 from server.tasks.store.rows import RunLedgerRow
 
 log = logging.getLogger(__name__)
@@ -309,24 +309,32 @@ async def pass_rows(
 
 
 async def request_rows(
-    ch: Any, org: str, namespaces: Sequence[str], each: int
+    ch: Any, org: str, namespaces: Sequence[str], lower: int, each: int
 ) -> list[RunLedgerRow]:
-    """The newest `each` rows of requests for the curator's opinions in each of
-    `namespaces`, newest first: one range of the sort key a namespace, apart from the
-    range of passes. Every read of a request goes through this statement, so each
-    applies the version floor: a row a caller holds under a request-shaped id is never
-    read as a request."""
+    """The newest `each` rows of requests for the curator's opinions filed at `lower`
+    (epoch seconds) or later in each of `namespaces`, newest first: one range of the
+    sort key a namespace, apart from the range of passes. `LIMIT BY` cuts the answer
+    and not the read: `lower` keeps a read from growing with the requests the ledger
+    keeps. Every read of a request goes through this statement, so each applies the
+    version floor: a row a caller holds under a request-shaped id is never read as a
+    request."""
     rows: list[RunLedgerRow] = await ch.query_all(
         f"""
         SELECT {_RUN_SELECT}
         FROM loom.agent_runs FINAL
         WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
-          AND run_id >= 'curq-' AND run_id < 'curq.'
+          AND run_id >= {{lower:String}} AND run_id < 'curq.'
           AND version >= {{floor:UInt64}}
         ORDER BY run_id DESC
         LIMIT {{each:UInt32}} BY namespace
         """,
-        params={"org": org, "nss": list(namespaces), "floor": PASS_VERSION_BASE, "each": each},
+        params={
+            "org": org,
+            "nss": list(namespaces),
+            "lower": request_run_id(max(lower, 0)),
+            "floor": PASS_VERSION_BASE,
+            "each": each,
+        },
     )
     return rows
 

@@ -1167,6 +1167,8 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
 async def run_exists(org: str, namespace: str, run_id: str) -> bool:
     """Whether the namespace holds the run `run.get` would answer for, read without
     serving it."""
+    if is_request_run_id(run_id):
+        return False  # as `run.get` answers: the row is the curator worker's
     # Sequential: a session run's row may have been written a moment ago.
     with sequential_reads():
         return await runs_store.fetch_run(get_client(), org, namespace, run_id) is not None
@@ -1250,7 +1252,9 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
     `X-Loom-Run-Id` or a search trace's run names any id); with neither a row nor a
     label, the run answers as missing. So does a run named `ERASED`, which a user erasure
     writes on every label it scrubs that names a run, even one a client named so: an
-    admin's call would cancel every such label of the namespace."""
+    admin's call would cancel every such label of the namespace. A request-shaped
+    id is read as holding no row: its row is the curator worker's, so a caller who is
+    not an admin is answered as for a missing run."""
     from server.auth.authz import row_reach
     from server.erasure.domain.scopes import ERASED
     from server.operations.base import Role
@@ -1260,8 +1264,10 @@ async def _retract_run(input: RunRetractCreditInput, run_id: str) -> run_feedbac
     )
     if run_id == ERASED:
         raise missing
-    with sequential_reads():
-        run = await runs_store.fetch_run(get_client(), input.org, input.namespace, run_id)
+    run = None
+    if not is_request_run_id(run_id):
+        with sequential_reads():
+            run = await runs_store.fetch_run(get_client(), input.org, input.namespace, run_id)
     if run is not None and not _run_in_scope(run):
         raise missing
     # Its answer decides the result (a 404, or the caller's own labels only), so a grant
@@ -1523,8 +1529,10 @@ async def recent_run_heads(
 async def existing_run_ids(org: str, pairs: set[tuple[str, str]]) -> set[tuple[str, str]]:
     """Which of the `(namespace, run_id)` pairs the run ledger still holds, for a reader
     outside the ledger that names runs. It authorizes nothing: the caller decides which
-    namespaces its reader may see."""
-    return await runs_store.existing_run_ids(get_client(), org, sorted(pairs))
+    namespaces its reader may see. A request-shaped id is never held: its row is the
+    curator worker's, which no caller reads."""
+    named_runs = sorted(p for p in pairs if not is_request_run_id(p[1]))
+    return await runs_store.existing_run_ids(get_client(), org, named_runs)
 
 
 async def sessions_with_runs(org: str, namespace: str, session_ids: list[str]) -> set[str]:
@@ -1616,11 +1624,13 @@ async def close_pass(row: RunLedgerRow, *, failed: bool, metadata: dict[str, Any
 # ---------------------------------------------------------------- requests for opinions
 
 
-async def request_rows(org: str, namespaces: Sequence[str], each: int) -> list[RunLedgerRow]:
-    """The newest `each` rows of requests for the curator's opinions in each of
-    `namespaces`, newest first (`runs_store.request_rows`), for a reader outside the
-    run ledger."""
-    return await runs_store.request_rows(get_client(), org, namespaces, each)
+async def request_rows(
+    org: str, namespaces: Sequence[str], lower: int, each: int
+) -> list[RunLedgerRow]:
+    """The newest `each` rows of requests for the curator's opinions filed at `lower`
+    (epoch seconds) or later in each of `namespaces`, newest first
+    (`runs_store.request_rows`), for a reader outside the run ledger."""
+    return await runs_store.request_rows(get_client(), org, namespaces, lower, each)
 
 
 async def open_request(

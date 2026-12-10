@@ -866,7 +866,7 @@ async def _file(org: _Org, namespace: str, ids: list[str], filed_s: int | None =
 
 async def _requests(org: _Org, namespace: str) -> list[tuple[str, str, dict[str, Any]]]:
     """The namespace's request rows, newest first: each as its id, status and metadata."""
-    rows = await run.request_rows(org.org, [namespace], 200)
+    rows = await run.request_rows(org.org, [namespace], 0, 200)
     return [(str(r["run_id"]), str(r["status"]), run.pass_metadata(r)) for r in rows]
 
 
@@ -1035,7 +1035,7 @@ async def test_run_list_and_run_get_leave_a_request_row_out(org: _Org, ch_client
     assert (stored_id, status) == (request_id, "active")
     assert (await _opinions(org, team))["request"]["request_id"] == request_id
     # Closed, so the tick of a test that follows has no request of this one to serve.
-    (row,) = await run.request_rows(org.org, [team], 1)
+    (row,) = await run.request_rows(org.org, [team], 0, 1)
     await run.close_request(row, failed=True, metadata={"asked": 1, "outcome": "expired"})
 
 
@@ -1169,7 +1169,7 @@ async def test_a_worker_stopped_mid_request_stores_no_partial_opinion(
     assert (status, meta["outcome"], "opinions" in meta) == ("active", "", False)
     # The row as a worker that took it the pass age ago left it: no worker closed it,
     # and it reads `abandoned`.
-    (row,) = await run.request_rows(org.org, [team], 1)
+    (row,) = await run.request_rows(org.org, [team], 0, 1)
     await run.take_request(row, int(time.time()) - codes.PASS_ABANDONED_SECONDS - 1)
     assert (await _opinions(org, team))["request"]["state"] == "abandoned"
 

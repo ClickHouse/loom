@@ -778,7 +778,9 @@ The worker also writes one row for each
 [request for opinions](../architecture/curator.md#a-request-for-opinions) on chosen
 proposals, under a `curq-` id. That row is the worker's own record of the request and no
 run a caller reads: `run.list` leaves it out of every page and count, and `run.get` and
-`run.reliance` answer `found: false` for its id. The request's state is the `request`
+`run.reliance` answer `found: false` for its id. `run.retract_credit` reads the id as
+one with no row, and a reference to a run under it, in a report, a suite's origin or a
+skill's evidence, reads as a reference to no run. The request's state is the `request`
 field of the `opinions` section of `curator.status`, which a namespace's administrators
 read.
 
