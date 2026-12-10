@@ -4,7 +4,7 @@ backfill's marker `loom.suites_backfill` and the send rows `loom.suite_sends`
 (schemas/pg_migrations/028_suites.sql).
 
 While builds that write ClickHouse alone may serve, every suite write commits to both
-stores in one transaction under the namespace's lock (`writing`), and every read takes
+stores in one transaction holding the namespace's lock (`writing`), and every read takes
 from here every row but the copies stamped at or after the backfill's boundary
 (`boundary`), and from ClickHouse the rows of those builds stamped at or after it. The
 two sides share no row, so `server/knowledge/app/suite_stores.py` adds them up without
@@ -18,7 +18,7 @@ import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 import asyncpg
 
@@ -54,11 +54,19 @@ async def _fetch(conn: Any | None, sql: str, *args: Any) -> list[Any]:
 
 
 async def boundary(conn: Any | None = None) -> datetime | None:
-    """The backfill's boundary: its last pass's start less `BACKFILL_MARGIN_S`, None
-    before its first pass. Every ClickHouse-only row stamped before it is here."""
+    """The backfill's boundary: its last walk's start less `BACKFILL_MARGIN_S`, None
+    before its first walk ended. Every ClickHouse-only row stamped before it is here."""
     rows = await _fetch(conn, "SELECT copied_through FROM loom.suites_backfill")
     at = rows[0]["copied_through"] if rows else None
-    return None if at is None else at - timedelta(seconds=BACKFILL_MARGIN_S)
+    return None if at is None else edge_of(at)
+
+
+def edge_of(copied_through: datetime) -> datetime:
+    """`copied_through` less the margin, cut to the millisecond: the rows carry
+    millisecond stamps and ClickHouse keeps a `DateTime64(3)` parameter's milliseconds
+    alone, so both stores compare against the same instant."""
+    at = copied_through - timedelta(seconds=BACKFILL_MARGIN_S)
+    return at.replace(microsecond=at.microsecond // 1000 * 1000)
 
 
 # --- revisions ------------------------------------------------------------------------
@@ -300,12 +308,12 @@ async def taken_or_dismissed(
 
 
 @asynccontextmanager
-async def writing(org: str, namespace: str) -> AsyncIterator[Any]:
-    """One transaction on a short dedicated session holding the namespace's lock, waited
-    for `SUITES_LOCK_WAIT_MS` (503 past it), committed when the block ends and rolled
-    back by closing the session when it raises. The transaction may sit idle across a
-    ClickHouse read or insert (`pg.idle_across_ch_write_ms`); every other statement has
-    a server bound and a client one past it."""
+async def writing(org: str, namespace: str, *, exclusive: bool) -> AsyncIterator[Any]:
+    """One transaction on a short dedicated session holding the namespace's lock
+    (`pg.lock_suites`), waited for `SUITES_LOCK_WAIT_MS` (503 past it), committed when the
+    block ends and rolled back by closing the session when it raises. The transaction
+    may sit idle across a ClickHouse read or insert (`pg.idle_across_ch_write_ms`);
+    every other statement has a server bound and a client one past it."""
     async with pg.dedicated(session_class="short") as conn:
         try:
             await conn.execute("BEGIN", timeout=_CLIENT_S)
@@ -317,7 +325,7 @@ async def writing(org: str, namespace: str) -> AsyncIterator[Any]:
                 f"{_STATEMENT_MS}ms",
                 timeout=_CLIENT_S,
             )
-            await pg.lock_suites(conn, org, [namespace], client_s=_CLIENT_S)
+            await pg.lock_suites(conn, org, [namespace], exclusive=exclusive, client_s=_CLIENT_S)
         except asyncpg.LockNotAvailableError:
             raise OverloadedError(
                 f"another write to the regression suites of {namespace!r} is being saved; "
@@ -411,10 +419,6 @@ TABLES = {
 }
 
 
-# Rows a copy sends in one executemany: well inside the pool's client timeout.
-_COPY_SLICE = 2000
-
-
 def _stored(value: Any) -> Any:
     """A ClickHouse row's value as Postgres stores it: a naive time is UTC."""
     if isinstance(value, datetime) and value.tzinfo is None:
@@ -424,37 +428,40 @@ def _stored(value: Any) -> Any:
     return value
 
 
-async def insert(conn: Any, table: str, rows: Sequence[dict[str, Any]], *, copied: bool) -> int:
-    """Insert `rows` (each with its `id`) into `table`: a write's, each statement bounded,
-    or a copy's, marked `copied`, which skips the ids the namespace already holds (the
-    caller holds its lock). How many were inserted."""
+def _insert_sql(table: str) -> str:
     columns = (*TABLES[table], "id", "copied")
     marks = ", ".join(f"${i}" for i in range(1, len(columns) + 1))
-    sql = f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({marks})"
-    values = [
-        [*(_stored(row[c]) for c in TABLES[table]), uuid.UUID(str(row["id"])), copied]
-        for row in rows
-    ]
-    if not copied:
-        for value in values:
-            await conn.execute(sql, *value, timeout=_CLIENT_S)
-        return len(values)
-    by_scope: dict[tuple[str, str], list[list[Any]]] = {}
-    for value in values:
-        by_scope.setdefault((value[0], value[1]), []).append(value)
-    fresh: list[list[Any]] = []
-    for (org, namespace), group in by_scope.items():
-        held = await conn.fetch(
-            f"SELECT id FROM {table} WHERE org = $1 AND namespace = $2 AND id = ANY($3::uuid[])",
-            org,
-            namespace,
-            [v[-2] for v in group],
-        )
-        stored = {r["id"] for r in held}
-        fresh += [v for v in group if v[-2] not in stored]
-    # The client timeout bounds a whole executemany: each call sends a slice.
-    for at in range(0, len(fresh), _COPY_SLICE):
-        await conn.executemany(sql + " ON CONFLICT DO NOTHING", fresh[at : at + _COPY_SLICE])
+    return f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({marks})"
+
+
+def _values(table: str, row: dict[str, Any], copied: bool) -> list[Any]:
+    return [*(_stored(row[c]) for c in TABLES[table]), uuid.UUID(str(row["id"])), copied]
+
+
+async def insert(conn: Any, table: str, rows: Sequence[dict[str, Any]]) -> None:
+    """Insert a write's `rows`, each with its `id`, into `table`, each statement bounded."""
+    sql = _insert_sql(table)
+    for row in rows:
+        await conn.execute(sql, *_values(table, row, False), timeout=_CLIENT_S)
+
+
+async def copy(conn: Any, table: str, org: str, namespace: str, rows: list[dict[str, Any]]) -> int:
+    """Insert into `table` the copies of one namespace's `rows` (one page of the
+    backfill, each with its derived `id`), marked `copied`, skipping the ids the
+    namespace already holds. How many were new."""
+    if not rows:
+        return 0
+    values = [_values(table, row, True) for row in rows]
+    held = await conn.fetch(
+        f"SELECT id FROM {table} WHERE org = $1 AND namespace = $2 AND id = ANY($3::uuid[])",
+        org,
+        namespace,
+        [v[-2] for v in values],
+    )
+    stored = {r["id"] for r in held}
+    fresh = [v for v in values if v[-2] not in stored]
+    if fresh:
+        await conn.executemany(_insert_sql(table) + " ON CONFLICT DO NOTHING", fresh)
     return len(fresh)
 
 
@@ -467,19 +474,49 @@ async def marker(conn: Any) -> tuple[datetime | None, datetime | None]:
     return (None, None) if row is None else (row["copied_through"], row["pg_only_since"])
 
 
-async def clock(conn: Any) -> datetime:
-    """The Postgres clock."""
-    at: datetime = await conn.fetchval("SELECT clock_timestamp()")
-    return at
+class Walk(NamedTuple):
+    """The backfill's walk over the namespaces: when it started, the tail's start (None
+    before the first walk ended: every row) and the last namespace it copied."""
+
+    started: datetime
+    start: datetime | None
+    after: tuple[str, str]
 
 
-async def set_marker(conn: Any, copied_through: datetime) -> None:
-    """Record a pass that started at `copied_through`; a later value is never lowered."""
+async def open_walk(conn: Any) -> Walk:
+    """The walk in progress, or a new one started at the Postgres clock."""
+    row = await conn.fetchrow(
+        "INSERT INTO loom.suites_backfill (id, walk_started) VALUES (true, clock_timestamp()) "
+        "ON CONFLICT (id) DO UPDATE SET walk_started = "
+        "coalesce(loom.suites_backfill.walk_started, EXCLUDED.walk_started) "
+        "RETURNING copied_through, walk_started, walk_org, walk_namespace"
+    )
+    through = row["copied_through"]
+    return Walk(
+        row["walk_started"],
+        None if through is None else edge_of(through),
+        (row["walk_org"], row["walk_namespace"]),
+    )
+
+
+async def advance_walk(conn: Any, walk: Walk, org: str, namespace: str) -> None:
+    """Record that the walk copied every namespace up to `(org, namespace)`. A second
+    pass running beside this one never moves it back."""
     await conn.execute(
-        "INSERT INTO loom.suites_backfill (id, copied_through) VALUES (true, $1) "
-        "ON CONFLICT (id) DO UPDATE SET copied_through = "
-        "greatest(loom.suites_backfill.copied_through, EXCLUDED.copied_through)",
-        copied_through,
+        "UPDATE loom.suites_backfill SET walk_org = $2, walk_namespace = $3 "
+        "WHERE walk_started = $1 AND (walk_org, walk_namespace) < ($2, $3)",
+        walk.started,
+        org,
+        namespace,
+    )
+
+
+async def end_walk(conn: Any, walk: Walk) -> None:
+    """Move the marker to the walk's start, never lower, and close the walk."""
+    await conn.execute(
+        "UPDATE loom.suites_backfill SET copied_through = greatest(copied_through, $1), "
+        "walk_started = NULL, walk_org = '', walk_namespace = '' WHERE walk_started = $1",
+        walk.started,
     )
 
 

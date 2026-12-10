@@ -5927,8 +5927,8 @@ settings:
   # pg_acquire_wait_ms: 250
 
   # Postgres sessions a process opens outside the pool for request-bounded work (a
-  # document source write's lock, the capacity read) and a CLI command's work at once;
-  # more wait. [restart]
+  # document source write's lock, a regression suite write, the capacity read) and a CLI
+  # command's work at once; more wait. [restart]
   # pg_dedicated_max_sessions: 4
 
   # Postgres sessions a process opens outside the pool for work with no statement

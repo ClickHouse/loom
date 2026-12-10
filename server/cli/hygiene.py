@@ -645,7 +645,7 @@ async def _suite_rows_left(ch: Any, org: str, scope: str | Sequence[str], *, res
             await conn.execute(
                 f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
             )
-            await pg.lock_suites(conn, org, [namespace])
+            await pg.lock_suites(conn, org, [namespace], exclusive=True)
             _, pg_only_since = await pg_suites.marker(conn)
             if pg_only_since is not None:
                 print(
@@ -653,7 +653,7 @@ async def _suite_rows_left(ch: Any, org: str, scope: str | Sequence[str], *, res
                     f"{pg_only_since.isoformat()}"
                 )
                 return 1
-            for table, (pg_table, _) in suite_copies.TABLES.items():
+            for table, (pg_table, *_) in suite_copies.TABLES.items():
                 twins = await suite_copies.twin_ids(table, org, namespace, ch=ch)
                 held = await pg_suites.stored_ids(conn, pg_table, org, namespace)
                 orphans = sorted(held - twins)

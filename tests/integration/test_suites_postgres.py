@@ -20,9 +20,14 @@ from server.auth import machines
 from server.core import pg
 from server.core.ch import get_client
 from server.erasure.store import steps_ledgers
-from server.knowledge.api.models_suites import KnowledgeSuitesPublishInput
+from server.knowledge.api.models_suites import (
+    KnowledgeSuitesPublishInput,
+    KnowledgeSuitesSubmitResultsInput,
+)
+from server.knowledge.app import suite_results as results_app
 from server.knowledge.app import suite_stores
 from server.knowledge.app import suites as suites_app
+from server.knowledge.store import pg_suites, suite_results
 from server.knowledge.store import suites as suites_repo
 from server.knowledge.workers import suites_backfill
 from server.settings import settings
@@ -91,6 +96,22 @@ async def _publish(org: str, ns: str, expected: int, case_id: str) -> Any:
     admin = principal("admin", org=org, namespaces=(ns,), service_account=False)
     with acting_as(admin):
         return await suites_app.handle_knowledge_suites_publish(body)
+
+
+async def _submit(org: str, ns: str, sha: str) -> Any:
+    body = KnowledgeSuitesSubmitResultsInput(
+        org=org,
+        namespace=ns,
+        suite="billing",
+        revision=1,
+        memory_key="billing/refunds",
+        content_sha256=sha,
+        outcomes=[{"case_id": "a", "candidate": "pass"}],
+        config={"model": "m"},
+    )
+    admin = principal("admin", org=org, namespaces=(ns,), service_account=False)
+    with acting_as(admin):
+        return await results_app.handle_knowledge_suites_submit_results(body)
 
 
 async def _ch_rows(table: str, org: str, ns: str) -> list[dict[str, Any]]:
@@ -217,6 +238,32 @@ async def test_a_publish_waits_for_another_writes_lock(stores: Any, scope: tuple
     out = await _publish(org, ns, 0, "a")
     await holder
     assert out.revision == 1 and time.monotonic() - t0 >= 0.3
+
+
+async def test_two_result_submits_to_one_namespace_do_not_wait_for_each_other(
+    stores: Any, scope: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org, ns = scope
+    await _publish(org, ns, 0, "a")
+    real = suite_results.insert_set
+    held = asyncio.Event()
+
+    async def first_held(row: dict[str, Any], **kw: Any) -> None:
+        if row["content_sha256"] == "a" * 64:
+            held.set()
+            # past the lock wait: an exclusive lock would answer the other submit 503
+            await asyncio.sleep(pg_suites.SUITES_LOCK_WAIT_MS / 1000 + 1)
+        await real(row, **kw)
+
+    monkeypatch.setattr(suite_results, "insert_set", first_held)
+    first = asyncio.create_task(_submit(org, ns, "a" * 64))
+    await held.wait()
+    t0 = time.monotonic()
+    second = await _submit(org, ns, "b" * 64)
+    assert time.monotonic() - t0 < pg_suites.SUITES_LOCK_WAIT_MS / 1000
+    assert not first.done()
+    assert (await first).state == second.state == "satisfied"
+    assert await _pg_count(stores, "loom.suite_result_sets", org, ns) == 2
 
 
 async def test_a_copy_of_many_result_sets_lands_once(stores: Any, scope: tuple[str, str]) -> None:

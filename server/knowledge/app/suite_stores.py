@@ -12,9 +12,11 @@ Postgres"):
   the boundary was set, so the two sides share no row and are added up: two heads by
   revision, two groups of result sets by count and deciding set. A ClickHouse row this
   build sent is never read: one whose Postgres commit was lost is served by neither.
-- A write runs one Postgres transaction holding the namespace's lock (`writing`): its
-  reads, then for each insert a committed send row, the Postgres insert in the
-  transaction, the ClickHouse insert, and the send row's delete; then the commit. The
+- A write runs one Postgres transaction holding the namespace's lock (`writing`):
+  exclusive for a publish, shared for a result set, a draft or a dismissal, which do
+  not wait for each other. Its reads, then for each insert a committed send row, the
+  Postgres insert in the transaction, the ClickHouse insert, and the send row's delete;
+  then the commit. The
   ClickHouse insert is sent only after a statement of the transaction answered after
   the send row committed, and only within `pg_suites.SEND_START_S` of it, so an
   erasure that takes the lock later either finds the send row or finds the transaction
@@ -35,7 +37,7 @@ from server.core.datetimes import to_naive_utc
 from server.core.errors import OverloadedError
 from server.core.repo_base import _CHClient
 from server.knowledge.domain.suites import MAX_SUITES
-from server.knowledge.store import pg_suites, suite_drafts, suite_results
+from server.knowledge.store import pg_suites, suite_copies, suite_drafts, suite_results
 from server.knowledge.store import suites as suites_repo
 
 # The tail's start before the backfill's first pass: every row.
@@ -269,7 +271,7 @@ async def pending(
     edge, marks, theirs = await _their_pending(
         org, namespace, suite, case_ids, text=True, conn=conn
     )
-    lim = suite_drafts._MAX_SERVED
+    lim = suite_drafts.MAX_SERVED
     mine = await pg_suites.pending(org, namespace, edge, suite, marks, lim, case_ids, conn=conn)
     both = [_plain(r) for r in mine] + theirs
     return sorted(both, key=lambda r: (r["drafted_at"], r["case_id"]))[:lim]
@@ -303,12 +305,6 @@ async def pending_ids(
 
 # --- writes ---------------------------------------------------------------------------
 
-_PG_TABLES = {
-    "loom.knowledge_suites": "loom.suite_revisions",
-    "loom.knowledge_suite_results": "loom.suite_result_sets",
-    "loom.knowledge_suite_drafts": "loom.suite_drafts",
-}
-
 
 class Writing:
     """A write to one namespace's suites: under the Postgres authority, its transaction
@@ -329,7 +325,7 @@ class Writing:
         send = await pg_suites.open_send(self.org, self.namespace, rmt_carry.send_bound_s())
         # A statement of the transaction answered after the send row committed: the
         # transaction, and its lock, were alive at that commit.
-        await pg_suites.insert(self.conn, _PG_TABLES[table], rows, copied=False)
+        await pg_suites.insert(self.conn, suite_copies.TABLES[table].pg_table, rows)
         if not send.may_send():
             raise OverloadedError("the regression suite write took too long to start; retry")
         with rmt_carry.under_lease(send.started + pg_suites.SEND_START_S):
@@ -349,12 +345,12 @@ async def _ch_insert(table: str, rows: list[dict[str, Any]]) -> None:
 
 
 @asynccontextmanager
-async def writing(org: str, namespace: str) -> AsyncIterator[Writing]:
+async def writing(org: str, namespace: str, *, exclusive: bool = False) -> AsyncIterator[Writing]:
     """The block's suite write to the namespace (`Writing`): under the Postgres
-    authority one transaction holding the namespace's lock, committed when the block
-    ends (`pg_suites.writing`)."""
+    authority one transaction holding the namespace's lock, `exclusive` for a publish,
+    committed when the block ends (`pg_suites.writing`)."""
     if not pg.enabled():
         yield Writing(org, namespace, None)
         return
-    async with pg_suites.writing(org, namespace) as conn:
+    async with pg_suites.writing(org, namespace, exclusive=exclusive) as conn:
         yield Writing(org, namespace, conn)

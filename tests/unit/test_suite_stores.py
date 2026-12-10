@@ -80,7 +80,7 @@ class _T:
         elif "pg_advisory_xact_lock" in sql:
             if self.busy:
                 raise asyncpg.LockNotAvailableError("lock timeout")
-            self.log.append("pg: lock")
+            self.log.append("pg: lock shared" if "_shared" in sql else "pg: lock")
         elif sql.startswith("INSERT INTO loom.suite_"):
             self.log.append("pg: INSERT " + sql.split()[2])
         elif sql.startswith("DELETE FROM loom.suite_sends"):
@@ -270,7 +270,8 @@ def test_results_and_drafts_send_only_after_a_statement_on_the_transaction(
     both.heads = [_head(1)]
     write()
     assert both.classes == ["short"]
-    assert _shape(both.log)[:3] == ["pg: BEGIN", "pg: SET LOCAL", "pg: lock"]
+    # shared: writes of these kinds to one namespace do not wait for each other
+    assert _shape(both.log)[:3] == ["pg: BEGIN", "pg: SET LOCAL", "pg: lock shared"]
     assert _shape(both.log)[-5:] == _TAIL
     assert "claim" not in both.log
 
@@ -442,7 +443,7 @@ def test_a_fourth_suite_write_with_three_places_answers_503_and_sends_nothing(
     monkeypatch.setattr(pg, "execute", send)
 
     async def held() -> None:
-        async with pg_suites.writing("o", "ns"):
+        async with pg_suites.writing("o", "ns", exclusive=False):
             await release.wait()
 
     async def run() -> float:
@@ -450,7 +451,7 @@ def test_a_fourth_suite_write_with_three_places_answers_503_and_sends_nothing(
         await asyncio.sleep(0.05)
         began = time.monotonic()
         with pytest.raises(pg.PgSessionBusyError):
-            async with pg_suites.writing("o", "ns"):
+            async with pg_suites.writing("o", "ns", exclusive=False):
                 await pg_suites.open_send("o", "ns", 1.0)
         took = time.monotonic() - began
         release.set()
@@ -656,7 +657,7 @@ class _EraseConn:
     async def execute(self, sql: str, *args: Any, **_: Any) -> str:
         if "idle_in_transaction" in sql:
             self.log.append("idle")
-        elif "pg_advisory_xact_lock" in sql:
+        elif "pg_advisory_xact_lock(" in sql:
             self.log.append(f"lock {args[0]}")
         elif sql.startswith("DELETE FROM loom.suite_sends"):
             self.log.append("pg delete sends")
@@ -716,15 +717,39 @@ def test_the_suites_erasure_deletes_both_stores_under_the_locks(
         "lock -5",
         "lock 9",
         "read sends",
+        # every mutation to its end before Postgres's first delete
         "ch delete loom.knowledge_suites",
-        "pg delete loom.suite_revisions",
         "ch delete loom.knowledge_suite_results",
-        "pg delete loom.suite_result_sets",
         "ch delete loom.knowledge_suite_drafts",
+        "pg delete loom.suite_revisions",
+        "pg delete loom.suite_result_sets",
         "pg delete loom.suite_drafts",
         "pg delete sends",
         "commit",
     ]
+
+
+def test_the_suites_erasure_stays_idle_across_a_whole_mutation_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.erasure.store import mutations
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "erasure_mutation_wait_s", 3600)
+    log = _erasure(monkeypatch, [])
+    conn_sql: list[str] = []
+    real = _EraseConn.execute
+
+    async def execute(self: Any, sql: str, *args: Any, **kw: Any) -> str:
+        conn_sql.append(sql)
+        return await real(self, sql, *args, **kw)
+
+    monkeypatch.setattr(_EraseConn, "execute", execute)
+    asyncio.run(steps_ledgers.delete_knowledge_suites_by_namespace("o", "a"))
+    [idle] = [q for q in conn_sql if "idle_in_transaction" in q]
+    # a mutation that takes its whole wait does not end the session under it
+    assert int(idle.rsplit("=", 1)[1]) >= mutations.scoped_delete_bound_s() * 1000 > 3600 * 1000
+    assert log[-1] == "commit"
 
 
 def test_the_suites_erasure_waits_out_a_live_send_row(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -742,23 +767,9 @@ def test_the_suites_erasure_fails_after_three_tries_with_live_send_rows(
     log = _erasure(monkeypatch, [5.0, 5.0, 5.0])
     with pytest.raises(BackendUnavailableError):
         asyncio.run(steps_ledgers.delete_knowledge_suites_by_namespace("o", "a"))
-    assert log.count("sleep 5") == 3 and not any(line.startswith("ch delete") for line in log)
-
-
-def test_the_suites_erasure_retries_once_on_a_deadlock(monkeypatch: pytest.MonkeyPatch) -> None:
-    log = _erasure(monkeypatch, [])
-    real = steps_ledgers._erase_suites_once
-    calls = {"n": 0}
-
-    async def once(*a: Any) -> Any:
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise asyncpg.exceptions.DeadlockDetectedError("deadlock")
-        return await real(*a)
-
-    monkeypatch.setattr(steps_ledgers, "_erase_suites_once", once)
-    asyncio.run(steps_ledgers.delete_knowledge_suites_by_namespace("o", "a"))
-    assert calls["n"] == 2 and log[-1] == "commit"
+    # the last try raises at once: a wait it would not use holds the saga
+    assert log.count("read sends") == 3 and log.count("sleep 5") == 2
+    assert log[-1] == "rollback" and not any(line.startswith("ch delete") for line in log)
 
 
 def test_the_clickhouse_authority_erases_clickhouse_alone(monkeypatch: pytest.MonkeyPatch) -> None:

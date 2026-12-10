@@ -64,7 +64,8 @@ row with `id` `''` is one such a build sent.
 
 - A write (publish, `submit_results`, `add_draft`, `dismiss_drafts`) runs one Postgres
   transaction on a short dedicated session that holds the namespace's suite lock, waited
-  for 2 s, then 503. A publish takes its claim after the lock. For each insert the
+  for 2 s, then 503. A publish holds it exclusive and takes its claim after it; the
+  other writes hold it shared, so they do not wait for each other. For each insert the
   write commits a `loom.suite_sends` row, inserts the Postgres row in the transaction,
   sends the ClickHouse insert, and deletes the send row; then it commits. A cancelled
   request still runs the transaction to its end.
@@ -73,8 +74,10 @@ row with `id` `''` is one such a build sent.
   it, and adds the two up: the higher revision is the head, result set counts add and
   the deciding set is the greater by the same order. A draft is pending when neither
   side dismisses it or holds it in a revision.
-- The `suites_backfill` worker copies the `id` `''` rows into Postgres, each namespace
-  under its lock, and moves the boundary to its pass's start less an hour.
+- The `suites_backfill` worker copies the `id` `''` rows into Postgres a page at a time,
+  each page under the namespace's lock held shared. It walks the namespaces in key order
+  and records the last one it copied, so a pass cut short goes on from there, and moves
+  the boundary to the walk's start less an hour once the walk ends.
 
 The table sets `index_granularity = 64`: it is small and every read names one namespace,
 so a small granule keeps a read from loading other namespaces' rows. The value is set
@@ -642,10 +645,13 @@ revision, a result set or a draft, a dismissed draft's text included.
 
 Under the Postgres authority the step also deletes the Postgres rows, which the census
 counts as `pg:loom.suite_revisions`, `pg:loom.suite_result_sets` and
-`pg:loom.suite_drafts`. It runs on the saga's long session, takes the namespaces' suite
-locks, and while a send row of them is live it rolls back and sleeps until that row's
-deadline, three tries in all. With none it deletes each table's ClickHouse rows, then
-its Postgres rows, then the send rows, and commits.
+`pg:loom.suite_drafts`. It runs on the saga's long session and takes the namespaces'
+suite locks exclusive. While a send row of them is live it rolls back and sleeps until
+that row's deadline; the third try that finds one fails the step, and the saga runs it
+again. With none it deletes the three tables' ClickHouse rows, each mutation waited for
+to its end, then their Postgres rows and the send rows, and commits. The transaction's
+idle timeout covers one mutation's whole wait (`erasure_mutation_wait_s`), and it
+writes nothing in Postgres until the mutations are done.
 
 A user's erasure deletes the reports the user filed. A case written from one keeps that
 report's id, a digest of 32 hexadecimal characters with no text, in a table with no

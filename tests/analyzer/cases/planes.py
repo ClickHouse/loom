@@ -1960,9 +1960,15 @@ async def _suite_copies(ch: RecordingCH, c: dict[str, Any]) -> None:
 
     await suite_copies.tail_namespaces(None, ("", ""), ch=ch)
     await suite_copies.tail_namespaces(_dt.datetime(2026, 1, 1), (ORG, NS), ch=ch)
+    at = _dt.datetime(2026, 1, 1)
+    after = {
+        "loom.knowledge_suites": ("billing", 3),
+        "loom.knowledge_suite_results": ("billing/refunds", "billing", at),
+        "loom.knowledge_suite_drafts": ("billing", "draft-0123456789ab", at),
+    }
     for table in suite_copies.TABLES:
-        await suite_copies.tail_rows(table, ORG, NS, None, ch=ch)
-        await suite_copies.tail_rows(table, ORG, NS, _dt.datetime(2026, 1, 1), ch=ch)
+        await suite_copies.tail_page(table, ORG, NS, None, None, ch=ch)
+        await suite_copies.tail_page(table, ORG, NS, at, after[table], ch=ch)
         await suite_copies.twin_ids(table, ORG, NS, ch=ch)
 
 

@@ -1339,12 +1339,19 @@ SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::t
 
 
 async def lock_suites(
-    conn: Any, org: str, namespaces: list[str], *, client_s: float | None = None
+    conn: Any,
+    org: str,
+    namespaces: list[str],
+    *,
+    exclusive: bool,
+    client_s: float | None = None,
 ) -> None:
     """The advisory lock of each of `namespaces`' regression suites, to the end of the
-    transaction: every suite write holds it to its commit, and an erasure or a backfill
-    of the namespace takes it before it reads what to delete or copy. One per distinct
+    transaction. A result or draft write and a backfill copy hold it shared, so they do
+    not wait for each other; a publish, an erasure and `loom hygiene erasure-re-verify`
+    hold it exclusive, so no write of the namespace commits beside them. One per distinct
     key, in ascending key order, so two holders of several never wait in a cycle."""
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
     keys = await conn.fetch(
         "SELECT DISTINCT hashtextextended('loom.suites/' || $1::text || '/' || n, 0) AS k "
         "FROM unnest($2::text[]) AS n ORDER BY k",
@@ -1353,7 +1360,7 @@ async def lock_suites(
         timeout=client_s,
     )
     for row in keys:
-        await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", row["k"], timeout=client_s)
+        await conn.execute(f"SELECT {fn}($1::bigint)", row["k"], timeout=client_s)
 
 
 # The advisory lock of a policy scope (`k.org`, `k.scope`), one key per scope.

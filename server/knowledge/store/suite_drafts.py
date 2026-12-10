@@ -29,7 +29,7 @@ _SCOPE = "org = {org:String} AND namespace = {ns:String}"
 _ONE_SUITE = _SCOPE + " AND suite = {suite:String}"
 # Pending drafts one read serves: the ceiling, and the drafts filed at once that passed
 # it. A suite never holds more pending drafts than a few above the ceiling.
-_MAX_SERVED = 2 * MAX_PENDING_DRAFTS  # not a setting: follows the ceiling
+MAX_SERVED = 2 * MAX_PENDING_DRAFTS  # not a setting: follows the ceiling
 # Rows one tail read answers. The tail holds the rows a build that writes ClickHouse
 # alone sent within about an hour before the backfill's last pass; a read past this
 # raises rather than serve a cut answer.
@@ -46,20 +46,17 @@ def _pending(
     """The pending drafts of the suites under `where`, as `suite, case_id` and
     `columns`: each draft none of whose rows is a dismissal, less the ids any revision
     of its suite holds. `text` adds aggregates over the draft's rows, and `narrowed` a
-    filter on them. With `tail`, the tail's rows alone decide, and a draft needs its own
-    row there."""
+    filter on them. With `tail`, the tail's rows alone decide: a draft is pending there
+    when it has a row in the tail and none of them is a dismissal."""
     drafts, revisions = where, where
-    filed = ""
     if tail:
         drafts += TAIL.format(stamp="drafted_at")
         revisions += TAIL.format(stamp="written_at")
-        filed = " AND NOT filed"
-        text += ", min(empty(content)) AS filed"
     return (
         f"SELECT suite, case_id{columns} FROM ("
         f"SELECT suite, case_id, max(empty(content)) AS dismissed{text} "
         f"FROM loom.knowledge_suite_drafts WHERE {drafts}{narrowed} GROUP BY suite, case_id) "
-        f"WHERE NOT dismissed{filed} AND (suite, case_id) NOT IN ("
+        "WHERE NOT dismissed AND (suite, case_id) NOT IN ("
         f"SELECT suite, arrayJoin(case_ids) FROM loom.knowledge_suites WHERE {revisions})"
     )
 
@@ -86,7 +83,7 @@ async def pending(
     """The suite's pending drafts, oldest first, or those of them `case_ids` names: each
     with its id, its case as stored (`content`), who filed it and when."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "suite": suite, "lim": _MAX_SERVED}
+    params: dict[str, Any] = {"org": org, "ns": namespace, "suite": suite, "lim": MAX_SERVED}
     narrowed = ""
     if case_ids is not None:
         narrowed = " AND case_id IN {ids:Array(String)}"

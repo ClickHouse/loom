@@ -9,8 +9,8 @@ Each publish writes one frozen revision and names the revision it was made from;
 two publishes made from one revision the second is refused with the current revision.
 A memory key is covered by at most one suite of its namespace. The check and the
 insert run under a deployment-wide claim on the namespace's suites, and under the
-Postgres authority inside the namespace's suite transaction too, its lock taken before
-the claim (`server/knowledge/app/suite_stores.py`).
+Postgres authority inside the namespace's suite transaction too, its lock taken
+exclusive before the claim (`server/knowledge/app/suite_stores.py`).
 
 A suite also holds drafts a writer filed (`server/knowledge/app/suite_drafts.py`). A
 read of the current revision serves the pending ones, and a publish takes one by
@@ -115,7 +115,9 @@ async def _publish(
     cases: list[suites.Case],
 ) -> KnowledgeSuitesPublishOutput:
     name = "knowledge-suites:" + json.dumps([input.org, input.namespace])
-    async with suite_stores.writing(input.org, input.namespace) as write:
+    # Exclusive: the claim ends before the transaction commits, so a second publish
+    # could take it and read the head before this one's revision is visible.
+    async with suite_stores.writing(input.org, input.namespace, exclusive=True) as write:
         # A lease has no fencing: `settle_writes` keeps the claim until an insert whose
         # reply was lost can no longer land, so the next publish never reads a head that
         # an older insert then follows with the same revision number.

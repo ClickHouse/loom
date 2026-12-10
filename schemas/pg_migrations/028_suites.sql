@@ -59,11 +59,16 @@ CREATE TABLE IF NOT EXISTS loom.suite_drafts (
 
 -- The backfill's progress, one row: every ClickHouse-only row stamped before
 -- `copied_through` minus the margin is in the tables above. `pg_only_since` is set by the
--- first boot of a build that writes Postgres alone, and never cleared.
+-- first boot of a build that writes Postgres alone, and never cleared. A walk over the
+-- namespaces that has not ended yet keeps its start and the last namespace it copied, so
+-- the next pass goes on from there; NULL and '' between walks.
 CREATE TABLE IF NOT EXISTS loom.suites_backfill (
     id boolean PRIMARY KEY DEFAULT true CHECK (id),
     copied_through timestamptz,
-    pg_only_since timestamptz
+    pg_only_since timestamptz,
+    walk_started timestamptz,
+    walk_org text COLLATE "C" NOT NULL DEFAULT '',
+    walk_namespace text COLLATE "C" NOT NULL DEFAULT ''
 );
 
 -- One row per suite insert that may still land in ClickHouse: committed before the

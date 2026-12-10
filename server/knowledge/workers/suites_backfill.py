@@ -3,17 +3,19 @@ rows a build that writes ClickHouse alone sent (`id` ''), so every such row stam
 before the backfill's boundary is in Postgres and the reads take ClickHouse's tail alone
 (`server/knowledge/app/suite_stores.py`). Idle under the ClickHouse authority.
 
-A pass reads the Postgres clock and the marker first, then walks the namespaces holding
-such rows stamped at or after the marker less `pg_suites.BACKFILL_MARGIN_S` (every row
-before the first pass). Each namespace is copied in one transaction under its suite lock,
-so an erasure of it runs before or after the copy, never between its read and its
-insert; a copy keeps the row's derived id, so a second copy inserts nothing. The marker
-then moves to the pass's start.
+A walk starts at the Postgres clock and goes over the namespaces holding such rows
+stamped at or after the marker less `pg_suites.BACKFILL_MARGIN_S` (every row before the
+first walk ended), in key order. Each namespace is copied one page of rows at a time, each
+page in one transaction under its suite lock, so an erasure of it runs before or after
+the page, never between its read and its insert; a copy keeps the row's derived id, so a
+second copy inserts nothing. Once a namespace is copied the walk records it, so a pass
+cut by its deadline or a restart leaves the next pass to go on from there; the marker
+moves to the walk's start once the walk has gone over every namespace.
 """
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from server.core import pg
 from server.core.ch import set_query_tag
@@ -38,33 +40,39 @@ async def run_pass() -> int:
 
 
 async def copy_pass() -> int:
-    """One pass: the rows copied."""
+    """One pass, from where the walk stopped: the rows copied."""
     async with pg.transaction() as conn:
-        started = await pg_suites.clock(conn)
-        through, _ = await pg_suites.marker(conn)
-    start = None if through is None else through - timedelta(seconds=pg_suites.BACKFILL_MARGIN_S)
+        walk = await pg_suites.open_walk(conn)
     copied = 0
-    after = ("", "")
-    while page := await suite_copies.tail_namespaces(start, after):
+    after = walk.after
+    while page := await suite_copies.tail_namespaces(walk.start, after):
         for org, namespace in page:
-            copied += await copy_namespace(org, namespace, start)
+            copied += await copy_namespace(org, namespace, walk.start)
+            async with pg.transaction() as conn:
+                await pg_suites.advance_walk(conn, walk, org, namespace)
         after = page[-1]
     async with pg.transaction() as conn:
-        await pg_suites.set_marker(conn, started)
+        await pg_suites.end_walk(conn, walk)
     return copied
 
 
 async def copy_namespace(org: str, namespace: str, start: datetime | None) -> int:
-    """The namespace's ClickHouse-only rows stamped at or after `start`, copied under its
-    suite lock; how many were new."""
+    """The namespace's ClickHouse-only rows stamped at or after `start`, copied a page
+    at a time under its suite lock; how many were new."""
     copied = 0
-    async with pg.transaction() as conn:
-        # Idle in the transaction while each ClickHouse read runs.
-        await conn.execute(
-            f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
-        )
-        await pg.lock_suites(conn, org, [namespace])
-        for table, (pg_table, _) in suite_copies.TABLES.items():
-            rows = await suite_copies.tail_rows(table, org, namespace, start)
-            copied += await pg_suites.insert(conn, pg_table, rows, copied=True)
+    for table, spec in suite_copies.TABLES.items():
+        after = None
+        while True:
+            pass_context.check_stop()
+            async with pg.transaction() as conn:
+                # Idle in the transaction while the ClickHouse read runs.
+                await conn.execute(
+                    f"SET LOCAL idle_in_transaction_session_timeout = {pg.idle_across_ch_read_ms()}"
+                )
+                await pg.lock_suites(conn, org, [namespace], exclusive=False)
+                rows = await suite_copies.tail_page(table, org, namespace, start, after)
+                copied += await pg_suites.copy(conn, spec.pg_table, org, namespace, rows)
+            if len(rows) < spec.page_rows:
+                break
+            after = suite_copies.key_of(table, rows[-1])
     return copied
