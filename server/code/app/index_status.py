@@ -38,7 +38,9 @@ from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.repos import externally_indexed
 from server.code.domain.index.state import (
+    SHIPMENT_CHAIN_KEY,
     SHIPMENT_KEY,
+    SHIPMENT_UNFINISHED_KEY,
     IndexState,
     shipment_unfinished,
     shown_detail,
@@ -491,11 +493,7 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         path_prefixes=list(cfg.path_prefixes),
         counts=counts,
         state={
-            k: {
-                "value": _s(v.get("value")),
-                "detail": shown_detail(k, _s(v.get("detail"))),
-                "updated_at": str(v.get("updated_at") or ""),
-            }
+            k: _shown_row(k, v)
             for k, v in state.items()
             # The published snapshot is not part of
             # the status it snapshots.
@@ -504,6 +502,28 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         workers=workers,
         **coverage,
     )
+
+
+def _shown_row(key: str, row: Any) -> dict[str, str]:
+    """A state row as the status's `state` map shows it."""
+    return {
+        "value": _s(row.get("value")),
+        "detail": shown_detail(key, _s(row.get("detail"))),
+        "updated_at": str(row.get("updated_at") or ""),
+    }
+
+
+def _fresh_shipment_keys(st: CodeIndexStatusOutput, state: IndexState) -> None:
+    """The shipment rows of `st.state` from this call's state read, not the cached
+    status's: an operator waits on `index_shipment_unfinished` before a rollback, and a
+    status cached before a shipment began would show it empty."""
+    shown = dict(st.state)
+    for key in (SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY, SHIPMENT_CHAIN_KEY):
+        if key in state:
+            shown[key] = _shown_row(key, state[key])
+        else:
+            shown.pop(key, None)
+    st.state = shown
 
 
 async def _calibration_warnings(org: str, namespace: str) -> list[str]:
@@ -742,6 +762,8 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     if unknown_lag:
         # this call's read, whatever the cached status counted; unread: not known either
         _lag_unknown(st)
+    if external and read is not None:
+        _fresh_shipment_keys(st, read)
     st.build_commit = settings.build_commit
     cat = code_op_catalogue()
     st.ops, st.request_fields = cat.ops, cat.request_fields

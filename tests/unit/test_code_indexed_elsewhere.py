@@ -802,6 +802,10 @@ async def test_the_fast_tier_lag_is_unknown_while_a_shipment_is_half_applied(
         assert (out.fast_tier_lag, ingest_lag(out), spans[-1]["stale"]) == (-1, -1, True)
         cached = await index_status._repo_status_cached(_entry())
         assert ingest_lag(cached) == 0  # the cached row itself is left as it was
+        # the shipment rows of the `state` map are this call's, which names the shipment
+        assert "index_shipment_unfinished" not in cached.state
+        assert out.state["index_shipment_unfinished"]["value"] == "batch-2"
+        assert out.state["index_shipment"]["value"] == "batch-1"
         assert (await index_status._repo_status(_entry(), state=state)).fast_tier_lag == -1
         state["index_shipment_unfinished"]["value"] = ""  # the shipment has reached its end
         assert (await index_status._repo_status(_entry(), state=state)).fast_tier_lag == 0
