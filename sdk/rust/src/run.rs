@@ -167,7 +167,7 @@ impl RunFinishOptions {
     }
 
     /// Overrides the server's elapsed duration. Values must fit in a `u64`.
-    /// When omitted, the server measures from the run's original start.
+    /// When omitted or zero, the server measures from the run's original start.
     pub fn duration_ms(mut self, value: impl Into<Integer>) -> Self {
         self.input.duration_ms = Some(value.into());
         self
