@@ -83,7 +83,6 @@ UNMETERED_REASONS = (NO_ADMISSION, ORG_MISMATCH, OTHER_ORG, ANSWER_TOKEN, REPLAY
 @dataclass
 class _Total:
     value: int = 0  # the running total since the process started
-    landed: int = 0  # the total the last landed flush carried
     adds: int = 0  # increments since the last landed flush
     since: float = 0.0  # monotonic time of the first of them
 
@@ -91,10 +90,6 @@ class _Total:
 _lock = threading.Lock()
 _totals: dict[tuple[str, date, str], _Total] = {}
 _seq = 0
-# The version of the last flush sent and not known to have landed, else 0. A flush cut or
-# failed after it sent its rows may land anyway: ClickHouse keeps an async insert it has
-# received.
-_unsure = 0
 # The latest day whose keys this process dropped from memory.
 _dropped: date | None = None
 _unattributed: Counter[str] = Counter()
@@ -105,11 +100,10 @@ def reset() -> None:
     """Empty the meter: a forked child starts with none of its parent's totals (its
     process UUID is new), and its lock is not one another thread held at the fork. Tests
     call it too."""
-    global _lock, _totals, _seq, _unsure, _dropped, _unattributed, _task
+    global _lock, _totals, _seq, _dropped, _unattributed, _task
     _lock = threading.Lock()
     _totals = {}
     _seq = 0
-    _unsure = 0
     _dropped = None
     _unattributed = Counter()
     _task = None
@@ -224,13 +218,13 @@ def _process() -> str:
 async def flush(ch: Any = None) -> bool:
     """Write the current total of every key changed since the last landed flush, in one
     insert; True when it landed or there was nothing to write."""
-    global _seq, _unsure
+    global _seq
     with _lock:
         batch = [(key, t.value, t.adds) for key, t in _totals.items() if t.adds]
         if not batch:
             return True
         _seq += 1
-        version = _unsure = _seq
+        version = _seq
     process = _process()
     rows = [
         {
@@ -252,19 +246,16 @@ async def flush(ch: Any = None) -> bool:
     except Exception as e:  # noqa: BLE001 — a failed flush is superseded by the next one
         log.warning("usage_meter: flush of %d keys failed: %s", len(rows), e)
         return False
-    _landed(batch, version)
+    _landed(batch)
     return True
 
 
-def _landed(batch: list[tuple[tuple[str, date, str], int, int]], version: int) -> None:
-    global _dropped, _unsure
+def _landed(batch: list[tuple[tuple[str, date, str], int, int]]) -> None:
+    global _dropped
     today = _today()
     with _lock:
-        if _unsure == version:
-            _unsure = 0
-        for key, value, adds in batch:
+        for key, _, adds in batch:
             total = _totals[key]
-            total.landed = value
             total.adds = max(0, total.adds - adds)
             if total.adds:
                 # Added to while the flush was out: those increments wait from now.
@@ -375,35 +366,30 @@ def flush_final() -> None:
 
 
 def _give_up() -> None:
-    """Count every increment no flush landed as lost, and name it in one ERROR line:
-    from a process with no metric exporter, the line is the only record. The line names
-    the process and the version of the last flush it sent: rows of that version in
-    `loom.usage_meter` mean that flush landed after all, and the totals are not lost."""
-    global _unsure
-    lost: Counter[str] = Counter()
-    keys: set[tuple[str, date]] = set()
+    """Count every increment no flush landed as lost, and log one ERROR line per org with
+    the running total of each of its keys that holds one: from a process with no metric
+    exporter, the lines are the only record. A flush cut or failed after it sent its rows
+    may land anyway, so billing adds only what a logged total exceeds the process's rows
+    by (docs/operations/billing.md)."""
+    pending: dict[str, dict[str, int]] = {}
     increments = 0
     with _lock:
-        # A later loss is named apart: this version's rows hold none of its increments.
-        version, _unsure = _unsure, 0
         for (org, day, meter), total in _totals.items():
             if total.adds:
                 increments += total.adds
-                lost[meter] += total.value - total.landed
-                keys.add((org, day))
-                total.adds, total.landed = 0, total.value
+                pending.setdefault(org, {})[f"{day} {meter}"] = total.value
+                total.adds = 0
     if not increments:
         return
     metrics.record_meter_lost(FINAL_FLUSH, increments)
-    log.error(
-        "usage_meter: final flush failed: %d increments lost, totals per meter %s, over "
-        "%d (org, day) keys, unless process %s has rows at version %d",
-        increments,
-        dict(lost),
-        len(keys),
-        _process(),
-        version,
-    )
+    process = _process()
+    for org, totals in pending.items():
+        log.error(
+            "usage_meter: final flush failed: process %s, org %s, running totals %s",
+            process,
+            org,
+            totals,
+        )
 
 
 os.register_at_fork(after_in_child=reset)

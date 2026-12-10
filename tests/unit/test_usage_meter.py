@@ -33,12 +33,13 @@ DAY = date(2030, 5, 17)
 
 
 class _CH:
-    """Takes inserts; `fail` makes the next ones raise, and `during` runs inside the next
-    insert, before it answers."""
+    """Takes inserts; `fail` makes the next ones raise, `lose_answer` makes the next one
+    land and then raise, and `during` runs inside the next insert, before it answers."""
 
     def __init__(self, during: Any = None) -> None:
         self.inserts: list[dict[str, Any]] = []
         self.fail = False
+        self.lose_answer = False
         self.during = during
 
     async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
@@ -47,6 +48,9 @@ class _CH:
         self.inserts.append(
             {"table": table, "rows": rows, "settings": settings, "tag": current_query_tag()}
         )
+        if self.lose_answer:
+            self.lose_answer = False
+            raise TimeoutError("read timed out")
         during, self.during = self.during, None
         if during is not None:
             during()
@@ -339,31 +343,55 @@ async def test_a_failed_final_flush_counts_its_increments_lost(
         await usage_meter.drain(ch)
     assert counts.lost == [("final_flush", 3)]
     (line,) = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
-    assert "usage_meter: final flush failed" in line
-    assert "'requests.read': 2" in line and "'provider.cost_nano_usd': 700" in line
+    assert line.startswith("usage_meter: final flush failed")
+    assert "org acme," in line
+    assert f"'{DAY} requests.read': 2" in line and f"'{DAY} provider.cost_nano_usd': 700" in line
     # Counted once: a second final flush finds nothing pending.
     await usage_meter.drain(ch)
     assert counts.lost == [("final_flush", 3)]
 
 
-async def test_the_lost_line_names_the_version_that_may_have_landed(
+def _logged(caplog: pytest.LogCaptureFixture) -> dict[tuple[str, date, str], int]:
+    """The largest running total the ERROR lines logged per key, as billing reads them."""
+    logged: dict[tuple[str, date, str], int] = {}
+    for r in caplog.records:
+        if r.levelno == logging.ERROR:
+            assert isinstance(r.args, tuple)
+            _, org, totals = r.args
+            assert isinstance(org, str) and isinstance(totals, dict)
+            for day_meter, value in totals.items():
+                day, meter = day_meter.split(" ")
+                key = (org, date.fromisoformat(day), meter)
+                logged[key] = max(logged.get(key, 0), value)
+    return logged
+
+
+async def test_billing_adds_exactly_the_share_no_flush_landed(
     today: list[date], counts: _Counts, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A failed insert may have reached ClickHouse: billing checks that version's rows."""
+    """A flush whose answer is lost lands silently; the lines' running totals less the
+    process's landed rows is what was lost, whichever flush landed."""
     ch = _CH()
     usage_meter.add("acme", "requests.read", 1)
-    assert await usage_meter.flush(ch)  # version 1 lands
-    usage_meter.add("acme", "requests.read", 1)
+    usage_meter.add("beta", "requests.read", 1)
+    assert await usage_meter.flush(ch)  # lands and says so
+    usage_meter.add("acme", "requests.read", 2)
+    ch.lose_answer = True
+    assert not await usage_meter.flush(ch)  # lands, but the client hears a timeout
+    usage_meter.add("acme", "requests.read", 4)
+    usage_meter.add("beta", "requests.read", 16)
     ch.fail = True
+    assert not await usage_meter.flush(ch)  # never sent
+    usage_meter.add("acme", "requests.read", 8)
     with caplog.at_level(logging.ERROR, logger=usage_meter.log.name):
-        await usage_meter.drain(ch)  # version 2 is sent and fails
-        usage_meter.add("acme", "requests.read", 1)
-        usage_meter._give_up()  # no flush sent for this one
-    process = usage_meter._process()
-    assert [r.getMessage().rsplit(", ", 1)[1] for r in caplog.records] == [
-        f"unless process {process} has rows at version 2",
-        f"unless process {process} has rows at version 0",
-    ]
+        await usage_meter.drain(ch)  # never sent either
+    landed = ch.landed()
+    correction = {k: max(0, v - landed.get(k, 0)) for k, v in _logged(caplog).items()}
+    assert correction == {
+        ("acme", DAY, "requests.read"): 4 + 8,
+        ("beta", DAY, "requests.read"): 16,
+    }
+    assert {k: v + correction[k] for k, v in landed.items()} == _totals()
 
 
 async def test_a_final_flush_that_hangs_is_cut_and_counted_lost(

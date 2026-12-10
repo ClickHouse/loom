@@ -80,15 +80,26 @@ killed without running its exit handlers (SIGKILL, out of memory) loses what it 
 since its last landed flush, at most one interval. A final flush waits at most 5 s, and
 one cut there first logs the WARNING `usage_meter: final flush timed out after 5 s`. A
 final flush that fails or runs out of that time counts what it held in
-`loom.meter.lost_total` and writes one ERROR line, `usage_meter: final flush failed`, with
-the lost totals per meter; a `loom` command exports no metrics, so for it that line is the
-record.
+`loom.meter.lost_total` and writes one ERROR line per org,
+`usage_meter: final flush failed: process <uuid>, org <org>, running totals {...}`, with the
+running total of each `<day> <meter>` holding increments the process had not landed; a
+`loom` command exports no metrics, so for it those lines are the record.
 
 A flush that timed out, was cancelled or failed after sending its rows may still have
-landed: ClickHouse keeps an insert it received when the client stops waiting. So the ERROR
-line ends `unless process <uuid> has rows at version <n>`, the last flush the process sent,
-and billing adds the line's totals only when `loom.usage_meter` has no row for that process
-at that version. Version 0 means no flush was sent, and its totals are always added.
+landed: ClickHouse keeps an insert it received when the client stops waiting. A logged
+total is the process's whole total for that key, so for each one billing adds what it
+exceeds the process's landed total by, and adds nothing when a flush that seemed lost
+landed after all:
+
+```sql
+SELECT argMax(value, version)
+FROM loom.usage_meter
+WHERE org = {org:String} AND day = {day:Date} AND meter = {meter:String}
+    AND process = {process:UUID}
+```
+
+The addition is the logged total less that value (0 when the process has no row), never
+below 0. When a process logged a key more than once, its largest total holds the others.
 
 A ClickHouse restore brings the meter back to the backup's moment. Flushes landed after that
 are gone for every key no running process changes again, so the days between the backup and

@@ -28,9 +28,9 @@ ClickHouse error. Then the insert path to ClickHouse from that process: its pool
 invoice built from it is short. `reason` says how:
 
 - `final_flush`: the process's last flush, at shutdown or exit, failed or ran out of
-  time. Its log has one `usage_meter: final flush failed` line with the lost totals per
-  meter, the number of (org, day) keys, the process and the version of the last flush it
-  sent. That flush may have landed anyway: ClickHouse keeps an insert it received after
+  time. Its log has one `usage_meter: final flush failed` line per org with the process
+  and the running total of each (day, meter) holding increments it had not landed. A flush
+  that seemed to fail may have landed anyway: ClickHouse keeps an insert it received after
   the process stopped waiting.
 - `dropped_day`: the process's clock went back across midnight, to a day whose totals it had
   already landed and dropped; the increment was refused rather than restarting that day's
