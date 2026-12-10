@@ -511,6 +511,9 @@ class _Repo:
     async def all_state(self, org, ns):
         return self.state
 
+    async def coverage_state(self, org, ns, keys):
+        return self.state
+
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = {"value": value, "detail": detail}
         self.writes.append((key, value, json.loads(detail or "{}")))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,113 @@ from server.core.datetimes import naive_utc_now
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        "",
+        "{",
+        "null",
+        "[]",
+        "{}",
+        '{"target":"target","name_revision":"{}"}',
+        '{"target":"target","name_revision":"{}","completed":1}',
+        '{"target":"target","name_revision":"{}","completed":"true"}',
+        '{"target":"target","name_revision":"{}","completed":null}',
+        '{"target":"target","name_revision":"{}","completed":false}',
+        '{"target":1,"name_revision":"{}","completed":true}',
+        '{"target":"target","name_revision":1,"completed":true}',
+        '{"target":"target","name_revision":"{}","completed":true,"completed":false}',
+        '{"target":"target","target":"other","name_revision":"{}","completed":true}',
+        '{"target":"target","name_revision":"{}","completed":true} trailing',
+    ],
+)
+async def test_invalid_coverage_receipts_remain_pending(corpus, receipt):
+    from server.code.app.path_guards import _guard_stage_converged
+    from server.code.app.symbol.coverage import _ctor_state
+    from server.code.domain.extract.extractor_stamp import stage_stamps
+
+    repo, cfg = corpus
+    for stage in ("edge", "guard"):
+        await repo.set_state(
+            cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stage_stamps()[stage]
+        )
+    await repo.set_state(cfg.org, cfg.namespace, "scip_ctor_calls", "1")
+    await repo.set_state(cfg.org, cfg.namespace, repair.KEY, "target", detail=receipt)
+    state = await repo.coverage_state(cfg.org, cfg.namespace, ["extractor_stamp_edge"])
+    assert repair.KEY in state
+    assert repair.pending(state)
+    assert await _ctor_state(repo, cfg.org, cfg.namespace) == (True, False)
+    assert not await _guard_stage_converged(repo, cfg.org, cfg.namespace)
+
+
+async def test_coverage_state_preserves_sparse_rows_and_name_revision(corpus):
+    from server.code.app.symbol.coverage import _ctor_state
+    from server.code.domain.extract.extractor_stamp import stage_stamps
+
+    repo, cfg = corpus
+    assert await repo.coverage_state(cfg.org, cfg.namespace, []) == {}
+    await repo.set_state(cfg.org, cfg.namespace, "extractor_stamp_edge", stage_stamps()["edge"])
+    assert await _ctor_state(repo, cfg.org, cfg.namespace) == (False, True)
+    await repo.set_state(cfg.org, cfg.namespace, "name_table", "names", detail='{"count":2}')
+    names = (await repo.all_state(cfg.org, cfg.namespace))["name_table"]
+    state = await repo.coverage_state(cfg.org, cfg.namespace, ["extractor_stamp_edge"] * 2)
+    assert set(state) == {"extractor_stamp_edge", "name_table"}
+    assert state["name_table"] == names
+    await repo.set_state(
+        cfg.org,
+        cfg.namespace,
+        repair.KEY,
+        "target",
+        detail=json.dumps(
+            {"target": "target", "completed": True, "name_revision": repair.name_revision(state)}
+        ),
+    )
+    assert await _ctor_state(repo, cfg.org, cfg.namespace) == (False, True)
+    await repo.set_state(cfg.org, cfg.namespace, "name_table", "names", detail='{"count":3}')
+    assert await _ctor_state(repo, cfg.org, cfg.namespace) == (False, False)
+    assert await repo.coverage_state(cfg.org, "other", ["extractor_stamp_edge"]) == {}
+    assert await repo.coverage_state(unique_org("coverage"), cfg.namespace, []) == {}
+
+
+@pytest.mark.parametrize("completed", [False, True])
+async def test_api_coverage_reads_compact_dependency_receipt(corpus, completed):
+    from server.code.app.path_guards import _guard_stage_converged
+    from server.code.app.symbol.coverage import _ctor_state
+    from server.code.domain.extract.extractor_stamp import stage_stamps
+
+    repo, cfg = corpus
+    for stage in ("edge", "guard"):
+        await repo.set_state(
+            cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stage_stamps()[stage]
+        )
+    await repo.set_state(cfg.org, cfg.namespace, "scip_ctor_calls", "1")
+    await repo.set_state(cfg.org, cfg.namespace, "name_table", "names")
+    state = await repo.all_state(cfg.org, cfg.namespace)
+    detail = {
+        "target": "target",
+        "completed": completed,
+        "name_revision": repair.name_revision(state),
+        "input_paths": [f"src/{i:05d}/" + "a" * 40 for i in range(30000)],
+    }
+    await repo.set_state(cfg.org, cfg.namespace, repair.KEY, "target", detail=json.dumps(detail))
+    client = repo._ch
+    payloads = []
+
+    class Measured:
+        def __getattr__(self, key):
+            return getattr(client, key)
+
+        async def query_all(self, *args, **kwargs):
+            rows = await client.query_all(*args, **kwargs)
+            payloads.append(len(json.dumps(rows, default=str).encode()))
+            return rows
+
+    repo._ch = Measured()
+    assert await _ctor_state(repo, cfg.org, cfg.namespace) == (True, completed)
+    assert await _guard_stage_converged(repo, cfg.org, cfg.namespace) is completed
+    assert payloads and max(payloads) < 2048
 
 
 @pytest.fixture
@@ -65,6 +173,37 @@ async def test_symbol_resolution_revision_ignores_only_editorial_changes(corpus,
         assert after == empty
     assert await repo.symbol_resolution_revision(cfg.org, "other") == empty
     assert await repo.symbol_resolution_revision(unique_org("symbols"), cfg.namespace) == empty
+
+
+async def test_symbol_revision_counts_both_tiers_independent_of_publication_order(corpus):
+    repo, cfg = corpus
+    rows = [
+        build_row(
+            "code_symbols",
+            org=cfg.org,
+            namespace=cfg.namespace,
+            path=f"{i}.cpp",
+            tier=tier,
+            qualified_name=f"helper{i}",
+            symbol_id=f"helper{i}",
+            name=f"helper{i}",
+            kind="function",
+        )
+        for i, tier in enumerate(("treesitter", "scip"))
+    ]
+    await repo.insert_rows("code_symbols", rows)
+    before = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    other = "reverse"
+    await repo.insert_rows("code_symbols", [{**r, "namespace": other} for r in reversed(rows)])
+    assert await repo.symbol_resolution_revision(cfg.org, other) == before
+    await repo.insert_rows("code_symbols", [{**r, "version": r["version"] + 1} for r in rows])
+    assert await repo.symbol_resolution_revision(cfg.org, cfg.namespace) == before
+    await repo.insert_rows(
+        "code_symbols",
+        [{**rows[1], "version": rows[1]["version"] + 2, "tombstoned_at": naive_utc_now()}],
+    )
+    assert await repo.symbol_resolution_revision(cfg.org, cfg.namespace) != before
+    assert await repo.symbol_resolution_revision(cfg.org, other) == before
 
 
 async def _settle(repo, cfg):

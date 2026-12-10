@@ -607,6 +607,9 @@ definition walk's `extractor_stamp.detail.through`. The writer completes the
 extractor stamps only after both walks finish. A completed legacy walk without
 a dependency receipt gets one dependency walk. Builds that understand the
 obligation treat pending dependencies as unconverged edge and guard coverage.
+Constructor and guard coverage read only their stage values, the name-table row
+and the receipt's completion fields. Accumulated repair paths stay in ClickHouse;
+invalid completion fields leave coverage unconverged.
 A completed receipt is valid only for its recorded name-table revision; a later
 definition repair reopens the dependency walk even after stamp completion.
 Completed passes read `code_file_corpus_revision`, a namespace-scoped count of
@@ -618,6 +621,8 @@ are checked even when the publication count is unchanged.
 Active pages read live file hashes and a digest of live symbol identities, names,
 kinds, signatures, return types and paths before work and after buffered writes
 flush. Spans, comments and publication versions do not change the symbol digest.
+The symbol digest combines a row count and two sums of disjoint SHA-256 halves,
+with fixed aggregate storage. Each check still scans the namespace's live symbols.
 Pages also retain the external text paths used by resolution, including barrels,
 headers and configuration, and compare their indexed hashes and pinned Git blob
 identities. A path-membership query makes the live path set a resolution input;

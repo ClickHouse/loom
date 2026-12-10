@@ -75,7 +75,7 @@ async def test_a_failed_constructor_probe_is_noted_on_every_request() -> None:
     class Repo(_FailingRepo):
         reads = 0
 
-        async def all_state(self, *_: Any) -> Any:
+        async def coverage_state(self, *_: Any) -> Any:
             self.reads += 1
             raise ConnectionError("replica gone")
 
@@ -98,7 +98,7 @@ async def test_a_failed_marks_read_lowers_the_constructor_answer_and_is_noted() 
     from server.core.ttl_cache import clear_all
 
     class _MarksDown:
-        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+        async def coverage_state(self, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
             return {STATE_SCIP_CTOR_CALLS: {"value": "1"}}
 
         async def scip_stale_sample(self, *_a: Any, **_k: Any) -> set[str]:

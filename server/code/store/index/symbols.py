@@ -309,9 +309,14 @@ class SymbolsMixin(CodeRepoBase):
         """Live definition inputs, independent of editorial spans and publication versions."""
         row = await self._ch.query_one(
             """
-            SELECT hex(SHA256(arrayStringConcat(arraySort(groupArray(SHA256(toString(
+            WITH SHA256(toString(
                 tuple(tier, qualified_name, symbol_id, name, kind, signature, return_type, path)
-            ))))))) AS revision
+            )) AS fingerprint
+            SELECT concat(toString(count()), ':',
+                toString(sumWithOverflow(reinterpretAsUInt128(substring(fingerprint, 1, 16)))),
+                ':',
+                toString(sumWithOverflow(reinterpretAsUInt128(substring(fingerprint, 17, 16))))
+            ) AS revision
             FROM loom.code_symbols FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
             """,

@@ -5,6 +5,7 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
@@ -147,6 +148,47 @@ class CodeRepoBase:
             )
             for r in rows
         }
+
+    async def coverage_state(self, org: str, ns: str, keys: list[str]) -> IndexState:
+        """Stage values and dependency completion, without the repair's accumulated paths."""
+        selected = list(dict.fromkeys([*keys, "name_table", "extractor_dependents"]))
+        rows = await self._ch.query_all(
+            """
+            WITH if(state_key = 'extractor_dependents' AND isValidJSON(detail),
+                    detail, '{}') AS receipt,
+                JSONExtractKeys(receipt) AS receipt_keys,
+                (JSONType(receipt) = 'Object'
+                 AND length(receipt_keys) = length(arrayDistinct(receipt_keys))
+                 AND JSONType(receipt, 'completed') = 'Bool'
+                 AND JSONType(receipt, 'target') = 'String'
+                 AND JSONType(receipt, 'name_revision') = 'String') AS receipt_valid
+            SELECT state_key, state_value, updated_at,
+                if(state_key = 'name_table', detail, '') AS name_detail,
+                JSONExtractString(receipt, 'target') AS target,
+                (receipt_valid AND JSONExtractBool(receipt, 'completed')) AS completed,
+                JSONExtractString(receipt, 'name_revision') AS name_revision
+            FROM loom.code_index_state FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND state_key IN {keys:Array(String)}
+            LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "keys": selected, "limit": len(selected)},
+        )
+        state: IndexState = {}
+        for row in rows:
+            detail = row["name_detail"]
+            if row["state_key"] == "extractor_dependents":
+                detail = json.dumps(
+                    {
+                        "target": row["target"],
+                        "completed": bool(row["completed"]),
+                        "name_revision": row["name_revision"],
+                    }
+                )
+            state[row["state_key"]] = StateEntry(
+                value=row["state_value"], detail=detail, updated_at=row["updated_at"]
+            )
+        return state
 
     async def all_state_many(
         self, pairs: list[tuple[str, str]]

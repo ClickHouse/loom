@@ -67,7 +67,7 @@ async def _guard_stage_converged(repo: Any, org: str, ns: str) -> bool:
         from server.code.app.index.rechunk_dependents import pending
         from server.code.domain.extract.extractor_stamp import stage_stamps
 
-        state = await repo.all_state(org, ns)
+        state = await repo.coverage_state(org, ns, ["extractor_stamp_guard"])
         recorded = str((state.get("extractor_stamp_guard") or {}).get("value") or "")
         return bool(recorded) and recorded == stage_stamps()["guard"] and not pending(state)
     except Exception as e:  # noqa: BLE001 — unreadable coverage cannot prove convergence

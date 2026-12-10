@@ -505,12 +505,17 @@ async def _symbol_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _repo(ch).symbol_resolution_revision(ORG, NS)
 
 
+async def _coverage_state(ch: RecordingCH, c: dict[str, Any]) -> None:
+    await _repo(ch).coverage_state(ORG, NS, ["extractor_stamp_edge", "scip_ctor_calls"])
+
+
 async def _hierarchy_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _repo(ch).hierarchy_resolution_revision(ORG, NS)
 
 
 def cases() -> list[Case]:
     return [
+        Case("code_repo.coverage_state", MODULE, _coverage_state),
         Case(
             "code_repo.hierarchy_resolution_revision",
             MODULE,

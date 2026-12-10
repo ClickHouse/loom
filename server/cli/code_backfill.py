@@ -33,21 +33,19 @@ log = logging.getLogger("loom.cli.code")
 
 def _count_record(counters: dict[str, int], recorded: FileIngestStats | Literal[False]) -> None:
     """Count an oversize file's record as `_Run.one` counts an ingested file."""
-    key = (
-        "errors"
-        if recorded is False or (recorded.excluded and recorded.error)
-        else "excluded"
-        if recorded.excluded
-        else "files"
-    )
-    counters[key] = counters.get(key, 0) + 1
-    if key == "errors":
+    if recorded is False:
+        counters["errors"] = counters.get("errors", 0) + 1
         counters["retryable"] = counters.get("retryable", 0) + 1
+        return
+    if _count_error(counters, recorded):
+        return
+    key = "excluded" if recorded.excluded else "files"
+    counters[key] = counters.get(key, 0) + 1
 
 
 def _count_error(counters: dict[str, int], stats: FileIngestStats) -> bool:
     """Terminal parse diagnostics count as errors without owing unfinished work."""
-    if not stats.error or (not stats.excluded and stats.error.startswith("skipped:")):
+    if not stats.error or stats.error.startswith("skipped:"):
         return False
     counters["errors"] += 1
     if not stats.parse_terminal:
@@ -68,7 +66,7 @@ def _edge_source(
         cap = int(settings.code_ingest_max_file_bytes)
         async with sem:
             try:
-                return path, await gitrepo.show_file(git_dir, head, path, max_bytes=cap)
+                return path, await gitrepo.file_at(git_dir, head, path, max_bytes=cap)
             except BlobTooLarge:
                 return path, None
 
@@ -187,7 +185,7 @@ class _Run:
 
         async with self.sem:
             source, recorded = await read_capped(
-                gitrepo.show_file,
+                gitrepo.file_at,
                 self.repo,
                 self.org,
                 self.ns,

@@ -611,7 +611,7 @@ class _ReadRepo:
     async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
         return set(sorted(self.stale_marks)[:limit]) if tier in ("clang", None) else set()
 
-    async def all_state(self, org, ns):
+    async def coverage_state(self, org, ns, keys):
         self.state_reads += 1
         return {k: {"value": v, "detail": "", "updated_at": None} for k, v in self._state.items()}
 

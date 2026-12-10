@@ -219,7 +219,9 @@ async def _ctor_state(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
         from server.code.domain.extract.extractor_stamp import stage_stamps
 
         with shared_work():
-            state = await repo.all_state(org, ns)
+            state = await repo.coverage_state(
+                org, ns, ["extractor_stamp_edge", STATE_SCIP_CTOR_CALLS]
+            )
         scip_ok = state_value(state, STATE_SCIP_CTOR_CALLS) == "1"
         edge_stamp = state_value(state, "extractor_stamp_edge")
         ts_ok = bool(edge_stamp) and edge_stamp == stage_stamps()["edge"] and not pending(state)

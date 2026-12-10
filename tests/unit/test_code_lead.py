@@ -948,7 +948,7 @@ class _Repo:
     async def grep_chunks(self, org, ns, pattern, **kw):
         return []
 
-    async def all_state(self, org, ns):
+    async def coverage_state(self, org, ns, keys):
         return {}
 
     async def chunk_hashes_for_symbols(self, org, ns, ids, **_kw):
