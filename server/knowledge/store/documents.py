@@ -1074,12 +1074,12 @@ async def drop_committed(org: str, namespace: str, source_uri: str, version: int
         await pg.wait_out(await pg_documents.drop_version(org, namespace, source_uri, version))
 
 
-async def counted_head(org: str, namespace: str, source_uri: str, version: int) -> bool:
-    """Whether the source's head is `version`, a live row whose insert counted it on the
-    org's tally (`insert_many`'s take). A write that takes that row back calls this before
-    deleting it, then `count_off` after; under the Postgres authority, or with no documents
-    limit, there is nothing to correct and nothing is read (`drop_committed`'s commit
-    counts it there).
+async def head_is_counted(org: str, namespace: str, source_uri: str, version: int) -> bool:
+    """Whether the source's head is `version`, the row whose insert counted it on the org's
+    tally (`insert_many`'s take), live or since stamped superseded in place. A write that
+    takes that row back calls this before deleting it, then `count_off` after; under the
+    Postgres authority, or with no documents limit, there is nothing to correct and nothing
+    is read (`drop_committed`'s commit counts it there).
 
     The tally can still end one source low: a text write or a delete that read `version`
     as the live head and lands after `count_off`'s read (neither takes a claim under the
@@ -1091,24 +1091,32 @@ async def counted_head(org: str, namespace: str, source_uri: str, version: int) 
     try:
         head = await get_one(org, namespace, source_uri, include_superseded=True)
     except Exception as e:  # the take-back must run: an unread head stays counted
-        log.warning("the head of %s could not be read; it stays counted", source_uri, exc_info=e)
+        log.warning(
+            "documents tally: head of %s/%s %s unread before the take-back's delete; stays counted",
+            org,
+            namespace,
+            source_uri,
+            exc_info=e,
+        )
         return False
     return version_of(head) == version
 
 
 async def count_off(org: str, namespace: str, source_uri: str, version: int) -> None:
-    """Count a source off the org's tally once the row at `version`, which `counted_head`
-    found counted, is deleted, if nothing else counted it off. No head, or a tombstone
-    below `version` (the row it was written over), means the source went with it. A live
-    head is a write that landed over it, which took nothing over a live row, so the source
-    stays counted. A tombstone above `version` is a delete that read it as live and counted
-    itself off; the version decides that, as `new_source` of either tombstone is 1. A
-    write that lands after a claim on the source lapsed leaves a row above `version` too,
-    so nothing is counted off for it. A head that cannot be read counts nothing."""
+    """Count a source off the org's tally once the row at `version`, which `head_is_counted`
+    found counted, is deleted. Records -1 when the head after the delete is none or a
+    tombstone below `version`; a live head or a later tombstone is a write that kept or
+    counted the source itself. A head that cannot be read counts nothing."""
     try:
         head = await get_one(org, namespace, source_uri, include_superseded=True)
     except Exception as e:  # the take-back has run: an unread head stays counted
-        log.warning("the head of %s could not be read; it stays counted", source_uri, exc_info=e)
+        log.warning(
+            "documents tally: head of %s/%s %s unread after the take-back's delete; stays counted",
+            org,
+            namespace,
+            source_uri,
+            exc_info=e,
+        )
         return
     if head is None or (head.superseded_at is not None and head.version < version):
         org_quota.record(org, org_quota.DOCUMENTS, -1)

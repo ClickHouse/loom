@@ -621,18 +621,18 @@ def _head(version: int, *, deleted: bool = False) -> DocumentRow:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("head", "counted"), [(4, True), (5, False), (None, False)])
-async def test_counted_head_compares_the_heads_version(
+async def test_head_is_counted_compares_the_heads_version(
     tally: dict[str, Any], head: int | None, counted: bool
 ) -> None:
     from server.knowledge.store import documents
 
     tally["heads"] = [_head(head) if head is not None else None]
-    assert await documents.counted_head("o", "ns", "u", 4) is counted
+    assert await documents.head_is_counted("o", "ns", "u", 4) is counted
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("postgres", [True, False])
-async def test_counted_head_reads_nothing_without_a_tally_to_correct(
+async def test_head_is_counted_reads_nothing_without_a_tally_to_correct(
     tally: dict[str, Any], monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Under the Postgres authority drop_version counts the head off; with no limit the
@@ -644,7 +644,7 @@ async def test_counted_head_reads_nothing_without_a_tally_to_correct(
         monkeypatch.setattr(pg, "enabled", lambda: True)
     else:
         org_quota.clear_limit("o", org_quota.DOCUMENTS)
-    assert await documents.counted_head("o", "ns", "u", 4) is False
+    assert await documents.head_is_counted("o", "ns", "u", 4) is False
     assert tally["reads"] == 0
 
 
@@ -677,7 +677,7 @@ async def test_a_head_read_that_fails_counts_nothing_and_raises_nothing(
     from server.knowledge.store import documents
 
     tally["heads"] = [TimeoutError("read timed out"), TimeoutError("read timed out")]
-    assert await documents.counted_head("o", "ns", "u", 4) is False
+    assert await documents.head_is_counted("o", "ns", "u", 4) is False
     await documents.count_off("o", "ns", "u", 4)
     assert org_quota.usage("o", org_quota.DOCUMENTS) == 1
 
@@ -690,6 +690,6 @@ async def test_a_cancel_of_the_head_read_still_propagates(tally: dict[str, Any])
 
     tally["heads"] = [asyncio.CancelledError(), asyncio.CancelledError()]
     with pytest.raises(asyncio.CancelledError):
-        await documents.counted_head("o", "ns", "u", 4)
+        await documents.head_is_counted("o", "ns", "u", 4)
     with pytest.raises(asyncio.CancelledError):
         await documents.count_off("o", "ns", "u", 4)

@@ -65,12 +65,13 @@ READS: dict[str, frozenset[str]] = {
             "committed_lists",
             "copies_owed",
             "copies_owed_at",
-            "counted_head",
+            "count_off",
             "current_document_counts",
             "current_document_tally",
             "document_heads",
             "get_many_by_uris",
             "get_one",
+            "head_is_counted",
             "known_uris",
             "list_with_chunk_counts",
             "live_versions",
@@ -156,7 +157,6 @@ NOT_READS: dict[str, frozenset[str]] = {
             "agent_opens",  # the `knowledge.get` calls of the event log, at any address
             "build_document_row",
             "check_storable",
-            "count_off",  # reads the head only to correct the org's tally
             "drop_committed",
             "insert_many",
             "insert_one",

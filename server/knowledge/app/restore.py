@@ -256,7 +256,7 @@ async def _undo(
     landed = False
     if purge:
         # A restored head that landed counted as a live source against the org's limit.
-        landed = await documents_repo.counted_head(org, ns, uri, restored)
+        landed = await documents_repo.head_is_counted(org, ns, uri, restored)
         # Under the Postgres authority the restored head and any delivery of it go first,
         # so no publication brings the row back.
         await documents_repo.drop_committed(org, ns, uri, restored)

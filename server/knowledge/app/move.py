@@ -491,7 +491,9 @@ async def _remove_copy(copy: _Copy) -> None:
         org, dst, [(uri, version)], embedding_models=copy.models, when=naive_utc_now()
     )
     # Read while the row is still there: a copy over a live row took nothing.
-    counted = copy.sources_added > 0 and await documents_repo.counted_head(org, dst, uri, version)
+    counted = copy.sources_added > 0 and await documents_repo.head_is_counted(
+        org, dst, uri, version
+    )
     await documents_repo.drop_committed(org, dst, uri, version)
     await restore_repo.delete_row(org, dst, uri, version)
     await chunks_repo.delete_versions(org, dst, [(uri, version)])
