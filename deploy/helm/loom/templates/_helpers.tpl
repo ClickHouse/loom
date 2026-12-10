@@ -743,11 +743,20 @@ its own (`workers.claim.existingClaim`). */}}
 {{- if gt $replicas 1 }}
 {{- fail (printf "cache.volume existingClaim: a ReadWriteOnce claim is held by one pod, but the %s workload can run %d (%s); run one replica, or give each pod its own volume with cache.volume ephemeral" $role $replicas $knob) }}
 {{- end }}
-{{- /* As strings: a numeric claim name is valid, and Helm's eq refuses to compare an int
-       against a string, so `--set cache.existingClaim=123` beside a string workers claim
-       would fail the render instead of naming the two claims. */}}
-{{- if and $workers (eq .Values.cache.volume "existingClaim") (eq (toString .Values.cache.existingClaim) (toString $cache.existingClaim)) }}
-{{- fail (printf "cache.existingClaim %s: the server and the workers would mount the same claim; set workers.claim.existingClaim to a second claim, or drop it so each workers pod gets a claim of its own" (toString $cache.existingClaim)) }}
+{{- /* Both mounts read the name through `loom.claimName`, which trims it, so compare that
+       form on both sides: the raw values can differ by surrounding whitespace while each
+       role renders the one trimmed name, and a comparison of the raw values would let that
+       pass and mount one ReadWriteOnce claim on both roles. As strings: Helm's eq refuses to
+       compare an int against a string, so `--set cache.existingClaim=123` beside
+       `--set-string workers.claim.existingClaim=123` would fail the render instead of
+       naming the two claims. */}}
+{{- $serverClaim := include "loom.claimName" .Values.cache.existingClaim }}
+{{- $workersClaim := "" }}
+{{- if $workers }}
+{{- $workersClaim = include "loom.claimName" .Values.workers.claim.existingClaim }}
+{{- end }}
+{{- if and (eq .Values.cache.volume "existingClaim") $workersClaim $serverClaim (eq $serverClaim $workersClaim) }}
+{{- fail (printf "cache.existingClaim %s: the server and the workers would mount the same claim; set workers.claim.existingClaim to a second claim, or drop it so each workers pod gets a claim of its own" $serverClaim) }}
 {{- end }}
 - name: cache
   persistentVolumeClaim:

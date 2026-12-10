@@ -691,6 +691,22 @@ jobs:
           refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=0 --set replicaCount=1 --set workers.enabled=true --set-string workers.claim.existingClaim=0
           # A zero-named claim takes the same autoscaling refusal as any other claim.
           refused "autoscaling must stay off with an existing claim" --set cache.volume=existingClaim --set cache.existingClaim=0 --set replicaCount=1 --set autoscaling.enabled=true
+          # Both mounts read the name through loom.claimName, which trims it, so the guard
+          # compares that form. The raw values can differ by surrounding whitespace while
+          # both roles render one claim name: that must be refused, and the refusal must
+          # name the trimmed name rather than the padded value.
+          padded="cache.existingClaim ci: the server and the workers would mount the same claim"
+          refused "$padded" --set cache.volume=existingClaim --set "cache.existingClaim= ci" --set replicaCount=1 --set workers.enabled=true --set-string workers.claim.existingClaim=ci
+          # Whitespace on both sides is still one claim once trimmed.
+          refused "$padded" --set cache.volume=existingClaim --set "cache.existingClaim= ci" --set replicaCount=1 --set workers.enabled=true --set-string "workers.claim.existingClaim=ci "
+          # A numeric name padded on one side is the same name in its string form too.
+          refused "would mount the same claim" --set cache.volume=existingClaim --set cache.existingClaim=123 --set replicaCount=1 --set workers.enabled=true --set-string "workers.claim.existingClaim= 123"
+          # Different names still render, each role mounting its own trimmed name.
+          if ! out=$(render --set cache.volume=existingClaim --set "cache.existingClaim= ci" --set replicaCount=1 --set workers.enabled=true --set-string "workers.claim.existingClaim=ci-workers " 2>&1); then
+            echo "two differently named claims do not render: $out"; exit 1
+          fi
+          [ "$(count 'claimName: "ci"' "$out")" = 1 ] && [ "$(count 'claimName: "ci-workers"' "$out")" = 1 ] || { echo "two differently named claims do not render as two claims"; exit 1; }
+          [ "$(count 'claimName: " ci"' "$out")" = 0 ] && [ "$(count 'claimName: "ci-workers "' "$out")" = 0 ] || { echo "a claim mounts its name with surrounding whitespace"; exit 1; }
           echo "an existing claim renders as expected"
       - name: install PyYAML for the render gates
         run: |
