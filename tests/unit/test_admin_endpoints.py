@@ -696,6 +696,7 @@ def test_tenant_inflight_set_writes_the_override_through_and_applies_it_here(
     from server.core import tenant_slots
 
     monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
+    formula = tenant_slots.inflight_cap("acme")
     r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 4})
     assert r.status_code == 200
     assert r.json() == {"ok": True, "org": "acme", "per_process": 4, "previous": None}
@@ -705,7 +706,7 @@ def test_tenant_inflight_set_writes_the_override_through_and_applies_it_here(
     r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "clear": True})
     assert r.status_code == 200 and r.json()["previous"] == 4
     assert persisted[-1] == ("tenant.inflight", ("acme",), None)
-    assert "acme" not in tenant_slots._inflight_overrides
+    assert tenant_slots.inflight_cap("acme") == formula
     # Another process set it: its own view never saw the cap, the stored row did.
     client.post("/v1/admin/tenant_inflight.set", json={"org": "acme", "per_process": 4})
     tenant_slots._inflight_overrides.clear()
@@ -767,9 +768,10 @@ def test_a_refused_override_write_is_a_typed_409_and_changes_nothing(
     assert ("ns-ro", "memory") not in get_limiter()._ns_overrides
     r = client.post("/v1/admin/budget.set", json={"op": "memory.ro", "budget_ms": 5})
     assert r.status_code == 409 and get_overrides().get("memory.ro") is None
+    formula = tenant_slots.inflight_cap("acme-ro")
     r = client.post("/v1/admin/tenant_inflight.set", json={"org": "acme-ro", "per_process": 2})
     assert r.status_code == 409 and r.json()["detail"]["code"] == "OVERRIDE_NOT_STORED"
-    assert "acme-ro" not in tenant_slots._inflight_overrides
+    assert tenant_slots.inflight_cap("acme-ro") == formula
 
 
 def test_override_writes_are_tagged_with_their_route(client: TestClient) -> None:
