@@ -346,11 +346,12 @@ def _requires_auth(method: str, mode: str) -> bool:
 def _oauth_challenge_header(request: Request) -> str:
     """`WWW-Authenticate` value pointing a native MCP connector at the
     protected-resource metadata, so it can discover the authorization server and
-    start the browser OAuth sign-in. Same issuer logic as the discovery routes
-    (`server.auth.oauth.issuer`) so the advertised URL can't drift."""
-    from server.auth.oauth import issuer
+    start the browser OAuth sign-in. Same base as the discovery route
+    (`server.auth.oauth.resource_base`) so the advertised URL can't drift: on an org
+    host its own metadata, whichever host signs in for it."""
+    from server.auth.oauth import resource_base
 
-    prm = f"{issuer(request)}/.well-known/oauth-protected-resource"
+    prm = f"{resource_base(request)}/.well-known/oauth-protected-resource"
     return f'Bearer resource_metadata="{prm}"'
 
 

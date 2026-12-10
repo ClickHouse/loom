@@ -76,6 +76,17 @@ def test_begin_reserves_operator_envelope_before_accepting_fingerprint(name, pos
     assert "oidc_client_id" in reason
 
 
+@pytest.mark.parametrize("position", ["current_fp", "next_fp"])
+def test_begin_refuses_an_org_host_suffix_other_than_the_routers(monkeypatch, position):
+    value = fingerprint()
+    value["fields"]["org_host_suffix"] = "orgs.example.test"
+    monkeypatch.setattr(settings, "org_host_suffix", "other.example.test")
+    reason = directory.begin_refusal(attaching("a"), begin(value, position))
+    assert "not the router's LOOM_ORG_HOST_SUFFIX" in reason
+    monkeypatch.setattr(settings, "org_host_suffix", "ORGS.example.test")
+    assert directory.begin_refusal(attaching("a"), begin(value, position)) == ""
+
+
 @pytest.mark.parametrize("name", ["a", "a" * 32])
 @pytest.mark.parametrize("position", ["current_fp", "next_fp"])
 @pytest.mark.parametrize("size", ["default", "boundary"])
@@ -156,6 +167,7 @@ def native_fingerprint(monkeypatch):
         scim_token="",
         document_s3_bucket="",
         document_s3_prefix="",
+        org_host_suffix="",
         oidc_jit_org="",
         self_signup="closed",
         self_signup_org="",

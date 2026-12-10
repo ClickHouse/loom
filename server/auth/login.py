@@ -108,10 +108,14 @@ async def resolve_user_credentials(
     drift on identity / namespace-set / admin-role resolution. Returns None on
     bad credentials (caller picks the error shape); raises LoginThrottled past
     the failure limit for the identifier or `address`. Always runs one
-    password hash so response timing doesn't leak account existence.
+    password hash so response timing doesn't leak account existence. On an org
+    host only that org's accounts are candidates (`server.auth.org_host`).
     """
+    from server.auth import org_host
+
     ident = identifier.strip().lower()
-    return await throttled(ident, address, lambda: _check_credentials(ident, password))
+    org = org_host.current()
+    return await throttled(ident, address, lambda: _check_credentials(ident, password, org))
 
 
 async def throttled[T](
@@ -147,7 +151,7 @@ async def _release_quietly(admitted: attempts.Admission) -> None:
         log.warning("login: could not release a crashed attempt: %s", e)
 
 
-async def _check_credentials(ident: str, password: str) -> Identity | None:
+async def _check_credentials(ident: str, password: str, org: str = "") -> Identity | None:
     if not ident:
         # Agent accounts name no email: a blank identifier would test the
         # password against every one of them. Timed as an unknown account.
@@ -157,14 +161,18 @@ async def _check_credentials(ident: str, password: str) -> Identity | None:
     # An unclaimed agent's claim code is no password: it only claims
     # (`server.identity.app.agent_claim`), and its row is timed as unknown here.
     # Email first (one email may own several namespaces → mint with all of them).
+    # An org host's sign-in reads only its org's rows, so another org's row that the same
+    # password verifies is never the one picked.
+    in_org = " AND org = {org:String}" if org else ""
+    params = {"ident": ident, "org": org} if org else {"ident": ident}
     rows = await ch.query_all(
         """
         SELECT namespace, owner_email, org, password_hash, contact_email
         FROM loom.namespaces FINAL
         WHERE contact_email = {ident:String} AND active = 1 AND password_hash != ''
-          AND NOT {unclaimed}
-        """.replace("{unclaimed}", UNCLAIMED_SQL),
-        params={"ident": ident},
+          AND NOT {unclaimed}{in_org}
+        """.replace("{unclaimed}", UNCLAIMED_SQL).replace("{in_org}", in_org),
+        params=params,
     )
     if not rows:  # fallback: identifier is a namespace name
         rows = await ch.query_all(
@@ -172,9 +180,9 @@ async def _check_credentials(ident: str, password: str) -> Identity | None:
             SELECT namespace, owner_email, org, password_hash, contact_email
             FROM loom.namespaces FINAL
             WHERE namespace = {ident:String} AND active = 1 AND password_hash != ''
-              AND NOT {unclaimed}
-            """.replace("{unclaimed}", UNCLAIMED_SQL),
-            params={"ident": ident},
+              AND NOT {unclaimed}{in_org}
+            """.replace("{unclaimed}", UNCLAIMED_SQL).replace("{in_org}", in_org),
+            params=params,
         )
     if not rows:
         await verify_as_unknown(password)

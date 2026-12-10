@@ -193,3 +193,35 @@ def test_org_change_refusal_compares_each_values_own_set() -> None:
     assert org_change_refusal([_value(), _value(configured_orgs=[])]) == ""
     assert org_change_refusal([ab, _value(configured_orgs=["a"])])
     assert org_change_refusal([_value(), _value(configured_orgs=["a"])])
+
+
+def test_an_unchanged_configuration_matches_a_value_with_no_org_host_suffix() -> None:
+    """The field was added under the same version: a value an older build stored matches
+    a process with org hosts off, and not one that takes them."""
+    from server.core import cell
+
+    mine = {**cell.DEFAULTS, "public_host": "first.example.test"}
+    stored = cell.as_value({k: v for k, v in mine.items() if k != "org_host_suffix"})
+    assert cell.matches(mine, stored)
+    assert not cell.matches({**mine, "org_host_suffix": "orgs.example.test"}, stored)
+
+
+def test_the_router_takes_only_its_own_org_host_suffix() -> None:
+    from server.core import cell
+    from server.router import fingerprints
+
+    def with_suffix(suffix: str) -> dict:
+        return cell.as_value({**cell.DEFAULTS, "org_host_suffix": suffix})
+
+    assert fingerprints.suffix_refusal([with_suffix(""), None], "orgs.example.test") == ""
+    assert (
+        fingerprints.suffix_refusal([with_suffix("orgs.example.test")], "orgs.example.test") == ""
+    )
+    assert "not the router's" in fingerprints.suffix_refusal(
+        [with_suffix("other.example.test")], "orgs.example.test"
+    )
+    assert "not the router's" in fingerprints.suffix_refusal([with_suffix("orgs.example.test")], "")
+    # A cell that has not taken the suffix updates anything else whatever the router's is.
+    assert (
+        fingerprints.suffix_refusal([cell.as_value(dict(cell.DEFAULTS))], "orgs.example.test") == ""
+    )

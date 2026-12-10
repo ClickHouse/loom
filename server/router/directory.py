@@ -1247,6 +1247,10 @@ def begin_refusal(found: Attaching, begin: Begin) -> str:
         registered, begin.current_fp, begin.next_fp
     ):
         return reason
+    if reason := fingerprints.suffix_refusal(
+        [begin.current_fp, begin.next_fp], cell_state.normalise_host(settings.org_host_suffix)
+    ):
+        return reason
     # Compared as JSON, not as Python values, where `false == 0` and `1 == 1.0`: a rerun
     # writes the fingerprints again only when they are the row's to the type.
     if row.current_fp is not None and _as_json(row.current_fp, row.next_fp) != _as_json(
@@ -1692,6 +1696,10 @@ async def update_configuration(
     except fingerprints.ConfigurationRefused as error:
         raise OperatorRefused(error.reason) from None
     accepted = [value for value in (current, pending) if value is not None]
+    if reason := fingerprints.suffix_refusal(
+        accepted, cell_state.normalise_host(settings.org_host_suffix)
+    ):
+        raise OperatorRefused(reason)
     desired_orgs, prior_orgs, end_users = _configured_names(accepted, expected)
     named = sorted({*desired_orgs, *prior_orgs, *end_users})
     _refuse_long(named)

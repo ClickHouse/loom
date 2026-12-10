@@ -230,7 +230,10 @@ included, to `attaching` and `serving` cells alike, in order:
    its OAuth and OIDC endpoints, the device flow's verification URI, the sign-in callback
    (`LOOM_OAUTH_ISSUER`, registered at the identity provider per cell), its JWKS, the
    dashboard's pages and assets, and its MCP resource metadata. MCP clients of a cell
-   other than the first use the cell's host, which the cell's setup lines print.
+   other than the first use the cell's host, which the cell's setup lines print. A request
+   to an org host is handed that host's URLs instead, except a callback registered at an
+   upstream provider and a URL that must not depend on the request, which keep the cell's
+   own host ([Org hosts](#org-hosts)).
 2. **SCIM** goes by host, as rule 1 does: each cell's identity provider application
    provisions it at its own host (below); SCIM on the shared host is the first cell's,
    except a `/scim/v2/Groups` request carrying a JWT, which goes by its issuer as rule 3
@@ -444,6 +447,44 @@ host under the suffix with the same reason, before the probe and again under the
 lock, so `loom cell prepare` writes no row for it. The edge in front of the router serves
 one wildcard certificate for `*.<suffix>` (issued, for one, through a DNS-01 challenge)
 beside the shared host's, and wildcard DNS for `*.<suffix>` points at the router.
+
+A cell serves an org host only for an org its registry replica holds, live and not marked
+`legacy_name` ([The org registry](#the-org-registry)), read from memory; any other host
+under the suffix answers 421 `MISDIRECTED_REQUEST` with one body whatever the reason, so the
+answer says nothing of which orgs exist or where. A deleted org's host answers so once the
+cell has read the deletion, whatever a stale router sent it. A server with no router takes
+the org from the label alone ([With no router](#with-no-router)). From there both serve an
+org host the same way (`server/auth/org_host.py`):
+
+- **The host only narrows.** It is read from `Host` alone (`X-Forwarded-Host` stays
+  ignored) and never says who the caller is. While it is bound, `authz.may_act_in_org`
+  answers false for every other org and `acts_in_other_orgs` false, so every transport and
+  handler check narrows with it; a token of another org answers 401; an org-wide token acts
+  in the host's org alone; a platform admin wields `org_admin` there, so the org ops and
+  instance transfers refuse on an org host and run on the deployment's own host. A password
+  signs in only to the host's org's accounts: the candidate read filters on the org, and an
+  empty set is timed as an unknown account.
+- **Its own origin.** Own-origin checks compare with `https://<org>.<suffix>`; a
+  `same-site` fetch stays refused, so one org's page cannot post to a sibling's host.
+  Cookies are host-only.
+- **The issuer for what it can finish.** With the password form, the org host is its own
+  OAuth issuer: its metadata, authorize and device endpoints name it. Under the env OIDC
+  client, whose callback is registered at `LOOM_OAUTH_ISSUER`, those endpoints answer 404
+  naming the own host's issuer, `GET /oauth/sso` answers 303 to the own host, and the
+  protected-resource metadata names the org host's resource with the own host's issuer, so
+  an MCP client given the org host's URL signs in at the own host. `/oauth/token` and
+  `/oauth/revoke` answer on every org host either way: grants carry no host and tokens keep
+  `iss` = `LOOM_JWT_ISSUER`, so a session refreshes where it signed in. Flows whose callback
+  and host-only cookie live on the own host (connected accounts, a worker's account
+  connection) start only there: their page answers 303 to it and their start is refused.
+
+A cell takes its orgs' hosts with `loom cell update`, setting `LOOM_ORG_HOST_SUFFIX`, which
+its fingerprint carries as `org_host_suffix`. Every process of the cell runs a build that
+serves org hosts first: an older one answers an org host as its own host, without the
+narrowing. The update is refused while the cell's org backfill has not closed
+(`backfilled_at`, [Backfill and the required registry](#backfill-and-the-required-registry)),
+since an org with no row would answer 421 on its host, and the router refuses a suffix other
+than its own at the update and at attach.
 
 ## SCIM and sign-in across cells
 
@@ -1754,6 +1795,15 @@ no row still serves as the claim its tokens carry.
   carry over.
 - **Claim URLs** come from `LOOM_PUBLIC_BASE_URL`: a row here carries no host, and
   [where new orgs go](#where-new-orgs-go) has nothing to choose between.
+- **Org hosts** with `LOOM_ORG_HOST_SUFFIX` set, under either authority: a host
+  `<label>.<suffix>` names org `label` when the label passes the name rule for new orgs (a
+  DNS label outside the built-in list and `LOOM_ORG_RESERVED_NAMES`), with no read; any
+  other host under the suffix answers 421. A label that is no org of the deployment serves
+  no one, since the narrowing ([Org hosts](#org-hosts)) refuses every token and password of
+  another org, and an org under a reserved name signs in on the deployment's own host. No
+  process can stop an older replica answering an org host as its own host, so the order is
+  the gate: roll the build out to every replica, then set the suffix, then add the wildcard
+  DNS name and certificate.
 
 ## Attaching a cell
 

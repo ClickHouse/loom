@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from server.auth import sharing
+from server.auth import org_host, sharing
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import (
     marks_unverified,
@@ -85,10 +85,20 @@ UNWIELDED_NOTE = (
 )
 
 
+# The note on an org host (`server.auth.org_host`), where the role reaches that org alone.
+ORG_HOST_NOTE = (
+    "On an org host this token's PLATFORM_ADMIN counts as ORG_ADMIN of that org at most:"
+    " calls across orgs run on the deployment's own host."
+)
+
+
 def unwielded_note(message: str, noted: bool) -> str:
-    """`message`, ending with `UNWIELDED_NOTE` where `noted`: `wielding_admits`' answer for
-    the refusal, the one rule that decides it."""
-    return f"{message.rstrip('.')}. {UNWIELDED_NOTE}" if noted else message
+    """`message`, ending with `UNWIELDED_NOTE` (`ORG_HOST_NOTE` on an org host) where
+    `noted`: `wielding_admits`' answer for the refusal, the one rule that decides it."""
+    if not noted:
+        return message
+    note = ORG_HOST_NOTE if org_host.current() else UNWIELDED_NOTE
+    return f"{message.rstrip('.')}. {note}"
 
 
 class UnwieldedRefusal(PermissionError):
@@ -199,18 +209,26 @@ async def scope_refusal(
     return AuthInsufficientError(unwielded_note(message, all(noted)))
 
 
+def _spans_orgs(auth: AuthorizationClaims) -> bool:
+    return auth.org == "*" or auth.has_role(Role.PLATFORM_ADMIN)
+
+
 def acts_in_other_orgs(auth: AuthorizationClaims) -> bool:
     """Whether `auth` may act outside its own org: an org-wide (`*`) token or a platform
-    admin, the cross-org part of `may_act_in_org`."""
-    return auth.org == "*" or auth.has_role(Role.PLATFORM_ADMIN)
+    admin, the cross-org part of `may_act_in_org`; never on an org host."""
+    return not org_host.current() and _spans_orgs(auth)
 
 
 def may_act_in_org(auth: AuthorizationClaims, org: str) -> bool:
     """Whether `auth` may act in `org` at all: a token of that org, an
     org-wide (`*`) token, or a platform admin. The one cross-org rule — the
     transports and every handler's same-org check ask this. Restricted
-    non-repository data still requires the namespace's own org."""
-    return auth.org == org or acts_in_other_orgs(auth)
+    non-repository data still requires the namespace's own org. On an org host
+    (`server.auth.org_host`) every org but the host's is refused."""
+    host = org_host.current()
+    if host and org != host:
+        return False
+    return auth.org == org or _spans_orgs(auth)
 
 
 _ACTED_FOR_REVOKED = "the subject this request acts for is revoked or deprovisioned"
