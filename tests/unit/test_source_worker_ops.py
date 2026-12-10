@@ -21,6 +21,7 @@ import tracemalloc
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1235,8 +1236,6 @@ def test_list_and_inspect_show_every_viewer_the_turns_state(
         return listed.sources[0], inspected
 
     async def _no_plan(org: str, namespaces: list[str]) -> Any:
-        from types import SimpleNamespace
-
         return SimpleNamespace(marked=False)
 
     original = source_ops.source_access.prepare
@@ -1423,6 +1422,9 @@ class _Library:
         # Each read of the copies at named addresses: the source's id and the addresses.
         self.stored_at_reads: list[tuple[str, list[str]]] = []
         self.embedder = _Embedder()
+        # Under the Postgres authority: the copies whose newest commit has not reached
+        # ClickHouse yet (`_postgres`).
+        self.owed: list[str] = []
 
     def copies(self, source_id: str) -> list[str]:
         prefix = assigned_prefix(source_id)
@@ -1478,6 +1480,17 @@ class _Library:
         self.deletes.append(list(input.source_uris))
         for uri in input.source_uris:
             self.docs.pop(uri, None)
+        self.owed = [uri for uri in self.owed if uri not in input.source_uris]
+
+    async def copies_owed(
+        self, org: str, namespace: str, prefix: str, actor: str, after: str, limit: int, **_: Any
+    ) -> list[str]:
+        return sorted(uri for uri in self.owed if uri.startswith(prefix) and uri > after)[:limit]
+
+    async def copies_owed_at(
+        self, org: str, namespace: str, uris: list[str], actor: str
+    ) -> list[str]:
+        return sorted(uri for uri in self.owed if uri in uris)
 
     async def emit(self, event_type: str, **row: Any) -> None:
         self.audits.append({"event_type": event_type, **row})
@@ -2190,6 +2203,43 @@ def test_a_revocation_retires_every_copy(world: _World, library: _Library) -> No
     # Every reader of the namespace is shown how many copies the revocation retires.
     shown = schedule.shown(world.detail(), version=src.version, interval=INTERVAL, now=world.now)
     assert (shown["status"], shown["removed"]) == ("revoked", 3)
+
+
+def _postgres(library: _Library, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the Postgres authority, for the retirement and the copies it reads."""
+    monkeypatch.setattr(cleanup, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(documents_repo, "copies_owed", library.copies_owed)
+    monkeypatch.setattr(documents_repo, "copies_owed_at", library.copies_owed_at)
+
+
+def test_a_revocation_retires_and_counts_copies_still_owed(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a revoked turn under the Postgres authority leaves a copy whose newest
+    commit has not reached ClickHouse yet, or leaves it out of the count it shows."""
+    _postgres(library, monkeypatch)
+    src = world.assign()
+    claim = _claim().claim
+    library.seed(src.source_id, "page-1")
+    library.owed = [assigned_uri(src.source_id, "page-2")]
+    answer = _done(claim, error="access_revoked", listing="partial")
+    assert answer.retired == 2 and library.copies(src.source_id) == library.owed == []
+    assert world.detail()["retired"] == 2
+
+
+def test_a_copy_still_owed_is_retired_when_reported_gone(
+    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document reported gone under the Postgres authority keeps a copy whose
+    newest commit has not reached ClickHouse yet: no later listing would show it."""
+    _postgres(library, monkeypatch)
+    src = world.assign()
+    claim = _claim().claim
+    owed = assigned_uri(src.source_id, "page-1")
+    library.owed = [owed]
+    gone = [{"document_id": "page-1", "kind": "gone"}]
+    assert _commit(claim, 1, observations=gone).retired == 1
+    assert library.deletes == [[owed]] and library.owed == []
 
 
 def test_a_revocation_retires_outside_the_sources_lease(

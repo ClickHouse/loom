@@ -3448,7 +3448,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_sql_surface_live_ch.py` runs N-1's recognition statement
      against a user N created and against one N-1 created that N then granted, and the
      mixed-version gate does not check this rule.
-185. **A namespace's review rule** (migration `184_namespace_review_policy.sql`, the
+185. **Hint rows for unmarked long literals** (Postgres migration
+     `031_memory_refusals_unmarked.sql`, rows of kind `unmarked` in
+     `loom.memory_refusals`): the migration writes a hint beside every stored literal
+     longer than eight tokens that has no `anchored` mark, before N serves, and N's
+     writer adds one for each such literal it inserts. N-1 (v1.4.2) records every long
+     literal with its mark and writes the table only through that path, so no row it
+     stores needs a hint, and every N-1 statement on the table names the kinds it reads,
+     so it never reads a hint. v1.4.1 and older store long literals without a mark, and
+     the migration does not run again: an upgrade starts from v1.4.2 or later and never
+     rolls back past it ([upgrades](../operations/upgrades.md), step 22). An instance
+     export leaves hints out, and N's import writes them for what it stores.
+     `tests/integration/test_pg_refusal_hints.py` checks N's side, and the
+     mixed-version gate does not check this rule.
+
+186. **A namespace's review rule** (migration `184_namespace_review_policy.sql`, the
      column `loom.namespaces.review_policy`). N refuses new shared memory from a writer
      who is not a person in a namespace whose rule is on. N-1 ignores the column and
      stores such a write, so `namespace.register` turns the rule on only once every live
