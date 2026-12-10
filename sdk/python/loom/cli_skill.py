@@ -153,6 +153,10 @@ A skill built into the server is named alone, with --builtin. A namespace's skil
 named <namespace>/<name>; --revision N reads one revision of it, and --history lists
 every act recorded on it.
 
+A skill with an open draft prints one line that names the draft's revision. When the
+draft may have nobody to publish it, the next line says why and what fixes it: the
+server runs without sign-in, or no other administrator of the namespace holds a grant.
+
 The notice says how the server serves the skill, not what a client has loaded. The
 text of a revision that is not published is printed under a line that says so: read it
 to review it, not to follow it.
@@ -617,22 +621,50 @@ def lineage_line(answer: dict[str, Any]) -> str:
     return f"changed since it was forked from {named}"
 
 
-def render_show(answer: dict[str, Any]) -> str:
+# Why a draft may have nobody to publish it, by the code a server answers
+# (`no_publisher`). The dashboard prints the same sentences (`noPublisherLine` in
+# frontend/src/views/skills/revision.ts).
+_NO_PUBLISHER = {
+    "sign_in_off": (
+        "Nobody can publish this draft: the server runs without sign-in, so no caller is "
+        "a person. Turn sign-in on."
+    ),
+    "no_other_admin": (
+        "No other administrator of {namespace} holds a grant, so this draft may have "
+        "nobody to publish it. Grant the admin role to a second person; an administrator "
+        "whose token carries the role can publish it now."
+    ),
+}
+
+
+def no_publisher_line(code: object, namespace: object) -> str:
+    """Why a draft of `namespace` may have nobody to publish it, and what fixes it; ""
+    for no code and for a code a later server answers that this build has no words for."""
+    return _NO_PUBLISHER.get(str(code or ""), "").replace("{namespace}", str(namespace))
+
+
+def render_show(answer: dict[str, Any], waits: str = "") -> str:
     """One skill as text: the notice, the source, the lineage of a fork, `SKILL.md`, then
     each file's path, size and digest, and its text where the answer carries it. The text
     of a revision that is not published follows a line that says so; a skill with nothing
-    published and no revision named prints its state and its open draft."""
+    published and no revision named prints its state. A draft shown says why it may have
+    nobody to publish it. An open draft that is not the revision shown is named, with
+    `waits`, that sentence of the draft, under it."""
     parts = [_shown(answer.get("notice"))] if answer.get("notice") else []
+    if reason := no_publisher_line(answer.get("no_publisher"), answer.get("namespace")):
+        parts.append(_shown(reason))
     if answer.get("kind") == "team" and answer.get("revision"):
         parts += [_shown(line) for line in _listing_lines(answer)]
     parts += [_shown(line) for line in (_source_line(answer), lineage_line(answer)) if line]
     draft = answer.get("open_draft") or {}
     if not answer.get("revision") and answer.get("kind") == "team":
         parts.append(_shown(f"{answer.get('state')}: no revision is published."))
-        if draft:
-            parts.append(
-                _shown(f"Revision {draft.get('revision')} is an open draft: --revision shows it.")
-            )
+    if draft and draft.get("revision") != answer.get("revision"):
+        parts.append(
+            _shown(f"Revision {draft.get('revision')} is an open draft: --revision shows it.")
+        )
+        if waits:
+            parts.append(_shown(waits))
     if answer.get("content"):
         parts += ["", _text(answer.get("content"))]
     elif answer.get("unserved_content"):
@@ -792,6 +824,23 @@ def _list(args: argparse.Namespace, server: str | None) -> int:
     return 0
 
 
+def _open_draft_waits(args: argparse.Namespace, server: str | None, answer: dict[str, Any]) -> str:
+    """Why the open draft a `show` without `--revision` names may have nobody to publish
+    it: the answer of one more read, of that revision and with no file text. "" when no
+    draft is open, when the server says nothing, and when the read fails: the skill is
+    printed either way."""
+    draft = (answer.get("open_draft") or {}).get("revision")
+    if args.revision is not None or not draft:
+        return ""
+    namespace = str(answer.get("namespace") or "")
+    fields = {"name": answer.get("name"), "kind": "team", "revision": draft}
+    try:
+        second = _read(args, server, fields, namespace)
+    except (LoomError, httpx.HTTPError, OSError):
+        return ""
+    return no_publisher_line((second or {}).get("no_publisher"), namespace)
+
+
 def _show(args: argparse.Namespace, server: str | None) -> int:
     namespace, _, name = args.skill.rpartition("/")
     if args.builtin == bool(namespace):
@@ -816,7 +865,7 @@ def _show(args: argparse.Namespace, server: str | None) -> int:
     if args.json:
         print(json.dumps(answer, indent=2))
     elif answer.get("found"):
-        print(render_show(answer))
+        print(render_show(answer, _open_draft_waits(args, server, answer)))
     if not answer.get("found"):
         print("loom skill show: no such skill", file=sys.stderr)
         return 1
@@ -942,8 +991,10 @@ def render_saved(answer: dict[str, Any], expected: int) -> str:
             f"saved {name} revision {answer.get('revision')} as a draft "
             f"(content_sha256 {answer.get('content_sha256')})"
         )
-        waits = "Waits for an administrator other than its author, signed in as a person."
-        return f"{_shown(line)}\n{waits}"
+        waits = no_publisher_line(answer.get("no_publisher"), answer.get("namespace")) or (
+            "Waits for an administrator other than its author, signed in as a person."
+        )
+        return f"{_shown(line)}\n{_shown(waits)}"
     elif answer.get("conflict"):
         current = answer.get("current") or {}
         line = (

@@ -437,7 +437,10 @@ it reads. The notice above a sent-back revision's text is the server's, with one
 changed: it says the revision was sent back, where the server's notice says rejected. A
 **Superseded** revision was replaced by a newer published one, and a **Withdrawn** one was
 published before the skill was archived. A skill that is **Not published** says what it
-waits for: an administrator other than its author, signed in as a person. A revision that
+waits for: an administrator other than its author, signed in as a person. When the server
+says the draft shown [may have nobody to publish it](skills.md#when-a-draft-may-have-nobody-to-publish-it),
+the **State** row prints why and what fixes it in place of that line: the server runs
+without sign-in, or no other administrator of the namespace holds a grant. A revision that
 declares a source shows the repository, the path and the commit, marked as declared by the
 author: Loom did not fetch it.
 
@@ -512,6 +515,15 @@ Under the tabs, **Decision** holds the review of a draft:
   revision or it builds on text you saved, your role on the skill's namespace is below
   `admin`, or a newer revision was saved after this one. A service account that
   administers the namespace is still offered **Send back**.
+- When the server says no other administrator of the namespace holds a grant, the section
+  prints that sentence under its heading, as the **State** row does, with **Members…**,
+  which opens the namespace's members to grant the admin role to a second person. Closing
+  the dialog reads the skill again, so the line goes once a second administrator holds a
+  grant. For anyone but an administrator of the namespace the button stays in view and
+  says that only an administrator of the namespace grants roles. The sentence is a hint
+  read from the grants: **Publish** and **Send back** are offered as without it. On a
+  server without sign-in the reason beside **Publish** is the server's sentence for the
+  draft.
 - The server decides who publishes. When it refuses a decision, the page reads the skill
   again and shows the server's words under the **Decision** heading, or above the text
   when the revision has no decision left. After a decision or a refusal the keyboard's
@@ -1542,6 +1554,13 @@ The Proposals tab's toolbar lists the queue **Newest first** or **Oldest first**
 proposals that waited longest. It counts the list, and says which end it shows when the list
 is cut ("the oldest 100 of 140 proposals"). A server a release behind lists the newest first
 only: the toggle goes back to **Newest first** and says the other order is not available.
+The list holds the first 100 proposals of that end. While more wait, **Load more** under
+the table reads the next 100 and appends them; past the count the first read took, the
+toolbar says "the newest 300 proposals, more below". A change of order and a decision read
+the first page again. A server a release behind serves the first page only: the tab
+appends nothing and says "More proposals wait. This deployment lists only the first page
+for now." A key that two proposals hold on two pages is not shown as shared until both
+pages are loaded, and a batch that names it leaves that key undecided.
 For an administrator of the namespace each row has a checkbox, except
 a sensitive row and a row whose key another listed proposal holds, which say why and are
 decided from their own review. While rows are selected the toolbar holds **Reject…** and

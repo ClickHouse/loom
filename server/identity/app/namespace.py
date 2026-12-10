@@ -886,6 +886,24 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     return out
 
 
+def _delegated_role(
+    auth: Any, org: str, namespace: str, *, creator_role: str, own_role: str, restricted: bool
+) -> str:
+    """A delegated token's `my_role`: the role its gate admits it at, from its creator's
+    active role and its own (`authz.delegated_role`); "" for none."""
+    from server.auth.authz import delegated_role, grant_role
+
+    role = delegated_role(
+        auth,
+        org,
+        namespace,
+        creator=grant_role(creator_role),
+        own=grant_role(own_role),
+        restricted=restricted,
+    )
+    return "" if role is None else role.name.lower()
+
+
 async def _restricted_names(org: str) -> set[str] | None:
     """Every namespace of `org` restricted by its directory row or its repository
     config; None when the directory cannot be read."""
@@ -898,16 +916,15 @@ async def _restricted_names(org: str) -> set[str] | None:
     return names | directory().restricted_code_namespaces(org)
 
 
-def _guide_shown(
-    row: dict[str, Any], standing: tuple[_Standing, str], hidden: set[str] | None
-) -> bool:
+def _guide_shown(row: dict[str, Any], role: str, hidden: set[str] | None) -> bool:
     """Whether a directory row shows its guide's summary: a public row's to the
-    org, a private code row's (listed to everyone) to its members, and never a
+    org, a private code row's (listed to everyone) to a caller listed with a role
+    there (`my_role`, a delegated token's as its gate admits it), and never a
     restricted row's, whose reads take a token naming it. Unknown restrictions
     (`hidden` None) show none."""
     if hidden is None or str(row["namespace"]) in hidden:
         return False
-    return row.get("visibility") == "public" or standing[0] == "member"
+    return row.get("visibility") == "public" or bool(role)
 
 
 # `join_policy.effective_join_policy` resolving to approval: the word itself, or `inherit` on a
@@ -927,15 +944,16 @@ async def handle_namespace_browse(
     Discoverable rows are `visibility = public` plus every standard code namespace (a code
     index is joined, not inherited, so it must be findable even where an operator left the
     row private). A `closed` row is listed only with `include_closed`, and then only to a
-    caller with a grant or request there (a delegated token's creator), a flat admin or a
-    caller with auth off, as `code.repos` lists one by the creator's rows; a restricted
+    caller with a grant or request there (a delegated token's own or its creator's), a flat
+    admin or a caller with auth off, as `code.repos` lists one; a restricted
     namespace (by its directory row or its repository config) is not listed (its existence
     is part of what is kept), except a restricted repository (a `code` directory row) whose
     rule resolves to approval, which a person may find and ask for. Each row carries the
-    resolved join policy and the caller's standing on it (a delegated token's creator's), so
-    a client can render Join / Request / Pending without a second call. Member counts come
-    from a LEFT JOIN against `namespace_grants FINAL`, so an empty namespace shows `0`
-    rather than omitting the row.
+    resolved join policy and the caller's standing on it, so a client can render Join /
+    Request / Pending without a second call: for a delegated token, its own grant or request,
+    which its leave or withdraw ends, and the role its gate admits (`authz.delegated_role`),
+    as `code.repos` reports them. Member counts come from a LEFT JOIN against
+    `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
     """
     where = [
         "n.org = {org:String}",
@@ -963,11 +981,16 @@ async def handle_namespace_browse(
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
 
     auth = current_auth()
-    # A member under any spelling, and a delegated token as its creator. `code.repos` also
-    # reads a delegated token's own rows, for its standing and to list an entry by them;
-    # this does not.
-    who = (auth.creator if auth is not None else "") or resolve_subject(None)
-    mine: dict[str, tuple[_Standing, str]] = await _my_standing(input.org, who) if who else {}
+    # A member under any spelling. A delegated token's gate reads its creator's rows, and
+    # its leave or withdraw its own, so both are read.
+    creator = auth.creator if auth is not None else ""
+    who = creator or resolve_subject(None)
+    if creator and auth is not None and auth.subject != creator:
+        gate_standing, own_standing = await asyncio.gather(
+            _my_standing(input.org, creator), _my_standing(input.org, auth.subject)
+        )
+    else:
+        gate_standing = own_standing = await _my_standing(input.org, who) if who else {}
     # To a caller with no grant or request there, `namespace.join` answers a closed row as
     # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
     # page's length must not tell one is there either. A flat admin sees them all (adopt),
@@ -976,7 +999,9 @@ async def handle_namespace_browse(
         where.append(
             "(toString(n.join_policy) != 'closed' OR n.namespace IN {closed_shown:Array(String)})"
         )
-        params["closed_shown"] = sorted(mine) if input.include_closed else []
+        params["closed_shown"] = (
+            sorted(set(gate_standing) | set(own_standing)) if input.include_closed else []
+        )
     # the restricted names, then each code row is asked for its entry
     with derived_once():
         hidden = await _restricted_names(input.org)
@@ -1032,13 +1057,30 @@ async def handle_namespace_browse(
         out: list[_BrowseEntry] = []
         for r in rows:
             policy = _jp.effective_join_policy(r)
-            standing: tuple[_Standing, str] = mine.get(r["namespace"], ("none", ""))
+            standing: tuple[_Standing, str] = gate_standing.get(r["namespace"], ("none", ""))
+            status, own_role = own_standing.get(r["namespace"], ("none", ""))
+            role = standing[1]
+            # With the restrictions unread, the gate refuses every namespace but a repository
+            # its config restricts: none is listed with a role, understated, never overstated.
+            if creator:
+                role = (
+                    ""
+                    if hidden is None
+                    else _delegated_role(
+                        auth,
+                        input.org,
+                        r["namespace"],
+                        creator_role=standing[1],
+                        own_role=own_role,
+                        restricted=r["namespace"] in hidden,
+                    )
+                )
             is_code = str(r.get("kind") or "memory") == "code"
             try:  # a label: none until the registry is read and skipped entries are known
                 cfg = repo_for_namespace(input.org, r["namespace"]) if is_code else None
             except RegistryUnread:
                 cfg = None
-            guide = guides.get(r["namespace"]) if _guide_shown(r, standing, hidden) else None
+            guide = guides.get(r["namespace"]) if _guide_shown(r, role, hidden) else None
             out.append(
                 _BrowseEntry(
                     kind=str(r.get("kind") or "memory"),
@@ -1050,8 +1092,8 @@ async def handle_namespace_browse(
                     created_at=r["created_at"],
                     join_policy=policy,
                     visibility=str(r.get("visibility") or "public"),
-                    my_status=standing[0],
-                    my_role=standing[1],
+                    my_status=status,
+                    my_role=role,
                     repo=str(getattr(cfg, "repo", "") or ""),
                     branch=str(getattr(cfg, "git_branch", "") or ""),
                     guide_revision=int(guide["revision"]) if guide else 0,

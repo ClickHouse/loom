@@ -492,6 +492,109 @@ def canonical_entities(values: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(c for v in values if (c := canonical_entity_text(v))))
 
 
+# Identifiers name one thing exactly: `decisions.py` is not `decision.py`, nor `paymentserror`
+# `paymenterror`, although string similarity scores both pairs above 0.95.
+_URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://")
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+_ERROR_NAME_RE = re.compile(r"[a-z0-9_]{3,}(?:error|exception)")
+_VERSION_RE = re.compile(r"v?\d+(?:\.\d+){1,3}(?:[-+][0-9a-z.]+)?")
+_DIGIT_RUN_RE = re.compile(r"\d+")
+_ERROR_SEPARATORS_RE = re.compile(r"[-_ ]")
+_NUMBER_TAG_RE = re.compile(r"[-_]?[vr]?\d+")
+_ASCII_LETTER_RE = re.compile(r"[a-z]")
+_LOCATION_RE = re.compile(r"(?::\d+){1,2}$")
+# ponytail: a fixed list, so a product named like a file (`<name>.sh`) reads as one; a
+# name typer replaces it.
+_FILE_EXTENSIONS = frozenset(
+    "py pyi ipynb js mjs cjs jsx ts tsx go rs rb java kt scala c h cc cpp hpp cs php swift sh "
+    "bash zsh sql lua pl md mdx rst txt json jsonl yaml yml toml ini cfg conf env xml html css "
+    "scss csv tsv log lock proto graphql vue svelte pdf png jpg jpeg gif svg parquet patch diff "
+    "out".split()
+)
+
+
+def _has_file_extension(text: str) -> bool:
+    stem, dot, ext = text.rsplit("/", 1)[-1].rpartition(".")
+    return bool(dot and stem and ext in _FILE_EXTENSIONS and _ASCII_LETTER_RE.search(stem))
+
+
+def _without_location(text: str) -> str:
+    """`x.py:469:3` as `x.py`: a line and column only after a listed extension, so an image
+    tag (`ghcr.io/acme/api:16`) stays part of the name."""
+    at = _LOCATION_RE.search(text)
+    return text[: at.start()] if at and _has_file_extension(text[: at.start()]) else text
+
+
+def identifier_kind(text: str) -> str:
+    """`url`, `commit`, `error`, `version` or `file` for an identifier-shaped canonical
+    name, else "". One slash and no file extension (`ci/cd`, `tcp/ip`) is not a file, nor
+    is a `.js` name without a slash (`node.js`, `d3.js`: libraries); a version or a file
+    has a letter, so a date (`2024/01/05`, `2024.01.05`) is a plain name."""
+    if _URL_RE.match(text):
+        return "url"
+    facet = _CODE_FACET_NAME.match(text)
+    if (facet and text.startswith("commit:")) or _SHA_RE.fullmatch(text):
+        return "commit"
+    if (facet and text.startswith("error:")) or _ERROR_NAME_RE.fullmatch(text):
+        return "error"
+    if not _ASCII_LETTER_RE.search(text):
+        return ""
+    if _VERSION_RE.fullmatch(text):
+        return "version"
+    path = _without_location(text)
+    if " " not in path and (
+        path.count("/") >= 2
+        or path.startswith("/")
+        or (_has_file_extension(path) and ("/" in path or not path.endswith(".js")))
+    ):
+        return "file"
+    return ""
+
+
+def identifier_key(text: str) -> str:
+    """What two spellings of one identifier share: one trailing slash dropped, and
+    `https://` read as `http://`; on a name that is not a URL, also a diff's `a/`/`b/`
+    prefix (on a path that keeps a slash), a line and column after a file name
+    (`x.py:469:3`) and leading slashes. Other separators stay significant."""
+    if _URL_RE.match(text):
+        return ("http://" + text[8:] if text.startswith("https://") else text).removesuffix("/")
+    key = text[2:] if text.startswith(("a/", "b/")) and "/" in text[2:] else text
+    return _without_location(key).lstrip("/").removesuffix("/")
+
+
+def _same_identifier(a: str, b: str, kind: str) -> bool:
+    key_a, key_b = identifier_key(a), identifier_key(b)
+    if key_a == key_b:
+        return True
+    if kind == "error":
+        return _ERROR_SEPARATORS_RE.sub("", key_a) == _ERROR_SEPARATORS_RE.sub("", key_b)
+    if kind != "file":
+        return False
+    short, long_ = sorted((key_a, key_b), key=len)
+    if not short:
+        return False
+    if long_.startswith(short):
+        # A name cut at a length cap (`cella` for `cellar`), never a whole file name
+        # (`x.py`, `x.pyi`), a longer number (`shard-1`, `shard-12`) or a numbered
+        # sibling (`run`, `run-r2`, `run2`).
+        rest = long_[len(short) :]
+        if _has_file_extension(short) or "/" in rest or (short[-1].isdigit() and rest[0].isdigit()):
+            return False
+        return not (_NUMBER_TAG_RE.fullmatch(rest) and short[-1] not in "-_")
+    # The same file under a longer root: `components/x.tsx` in `src/components/x.tsx`.
+    return "/" in short and long_.endswith("/" + short)
+
+
+def identifier_mismatch(a: str, b: str) -> bool:
+    """Whether two canonical names must not merge however alike they read: either is an
+    identifier and they name different ones, or neither is and their digit runs differ
+    (`windows 10` and `windows 1.0`, `borealis-e11` and `borealis-e1`)."""
+    kind = identifier_kind(a) or identifier_kind(b)
+    if kind:
+        return not _same_identifier(a, b, kind)
+    return _DIGIT_RUN_RE.findall(a) != _DIGIT_RUN_RE.findall(b)
+
+
 def canonical_relation(
     raw: str,
     *,

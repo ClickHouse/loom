@@ -16,6 +16,7 @@ statement reads, and a 1,023-byte trace on every row adds up to 12.4 MB.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core.hashing import hash_text
@@ -89,17 +90,22 @@ async def locate_pending(
     scope: ReadFilters,
     cap: int,
     oldest_first: bool = False,
+    after: tuple[datetime, str] | None = None,
 ) -> list[dict[str, Any]]:
     """The newest `cap` pending proposals that match, newest first, or with `oldest_first`
-    the oldest `cap`, oldest first. `created_at` holds whole seconds, so the version, the
-    nanosecond of a row's last write (entity extraction rewrites a batch at one version), orders
-    those of one second in the same direction, and the id, in one order for both, those
-    of one version. Each comes without its text: the key, the id (`mid`), the version, the
-    stored hash, agent, actor, type, sensitivity, tags, `created`, `conflict_with`, the
-    namespace in its lineage (`copied_from`), `source_trace` and `source_class`."""
+    the oldest `cap`, oldest first; with `after`, the `created_at` and the id of a located
+    row, the `cap` that follow that row in the same order. `created_at` holds whole
+    seconds, so the id orders those of one second, in the same direction: neither changes
+    when a row is written again, so a row keeps its place between two reads. Each comes
+    without its text: the key, the id (`mid`), the version, the stored hash, agent, actor,
+    type, sensitivity, tags, `created`, `conflict_with`, the namespace in its lineage
+    (`copied_from`), `source_trace` and `source_class`."""
     where, params = _pending(org, namespace, prefix=prefix, tags=tags, keys=keys, scope=scope)
     params["cap"] = int(cap)
-    direction = "ASC" if oldest_first else "DESC"
+    direction, past = ("ASC", ">") if oldest_first else ("DESC", "<")
+    if after is not None:
+        where += f" AND (created_at, memory_id) {past} ({{at:DateTime}}, {{mid:UUID}})"
+        params["at"], params["mid"] = after
     return await ch.query_all(
         f"""
         SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent, actor,
@@ -107,7 +113,7 @@ async def locate_pending(
                cross_promoted_from_namespace AS copied_from, source_trace, source_class
         FROM loom.memory FINAL
         WHERE {where}
-        ORDER BY created_at {direction}, version {direction}, memory_id
+        ORDER BY created_at {direction}, memory_id {direction}
         LIMIT {{cap:UInt32}}
         """,
         params=params,
