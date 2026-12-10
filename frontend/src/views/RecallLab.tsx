@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
@@ -12,6 +12,7 @@ import {
   searchMemory,
   listSearchTraceLog,
   type Coverage,
+  type MyNamespaceEntry,
   type SearchHit,
   type SearchTraceLogRow,
 } from "../api";
@@ -25,7 +26,8 @@ import { Chip, ListTime, Loading, PageHeader, TabTrigger, TipTarget } from "../c
 import { ListState } from "../components/ui/ListState";
 import { ListToolbar } from "../components/ui/ListToolbar";
 import { displayAgent, previewValue, SENSITIVE_LABEL } from "../lib/format";
-import { humanizeError } from "../lib/errorWords";
+import { ApiError } from "../lib/errors";
+import { errorLine, humanizeError } from "../lib/errorWords";
 import {
   KEYWORD_PAGE,
   keywordThenRanked,
@@ -35,6 +37,8 @@ import {
   rowIdOf,
   type SearchWriter,
 } from "../lib/memoriesSearch";
+import { sharedMine } from "../lib/sharedReads";
+import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { signed, termText, whyTerms } from "../lib/whyNote";
 import { AskAboutThis, exact, quoted } from "../components/AskAboutThis";
 
@@ -483,6 +487,104 @@ function scoreRow(row: RecallRow, i: number, top: number, open: (row: RecallRow)
   };
 }
 
+/** What the search reads: this namespace, or this one and the ones the caller took up. */
+type RecallScope = "this" | "taken_up";
+
+/** What a search with the scope `taken_up` answered beside the home rows. */
+interface TakenUp {
+  hits: SearchHit[];
+  skipped: string[];
+  degraded: string[];
+  /** The deployment's default scope read every namespace: the hits are home rows. */
+  everywhere: boolean;
+}
+
+/** Whether `rows` shows that the caller took up no namespace other than `namespace`. A
+ *  list that states `in_sessions` for no row says nothing, so the server decides. */
+function tookUpNoOther(rows: MyNamespaceEntry[], namespace: string): boolean {
+  return (
+    rows.some((r) => r.in_sessions != null) && !rows.some((r) => r.namespace !== namespace && r.in_sessions === true)
+  );
+}
+
+const TAKEN_UP_HEADERS = [
+  { label: "Key", width: "24%" },
+  { label: "Value" },
+  { label: "Author", width: "24%" },
+  { label: <span className={NUMERIC}>Similarity</span>, width: "96px" },
+];
+
+/** One taken-up hit. Its key is text: the memory drawer reads the page's namespace. */
+function takenUpRow(hit: SearchHit, i: number): TableRowType {
+  return {
+    id: `${hit.memory_key}:${i}`,
+    items: [
+      {
+        className: CARD_WIDE,
+        label: <span className="line-clamp-1 break-all font-mono text-xs text-text">{hit.memory_key}</span>,
+      },
+      {
+        className: CARD_WIDE,
+        label: (
+          <span className="line-clamp-1 break-words text-sm" title={hit.content_excerpt}>
+            {hit.content_excerpt}
+          </span>
+        ),
+      },
+      { className: CARD, label: <span className="break-all text-xs">{hit.author || "unknown"}</span> },
+      { className: CARD, label: <span className={NUMERIC}>{hit.similarity.toFixed(3)}</span> },
+    ],
+  };
+}
+
+/** The hits of the namespaces the caller took up, under each namespace in the order of its
+ *  first hit, then what the read left out. Each hit passed its own namespace's verdict, so
+ *  the region shows whatever the home verdict is. */
+function TakenUpHits({ answer }: { answer: TakenUp }) {
+  const headingId = useId();
+  const groups = new Map<string, SearchHit[]>();
+  for (const hit of answer.hits) {
+    const namespace = hit.namespace ?? "";
+    groups.set(namespace, [...(groups.get(namespace) ?? []), hit]);
+  }
+  return (
+    <section aria-labelledby={headingId} className="mt-6">
+      <h3 id={headingId} className="mb-2 text-sm font-medium text-text">
+        From namespaces you took up
+      </h3>
+      {[...groups].map(([namespace, hits]) => (
+        <div key={namespace} className="mb-3">
+          <h4 className="mb-1">
+            <ScopeBadge kind="namespace" value={namespace} />
+          </h4>
+          <Table
+            aria-label={`Hits from ${namespace}`}
+            size="sm"
+            headers={TAKEN_UP_HEADERS}
+            rows={hits.map(takenUpRow)}
+          />
+        </div>
+      ))}
+      {answer.hits.length === 0 && (
+        <p className="text-sm text-text-muted">
+          {answer.everywhere
+            ? "This deployment searches every namespace you read by default: their hits are in the table above."
+            : "No match in the namespaces you took up."}
+        </p>
+      )}
+      {answer.skipped.length > 0 && (
+        <p className="mt-2 text-xs text-text-muted">
+          Not searched: {answer.skipped.join(", ")}. The search reads the first three namespaces you took up; switch to
+          one to search it.
+        </p>
+      )}
+      {answer.degraded.length > 0 && (
+        <p className="mt-2 text-xs text-text-muted">Part of this answer is missing: {answer.degraded.join("; ")}</p>
+      )}
+    </section>
+  );
+}
+
 // Recall Lab — the "why did this rank here" surface: the rows the Memories list shows for a
 // search, in its order, each with what put it there.
 export function RecallLab() {
@@ -532,6 +634,37 @@ export function RecallLab() {
   const atTime = knownAsOf !== null || asOf !== null;
   // What the answer on screen covers, when it is a search at another time.
   const [coverage, setCoverage] = useState<Coverage | null>(null);
+  // The scope the search is sent with. Page state: it outlives a query and a namespace.
+  const [scope, setScope] = useState<RecallScope>("this");
+  // What the scoped search on screen answered beside the home rows.
+  const [takenUp, setTakenUp] = useState<TakenUp | null>(null);
+  // The server's refusal of the scope, shown until the picker next changes.
+  const [refusal, setRefusal] = useState<ApiError | null>(null);
+  // The caller's namespace list shows nothing taken up. A courtesy: when the list fails or
+  // says nothing, the value stays offered and the server decides.
+  const [noneTakenUp, setNoneTakenUp] = useState(false);
+  useEffect(() => {
+    let stale = false;
+    setNoneTakenUp(false);
+    sharedMine(identity.org)
+      .then((mine) => {
+        if (!stale) setNoneTakenUp(tookUpNoOther(mine, identity.namespace));
+      })
+      // A list that fails, or an answer that is no list, says nothing.
+      .catch(() => {});
+    return () => {
+      stale = true;
+    };
+  }, [identity.org, identity.namespace]);
+  // Why the second value cannot be chosen; a search at another time reads one namespace.
+  const scopeOff = atTime
+    ? "A search at another time reads this namespace alone"
+    : noneTakenUp
+      ? "You have taken up no other namespace"
+      : null;
+  if (scopeOff !== null && scope === "taken_up") setScope("this");
+  const scopeWhyId = useId();
+  const phone = useMedia(PHONE_QUERY);
   // Another namespace's rows are not this one's to open, and another time's rows are not
   // this time's: they go during render, before a click could open the old namespace's key
   // under the new one or a row of then reads as a row of today.
@@ -540,6 +673,7 @@ export function RecallLab() {
   if (rowsFor !== namespaceKey) {
     setRowsFor(namespaceKey);
     setRows(null);
+    setTakenUp(null);
     setCoverage(null);
     setAbstain(false);
     setRankedError(null);
@@ -553,6 +687,7 @@ export function RecallLab() {
     // The Memories list waits for two characters; so does this.
     if (q.length < 2) {
       setRows(null);
+      setTakenUp(null);
       setError(null);
       setRankedError(null);
       // A query cleared mid-flight drops that answer below, so its "Scoring…" ends here.
@@ -560,8 +695,8 @@ export function RecallLab() {
       return;
     }
     setShowWeak(false);
-    // An answer that lands after the query or namespace changed is dropped, not shown
-    // under the new query; the abort stops the request itself.
+    // An answer that lands after the query, the scope or the namespace changed is dropped,
+    // not shown under the new query; the abort stops the request itself.
     const ac = new AbortController();
     const t = setTimeout(async () => {
       setLoading(true);
@@ -604,8 +739,16 @@ export function RecallLab() {
           setModel(then.embedding_model ?? "");
           return;
         }
-        // The two reads the Memories list makes for a search, with the same arguments.
-        const search = searchMemory(identity, q, { top_k: 50, explain: true, legs: ["memory"], signal: ac.signal });
+        // The two reads the Memories list makes for a search, with the same arguments; the
+        // second scope adds its field to the ranked one.
+        const scoped = scope === "taken_up";
+        const search = searchMemory(identity, q, {
+          top_k: 50,
+          explain: true,
+          legs: ["memory"],
+          ...(scoped ? { namespace_scope: "taken_up" as const } : {}),
+          signal: ac.signal,
+        });
         search.catch(() => {}); // awaited below; a rejection before then is not unhandled
         const kw = await listMemories(identity, KEYWORD_PAGE, {
           contains: q,
@@ -614,6 +757,20 @@ export function RecallLab() {
           previewChars: 200,
           signal: ac.signal,
         }).catch(() => null);
+        // A server that does not take the scope refuses it with 422: the picker returns to
+        // this namespace, which sends the search again without the scope.
+        const refused = scoped
+          ? await search.then(
+              () => null,
+              (e: unknown) => (e instanceof ApiError && e.status === 422 ? e : null),
+            )
+          : null;
+        if (ac.signal.aborted) return;
+        if (refused) {
+          setScope("this");
+          setRefusal(refused);
+          return;
+        }
         // As on the Memories list, a failed ranked search keeps the keyword rows.
         const [r, failure] = await (kw?.entries.length
           ? search.then(
@@ -633,6 +790,22 @@ export function RecallLab() {
           ranked.set(recallRowId(identity.namespace, h, `ranked:${i}`), h);
         });
         const order = keywordThenRanked([...keyword.keys()], [...ranked.keys()]);
+        const theirs = r?.taken_up_results ?? [];
+        setTakenUp(
+          scoped && r
+            ? {
+                hits: theirs,
+                skipped: r.namespaces_skipped ?? [],
+                degraded: r.degraded ?? [],
+                // The taken-up read counts the namespaces it read; an answer of several
+                // namespaces without that count is the deployment's default scope.
+                everywhere:
+                  theirs.length === 0 &&
+                  (r.namespaces_searched ?? []).length > 1 &&
+                  r.retrieval_work?.taken_up_namespaces === undefined,
+              }
+            : null,
+        );
         setRowsQuery(q);
         setRows(
           order.flatMap((id): RecallRow | RecallRow[] => {
@@ -721,7 +894,7 @@ export function RecallLab() {
       ac.abort();
       clearTimeout(t);
     };
-  }, [query, identity, attempt, knownAsOf, asOf]);
+  }, [query, identity, attempt, knownAsOf, asOf, scope]);
 
   const showResults = !abstain || showWeak;
   const scoresTable = useMemo(() => {
@@ -739,6 +912,22 @@ export function RecallLab() {
       />
     );
   }, [rows, rowsQuery, open, loading, showResults]);
+  const scopeSelect = (
+    <Select
+      value={scope}
+      onSelect={(v) => {
+        setScope(v === "taken_up" ? "taken_up" : "this");
+        setRefusal(null);
+      }}
+      triggerProps={{ "aria-label": "Recall scope", "aria-describedby": scopeOff !== null ? scopeWhyId : undefined }}
+      className="w-64 shrink-0"
+    >
+      <Select.Item value="this">This namespace</Select.Item>
+      <Select.Item value="taken_up" disabled={scopeOff !== null}>
+        This and the ones you took up
+      </Select.Item>
+    </Select>
+  );
   const count =
     rows != null && rows.length > 0 && showResults && error == null
       ? `${rows.length} row${rows.length === 1 ? "" : "s"}${model ? ` · ${model}` : ""}`
@@ -802,7 +991,28 @@ export function RecallLab() {
                 placeholder="Search your memories — see the scoring breakdown"
               />
             </div>
+            {!phone && scopeSelect}
           </ListToolbar>
+          {/* A phone's bar has room for the query and the count only: the picker sits under
+              it. The reason its second value is off sits under the bar at any width. */}
+          {(phone || scopeOff !== null) && (
+            <div className="-mt-1 mb-3 flex flex-wrap items-center gap-2">
+              {phone && scopeSelect}
+              {scopeOff !== null && (
+                <span id={scopeWhyId} className="text-xs text-text-muted">
+                  {scopeOff}
+                </span>
+              )}
+            </div>
+          )}
+          {refusal && (
+            <div
+              role="status"
+              className="mb-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-xs text-text-muted"
+            >
+              This server does not take that scope: {errorLine(refusal, { read: true })}
+            </div>
+          )}
           {loading && <Loading layout="inline" label="Loading scores" className="px-1 mb-2" />}
           {error != null && !loading && (
             <ListState kind="error" things="scores" error={error} onRetry={() => setAttempt((n) => n + 1)} />
@@ -843,6 +1053,9 @@ export function RecallLab() {
               )}
               {scoresTable}
             </>
+          )}
+          {scope === "taken_up" && takenUp && rows != null && !loading && error == null && (
+            <TakenUpHits answer={takenUp} />
           )}
         </Tabs.Content>
       </Tabs>
