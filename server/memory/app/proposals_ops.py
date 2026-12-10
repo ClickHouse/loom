@@ -258,11 +258,11 @@ async def _name_same_text(
     for p in page:
         if p.content_sha256 not in groups:
             continue
-        keys, first = groups[p.content_sha256]
+        count, first = groups[p.content_sha256]
         p.same_text_keys = [key for key in first if key != p.memory_key][:_SAME_TEXT_KEYS]
         # A row decided since it was located is not in its group: the total never falls
         # below the keys named.
-        p.same_text_total = max(keys - 1, len(p.same_text_keys))
+        p.same_text_total = max(count - 1, len(p.same_text_keys))
 
 
 async def _usage_counts(

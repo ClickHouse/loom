@@ -479,11 +479,12 @@ the listing reads no text for it and groups nothing by meaning, so two wordings 
 fact do not name each other. Only pending proposals are compared, across the whole
 namespace, whatever `prefix`, `tags`, `memory_keys` or `limit` the listing was sent with.
 Two pending rows under one key are one key. A `high` row is left out: it names no key and
-no row names it. A token narrowed below the namespace is named, and counted, only rows
-inside its read scope. When the comparison cannot be read, both fields stay empty, the
-answer's `degraded` names `same_text_unread`, and the listing still answers. Accepting
-both proposals stays possible: `memory.proposal_decide` reads neither field. `count_only`
-compares nothing. A server a release behind answers neither field.
+no row names it. A token narrowed below the namespace is named only the keys of rows
+inside its read scope, and its total counts only those rows. When the comparison cannot be
+read, both fields stay empty, the answer's `degraded` names `same_text_unread`, and the
+listing still answers. Accepting both proposals stays possible: `memory.proposal_decide`
+reads neither field. `count_only` compares nothing. A server a release behind answers
+neither field.
 
 `memory.proposals` reads ClickHouse. Under the Postgres authority a write is published there
 after its commit, and the `memory.set` of a key with no live row can answer before that: its
@@ -808,8 +809,9 @@ scheduled job:
 ```console
 $ loom proposals list --namespace platform-team
 deploy_window  process:release-bot      3d  2 pass, 0 fail  accept  2 found, 1 unchecked  satisfied  -            <listed hash>
+deploy_day     process:release-bot      3d  0 pass, 0 fail  -       -                     -          -            <listed hash>
 standup_time   human:alice@example.com  4h  2 pass, 0 fail  -       -                     missing    unavailable  <listed hash>
-2 pending
+3 pending
 $ loom proposals show deploy_window --namespace platform-team
 deploy_window
   proposer        process:release-bot
