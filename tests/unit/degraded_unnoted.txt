@@ -438,6 +438,7 @@ server/memory/app/search/output.py::_serve_parked_page::1                       
 server/memory/app/search/payload.py::_fill_hit_tags::2                                 full_answer_fallback
 server/memory/app/search/request.py::apply_explain_default::1                          full_answer_fallback
 server/memory/app/search/scoring.py::asserted_component::1                             full_answer_fallback
+server/memory/app/search/taken_up.py::_guarded::1                                      noted_by_caller  # finish names each namespace whose read failed or was cut
 server/memory/app/search/telemetry.py::_build_query_node_row::1                        write
 server/memory/app/search/telemetry.py::_build_trace_row::1                             telemetry
 server/memory/app/search/telemetry.py::_ledger_run_label::1                            telemetry

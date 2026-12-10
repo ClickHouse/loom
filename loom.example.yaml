@@ -5350,18 +5350,28 @@ settings:
 
   # Length, seconds, of one audit window. Each closed window is sealed as a chained
   # checkpoint once `audit_checkpoint_grace_seconds` old, and the last
-  # `audit_checkpoint_verify_windows` are recounted every pass: a short recount is a
-  # deletion, which per-row hashes cannot see. [restart]
+  # `audit_checkpoint_verify_windows` are recounted at most once per
+  # `audit_verifier_interval_seconds`: a short recount is a deletion, which per-row
+  # hashes cannot see. [restart]
   # audit_checkpoint_window_seconds: 3600
 
   # Seconds after a window closes before it is sealed. [restart]
   # audit_checkpoint_grace_seconds: 600
 
-  # Most recent sealed windows recounted every pass (at least 1). [restart]
+  # Most recent sealed windows recounted, at most once per
+  # `audit_verifier_interval_seconds` (at least 1). [restart]
   # audit_checkpoint_verify_windows: 24
 
   # Most windows one pass seals; a backlog is sealed over later passes. [restart]
   # audit_checkpoint_max_seal_per_pass: 48
+
+  # Most audit windows the verifier walks in one keyset read (a span); a merged part is
+  # read about once per span instead of once per window (at least 1). [restart]
+  # audit_verify_span_windows: 24
+
+  # Seconds between audit verifier passes while closed windows wait to be verified (a
+  # catch-up), instead of `audit_verifier_interval_seconds`. [restart]
+  # audit_verifier_behind_interval_seconds: 60
 
   # OTel exporter, for spans and metrics: "ch" writes to `otel_traces` and
   # `otel_metrics_*` in `clickstack_database` (`default` when empty) on the same
@@ -5546,8 +5556,8 @@ settings:
   # MiB of Postgres working memory for capacity statements; at least 1 MiB. [restart]
   # capacity_pg_work_mem_mib: 4
 
-  # Most audit rows one verifier pass checks; past it the newest go unchecked and the
-  # pass says so. [live]
+  # Most audit rows one verifier pass checks; the rest waits for the next pass, which
+  # comes after `audit_verifier_behind_interval_seconds`. [live]
   # audit_verify_max_rows_per_pass: 500000
 
   # ===== Rate limits: per-actor and per-traffic-class buckets, shared across web workers =====

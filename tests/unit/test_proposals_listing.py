@@ -176,7 +176,7 @@ _ONE_STATEMENT = """
     SELECT memory_key, toString(memory_id) AS mid, content_sha256, agent, actor, memory_type,
            if(sensitivity = 'high', '', substring(value, 1, 400)) AS preview, sensitivity,
            tags, toString(created_at) AS created, conflict_with,
-           cross_promoted_from_namespace AS copied_from, source_trace
+           cross_promoted_from_namespace AS copied_from, source_trace, source_class
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
@@ -228,6 +228,8 @@ def _answer(
         "copy_rule": "",
         # No row of the fixture cites a document.
         "citation_check": None,
+        # No row of the fixture carries a trace or a stamped class.
+        "source": {"source_class": "", "kind": "manual", "refs": [], "state": "not_recorded"},
     } | fields
 
 
@@ -610,6 +612,69 @@ async def test_proposals_of_one_second_are_ordered_by_version_then_id() -> None:
 
     assert await keys(oldest_first=True) == ["b", "a", "c", "e", "d"]
     assert await keys(oldest_first=False) == ["e", "d", "c", "a", "b"]
+
+
+async def test_count_only_reads_no_source(listing: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a count locates a row, reads a source or answers a `source`."""
+    ch = RecordingCH().on("SELECT count() AS n", [{"n": 1}])
+    elsewhere = RecordingCH().install(monkeypatch)
+    out = await listing(ch, count_only=True)
+    assert out.total == 1 and out.proposals == []
+    [count] = ch.calls
+    assert "source_trace" not in count.sql and elsewhere.calls == []
+
+
+async def test_a_listed_row_carries_the_source_its_trace_states(
+    listing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a listed row has no `source`, serves a class other than the one its
+    row holds, a reference for a source the caller cannot read, or no
+    `source_unavailable` reason for it; and when a page with no trace reads a source."""
+    rows = [
+        _located(_DEPLOY, "kept", 11)
+        | {"source_trace": "conversation:t-kept", "source_class": "extracted"},
+        _located(_TEA, "gone", 12)
+        | {"source_trace": "conversation:t-gone", "source_class": "extracted"},
+        _located(_SECRET, "secret", 13, sensitivity="high")
+        | {"source_trace": "copy_rule:r1@3", "source_class": "imported"},
+        _located(_LONG, "typed", 14) | {"source_class": "asserted"},
+    ]
+    ch = _pending(*rows)
+    threads = RecordingCH().on("FROM loom.conversations", [{"thread_id": "t-kept"}])
+    threads.install(monkeypatch)
+    out = await listing(ch, graded={})
+    assert {p.memory_key: p.source.model_dump() for p in out.proposals if p.source} == {
+        "kept": {
+            "source_class": "extracted",
+            "kind": "conversation",
+            "refs": ["t-kept"],
+            "state": "readable",
+        },
+        "gone": {
+            "source_class": "extracted",
+            "kind": "conversation",
+            "refs": [],
+            "state": "unavailable",
+        },
+        # A copy rule's marker is no source Loom can look up; a `high` row lists it too.
+        "secret": {"source_class": "imported", "kind": "other", "refs": [], "state": "none"},
+        "typed": {
+            "source_class": "asserted",
+            "kind": "manual",
+            "refs": [],
+            "state": "not_recorded",
+        },
+    }
+    [read] = threads.calls
+    assert read.params["tids"] == ["t-kept", "t-gone"]
+    reasons = {p.memory_key: [r.code for r in p.advice_reasons] for p in out.proposals}
+    assert [key for key, codes in reasons.items() if "source_unavailable" in codes] == ["gone"]
+
+    # A page whose rows carry no trace reads no source.
+    idle = RecordingCH().install(monkeypatch)
+    out = await listing(_pending(*_FIVE), graded={})
+    assert {p.source.state for p in out.proposals if p.source} == {"not_recorded"}
+    assert idle.calls == []
 
 
 async def test_count_only_ignores_order(listing: Any) -> None:

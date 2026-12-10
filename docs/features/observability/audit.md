@@ -145,19 +145,52 @@ into it later is a mismatch.
 
 `audit_verifier` (`server/insights/workers/audit_verifier.py`) runs every
 `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS` (one hour) on the process holding the workers
-lease. Each pass:
+lease, and every `LOOM_AUDIT_VERIFIER_BEHIND_INTERVAL_SECONDS` (one minute) while closed
+windows wait to be verified. It re-hashes every row once its window has closed, the same
+windows the checkpoints seal. A window is closed once it ended
+`LOOM_AUDIT_CHECKPOINT_GRACE_SECONDS` ago and, under the Postgres authority, before the
+oldest audit row Postgres still owes ClickHouse, so a row published late is verified with
+its window.
 
-1. Re-hashes every row from the last hour (10,000 rows a page, at most 500,000; past the
-   cap it reports `truncated`).
-2. Verifies sealed windows, then seals closed ones, at most
-   `LOOM_AUDIT_CHECKPOINT_MAX_SEAL_PER_PASS` (48) a pass. An error here is logged as a
-   partial failure and never blocks the per-row check.
-3. Writes **one** `audit.tamper_detected` row for breaks not reported before
-   (`subject.break_keys`), so a break is reported once, not every hour.
+Each pass:
+
+1. Reads its progress, the newest `audit.verify_progress` row under org `-`: the
+   watermark (every closed window before it is verified), the windows queued for a
+   re-scan, and the span in progress with the key of the last row verified in it.
+2. Recounts and seals windows as below, at most once per
+   `LOOM_AUDIT_VERIFIER_INTERVAL_SECONDS`. A recount with more rows than the verifier
+   hashed in that window queues the window again. An error here is logged as a partial
+   failure and never blocks the walk.
+3. Walks the oldest closed windows to verify in spans of up to
+   `LOOM_AUDIT_VERIFY_SPAN_WINDOWS` (24) contiguous windows, each span one read in
+   sort-key order across every org, 10,000 rows a page. It stops at
+   `LOOM_AUDIT_VERIFY_MAX_ROWS_PER_PASS` (500,000) rows or half its deadline and the next
+   pass resumes where it stopped.
+4. Writes **one** `audit.tamper_detected` row for breaks not reported before
+   (`subject.break_keys`, each row break naming its org), so a break is reported once.
+   The walk stops at the row of the 1,000th row break, and the next pass goes on from
+   there. Then it writes its progress. When the tamper row cannot be written, it writes no
+   progress, and the next pass finds the break again.
+
+Every read of a pass runs with `select_sequential_consistency = 1`, so a replica that has
+not fetched an acknowledged part does not answer it. A row Postgres publishes after its
+window closed, such as a parked row retried by hand or a row `loom reconcile` publishes
+again after a ClickHouse restore, keeps the time of its first commit: before inserting
+it, the publisher queues its window (`audit.verify_requeue`), so it is verified although
+the watermark passed it.
 
 The pass outcome (`rows_checked`, `breaks`, `windows_sealed`, `windows_verified`,
-`checkpoint_breaks`, `new_breaks`, `truncated`) is recorded in `loom.worker_status` like
-every worker's; see [workers](../../reference/workers.md).
+`windows_closed`, `checkpoint_breaks`, `new_breaks`, `behind`) is recorded in
+`loom.worker_status` like every worker's, with `lag_seconds`, `pending_windows` and
+`windows_closed` kept on a private pass too; see [workers](../../reference/workers.md).
+
+### Verify lag
+
+`loom.audit.verify_lag_seconds` is the time since the start of the oldest window the
+verifier has yet to verify. Every process reads it from the progress row, so it keeps
+growing when the process running the verifier stalls or none runs it. Above four hours
+for 30 minutes it fires `LoomAuditVerifyBehind`; the runbook is in
+[monitoring](../../operations/monitoring.md#audit-verifier-behind).
 
 ### Checkpoint lag
 
@@ -287,9 +320,11 @@ All settings are in the [configuration reference](../../reference/configuration.
   so that event type's count is of failed attempts, the repair's included.
 - **Detection, not prevention.** Anyone with write access to the ClickHouse table can
   alter it. The verifier shows the change; it cannot undo it.
-- **Bounded look-back.** The per-row check reads the last hour; the checkpoint recount
-  covers the last 24 sealed windows. An edit older than both is not re-examined by the
-  worker. Run `dev/verify_audit_chain.py` over the older partitions.
+- **Each row is hashed once.** The per-row check verifies each row once its window has
+  closed, and again only when its window is queued (a recount above the rows it hashed, a
+  row Postgres published late); the checkpoint recount covers the last 24 sealed windows.
+  An edit made after both is not re-examined by the worker. Run
+  `dev/verify_audit_chain.py` over the older partitions.
 - **A late insert is not tampering.** A backfill into an old window is reported as
   `late_insert`.
 - **No TTL by default.** Audit rows expire only under a retention window:

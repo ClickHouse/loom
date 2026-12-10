@@ -514,8 +514,9 @@ def _document_items(hits: Iterable[Any], namespace: str) -> list[Item]:
 
 
 def search_items(input: Any, out: Any) -> list[Item]:
-    """memory.search and memory.ask: the hits the answer returns."""
-    return _hit_items(out.results, input.namespace)
+    """memory.search and memory.ask: the hits the answer returns, a search's taken-up
+    hits with them, each under the namespace that holds it."""
+    return _hit_items([*out.results, *getattr(out, "taken_up_results", ())], input.namespace)
 
 
 def brief_items(input: Any, out: Any) -> list[Item]:

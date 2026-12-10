@@ -11222,6 +11222,7 @@ class CuratorProposals(TypedDict, total=False):
     decided_7d: NotRequired[int]
     over_scan_cap: NotRequired[bool]
     with_opinion: NotRequired[int]
+    opinion_withheld: NotRequired[int]
     unavailable: NotRequired[str]
 
 
@@ -11271,6 +11272,7 @@ class CuratorOpinions(TypedDict, total=False):
     "The opinions on the namespace's pending proposals, the newest proposal first."
 
     items: NotRequired[list["CuratorOpinion"]]
+    withheld: NotRequired[list["CuratorWithheldOpinion"]]
     unavailable: NotRequired[str]
 
 
@@ -11283,13 +11285,21 @@ class CuratorOpinion(TypedDict, total=False):
     reason: Required["CuratorCode"]
     guide_revision: Required[int]
     prompt_version: Required[int]
-    earlier_guide: NotRequired[bool]
 
 
 class CuratorCode(TypedDict, total=False):
     "A code of a closed set and the words for it, the same on every surface."
 
     code: Required[str]
+    title: Required[str]
+
+
+class CuratorWithheldOpinion(TypedDict, total=False):
+    "A pending proposal whose stored opinion is not served: the model read other text"
+
+    memory_id: Required[str]
+    memory_key: Required[str]
+    reason: Required[str]
     title: Required[str]
 
 
@@ -17317,6 +17327,7 @@ class MemorySearchHit(TypedDict, total=False):
     similarity: Required[float]
     below_threshold: NotRequired[Optional[bool]]
     governed: NotRequired[Optional[bool]]
+    author: NotRequired[Optional[str]]
     tags: NotRequired[Optional[list[str]]]
     reinforcement_count: NotRequired[Optional[int]]
     used_count: NotRequired[Optional[int]]
@@ -20219,6 +20230,7 @@ class MemoryProposal(TypedDict, total=False):
     copied_from: NotRequired[str]
     copy_rule: NotRequired[str]
     citation_check: NotRequired[Optional["ProposalCitationCheck"]]
+    source: NotRequired[Optional["ProposalSource"]]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -20234,6 +20246,15 @@ class ProposalChecks(TypedDict, total=False):
     failed: Required[int]
     unavailable: Required[int]
     required: NotRequired[bool]
+
+
+class ProposalSource(TypedDict, total=False):
+    "Where the proposal's writer said its text came from. Loom stores the trace a"
+
+    source_class: NotRequired[str]
+    kind: NotRequired[str]
+    refs: NotRequired[list[str]]
+    state: NotRequired[Literal["readable", "unavailable", "none", "not_recorded", ""]]
 
 
 class ProposalPolicy(TypedDict, total=False):
@@ -20718,7 +20739,7 @@ class MemorySearchInput(TypedDict, total=False):
     ]
     tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
-    namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    namespace_scope: NotRequired[Optional[Literal["this", "all_mine", "taken_up"]]]
     search_mode: NotRequired[
         Literal[
             "semantic", "lexical", "hybrid", "bm25_hybrid", "related", "graph", "rrf", "temporal"
@@ -20810,7 +20831,7 @@ class MemorySearchBody(TypedDict, total=False):
     ]
     tags: NotRequired[list[str]]
     scope: NotRequired[Literal["private", "shared"]]
-    namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
+    namespace_scope: NotRequired[Optional[Literal["this", "all_mine", "taken_up"]]]
     search_mode: NotRequired[
         Literal[
             "semantic", "lexical", "hybrid", "bm25_hybrid", "related", "graph", "rrf", "temporal"
@@ -20891,6 +20912,7 @@ class MemorySearchBody(TypedDict, total=False):
 
 class MemorySearchOutput(TypedDict, total=False):
     results: Required[list["MemorySearchHit"]]
+    taken_up_results: NotRequired[list["MemorySearchHit"]]
     coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
     reader_block: NotRequired[str]

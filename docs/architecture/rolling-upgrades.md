@@ -3015,17 +3015,42 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_search_scope_bounds.py` checks N's side, and the mixed-version
      gate does not check this rule.
 
-163. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
+163. **A withheld opinion in `curator.status`** (no migration): N serves a verdict only
+     for a proposal's content now at the guide's revision now, lists every other pending
+     proposal that has a stored opinion under `opinions.withheld` with `proposal_changed`
+     or `evidence_changed`, counts them in `proposals.opinion_withheld`, and answers no
+     `earlier_guide`. N-1 serves an opinion given under an earlier revision of the guide
+     in `items` with `earlier_guide: true`, and answers neither `withheld` nor
+     `opinion_withheld`. N's dashboard and `loom curator status` read such an item as
+     withheld with `evidence_changed`, show no verdict for it, and read a missing
+     `withheld` as an empty list. N-1's dashboard and command, answered by N, show the
+     verdicts N serves and no line for a withheld one. The pass rows are unchanged, and
+     each build reads the other's. No gate holds the rollout and a rollback needs
+     nothing. `frontend/src/views/admin/Proposals.test.tsx` and
+     `tests/unit/test_cli_curator.py` check how N reads N-1's answer; the mixed-version
+     gate does not check this rule.
+
+164. **A namespace's write stamp** (`loom.namespace_write_stamps`, a Postgres table N-1
+     never reads, rules 1 and 9): N raises it before the commit of each clear of a
+     searched target and of each transaction that holds a direct ClickHouse write, and
+     after any other direct write. N-1 raises none, so while N-1 serves, a write it
+     cleared or wrote directly leaves no stamp. N keeps setting and reading the KeeperMap
+     write key, and keeps the re-reads that catch such a write, until N-1 no longer
+     serves: N+1 stops reading the key, and N+2 drops it under rule 8. A rollback needs
+     no step: N-1 ignores the table. `tests/unit/test_write_stamps.py` checks when N
+     raises it, and the mixed-version gate does not check this rule.
+
+165. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
      `loom.read_receipts`, `UInt64 DEFAULT 0`, and the index `request_id_bloom_idx`;
      the projection `by_key` on `loom.memory_versions`; `include_content`, `keys` and
-     `request_id` on `run.reliance`; `served_key` on `run.list`). N-1 inserts a receipt without the column, so a read about a past time
-     it serves leaves an unmarked receipt and `past_time` reads false for it. N-1
-     ignores `include_content` and `keys`, names them in `ignored_args` and answers
-     with no `coverage`; it refuses `request_id` without `run_id` with 422; and it
-     ignores `served_key`, answering the unfiltered page. The Python client,
-     `loom history run` and the dashboard treat an answer without `coverage` as not
-     answered when they sent one of those fields; a caller of another client checks
-     `coverage` itself
+     `request_id` on `run.reliance`; `served_key` on `run.list`). N-1 inserts a receipt
+     without the column, so a read about a past time it serves leaves an unmarked
+     receipt and `past_time` reads false for it. N-1 ignores `include_content` and
+     `keys`, names them in `ignored_args` and answers with no `coverage`; it refuses
+     `request_id` without `run_id` with 422; and it ignores `served_key`, answering the
+     unfiltered page. The Python client, `loom history run` and the dashboard treat an
+     answer without `coverage` as not answered when they sent one of those fields; a
+     caller of another client checks `coverage` itself
      ([read receipts](read-receipts.md#what-the-run-was-served-as-it-was-then)). The
      index is added without a mutation, so no part of `loom.read_receipts` is
      rewritten during the roll. Migration `170_memory_versions_by_key.sql` gives
@@ -3035,17 +3060,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `lightweight_mutation_projection_mode`, both `rebuild`. It adds no column and no
      statement to a write. N-1 inserts into and deletes from the table with the
      statements it has: ClickHouse writes the projection with every part, whichever
-     build inserts, and rebuilds it in the parts a merge or an erasure rewrites. `MATERIALIZE PROJECTION` is a mutation: ClickHouse writes the sorted
-     key columns into each stored part in the background, in a time that grows with
-     the table's rows. Both builds read and write the table meanwhile, a part that
-     does not hold the projection yet is read through the key's skip index, and the
-     migration waits for the mutation as rule 124 says. The projection names the
-     identities that hold a key and serves no version, so what a part holds of it
-     changes the rows a read of a run's text reads and never its answer. No gate holds
-     the rollout; after a rollback the column stays and reads as 0, and the projection
-     and the settings stay. `tests/integration/test_run_as_served.py` checks that a
-     row inserted without the column reads as a current read, and the mixed-version
-     gate does not check this rule.
+     build inserts, and rebuilds it in the parts a merge or an erasure rewrites.
+     `MATERIALIZE PROJECTION` is a mutation: ClickHouse writes the sorted key columns
+     into each stored part in the background, in a time that grows with the table's
+     rows. Both builds read and write the table meanwhile, a part that does not hold
+     the projection yet is read through the key's skip index, and the migration waits
+     for the mutation as rule 124 says. The projection names the identities that hold
+     a key and serves no version, so what a part holds of it changes the rows a read
+     of a run's text reads and never its answer. No gate holds the rollout; after a
+     rollback the column stays and reads as 0, and the projection and the settings
+     stay. `tests/integration/test_run_as_served.py` checks that a row inserted
+     without the column reads as a current read, and the mixed-version gate does not
+     check this rule.
 
 ## What checks them
 

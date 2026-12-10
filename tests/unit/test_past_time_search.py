@@ -486,6 +486,181 @@ async def test_the_guards_serve_what_the_chooser_names_and_count_what_the_rule_k
     assert ranked.pool == 4
 
 
+def _user_rows(users: Sequence[str]) -> list[tuple[KeyId, MemoryRow]]:
+    """One key a user, `k1` upward in rank order."""
+    return [
+        (("a", user, "-", f"k{n}"), _row(VERSION, user_id=user, memory_key=f"k{n}"))
+        for n, user in enumerate(users, 1)
+    ]
+
+
+def _guards_see(
+    monkeypatch: pytest.MonkeyPatch,
+    kept: Sequence[tuple[KeyId, MemoryRow]],
+    *,
+    erased: Sequence[str] = (),
+    gone: Sequence[str] = (),
+    whole: bool = False,
+) -> list[list[str]]:
+    """A namespace whose history holds `kept`, which the vector leg returns in that
+    order, as the guards find it after the legs ran: the erasure ledger names the users
+    in `erased`, and with `whole` the namespace; the versions of the keys in `gone` have
+    left the history. The keys of each read of text are appended to the list returned,
+    and `ledger` for each read of the ledger."""
+    _sessions_held(monkeypatch, kept)
+    rows = dict(kept)
+    sent: list[list[str]] = []
+
+    async def _version_rows(
+        _org: str, _ns: str, versions: Sequence[tuple[KeyId, int]], **_k: Any
+    ) -> dict[tuple[KeyId, int], MemoryRow]:
+        sent.append([key[3] for key, _ in versions])
+        return {(key, v): rows[key] for key, v in versions if key[3] not in gone}
+
+    async def _ledger(_org: str, _ns: str, _since: int, _margin: int, probes: Any) -> Any:
+        sent.append(["ledger"])
+        reaching = [("user_id", user) for user in erased]
+        return reaching + [("namespace", "ns")] * whole, [[] for _ in probes]
+
+    monkeypatch.setattr(reads.store, "version_rows", _version_rows)
+    monkeypatch.setattr(reads.store, "ledger_and_sizes", _ledger)
+    return sent
+
+
+@pytest.mark.parametrize("held", [{"erased": ["u1"]}, {"gone": ["k1"]}], ids=["fenced", "gone"])
+async def test_a_chosen_row_the_guards_drop_gives_its_place_to_the_next_kept(
+    monkeypatch: pytest.MonkeyPatch, held: dict[str, Any]
+) -> None:
+    """Three rows match a search for two. After the legs ranked them the guards drop the
+    best-ranked: an erasure of its user reached the ledger, or its version left the
+    history. The search answers the two others in rank order, counts the two, lists no
+    gap and names the dropped key nowhere. Fails when the chosen rows are not replaced:
+    the answer is then one hit, with no gap, while a third row matches."""
+    sent = _guards_see(monkeypatch, _user_rows(["u1", "-", "-"]), **held)
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="where is it", top_k=2)
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert [h.memory_key for h in out.results] == ["k2", "k3"]
+    assert out.candidates_total == 2
+    assert out.coverage is not None and out.coverage.complete is True
+    assert _gaps(out) == []
+    assert "k1" not in out.model_dump_json()
+    assert sent == [["k1", "k2"], ["ledger"], ["k3"], ["ledger"]]
+
+
+async def test_a_search_whose_chosen_rows_are_all_served_reads_the_guards_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three rows match a search for two and the guards drop none: one read of the text
+    of the two chosen rows and one read of the ledger. Fails when the rows past `top_k`
+    are read in case a chosen one is dropped."""
+    sent = _guards_see(monkeypatch, _user_rows(["u1", "-", "-"]))
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="where is it", top_k=2)
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert [h.memory_key for h in out.results] == ["k1", "k2"]
+    assert out.candidates_total == 3
+    assert sent == [["k1", "k2"], ["ledger"]]
+
+
+async def _two_of(kept: Sequence[tuple[KeyId, MemoryRow]]) -> reads.RankedRead:
+    """The guards over `kept`, every row a candidate, for a search that serves two."""
+    served = ("active", "conflicted")
+    return await reads.read_ranked(
+        "o",
+        "ns",
+        INSTANTS,
+        [(key, "abc") for key, _ in kept],
+        limit=2,
+        stated_dates_only=False,
+        rule=reads.ReadRule(served, served, expiry_applies=True, ends_apply=True),
+        matches=lambda _row: True,
+    )
+
+
+async def test_the_guards_are_read_once_more_over_at_most_limit_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Five rows match a search for two and the versions of the first, the third and
+    the fourth have left the history. The guards drop the first chosen row, then both
+    rows of the one further read, which names the next two rows and no more: the fifth
+    row is not read and the answer is one hit. The pool is the five less the three
+    dropped. Fails when the search reads on until `top_k` rows are served: the
+    statements of one request then grow with the rows the guards drop."""
+    kept = _user_rows(["-"] * 5)
+    sent = _guards_see(monkeypatch, kept, gone=["k1", "k3", "k4"])
+    ranked = await _two_of(kept)
+    assert [key[3] for key in ranked.served] == ["k2"]
+    assert sent == [["k1", "k2"], ["ledger"], ["k3", "k4"], ["ledger"]]
+    assert ranked.pool == 2
+
+
+async def test_a_refill_passes_the_rows_the_fence_already_hides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Six rows match a search for two and an erasure reaches the user of the first,
+    the third, the fourth and the fifth. The fence the first read found drops the first
+    row; the further read names the sixth row alone, which takes the empty place, and
+    reads no text of the user's other rows. Fails when the further read names the next
+    two rows whoever wrote them: both are dropped and the answer is one hit."""
+    kept = _user_rows(["u1", "-", "u1", "u1", "u1", "-"])
+    sent = _guards_see(monkeypatch, kept, erased=["u1"])
+    ranked = await _two_of(kept)
+    assert [key[3] for key in ranked.served] == ["k2", "k6"]
+    assert sent == [["k1", "k2"], ["ledger"], ["k6"], ["ledger"]]
+
+
+async def test_a_further_read_whose_ledger_fails_fails_the_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guards drop a chosen row and the ledger cannot be read after the text of the
+    rows that would take its place: the request fails. Fails when the rows of the first
+    read are answered alone, or the further rows are served under no fence."""
+    kept = _user_rows(["u1", "-", "-"])
+    sent = _guards_see(monkeypatch, kept, erased=["u1"])
+    ledger = reads.store.ledger_and_sizes
+
+    async def _down_after_the_first(*args: Any) -> Any:
+        if ["ledger"] in sent:
+            raise RuntimeError("ledger down")
+        return await ledger(*args)
+
+    monkeypatch.setattr(reads.store, "ledger_and_sizes", _down_after_the_first)
+    with pytest.raises(RuntimeError, match="ledger down"):
+        await _two_of(kept)
+    assert sent == [["k1", "k2"], ["ledger"], ["k3"]]
+
+
+async def test_a_namespace_under_erasure_is_not_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three rows match a search for two while an erasure may reach the whole namespace.
+    The guards drop both chosen rows and the third is not read: the fence that dropped
+    them drops it too. Fails when the search reads the next rows: two statements that
+    can serve nothing."""
+    sent = _guards_see(monkeypatch, _user_rows(["u1", "-", "-"]), whole=True)
+    asked = MemorySearchInput(org="o", namespace="ns", agent="a", query="where is it", top_k=2)
+    with degradations.unit():
+        out = await past_time.search_at(asked, INSTANTS)
+    assert out.results == [] and _gaps(out) == []
+    assert sent == [["k1", "k2"], ["ledger"]]
+
+
+async def test_a_refill_serves_no_more_than_the_places_the_guards_emptied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Four rows match a search for two and the guards drop the first. The further read
+    names the next two; the first of them takes the empty place and the other, which the
+    guards keep too, is no hit and stays in the pool. Fails when every row of the
+    further read is served: the answer then holds more than `top_k` rows."""
+    kept = _user_rows(["u1", "-", "-", "-"])
+    sent = _guards_see(monkeypatch, kept, erased=["u1"])
+    ranked = await _two_of(kept)
+    assert [key[3] for key in ranked.served] == ["k2", "k3"]
+    assert sent == [["k1", "k2"], ["ledger"], ["k3", "k4"], ["ledger"]]
+    assert ranked.pool == 3
+
+
 def _copies_held(
     monkeypatch: pytest.MonkeyPatch,
     count: int,

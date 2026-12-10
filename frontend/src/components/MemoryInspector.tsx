@@ -2060,9 +2060,9 @@ function ProvenanceSection({
                 </Tip>
               ) : p.source_kind === "conversation" ? (
                 <>
-                  From a conversation · <span className="text-text-muted">transcript not retained</span>
+                  From a conversation · <span className="text-text-muted">transcript not available</span>
                   <div className="text-xs text-text-muted">
-                    Recording was off, or it expired past the 180-day window.
+                    Recording was off, it expired past the 180-day window, or you may not read it.
                   </div>
                 </>
               ) : (

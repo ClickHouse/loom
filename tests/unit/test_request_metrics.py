@@ -18,7 +18,7 @@ from pydantic import BaseModel
 from server.auth import revocation
 from server.auth.jwt import AuthInfo, AuthUnavailable, TokenError, mint_token
 from server.core.errors import BackendUnavailableError, ValidationError
-from server.observability import ledger, metrics, otel
+from server.observability import ledger, metrics, otel, otel_exporters
 from server.operations.base import OP_BUDGETS_P99_MS, Operation, Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport._common import sli_columns
@@ -54,7 +54,10 @@ def reader(monkeypatch: pytest.MonkeyPatch) -> Any:
     from opentelemetry.sdk.metrics import MeterProvider
     from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
-    memory = InMemoryMetricReader()
+    # The series limit the server's own reader has: the SDK's default of 2000 is below
+    # one series per op, transport and status class.
+    limits = otel_exporters._metric_reader_kwargs()["cardinality_limits"]
+    memory = InMemoryMetricReader(cardinality_limits=limits)
     meter = MeterProvider(metric_readers=[memory]).get_meter("test")
     for name in ("_request_counter", "_request_duration", "_request_errors"):
         monkeypatch.setattr(otel, name, None)
@@ -138,12 +141,14 @@ def test_a_row_sli_minute_counts_ticks_once_and_no_other_row_does(
         "ok",
     ]
     before = _total(reader, "loom.requests")
-    # A verdict row, a row with no SLO class (no op), a mirror's row: no tick.
+    # A verdict row, a row with no SLO class (no op), a mirror's row, a code store's row:
+    # no tick.
     _emit("memory.ask", kind="verdict")
     _emit("mcp.initialize", "mcp")
     _emit("loom_activate", "mcp")
     _emit("prompts.loom", "mcp")
     _emit("memory.set", identity={**_IDENTITY, "namespace": "acl-" + "0" * 24})
+    _emit("memory.search", identity={**_IDENTITY, "namespace": "crs-" + "0" * 24})
     # A marked row, whether or not its claim was taken.
     monkeypatch.setattr("server.core.request_work.mirror_marked", lambda: True)
     for claimed in (True, False):

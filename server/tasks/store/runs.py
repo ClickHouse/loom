@@ -260,6 +260,22 @@ RUN_TEXT_MATCH = (
 NOT_A_PASS = "NOT match(run_id, '^cur-[0-9]{10}$')"
 
 
+async def sessions_with_runs(ch: Any, org: str, ns: str, session_ids: list[str]) -> set[str]:
+    """Those of `session_ids` that hold a run in the namespace which is no curator
+    pass's row. Any version of a run's row shows the run exists, so the read takes no
+    FINAL. The caller binds a list that fits one parameter."""
+    if not session_ids:
+        return set()
+    rows = await ch.query_all(
+        "SELECT DISTINCT session_id FROM loom.agent_runs"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        f" AND session_id IN {{sids:Array(String)}} AND {NOT_A_PASS}"
+        " LIMIT {n:UInt32}",
+        params={"org": org, "ns": ns, "sids": session_ids, "n": len(session_ids)},
+    )
+    return {str(r["session_id"]) for r in rows}
+
+
 async def pass_rows(
     ch: Any, org: str, namespaces: Sequence[str], lower: int, limit: int
 ) -> list[RunLedgerRow]:

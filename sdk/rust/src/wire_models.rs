@@ -5013,6 +5013,8 @@ pub struct MemorySearchHit {
     pub below_threshold: Option<bool>,
     #[serde(default = "default_memory_search_hit_governed")]
     pub governed: Option<bool>,
+    #[serde(default = "default_memory_search_hit_author")]
+    pub author: Option<String>,
     #[serde(default = "default_memory_search_hit_tags")]
     pub tags: Option<Vec<String>>,
     #[serde(default = "default_memory_search_hit_reinforcement_count")]
@@ -5121,6 +5123,8 @@ pub struct MemorySearchHit {
 #[non_exhaustive]
 pub struct MemorySearchOutput {
     pub results: Vec<MemorySearchHit>,
+    #[serde(default = "default_memory_search_output_taken_up_results")]
+    pub taken_up_results: Vec<MemorySearchHit>,
     #[serde(default = "default_memory_search_output_coverage")]
     pub coverage: Option<Coverage>,
     #[serde(default = "default_memory_search_output_code_note")]
@@ -22446,6 +22450,8 @@ pub struct CuratorProposals {
     pub over_scan_cap: bool,
     #[serde(default = "default_curator_proposals_with_opinion")]
     pub with_opinion: Integer,
+    #[serde(default = "default_curator_proposals_opinion_withheld")]
+    pub opinion_withheld: Integer,
     #[serde(default = "default_curator_proposals_unavailable")]
     pub unavailable: String,
 }
@@ -22527,8 +22533,15 @@ pub struct CuratorOpinion {
     pub reason: CuratorCode,
     pub guide_revision: Integer,
     pub prompt_version: Integer,
-    #[serde(default = "default_curator_opinion_earlier_guide")]
-    pub earlier_guide: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorWithheldOpinion {
+    pub memory_id: String,
+    pub memory_key: String,
+    pub reason: String,
+    pub title: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -22536,6 +22549,8 @@ pub struct CuratorOpinion {
 pub struct CuratorOpinions {
     #[serde(default = "default_curator_opinions_items")]
     pub items: Vec<CuratorOpinion>,
+    #[serde(default = "default_curator_opinions_withheld")]
+    pub withheld: Vec<CuratorWithheldOpinion>,
     #[serde(default = "default_curator_opinions_unavailable")]
     pub unavailable: String,
 }
@@ -50390,6 +50405,34 @@ pub struct ProposalChecks {
     pub required: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ProposalSourceState {
+    #[serde(rename = "readable")]
+    Readable,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "not_recorded")]
+    NotRecorded,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ProposalSource {
+    #[serde(default = "default_proposal_source_source_class")]
+    pub source_class: String,
+    #[serde(default = "default_proposal_source_kind")]
+    pub kind: String,
+    #[serde(default = "default_proposal_source_refs")]
+    pub refs: Vec<String>,
+    #[serde(default = "default_proposal_source_state")]
+    pub state: ProposalSourceState,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryProposal {
@@ -50437,6 +50480,8 @@ pub struct MemoryProposal {
     pub copy_rule: String,
     #[serde(default = "default_memory_proposal_citation_check")]
     pub citation_check: Option<ProposalCitationCheck>,
+    #[serde(default = "default_memory_proposal_source")]
+    pub source: Option<ProposalSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76114,6 +76159,9 @@ fn default_memory_search_hit_below_threshold() -> Option<bool> {
 fn default_memory_search_hit_governed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_search_hit_author() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_search_hit_tags() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -76263,6 +76311,9 @@ fn default_memory_search_hit_score_components() -> std::collections::HashMap<Str
 }
 fn default_memory_search_hit_resolved_from() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_output_taken_up_results() -> Vec<MemorySearchHit> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_memory_search_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
@@ -78942,6 +78993,9 @@ fn default_curator_proposals_over_scan_cap() -> bool {
 fn default_curator_proposals_with_opinion() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_curator_proposals_opinion_withheld() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_curator_proposals_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -78987,10 +79041,10 @@ fn default_curator_status_output_pin() -> Option<CuratorFindings> {
 fn default_curator_status_output_unpin() -> Option<CuratorFindings> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_curator_opinion_earlier_guide() -> bool {
-    serde_json::from_str("false").expect("schema default")
-}
 fn default_curator_opinions_items() -> Vec<CuratorOpinion> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_curator_opinions_withheld() -> Vec<CuratorWithheldOpinion> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_curator_opinions_unavailable() -> String {
@@ -82926,6 +82980,21 @@ fn default_memory_proposal_copy_rule() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_proposal_citation_check() -> Option<ProposalCitationCheck> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_proposal_source_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_proposal_source_kind() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_proposal_source_refs() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_proposal_source_state() -> ProposalSourceState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_proposal_source() -> Option<ProposalSource> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_proposals_output_proposals() -> Vec<MemoryProposal> {

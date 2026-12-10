@@ -1586,6 +1586,13 @@ async def existing_run_ids(org: str, pairs: set[tuple[str, str]]) -> set[tuple[s
     return await runs_store.existing_run_ids(get_client(), org, sorted(pairs))
 
 
+async def sessions_with_runs(org: str, namespace: str, session_ids: list[str]) -> set[str]:
+    """Which of `session_ids` hold a run of the namespace that is no curator pass's row,
+    for a reader outside the ledger that names sessions. It authorizes nothing: the
+    caller decides whether its reader may list the namespace's runs."""
+    return await runs_store.sessions_with_runs(get_client(), org, namespace, session_ids)
+
+
 # ---------------------------------------------------------------- curator passes
 
 

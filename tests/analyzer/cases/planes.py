@@ -891,8 +891,11 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await A.earliest_audit_ts(ch=ch)
     await A.latest_checkpoints(10, ch=ch)
     await A.list_by_request_id("r1", ch=ch)
-    await A.verify_window(3600, ch=ch)
-    await A.verify_window(3600, after=(_DT, "r1", "0" * 64), limit=10, ch=ch)
+    await A.verify_page((0, 3600), ch=ch)
+    await A.verify_page((0, 3600), after=[ORG, NS, "memory.set", 1, "r1", "0" * 64], ch=ch)
+    await A.latest_progress("audit.verify_progress", ch=ch)
+    await A.system_rows_since("audit.verify_requeue", None, ch=ch)
+    await A.system_rows_since("audit.verify_requeue", 1.5, ch=ch)
     await A.reported_tamper_keys(90000, ch=ch)
     await A.window_stats(_DT, _DT, ch=ch)
     await C.allowlist_exists(ORG, NS, "k1", "k2", ch=ch)
@@ -1676,8 +1679,13 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads behind `memory.proposals`: the count, the locate in either order and the
     preview fetch, with and without the prefix, tags and keys, under the whole namespace or
     a narrowed scope. The handlers case fills `count_only` and its stub locates no row,
-    which leaves the filtered locate and the fetch undriven."""
+    which leaves the filtered locate and the fetch undriven. Then the reads of the
+    sources a page states: the live threads, the kinds of the review candidates and the
+    sessions that hold a run."""
+    from server.knowledge.store import conversations
+    from server.memory.store import learnings
     from server.memory.store import proposals as store
+    from server.tasks.store import runs
 
     scope = (
         WHOLE_NAMESPACE
@@ -1698,6 +1706,9 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         oldest_first=c["order"] == "oldest",
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
+    await conversations.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
+    await learnings.candidate_kinds(ORG, NS, [_UUID], ch=ch)
+    await runs.sessions_with_runs(ch, ORG, NS, ["s1", "s2"])
 
 
 async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:

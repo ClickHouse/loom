@@ -598,12 +598,9 @@ _OTHER_NAMESPACES_NAMED = 5  # not a setting: keeps one line of the section shor
 async def _taken_up_others(input: ContextPackInput) -> list[str]:
     """`_PackState.taken_up_others`, read: the fan-out's own gates decide what is
     readable, and `taken_up` only narrows it."""
-    from server.auth.fanout import namespaces_to_search
-    from server.identity.app.namespace_membership import taken_up
+    from server.identity.app.namespace_membership import taken_up_memory_namespaces
 
-    split = await namespaces_to_search(input.org, input.namespace, "all_mine", kinds="memory")
-    others = [ns for ns in split.read if ns != input.namespace]
-    return await taken_up(input.org, others) if others else []
+    return await taken_up_memory_namespaces(input.org, input.namespace)
 
 
 @dataclass(frozen=True, slots=True)

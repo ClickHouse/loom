@@ -1028,6 +1028,9 @@ type CuratorStatusOutput = wire.CuratorStatusOutput
 // CuratorStewardship is a model used by Loom operations.
 type CuratorStewardship = wire.CuratorStewardship
 
+// CuratorWithheldOpinion is a model used by Loom operations.
+type CuratorWithheldOpinion = wire.CuratorWithheldOpinion
+
 // DatasetClarificationOut is a model used by Loom operations.
 type DatasetClarificationOut = wire.DatasetClarificationOut
 
@@ -3328,6 +3331,9 @@ type ProposalCitationCheck = wire.ProposalCitationCheck
 
 // ProposalPolicy is a model used by Loom operations.
 type ProposalPolicy = wire.ProposalPolicy
+
+// ProposalSource is a model used by Loom operations.
+type ProposalSource = wire.ProposalSource
 
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput = wire.PushConfigureInput

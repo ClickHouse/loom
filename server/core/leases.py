@@ -102,6 +102,7 @@ class LeaseBusy(Exception):
 
     def __init__(self, name: str, holder: str | None = None) -> None:
         super().__init__(name)
+        self.name = name
         self.holder = holder
 
 

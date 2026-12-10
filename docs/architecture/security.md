@@ -2000,7 +2000,8 @@ leave one per successful call. An op whose input carries a credential (a tracker
 password, a repository's access token) declares an `audit_subject` that leaves it out, since
 the audit log outlives the source, the repository and every erasure.
 
-The `audit_verifier` worker recomputes row hashes and seals closed windows into
+The `audit_verifier` worker recomputes the hash of every row once its window has
+closed, oldest window first under a durable watermark, and seals closed windows into
 `loom.audit_checkpoints`, chained by `prev_checkpoint_hash`, so a deleted row shows as a
 short recount. The chain is over windows because per-row chains fork under concurrent
 writers. An audit insert that fails is logged and fails only the two ops that depend on

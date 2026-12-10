@@ -12,11 +12,13 @@ ended and how many repeated questions it gave each code, from the namespace's re
 row and its newest pass row, and lists what the
 curator needs there with whether each is met, read through the functions the worker
 reads them by (`curator_gates`). For a namespace in `assist` mode the `opinions` section
-lists what the model answered about each pending proposal, read back from the pass rows
-(`curator_opinions`). The `budget` section gives the namespace's daily cost cap and the
-curator's share of it. The `stewardship` section counts the items under stewardship by
-state, as `stewardship.list` does, and names the inbox of the weekly reminder with the
-newest reminder posted there. The `drafts` section lists the drafted answers that wait
+lists what the model answered about each pending proposal, read back from the pass rows,
+and each proposal whose stored opinion is on other text or another revision of the
+guide, with which of the two changed and no verdict (`curator_opinions`). The `budget`
+section gives the namespace's daily cost cap and the curator's share of it. The
+`stewardship` section counts the items under stewardship by state, as
+`stewardship.list` does, and names the inbox of the weekly reminder with the newest
+reminder posted there. The `drafts` section lists the drafted answers that wait
 for review, each with the question it answers and the passage it quotes
 (`curator_draft_status`). Under the Postgres memory authority the reads start once
 ClickHouse holds every revision the namespace committed
@@ -160,7 +162,12 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
         else _not_asked(),
     )
     if proposals is not None and opinions is not None:
-        proposals = proposals.model_copy(update={"with_opinion": len(opinions.items)})
+        proposals = proposals.model_copy(
+            update={
+                "with_opinion": len(opinions.items),
+                "opinion_withheld": len(opinions.withheld),
+            }
+        )
     # One read for the report: the live revision of every fact its lists show.
     lists = (flagged, stale, pin, unpin)
     shown = {f.memory_id for s in lists if s is not None for f in s.listed}
@@ -228,17 +235,23 @@ async def _stewardship(org: str, ns: str) -> CuratorStewardship:
 def _asked_opinions(
     opinions: CuratorOpinions | None, input: CuratorStatusInput
 ) -> CuratorOpinions | None:
-    """The opinions the call asked for: those on `memory_ids` when it names any, else
-    the ones on the newest proposals, `limit` of them."""
+    """The opinions the call asked for, served and withheld alike: those on
+    `memory_ids` when it names any, else the ones on the newest proposals, `limit` of
+    each list."""
     if opinions is None:
         return None
     named = set(input.memory_ids)
-    items = (
-        [o for o in opinions.items if o.memory_id in named]
-        if named
-        else opinions.items[: input.limit]
+    if named:
+        return CuratorOpinions(
+            items=[o for o in opinions.items if o.memory_id in named],
+            withheld=[w for w in opinions.withheld if w.memory_id in named],
+            unavailable=opinions.unavailable,
+        )
+    return CuratorOpinions(
+        items=opinions.items[: input.limit],
+        withheld=opinions.withheld[: input.limit],
+        unavailable=opinions.unavailable,
     )
-    return CuratorOpinions(items=items, unavailable=opinions.unavailable)
 
 
 @dataclass(frozen=True, slots=True)

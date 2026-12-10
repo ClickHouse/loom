@@ -560,6 +560,8 @@ OTLP into Prometheus: `LoomCodeTierFailing` for a code-index tier the `code_tier
 health problem reports, and `LoomCodeTierFailingFarBehind` for a tier the problem
 grades `error`. Their thresholds are the `LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
+`LoomAuditVerifyBehind` fires when audit rows older than four hours are not verified yet
+([audit verifier behind](./monitoring.md#audit-verifier-behind)).
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 
 ## Checks

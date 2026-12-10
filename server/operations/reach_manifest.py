@@ -795,7 +795,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.consolidate_apply": ("sdk_method",),
+    "memory.consolidate_apply": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.copy_rule.delete": (
         "sdk_method",
         "dashboard",

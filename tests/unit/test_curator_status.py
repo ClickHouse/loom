@@ -604,6 +604,7 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
             "decided_7d": 0,
             "over_scan_cap": False,
             "with_opinion": 0,
+            "opinion_withheld": 0,
             "unavailable": "",
         },
         "flagged": {"items": [], "unavailable": ""},
@@ -621,7 +622,7 @@ async def test_an_empty_namespace_answers_zeros_and_empty_lists(
         # No pin, so nothing to lift: the namespace's usage labels are not asked about.
         "unpin": {"items": [], "unavailable": ""},
         # The mode is not `assist`: no pass stored an opinion, and none is read.
-        "opinions": {"items": [], "unavailable": ""},
+        "opinions": {"items": [], "withheld": [], "unavailable": ""},
         # No cap and nothing spent.
         "budget": {
             "cap_usd": 0.0,
@@ -2413,6 +2414,7 @@ async def test_the_report_runs_its_statements_and_cites_the_hash_a_read_serves(
         "decided_7d": 1,
         "over_scan_cap": False,
         "with_opinion": 0,
+        "opinion_withheld": 0,
         "unavailable": "",
     }
     assert [(i.code, i.memory_id, i.memory_key, i.count) for i in out.flagged.items] == [

@@ -369,7 +369,10 @@ The search reads the version history of the addressed namespace and nothing else
    with no time field does ([paging](./search-and-ask.md#paging)). The cap reads the
    candidates the rule kept, before any text is read, so about a world time the newest
    row is the one valid then. `candidates_total` counts those candidates, plus the
-   fused candidates the guards did not judge.
+   fused candidates the guards did not judge. A row of the block that the guards
+   turn down once its text is read (the erasure fence hides it, or its version has left
+   the history) takes none of the `top_k` places: the next kept candidates are served
+   in its place, from one further read of at most `top_k` of them.
 
 Each hit carries, beside the fields of a hit of today's search:
 

@@ -124,7 +124,7 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 | `entity_filter`                                                | Rows naming these entities.                                                                                                                       |
 | `user_id`, `session_id`, `run_id`                              | Narrow to one end user, session or run; `-` means no filter.                                                                                      |
 | `read_scope`                                                   | `own_user` or `own_session`. A token's `read_scope` claim is a ceiling a request can only narrow.                                                 |
-| `namespace_scope`                                              | `this` (default) or `all_mine` (also the caller's own namespaces, up to the fan-out cap; the rest come back in `namespaces_skipped`).             |
+| `namespace_scope`                                              | `this` (default), `all_mine` (the caller's own namespaces too, up to the fan-out cap; the rest in `namespaces_skipped`) or `taken_up` (below).    |
 | `exclude_keys`                                                 | Up to 200 keys the caller already holds, removed before the window is cut.                                                                        |
 | `kinds_first`                                                  | Up to 16 kinds (a row's `kind:<name>` tag) whose rows are served ahead of the rest on the first page, each group in rank order ([kinds](#kinds)). |
 | `include_duplicates`, `include_superseded`, `include_proposed` | Serve rows the default hides.                                                                                                                     |
@@ -149,6 +149,64 @@ A search that reads the whole namespace (scope `private`, no agent, `user_id`,
 vector rows returns 422 `SCOPE_TOO_LARGE` with `field: read_scope`; `memory.search_trace`
 does the same. Narrow it by agent, user or session, or with `read_scope` ([search cost
 per tenant](../../architecture/failure-and-recovery.md#search-cost-per-tenant)).
+
+`namespace_scope: "taken_up"` answers the addressed namespace as `this` does and adds a
+second list, `taken_up_results`: up to three hits from the memory namespaces the caller
+took up ([what a session is given from other namespaces](../namespaces-and-sharing.md#what-a-session-is-given-from-other-namespaces)
+says what taking a namespace up is).
+
+- **The home results do not move.** `results`, `abstain` and its code, `retrieval_risk`,
+  `candidates_total`, the page handle and `next` are those of the same request with
+  `this`. The taken-up hits are answered whether or not the home search abstains.
+- **Its bounds.** The first three taken-up namespaces, in fan-out order, are each read
+  once, for three rows, by the dense leg with the request's query vector and filters.
+  The reinforcement boost (`reinforcement_weight`) and the recency re-rank
+  (`recency_pool_weight`) do not apply to its rows: a namespace's rows are ranked by
+  similarity alone. No model is called and the query is not embedded again.
+  `namespaces_searched` names the addressed namespace and then each taken-up namespace
+  whose read completed; `namespaces_skipped` names the ones after the third. A taken-up
+  namespace past the fan-out cap (`LOOM_MEMORY_SEARCH_FANOUT_MAX_NAMESPACES`) is not
+  read and not named. The three hits with the highest similarity are answered.
+- **What drops a hit.** Its namespace's own verdict abstains; its similarity is below
+  that namespace's abstain threshold; its current row is graded `high`, redacted,
+  expired, no longer live, not an accepted row (a proposal, a rejected, superseded or
+  duplicate row), or holds another body than the one the hit read; under the Postgres
+  memory authority, the authority no longer serves it; or its content is that of a hit
+  of `results` or of a taken-up hit with a higher similarity.
+- **What a hit carries.** Its `namespace`, its excerpt and `author`: the recorded writer
+  of its row, `""` when the row names none. `bodies`, `include_usage`, `explain`,
+  `include_proposed`, `include_superseded` and `include_duplicates` do not apply to it.
+  It earns no recall credit, and it is recorded in the served counters and the read
+  receipts under its own namespace.
+- **A read that fails or is slow.** The taken-up namespaces are read beside the home
+  search, so the bound counts from the moment the home results are ready: from then on
+  the taken-up part as a whole adds at most 300 ms. On a host with no free core for
+  those reads, the home search itself is slower while they run. The one bound covers the
+  read of which namespaces were taken up, the namespaces' reads and the read of the
+  current rows of the hits. A namespace whose read fails, or has not answered when its
+  share of the bound ends, is left out of that answer, and `degraded` names it:
+  `memory.search: taken_up_namespace_dropped (<namespace>)`. When the read of which
+  namespaces were taken up fails or has not answered by then (`taken_up_unread`), or the
+  read of the current rows of the hits fails or does not answer inside what is left of
+  the bound (`taken_up_rows_unread`), no taken-up hit is answered. The search itself
+  answers in each case.
+- **What a read costs.** A namespace's read scans that namespace's vectors, and a
+  [codes-first read](../../architecture/clickhouse.md#vector-storage) rescores its
+  candidates on their full vectors. Its cost therefore grows with the namespace's rows
+  and with the embedding dimension, and a namespace that does not answer in time on
+  the deployment's ClickHouse is left out as above. The scope ceiling
+  (`LOOM_SEARCH_SCOPE_CEILING_ROWS`) judges the addressed namespace alone: a taken-up
+  namespace past it is still read, and is left out when it does not answer in time.
+- **Who gets none.** A token bounded to one user or session, a request whose
+  `read_scope` is below `namespace`, a request whose `scope` is `shared`, and a request
+  for a parked `page`. A request that sends a time field with the value is refused with
+  422 `PAST_TIME_UNSUPPORTED`, as with `all_mine`.
+- **Under an `all_mine` default.** Where the deployment's default scope is `all_mine`
+  the value reads as `all_mine`: the hits of every namespace the caller reads are in
+  `results`, and `taken_up_results` is empty.
+
+Only `memory.search` takes the value: `memory.ask`, `memory.search_trace`, `search.query`
+and the other operations with a `namespace_scope` answer 422 to it.
 
 ### Kinds
 
