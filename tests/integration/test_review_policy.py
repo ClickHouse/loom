@@ -578,6 +578,8 @@ async def test_writes_racing_the_turn_on_are_never_served_after_it(space: _Space
     turned_on_at: list[float] = []
     # key -> (when its last send began, its status)
     sent: dict[str, tuple[float, int]] = {}
+    # key -> the answer of a write that was neither stored nor refused by the rule
+    unstored: dict[str, str] = {}
 
     async with httpx.AsyncClient(base_url=space.main, timeout=120, headers=headers) as http:
 
@@ -599,6 +601,8 @@ async def test_writes_racing_the_turn_on_are_never_served_after_it(space: _Space
             sent[key] = (began, r.status_code)
             if r.status_code == 403:
                 _review_required(r)
+            elif r.status_code != 200:
+                unstored[key] = str(r.json()["detail"]["code"])
             done += 1
             if done >= turn_on_after:
                 answered.set()
@@ -611,11 +615,15 @@ async def test_writes_racing_the_turn_on_are_never_served_after_it(space: _Space
         await asyncio.gather(_turn_on(), *(_one(n) for n in range(writes)))
 
     (turned_on,) = turned_on_at
-    # A write in flight at the turn-on may answer 503 under the Postgres authority.
-    assert {status for _, status in sent.values()} <= {200, 403, 503}, sent
+    # Under the Postgres authority a write may answer a retryable 503 and store nothing:
+    # `ADMISSION_CONTENDED` when a policy generation or the namespace's commits kept moving
+    # under it, `PROJECTION_BEHIND` when earlier commits are not yet in ClickHouse. No
+    # other answer is neither a store nor the rule's refusal.
+    assert set(unstored.values()) <= {"ADMISSION_CONTENDED", "PROJECTION_BEHIND"}, unstored
     late = {key for key, (began, _) in sent.items() if began > turned_on}
     assert late, "no write began after the turn-on answered"
-    assert {sent[key][1] for key in late} == {403}, {k: sent[k] for k in late}
+    after = {sent[key][1] for key in late}
+    assert 200 not in after and 403 in after, ({k: sent[k] for k in late}, unstored)
     stored = {key for key, (_, status) in sent.items() if status == 200}
     assert stored, "no write was stored before the turn-on"
     for key in sorted(stored):
@@ -637,9 +645,12 @@ async def pg_authority(control_plane_url: str) -> None:
 
 
 async def _heads(org: str) -> set[str]:
+    """The keys whose Postgres head is served."""
     async with pg.transaction() as conn:
         rows = await conn.fetch(
-            "SELECT memory_key FROM loom.memory_current WHERE org = $1 AND tombstoned_at IS NULL",
+            "SELECT memory_key FROM loom.memory_current WHERE org = $1 "
+            "AND row->>'tombstoned_at' IS NULL "
+            "AND coalesce(row->>'status', 'active') IN ('active', 'conflicted')",
             org,
         )
     return {str(r["memory_key"]) for r in rows}
