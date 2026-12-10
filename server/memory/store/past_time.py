@@ -25,7 +25,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.past_time import settle_seconds
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.tag_sql import TagFilter, tag_where
@@ -86,6 +86,20 @@ _TEXT_COLUMNS = _VERSION_PROJECTION[
 ]
 _VERSIONS_NO_TEXT_SQL = _VERSIONS_SQL.replace(
     _TEXT_COLUMNS, "'' AS value, '' AS value_text, '' AS value_json,\n            "
+)
+
+# The same versions in one read for a caller that names the versions it serves: a row
+# of `named` keeps its text and every other row's three value columns are empty.
+_NAMED = (
+    "(agent, user_id, session_id, memory_key, version)"
+    " IN {named:Array(Tuple(String, String, String, String, UInt64))}"
+)
+_VERSIONS_NAMED_TEXT_SQL = _VERSIONS_SQL.replace(
+    _TEXT_COLUMNS,
+    f"""if({_NAMED}, {SERVED_VALUE}, '') AS value,
+            if({_NAMED}, value, '') AS value_text,
+            if({_NAMED}, toString(value_json), '') AS value_json,
+            """,
 )
 
 # Whole versions by key and version: the text of the versions a page serves.
@@ -234,6 +248,45 @@ async def versions_at(
     out: dict[KeyId, list[MemoryRow]] = {}
     for r in await query_all_sliced(ch, sql, params, "ids"):
         out.setdefault(_key_id(r), []).append(_hydrate(r))
+    return out
+
+
+async def versions_naming(
+    org: str,
+    namespace: str,
+    named: Sequence[tuple[KeyId, int]],
+    record_ns: int,
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[KeyId, list[MemoryRow]]:
+    """The versions at or below `record_ns` of each key `named` names a version of,
+    newest first, at most `VERSIONS_PER_KEY` a key, in one read: a version of `named`
+    is whole, with its text, and every other has an empty value. A key with none is
+    absent, and a named version the list does not reach is not in it."""
+    of_key: dict[KeyId, list[int]] = {}
+    for key, version in named:
+        of_key.setdefault(key, []).append(int(version))
+    ch = ch or _default_client()
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "k": int(record_ns),
+        "per_key": VERSIONS_PER_KEY,
+    }
+    sql = _VERSIONS_NAMED_TEXT_SQL.replace(_SCOPE, scope_and(scope, params))
+    out: dict[KeyId, list[MemoryRow]] = {}
+    # A key travels with the versions named of it, so no slice names a key twice.
+    for keys in chunks_multi(
+        list(of_key),
+        widths=lambda key: (
+            rendered_width(key),
+            sum(rendered_width((*key, v)) for v in of_key[key]),
+        ),
+    ):
+        named_here = [(*key, v) for key in keys for v in of_key[key]]
+        for r in await ch.query_all(sql, params | {"ids": keys, "named": named_here}):
+            out.setdefault(_key_id(r), []).append(_hydrate(r))
     return out
 
 

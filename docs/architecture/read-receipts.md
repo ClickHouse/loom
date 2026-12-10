@@ -707,11 +707,16 @@ was served nothing.
   part sorted by `(org, namespace, memory_key, agent, user_id, session_id)`. One
   statement names the identities that hold each key from the projection, a range a
   key, and reads their versions from the table's own order, a range an identity and
-  key; today's text of the items that changed since is one more statement by identity
-  and key. Each statement reads the ranges of the run's items, whatever the namespace
-  holds: `tests/integration/test_run_as_served_scale.py` bounds the rows each reads by
-  the items. The projection names identities and serves no version, so an identity it
-  still lists for a key whose rows a delete removed adds nothing to the answer.
+  key. One more statement reads the versions at or below the ones the receipts name,
+  the named ones with their text and the others without, and today's text of the items
+  that changed since is one more statement by identity and key. Each statement reads
+  the ranges of the run's items, whatever the namespace holds:
+  `tests/integration/test_run_as_served_scale.py` holds each statement to twice the
+  rows of the index granules that hold the run's items, a bound below the namespace's
+  rows when the run's keys lie beside each other in key order, and checks in the query
+  log that the read by key is then answered from the projection. The projection names
+  identities and serves no version, so an identity it still lists for a key whose rows
+  a delete removed adds nothing to the answer.
 - **`match` says how the history names a memory revision**, by the first that holds:
   `hash`, a version with the content hash the read held; `version`, the version the
   receipt names, or, when the memory history holds no version there, the namespace's

@@ -4,8 +4,9 @@
 projection sorts the key columns of each part by the key, so a read that names a key and
 no identity finds the identities that hold it in the key's range. These tests pin what
 the schema dump must carry for it, the order of the migration's statements, and that the
-read which uses it takes only identities from it. That ClickHouse reads it is checked
-against a server (`tests/integration/test_run_as_served_scale.py`).
+read which uses it takes only identities from it. That ClickHouse answers that read from
+the projection is checked against a server, in the query log of a run whose keys lie
+beside each other in key order (`tests/integration/test_run_as_served_scale.py`).
 """
 
 from __future__ import annotations

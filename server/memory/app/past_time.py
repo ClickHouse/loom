@@ -1109,53 +1109,52 @@ async def read_versions(
     """What each named version answers, as a read by key of that exact version answers
     it: under the head check, the erasure fence, the label check and the refusal probe
     of `read_keys`, unchanged. The fence judges a key by its versions at or below the
-    one asked, read with no text: a version a consolidation wrote below it hides the
-    key under a user's erasure, as it does from a read by key. A key that holds
-    `VERSIONS_PER_KEY` versions or more above a version asked is read a second time,
-    at that version. A version the history
-    no longer holds, and a key those guards hide, answer as a version that never
-    existed. `started_s` is when the request began reading: an erasure unfinished
-    then, or finished since, fences. Nothing is written. A store, a ledger or a probe
-    that fails fails the request."""
+    one asked: a version a consolidation wrote below it hides the key under a user's
+    erasure, as it does from a read by key. One statement reads them, the versions
+    asked whole and every other with no text (`store.versions_naming`). A version asked
+    below the newest of a key's full list of `VERSIONS_PER_KEY` versions is read a
+    second time, at that version. A version the history no longer holds, and a key
+    those guards hide, answer as a version that never existed. `started_s` is when the
+    request began reading: an erasure unfinished then, or finished since, fences.
+    Nothing is written. A store, a ledger or a probe that fails fails the request."""
     now = utc_now()
     asked = list(dict.fromkeys(asked))
     if not admitted:
         await _admit(org, namespace)
     scope = request_scope()
     ids = list(dict.fromkeys(key for key, _ in asked))
-    highest = max((version for _, version in asked), default=0)
+    named = [(key, version) for key, version in asked if version]
+    highest = max((version for _, version in named), default=0)
     with sequential_reads():
-        rows = await store.version_rows(
-            org, namespace, [(key, version) for key, version in asked if version], scope=scope
-        )
-        below = (
-            await store.versions_at(org, namespace, ids, highest, scope=scope, text=False)
-            if rows
+        versions = (
+            await store.versions_naming(org, namespace, named, highest, scope=scope)
+            if named
             else {}
         )
         # A key's list holds its newest `VERSIONS_PER_KEY` versions at or below
         # `highest`. A version asked below the newest of a full list may have versions
         # below it that the list left out, so the key is read again at that version:
         # the fence then judges it over the versions a read by key at it holds.
-        short: dict[int, list[KeyId]] = {}
-        for key, version in asked:
-            held = below.get(key, [])
-            if version and len(held) >= store.VERSIONS_PER_KEY and version < held[0].version:
-                short.setdefault(version, []).append(key)
+        short: dict[int, set[KeyId]] = {}
+        for key, version in named:
+            held = versions.get(key, [])
+            if len(held) >= store.VERSIONS_PER_KEY and version < held[0].version:
+                short.setdefault(version, set()).add(key)
         for version, keys in short.items():
-            again = await store.versions_at(org, namespace, keys, version, scope=scope, text=False)
-            for key, held in again.items():
-                seen = {r.version for r in below[key]}
-                below[key] = [*below[key], *(r for r in held if r.version not in seen)]
+            # Every version asked of these keys is named again: one this read holds
+            # below its bound keeps its text whichever read reaches it first.
+            again = [target for target in named if target[0] in keys]
+            lower = await store.versions_naming(org, namespace, again, version, scope=scope)
+            for key, held in lower.items():
+                seen = {r.version for r in versions[key]}
+                versions[key] = sorted(
+                    [*versions[key], *(r for r in held if r.version not in seen)],
+                    key=lambda r: r.version,
+                    reverse=True,
+                )
         bounds, heads, registration = await store.bounds_and_heads(
             org, namespace, ids, highest, scope=scope
         )
-    # The versions asked, whole, then each key's other versions with no text.
-    versions: dict[KeyId, list[MemoryRow]] = {}
-    for (key, _), row in rows.items():
-        versions.setdefault(key, []).append(row)
-    for key, held in below.items():
-        versions.setdefault(key, []).extend(r for r in held if (key, r.version) not in rows)
     content = _Content(
         {target: target[0] for target in asked}, versions, bounds, heads, registration
     )

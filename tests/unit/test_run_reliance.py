@@ -433,7 +433,7 @@ def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, l
     monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
     monkeypatch.setattr(store, "ladder", statement("ladder", (held, False)))
     monkeypatch.setattr(store, "shared_ladder", statement("shared ladder", ({}, False)))
-    monkeypatch.setattr(store, "version_rows", statement("versions", {}))
+    monkeypatch.setattr(store, "versions_naming", statement("versions", {}))
     monkeypatch.setattr(store, "bounds_and_heads", statement("heads", ({}, {}, None)))
     monkeypatch.setattr(past_time, "_fence_and_sizes", statement("ledger", (past_time.Fence(), {})))
     monkeypatch.setattr(past_time, "_refused", statement("probe", set()))
