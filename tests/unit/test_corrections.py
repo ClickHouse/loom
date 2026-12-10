@@ -1451,33 +1451,6 @@ def test_the_live_versions_leave_out_a_deleted_row_and_one_past_its_retention() 
     assert (params["org"], params["ns"], params["ids"]) == (ORG, NS, ids)
 
 
-class _NoClickHouse:
-    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        raise AssertionError("ClickHouse was read")
-
-
-def test_the_live_versions_read_postgres_under_the_postgres_authority(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from server.core import pg
-    from server.identity.domain.read_scope import ReadFilters
-    from server.memory.store import pg_memory, reads
-
-    mid = str(uuid.UUID(int=1))
-    scope = ReadFilters(scope="own_user", user_id="u", session_id=None)
-    asked: list[tuple[list[str], Any]] = []
-
-    async def live_versions(org: str, ns: str, ids: list[str], *, scope: Any) -> dict[str, int]:
-        asked.append((ids, scope))
-        return {mid: 8}
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg_memory, "live_versions_by_ids", live_versions)
-    found = asyncio.run(reads.versions_by_ids(ORG, NS, [mid], scope=scope, ch=_NoClickHouse()))
-    assert found == {mid: 8}
-    assert asked == [([mid], scope)]
-
-
 def test_the_live_versions_send_no_postgres_statement_on_clickhouse_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

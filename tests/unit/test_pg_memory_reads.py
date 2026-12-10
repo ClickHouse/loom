@@ -299,7 +299,7 @@ async def test_live_versions_by_ids_reads_the_scoped_live_heads(fake: _PG) -> No
         {"memory_id": uuid.UUID(a), "version": 7, "lapsed": False},
         {"memory_id": uuid.UUID(b), "version": 4, "lapsed": True},
     ]
-    found = await pg_memory.live_versions_by_ids("o", "n", [a, b, "not-a-uuid"], scope=OWN_SESSION)
+    found = await pg_memory.live_versions_by_ids("o", "n", [a, b], scope=OWN_SESSION)
     # A lapsed `high` head is absent, as a read by id serves it to nobody.
     assert found == {a: 7}
     sql, args = fake.only()
@@ -315,7 +315,6 @@ async def test_live_versions_by_ids_reads_the_scoped_live_heads(fake: _PG) -> No
 async def test_live_versions_by_ids_sends_nothing_it_cannot_store(fake: _PG) -> None:
     mid = str(uuid.uuid4())
     assert await pg_memory.live_versions_by_ids("o", "n", [], scope=WHOLE_NAMESPACE) == {}
-    assert await pg_memory.live_versions_by_ids("o", "n", ["x"], scope=WHOLE_NAMESPACE) == {}
     assert await pg_memory.live_versions_by_ids(NUL, "n", [mid], scope=WHOLE_NAMESPACE) == {}
     assert await pg_memory.live_versions_by_ids("o", NUL, [mid], scope=WHOLE_NAMESPACE) == {}
     assert fake.calls == []

@@ -2169,12 +2169,7 @@ async def live_versions_by_ids(
     the id, in one statement. An id with no head, or whose head is a `high` row past its
     retention, is absent: a read by id serves neither, and an older copy of the id under
     another key does not stand in for the lapsed head."""
-    ids = []
-    for mid in memory_ids:
-        try:
-            ids.append(UUID(mid))
-        except ValueError:
-            continue
+    ids = [UUID(mid) for mid in memory_ids]
     if not ids or pg.unstorable(org) or pg.unstorable(namespace):
         return {}
     args: list[Any] = [ids, org, namespace]
@@ -2182,7 +2177,7 @@ async def live_versions_by_ids(
     where += _scope_sql(scope, args) + _live_sql(include_tombstoned=False, include_expired=True)
     rows = await pg.fetch(
         "SELECT DISTINCT ON (memory_id) memory_id, version, "
-        f"row->>'sensitivity' = 'high' AND {_EXPIRED} AS lapsed "
+        f"row->>'sensitivity' IS NOT DISTINCT FROM 'high' AND {_EXPIRED} AS lapsed "
         f"FROM loom.memory_current WHERE {where} ORDER BY memory_id, version DESC",
         *args,
     )

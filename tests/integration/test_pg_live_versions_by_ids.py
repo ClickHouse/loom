@@ -75,6 +75,8 @@ async def test_each_version_is_the_one_a_read_by_id_serves(conn: Any) -> None:
     gone = await _head(conn, "gone", 3, tombstoned_at="2026-01-01T00:00:00")
     lapsed = await _head(conn, "lapsed", 2, sensitivity="high", expires_at=PAST)
     kept = await _head(conn, "kept", 5, sensitivity="high", expires_at=AHEAD)
+    # past its expiry with no stored sensitivity: not `high`, so not lapsed
+    expired = await _head(conn, "expired", 10, expires_at=PAST)
     theirs = await _head(conn, "theirs", 4, user="u2")
     elsewhere = await _head(conn, "elsewhere", 6, ns="m")
     # one id restored under a second key: the newest head answers
@@ -86,7 +88,7 @@ async def test_each_version_is_the_one_a_read_by_id_serves(conn: Any) -> None:
     await _head(conn, "shadow-old", 1, memory_id=shadowed)
     await _head(conn, "shadow-new", 9, memory_id=shadowed, sensitivity="high", expires_at=PAST)
 
-    ids = [live, gone, lapsed, kept, theirs, elsewhere, str(back), str(shadowed)]
+    ids = [live, gone, lapsed, kept, expired, theirs, elsewhere, str(back), str(shadowed)]
     for scope in (WHOLE_NAMESPACE, OWN_USER, OWN_SESSION):
         expected = {}
         for mid in ids:
@@ -96,6 +98,6 @@ async def test_each_version_is_the_one_a_read_by_id_serves(conn: Any) -> None:
         found = await pg_memory.live_versions_by_ids("o", "n", ids, scope=scope)
         assert found == expected, scope
     whole = await pg_memory.live_versions_by_ids("o", "n", ids, scope=WHOLE_NAMESPACE)
-    assert whole == {live: 7, kept: 5, theirs: 4, str(back): 8}
+    assert whole == {live: 7, kept: 5, expired: 10, theirs: 4, str(back): 8}
     own = await pg_memory.live_versions_by_ids("o", "n", ids, scope=OWN_USER)
-    assert own == {live: 7, kept: 5, str(back): 8}
+    assert own == {live: 7, kept: 5, expired: 10, str(back): 8}

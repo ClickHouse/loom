@@ -194,7 +194,7 @@ record was written again; compare the content to learn whether it differs.
 
 A memory row's revision is read from the store its read by id reads: Postgres under the
 Postgres memory authority, ClickHouse otherwise. A stage and a later reader of the
-correction therefore compare versions from the same store, in either mode.
+correction therefore compare versions from the same store.
 
 A read issues one statement for the correction, one for all its reports, one for all its
 memory rows and one for all its documents, and one read for each run, gap and reflection,
