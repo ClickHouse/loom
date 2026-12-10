@@ -315,7 +315,9 @@ async def _advice(
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return ProposalPolicy(min_passes=2)
 
-    async def _graded(_ch: Any, _org: str, _ns: str, keys: list[str], _scope: Any) -> Any:
+    async def _graded(
+        _ch: Any, _org: str, _ns: str, keys: list[str], _scope: Any, **_k: Any
+    ) -> Any:
         return dict.fromkeys(keys, proposals.GradedCounts(passes=2))
 
     rows = [
