@@ -59,11 +59,12 @@ def register_knowledge_schema_checks_cli(ksub: Any) -> None:
         help="Only checks in this state, such as drift or never_run; repeatable",
     )
     p_list.set_defaults(func=_cmd_list)
-    p_run = csub.add_parser(
-        "run",
-        help="Run one target's schema check against its source, or with --all every "
-        "check the namespace lists, one at a time (knowledge.schema_checks.run). " + _EXIT_CODES,
+    run_help = (
+        "Run one target's schema check against its source, or with --all every "
+        "check the namespace lists, one at a time (knowledge.schema_checks.run). " + _EXIT_CODES
     )
+    # The description puts the exit codes on the command's own help page.
+    p_run = csub.add_parser("run", help=run_help, description=run_help)
     _common(p_run, "The namespace whose schema checks are run")
     p_run.add_argument(
         "target_key",
@@ -150,19 +151,17 @@ class _Calls:
         return post_op(self._url, op, request, self._token, timeout)
 
     def listed(self, states: list[str]) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
-        """The list's items and counts as served, or None once the failure is printed.
-        A 200 whose `items` is not a list of objects is not the op's answer."""
+        """The list's items and counts as served, or None once the failure is printed."""
         status, out = self.send(_LIST, {"state": states} if states else {})
         items = out.get("items")
-        if status == 200 and not (
-            isinstance(items, list) and all(isinstance(i, dict) for i in items)
-        ):
+        if status == 200 and isinstance(items, list) and all(isinstance(i, dict) for i in items):
+            counts = out.get("counts")
+            return items, counts if isinstance(counts, dict) else {}
+        if status == 200:
+            # A 200 whose `items` is not a list of objects is not the op's answer.
             status, out = 0, {"detail": "the answer holds no list of checks"}
-        if status != 200 or not isinstance(items, list):
-            print(_failure(_LIST, status, out), file=sys.stderr)
-            return None
-        counts = out.get("counts")
-        return items, counts if isinstance(counts, dict) else {}
+        print(_failure(_LIST, status, out), file=sys.stderr)
+        return None
 
 
 def _calls(args: argparse.Namespace) -> _Calls | None:

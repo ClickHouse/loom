@@ -7374,7 +7374,7 @@
             "run": {
              "prog": "loom knowledge schema-checks run",
              "usage": null,
-             "description": null,
+             "description": "Run one target's schema check against its source, or with --all every check the namespace lists, one at a time (knowledge.schema_checks.run). Exit codes, the highest any check gave: 0 every check passed, or none is attached; 1 the command stopped before the end; 2 a wrong command line or no token; 3 a check answered unable; 4 a check was not run; 5 a check answered drift.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
