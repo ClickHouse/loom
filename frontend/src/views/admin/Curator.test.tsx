@@ -656,6 +656,19 @@ describe("CuratorPanel", () => {
     act(() => useStore.setState({ pendingDocSourceUri: null }));
   });
 
+  it("says the reported documents are the first when the table is as long as the tab asked for", async () => {
+    // Fails when a table cut at the tab's limit reads as every reported document.
+    const documents = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ source_uri: `handbook/page-${i}.md`, count: 1, ref: `r-${i}` }));
+    const said = () => within(card("Needs a second look")).queryByText("The first 20 documents are listed.");
+    await show(reported({ reports: { ...NO_REPORTS, outdated: 30, documents: documents(20) } }));
+    expect(said()).toBeInTheDocument();
+    // The sentence of a cut list of facts is not drawn for the documents.
+    expect(within(card("Needs a second look")).queryByText("The first 20 are listed.")).toBeNull();
+    await showNext(reported({ reports: { ...NO_REPORTS, outdated: 19, documents: documents(19) } }));
+    expect(said()).toBeNull();
+  });
+
   it("links the open report counts to the Reports tab", async () => {
     // Fails when a kind's count is dropped, when the oldest report's age is not said, or
     // when the line no longer leads to the Reports tab.

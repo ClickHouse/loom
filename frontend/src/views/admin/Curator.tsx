@@ -550,6 +550,10 @@ function ReportedDocuments({ reports }: { reports: CuratorReports }) {
           ],
         }))}
       />
+      {/* The answer carries no total: a table as long as the tab asked for may be cut. */}
+      {reports.documents.length >= LISTED && (
+        <p className="mt-2 text-xs text-text-muted">The first {fmtInt(LISTED)} documents are listed.</p>
+      )}
     </div>
   );
 }
