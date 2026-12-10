@@ -60,8 +60,9 @@ flowchart LR
    two reads it reads again, and after three tries it answers `BACKEND_UNAVAILABLE`. A
    ledger row dated before the previous month, or whose insert committed more than 70
    seconds after ClickHouse took it, is never folded: `loom.cost.rollup_missed_rows`
-   counts them. Budgets read the ledger and are unaffected. Any other dimension needs a
-   ledger scan.
+   counts them. Budgets read their own hourly roll-up
+   ([the spend read](../../architecture/cost-budgets.md#the-spend-read)) and are
+   unaffected. Any other dimension needs a ledger scan.
 
 ## `cost.summary`
 
