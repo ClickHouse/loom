@@ -70,7 +70,7 @@ async def test_the_identity_read_returns_only_the_memories_of_the_batch(tmp_path
 
 @pytest.fixture
 def fold_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    async def _no_acted(_ch: Any, _result: Any) -> None:
+    async def _no_acted(_ch: Any, _result: Any, **_kw: Any) -> None:
         pass
 
     usage_fold.reset_watermark()
