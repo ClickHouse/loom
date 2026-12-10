@@ -428,10 +428,13 @@ The workers pods prefer different zones, then different nodes, and the zone is o
 preference (`ScheduleAnyway`, whatever `topologySpread.whenUnsatisfiable` says). A zonal
 claim (gp3) fixes its pod's zone once bound, so the spread weighs in only when a claim is
 first placed, and node fit can put both claims in one zone, where every later rollout keeps
-them. Each claim's zone is in its volume's node affinity:
+them. Each claim's zone is in its volume's node affinity. PersistentVolumes are
+cluster-scoped, so reading them takes cluster-scope read access, which the `admin` and
+`edit` roles of a namespace do not grant; ask someone who has it if you lack it. The `NS`
+column tells apart the claims of releases of the same name in different namespaces:
 
 ```bash
-kubectl get pv -o custom-columns='CLAIM:.spec.claimRef.name,ZONE:.spec.nodeAffinity.required.nodeSelectorTerms[*].matchExpressions[*].values[*]'
+kubectl get pv -o custom-columns='NS:.spec.claimRef.namespace,CLAIM:.spec.claimRef.name,ZONE:.spec.nodeAffinity.required.nodeSelectorTerms[*].matchExpressions[*].values[*]'
 ```
 
 With both claims in one zone, a loss of that zone stops the workers. To move one, delete its
