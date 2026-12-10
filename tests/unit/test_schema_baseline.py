@@ -218,6 +218,7 @@ def test_the_journal_files() -> None:
         "169_blob_upload_location.sql",
         "170_agent_spend_hourly.sql",
         "171_retention_stamps.sql",
+        "172_usage_meter.sql",
     ]
 
 

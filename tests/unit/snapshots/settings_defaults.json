@@ -1400,6 +1400,7 @@
  "trusted_proxies": "127.0.0.1",
  "usage_fold_enabled": true,
  "usage_fold_interval_seconds": 300,
+ "usage_meter_flush_interval_s": 60.0,
  "vector_codes_state_probe_seconds": 60,
  "vector_search_quantized_codes": true,
  "vector_search_quantized_fetch_multiplier": 3.0,

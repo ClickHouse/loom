@@ -136,6 +136,10 @@ async def _shutdown_drains(lease: Any, supervisor: Any, emitter: Any) -> None:
     producers = tuple(retirement.get_gate().producers)
     if producers:
         await asyncio.gather(*producers, return_exceptions=True)
+    # After the last request and producer, before the exporter's final export.
+    from server.observability import usage_meter
+
+    await usage_meter.drain()
     _otel.shutdown()
     from server.clients import _http as _http_clients
 

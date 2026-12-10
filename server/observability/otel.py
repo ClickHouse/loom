@@ -52,6 +52,7 @@ _tracer_provider: Any = None
 _logger_provider: Any = None
 _log_handler: Any = None
 _meter_provider: Any = None
+_metrics_started = False
 _request_counter: Any = None
 _request_duration: Any = None
 _request_errors: Any = None
@@ -280,7 +281,7 @@ def _make_metric_exporter(exporter_mode: str, endpoint: str) -> Any:
 def _init_metrics(resource: Any, exporter_mode: str, endpoint: str) -> None:
     """The MeterProvider, the per-op request instruments, the domain metrics and
     the state gauges. Never raises: metrics must not stop startup."""
-    global _meter_provider
+    global _meter_provider, _metrics_started
     try:
         from opentelemetry import metrics
         from opentelemetry.sdk.metrics import MeterProvider
@@ -297,6 +298,7 @@ def _init_metrics(resource: Any, exporter_mode: str, endpoint: str) -> None:
             views=_quality_histogram_views(),
         )
         metrics.set_meter_provider(_meter_provider)
+        _metrics_started = True
         # The scope name stays "loom.handlers": dashboards and alerts filter on it.
         meter = metrics.get_meter("loom.handlers")
         init_request_instruments(meter)
@@ -377,6 +379,12 @@ def _instrument_http(app: Any | None, exporter_mode: str, endpoint: str) -> None
         HTTPXClientInstrumentor().instrument()
     except Exception as e:  # noqa: BLE001 — httpx spans are optional
         log.warning("HTTPXClientInstrumentor failed: %s", e)
+
+
+def metrics_on() -> bool:
+    """Whether this process exports metrics (`_init_metrics` made its provider), even
+    after `shutdown` flushed them."""
+    return _metrics_started
 
 
 def shutdown() -> None:
