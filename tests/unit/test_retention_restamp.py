@@ -314,7 +314,7 @@ async def test_an_org_default_row_carries_every_column(monkeypatch: pytest.Monke
 
     from server.storage import retention_admission
 
-    monkeypatch.setattr(org_retention, "_refuse_before_switch", no_refusal)
+    monkeypatch.setattr(org_retention, "_refuse_unsupported", no_refusal)
     monkeypatch.setattr(org_retention, "one_org", lambda org: None)
     monkeypatch.setattr(org_retention, "caller", lambda: ("admin", None))
     monkeypatch.setattr(org_retention, "get_client", lambda: None)
@@ -636,6 +636,38 @@ async def test_the_backfill_records_its_range_and_resumes_at_its_stored_end(
     assert await retention_backfill.backfill_step(None, issued) == "finished"
     assert ("o", "z") not in world.ledger
     assert directory.markers[-1].finished and directory.markers[-1].issued_tag == ""
+
+
+@pytest.mark.asyncio
+async def test_an_org_default_counts_only_in_the_range_that_starts_the_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org's earlier range may carry its older default, so a range that starts
+    inside the org leaves the change pending for the org-wide restamp."""
+    from server.erasure.workers import retention_backfill
+
+    world = _World(monkeypatch)
+    for name in ("submit_mutation", "latest_mutation", "kill_mutation"):
+        monkeypatch.setattr(retention_backfill, name, getattr(world, name))
+    item = backfill_store.Item
+    old = NOW - timedelta(days=1)
+    first = backfill_store.Range(("", ""), ("o", "m"), (), (item("o", "", 30, old),))
+    inside = backfill_store.Range(
+        ("o", "m"), None, (item("o", "p", 7, old),), (item("o", "", 400, old),)
+    )
+    _Directory(monkeypatch, first, inside)
+    done = {"is_done": 1, "create_time": NOW}
+
+    issued = _marker(next_org="o", next_namespace="m", issued_tag="t", issued_at=NOW)
+    world.mutations["t"] = done
+    assert await retention_backfill.backfill_step(None, issued) == "finished"
+    assert world.ledger[("o", "p")].done_changed_at == old
+    assert ("o", "") not in world.ledger
+
+    starts = _marker(issued_tag="s", issued_at=NOW, issued_hi_org="o", issued_hi_namespace="m")
+    world.mutations["s"] = done
+    assert await retention_backfill.backfill_step(None, starts) == "submitted"
+    assert world.ledger[("o", "")].done_changed_at == old
 
 
 @pytest.mark.asyncio

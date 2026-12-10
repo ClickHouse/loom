@@ -167,10 +167,15 @@ async def _cover(ch: Any, marker: store.Marker, created: Any) -> None:
     """Record in the ledger each change of the finished range the statement wrote: every
     one made an eligibility delay before it was submitted, so no row stamped from an
     older value can land after it, and it was in the range as the statement read it. A
-    later one stays pending."""
+    later one stays pending.
+
+    An org default counts only in the range that starts the org: a range that starts
+    inside it writes the default too, but the org's earlier ranges may carry an older
+    one, so a change after those stays pending for the org-wide restamp."""
     r = await store.range_at(marker.stamp, marker.lo, marker.issued_hi, ch=ch)
     cutoff = read_time(created) - timedelta(seconds=retention_state.eligibility_delay_s())
-    changed = [i for i in (*r.pairs, *r.orgs) if EPOCH < i.changed_at <= cutoff]
+    orgs = [i for i in r.orgs if (i.org, "") >= marker.lo]
+    changed = [i for i in (*r.pairs, *orgs) if EPOCH < i.changed_at <= cutoff]
     if not changed:
         return
     found = await store.ledger_rows(marker.table, [(i.org, i.namespace) for i in changed], ch=ch)

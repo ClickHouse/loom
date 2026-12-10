@@ -16,7 +16,8 @@ published snapshot (`deployment_config.check`) and runs the `on_beat` read (the
 workers lease, `leader.read_holder`).
 
 The table is KeeperMap, one key per process that the leader sweeps an hour after
-it stops beating.
+it stops beating, except the newest key of each schema version, kept for good so
+`read_below` can tell when an older build last ran.
 
 Each beat also writes the process's `loom.cell_heartbeats` row (its `LOOM_CELL`,
 tenancy mode, fingerprint and the keys beside it, `cell_row`), the values the `loom cell`
@@ -55,7 +56,8 @@ QUERY_TAG = "instances.heartbeat"
 
 # A row is live while its last beat is younger than this many intervals.
 _LIVE_INTERVALS = 3
-# How often the leader drops the KeeperMap keys of processes gone an hour.
+# How often the leader drops the KeeperMap keys of processes gone an hour, all but the
+# newest of each schema version.
 _PRUNE_EVERY_S = 600.0
 # How old a row's last beat is before the leader drops its key. A contract across builds,
 # not a tunable: attach reads stopped rows back that far (`read_recent`) while the leader

@@ -3315,9 +3315,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      N-1 process holds the lease does its clause leave the org defaults out, and those
      rows follow the table default. Before a rollback, set `retention_days` on those
      namespaces where the table default is shorter than the org's.
-     `tests/unit/test_retention_fixed_clause.py`, `tests/unit/test_retention_restamp.py`
-     and `tests/integration/test_retention_restamp.py` check N's side, and the
-     mixed-version gate does not check this rule.
+     `tests/unit/test_retention_fixed_clause.py`, `tests/unit/test_retention_restamp.py`,
+     `tests/integration/test_retention_restamp.py` and `tests/integration/test_instances.py`
+     check N's side, and the mixed-version gate does not check this rule.
 
 178. **A delegated token's first admin grant and join offer** (no migration): a namespace
      a delegated token creates (`code.repo.add`, `code.repo.add_branch`,

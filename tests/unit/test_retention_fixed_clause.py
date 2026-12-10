@@ -379,7 +379,7 @@ async def test_an_org_default_is_refused_on_a_clickhouse_only_deployment(
     from server.identity.app import org_retention
 
     with pytest.raises(PreconditionFailedError, match="Postgres memory authority"):
-        await org_retention._refuse_before_switch(_NoReads())
+        await org_retention._refuse_unsupported(_NoReads())
 
 
 @pytest.mark.stamp_clauses
@@ -394,15 +394,10 @@ async def test_an_org_default_beside_an_older_build_is_refused_for_that_reason(
     async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
         return 1_000, True
 
-    async def warm(ch: Any, settings_obj: Any) -> frozenset[str]:
-        return frozenset()
-
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(instances, "read_below", read_below)
-    monkeypatch.setattr(retention_overrides, "warm_volume_tables", warm)
-    # No table reads its stamps beside it; the caller is told why, not "still backfilling".
     with pytest.raises(PreconditionFailedError, match="older build is live"):
-        await org_retention._refuse_before_switch(_NoReads())
+        await org_retention._refuse_unsupported(_NoReads())
 
 
 def _row(org: str, namespace: str, days: int, org_days: int, age_days: int) -> dict[str, Any]:

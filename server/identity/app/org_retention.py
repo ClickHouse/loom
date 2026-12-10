@@ -42,7 +42,7 @@ async def handle_org_set_retention(input: OrgSetRetentionInput) -> OrgRetentionO
     by, _ = caller()
     ch = get_client()
     try:
-        await _refuse_before_switch(ch)
+        await _refuse_unsupported(ch)
         async with org_retention_change(input.org):
             current = await repo.org_row(input.org, ch=ch) or {}
             old = int(current.get("retention_days") or 0)
@@ -87,7 +87,7 @@ async def handle_org_set_retention(input: OrgSetRetentionInput) -> OrgRetentionO
     return out
 
 
-async def _refuse_before_switch(ch: Any) -> None:
+async def _refuse_unsupported(ch: Any) -> None:
     from server.storage import retention_state
 
     if not retention_state.stamped_clauses():
