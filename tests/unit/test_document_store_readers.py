@@ -63,6 +63,8 @@ READS: dict[str, frozenset[str]] = {
     "knowledge.store.documents": frozenset(
         {
             "committed_lists",
+            "copies_owed",
+            "copies_owed_at",
             "current_document_counts",
             "current_document_tally",
             "document_heads",
@@ -92,6 +94,8 @@ READS: dict[str, frozenset[str]] = {
             "heads",
             "held_sources",
             "owed_ending",
+            "owed_heads",
+            "owed_heads_at",
             "owed_originals",
             "parked_count",
             "publication_may_land",
@@ -283,6 +287,8 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.restore._write_back": "writer",
     "knowledge.app.restore_reconcile.held_sources": "offline",
     "knowledge.app.restore_reconcile.hold_documents_behind": "offline",
+    "knowledge.app.source_retirements._owed": "retirement and sync",
+    "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements._settled": "retirement and sync",
     "knowledge.app.source_sync._may_write": "retirement and sync",
     "knowledge.app.source_sync_connected.turn": "retirement and sync",
