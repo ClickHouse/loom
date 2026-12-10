@@ -624,6 +624,14 @@ Without it, the new pods stop at their preflight:
     creates on the first cell. The next release treats every create as `any_cell` and
     ignores the key, and requires every first cell on this build first; the release after it
     drops the key ([where new orgs go](../architecture/cells.md#where-new-orgs-go)).
+22. A deployment of the Postgres authority that moves to a build writing the `unmarked`
+    hint rows of `loom.memory_refusals` (`031_memory_refusals_unmarked.sql`) upgrades
+    from v1.4.2 or later, and never rolls back to v1.4.1 or older afterwards. Those
+    builds store a deleted text longer than eight tokens without its `anchored` mark,
+    and the migration that gives each such row its hint runs once, before the newer
+    build serves: a row an older build stores after it has no hint
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 185). From v1.4.1 or
+    older, upgrade to v1.4.2 first.
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in

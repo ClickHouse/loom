@@ -1013,6 +1013,23 @@ async def test_org_admin_rows_grant_revoke_and_grant_again(first_cell: Any) -> N
     assert await org_admins.is_admin("acme", "ann")
 
 
+async def test_jit_walks_past_a_name_holding_a_live_postgres_admin_row(
+    first_cell: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.auth import jit
+
+    async def _no_account(org: str, namespace: str) -> None:
+        return None  # the registry, in ClickHouse, holds no account under any name
+
+    monkeypatch.setattr(jit, "registry_row", _no_account)
+    base = jit.account_name("ann@x.com")
+    await pg.execute("INSERT INTO loom.tenancy (org) VALUES ('acme') ON CONFLICT DO NOTHING")
+    await org_admins.grant("acme", base)
+    assert await jit.free_name("acme", "ann@x.com", base) == (jit.Name.FREE, f"{base}-2")
+    await org_admins.revoke("acme", base)
+    assert await jit.free_name("acme", "ann@x.com", base) == (jit.Name.FREE, base)
+
+
 async def test_a_reissue_names_the_claim_version_it_is_not(first_cell: Any) -> None:
     from server.auth import org_claims
 
