@@ -1112,6 +1112,7 @@
  "ops_procedure_plane_min_pairs": 20,
  "ops_procedure_plane_retention_warn": 0.5,
  "ops_procedure_plane_window_days": 7,
+ "org_host_suffix": "",
  "org_owner_claim_ttl_hours": 72,
  "org_registry_required": false,
  "org_reserved_names": "",
