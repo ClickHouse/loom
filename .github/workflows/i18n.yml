@@ -124,8 +124,12 @@ jobs:
       - name: Install the documentation builder
         # npm 10, bundled with Node 22, misses the css-what override on svgo's and node-html-parser's copies.
         run: |
-          npm ci --prefix .github/npm --ignore-scripts --no-audit --no-fund
-          .github/npm/node_modules/.bin/npm ci --prefix docs
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            --retry 2 --retry-all-errors --retry-max-time 85 --connect-timeout 10 --max-time 40 \
+            https://registry.npmjs.org/npm/-/npm-11.21.3.tgz --output "$RUNNER_TEMP/npm.tgz"
+          echo "e427fe8c4f9772d6e11ffce338ea970be8adcbb79e73f4e4938425dfcb5feb0fb586da76c183c7984e1cd51d44b370d8db6ec0735e3e48bae5609c2406271b4e  $RUNNER_TEMP/npm.tgz" | sha512sum --check --strict
+          tar -xzf "$RUNNER_TEMP/npm.tgz" -C "$RUNNER_TEMP"
+          node "$RUNNER_TEMP/package/bin/npm-cli.js" ci --prefix docs
       - name: Merge the successful exact head
         env:
           GH_TOKEN: ${{ github.token }}

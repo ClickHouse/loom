@@ -1,8 +1,0 @@
-{
-  "name": "loom-github-npm",
-  "private": true,
-  "version": "0.0.0",
-  "dependencies": {
-    "npm": "11.21.3"
-  }
-}

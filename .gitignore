@@ -26,7 +26,6 @@ secrets.json
 frontend/node_modules/
 /node_modules/
 docs/node_modules/
-.github/*/node_modules/
 docs/.blume/
 docs/.blume-content/
 docs/.vercel/

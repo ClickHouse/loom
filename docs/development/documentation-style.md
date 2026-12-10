@@ -111,7 +111,6 @@ The SDK op tables (`sdk/python/loom/ops.py`, `sdk/typescript/src/generated/ops.t
 make format                                   # Prettier formats the Markdown, ruff its Python blocks
 uv run pytest tests/unit/test_doc_links.py tests/unit/test_public_copy.py -q
 python scripts/codegen/docs_reference.py --check
-npm ci --prefix .github/npm --ignore-scripts   # npm 11; npm 10 misses the css-what override in docs/
-.github/npm/node_modules/.bin/npm ci --prefix docs   # use this npm for any install in docs/
+npx --yes npm@11.21.3 ci --prefix docs         # any install in docs/ needs npm 11: npm 10 misses the css-what override
 npm --prefix docs run build                    # builds the deployed documentation site
 ```
