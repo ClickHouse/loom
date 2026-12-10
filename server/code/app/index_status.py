@@ -373,12 +373,14 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
     # counts are change-driven: cached while the watermarks in `state` match
     from server.code.store.index import counts_fingerprint
 
+    shipped = externally_indexed(cfg)
     counts = await repo.table_counts(
         org,
         ns,
-        fingerprint=counts_fingerprint(state),
+        fingerprint=counts_fingerprint(state, shipped=shipped),
         max_age_s=_counts_max_age_s(state),
         shared_state=state.get("table_counts"),
+        keep=not shipment_unfinished(state, external=shipped),
     )
 
     def val(key: str) -> str:
@@ -1065,19 +1067,23 @@ _coverage_cache: dict[tuple[str, str], _CoverageEntry] = {}
 
 
 async def _coverage_cached(
-    repo: Any, org: str, ns: str, state: IndexState
+    repo: Any, org: str, ns: str, state: IndexState, *, shipped: bool = False
 ) -> tuple[dict[str, Any], dict[str, int] | None]:
     """`repo.coverage` + `repo.coverage_gaps`, remembered per (org, ns) while the counts
     fingerprint of `state` matches and the entry is younger than the counts max age (60 s while
     an index builds, 10 min steady). The gap counts are None when their queries failed — the
     page renders without the gaps row, nothing is published, and the entry is kept only
     `PROBE_ERROR_TTL_S`, so the next read after it computes again; a row another process
-    published in that time answers at once."""
+    published in that time answers at once. `shipped`: an entry another Loom instance
+    indexes, keyed by its shipment marks too (`_unkept_coverage` while one is half
+    applied)."""
     from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
     from server.code.store.index import counts_fingerprint, parse_shared_coverage
 
+    if shipment_unfinished(state, external=shipped):
+        return await _unkept_coverage(repo, org, ns, state)
     key = (org, ns)
-    fp = counts_fingerprint(state)
+    fp = counts_fingerprint(state, shipped=shipped)
     hit = _coverage_cache.get(key)
     now = time.monotonic()
     max_age_s = _counts_max_age_s(state)
@@ -1114,6 +1120,26 @@ async def _coverage_cached(
     return cov, gap_counts
 
 
+async def _unkept_coverage(
+    repo: Any, org: str, ns: str, state: IndexState
+) -> tuple[dict[str, Any], dict[str, int] | None]:
+    """The coverage while a shipment is half applied, whose rows are of two commits: the
+    row the last applied batch published, whatever key it was published under, and with
+    none the counts computed now. Nothing is remembered or published."""
+    from server.code.store.index import parse_shared_coverage
+
+    row = state.get("coverage")
+    published = parse_shared_coverage(row, str((row or {}).get("detail") or ""))
+    if published is not None:
+        return published
+    cov = await repo.coverage(org, ns)
+    try:
+        return cov, await repo.coverage_gaps(org, ns)
+    except Exception as e:  # noqa: BLE001 — the page renders without its gaps row
+        degradations.partial("code_index", "coverage_gaps_unread", e)
+        return cov, None
+
+
 async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
     """Report how much of a repository the index covers at its head: per language, per tier, and the
     gaps."""
@@ -1132,7 +1158,7 @@ async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
     # the rows of a half-applied shipment are of two commits: they are as of neither
     unfinished = shipment_unfinished(state, external=external)
     head = "" if unfinished else state_value(state, "git_head")
-    cov, gap_counts = await _coverage_cached(repo, org, ns, state)
+    cov, gap_counts = await _coverage_cached(repo, org, ns, state, shipped=external)
     gaps: CodeCoverageGaps | None = None
     if gap_counts is not None:
         gaps = gaps_from_counts(CodeCoverageGaps, gap_counts)

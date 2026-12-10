@@ -515,6 +515,21 @@ async def test_a_symbol_that_moved_between_two_files_of_a_round_stays_live(
 # -- one batch --------------------------------------------------------------------------
 
 
+async def test_the_counts_of_a_snapshot_of_the_head_s_own_commit_are_published_anew(
+    env: Any,
+) -> None:
+    """The counts a batch publishes are keyed by the entry's watermarks and its shipment
+    marks: a complete snapshot of the commit the index is at publishes under another key
+    than the one before, so no reader keeps the counts of the rows it replaced."""
+    records = [_file("src/a.py", "f")]
+    assert await _apply(env, _ship(env, 1, records)) == "applied"
+    assert await _apply(env, _ship(env, 2, records)) == "applied"
+    first, second = env.store.fingerprints[:2], env.store.fingerprints[2:]
+    assert first[0] == first[1] and second[0] == second[1]
+    assert first[0].startswith(C) and second[0].startswith(C)
+    assert first[0].endswith(f"|{_id(1)}|") and second[0].endswith(f"|{_id(2)}|")
+
+
 async def test_a_complete_snapshot_retires_the_paths_it_does_not_list(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

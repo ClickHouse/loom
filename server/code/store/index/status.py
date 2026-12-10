@@ -12,7 +12,12 @@ import time
 from typing import Any
 
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
-from server.code.domain.index.state import IndexState, StateEntry
+from server.code.domain.index.state import (
+    SHIPMENT_KEY,
+    SHIPMENT_UNFINISHED_KEY,
+    IndexState,
+    StateEntry,
+)
 from server.code.store.index.base import CodeRepoBase
 from server.core.vectors.code_tables import code_vector_table
 
@@ -75,10 +80,13 @@ def _json_time(o: Any) -> str:
     return iso() if callable(iso) else str(o)
 
 
-def counts_fingerprint(state: IndexState) -> str:
+def counts_fingerprint(state: IndexState, *, shipped: bool = False) -> str:
     """The watermarks whose move changes the code_* row counts (not the PR
-    cursor — see _COUNTS_KEYS)."""
-    return "|".join(str((state.get(k) or {}).get("value") or "") for k in _COUNTS_KEYS)
+    cursor — see _COUNTS_KEYS). `shipped`: an entry another Loom instance indexes,
+    whose key also holds its shipment marks: a complete snapshot of the head's own
+    commit changes its rows and leaves its head where it was."""
+    keys = (*_COUNTS_KEYS, SHIPMENT_KEY, SHIPMENT_UNFINISHED_KEY) if shipped else _COUNTS_KEYS
+    return "|".join(str((state.get(k) or {}).get("value") or "") for k in keys)
 
 
 def state_fingerprint(state: IndexState) -> str:
@@ -341,8 +349,11 @@ class StatusMixin(CodeRepoBase):
         fingerprint: str | None = None,
         max_age_s: float = 600.0,
         shared_state: StateEntry | None = None,
+        keep: bool = True,
     ) -> dict[str, int]:
-        """Live row counts per code table for one namespace.
+        """Live row counts per code table for one namespace. `keep` false: nothing is
+        remembered or published (a shipment is half applied), and the shared row,
+        when there is one, answers.
 
         `shared_state`: the namespace's `table_counts`
         state entry when the caller already holds its state (`all_state_many`),
@@ -361,7 +372,7 @@ class StatusMixin(CodeRepoBase):
         if fingerprint is None:
             fingerprint = counts_fingerprint(await self.all_state(org, ns))
         key = (org, ns)
-        hit = _COUNTS_CACHE.get(key)
+        hit = _COUNTS_CACHE.get(key) if keep else None
         now = time.monotonic()
         if hit is not None and hit[0] == fingerprint and now - hit[1] < max_age_s:
             return dict(hit[2])
@@ -379,9 +390,10 @@ class StatusMixin(CodeRepoBase):
             else await self._shared_counts(org, ns)
         )
         if shared is not None:
-            _COUNTS_CACHE[key] = (fingerprint, now, dict(shared))
+            if keep:
+                _COUNTS_CACHE[key] = (fingerprint, now, dict(shared))
             return dict(shared)
-        return await self.refresh_table_counts(org, ns, fingerprint=fingerprint)
+        return await self.refresh_table_counts(org, ns, fingerprint=fingerprint, keep=keep)
 
     async def _shared_counts(self, org: str, ns: str) -> dict[str, int] | None:
         try:
@@ -411,13 +423,20 @@ class StatusMixin(CodeRepoBase):
         return {str(k): int(v) for k, v in parsed.items()}
 
     async def refresh_table_counts(
-        self, org: str, ns: str, *, fingerprint: str | None = None, must_land: bool = False
+        self,
+        org: str,
+        ns: str,
+        *,
+        fingerprint: str | None = None,
+        must_land: bool = False,
+        keep: bool = True,
     ) -> dict[str, int]:
         """Run the seven FINAL scans once and publish the answer as the shared
         `table_counts` row (value = JSON counts, detail = fingerprint) so
         every other process reads a point. Called by the ingest pass after
         it advanced a watermark, and by a reader that found no row.
-        `must_land` as in `refresh_coverage`."""
+        `must_land` as in `refresh_coverage`; `keep` false publishes and remembers
+        nothing."""
         if fingerprint is None:
             fingerprint = counts_fingerprint(await self.all_state(org, ns))
         out: dict[str, int] = {}
@@ -445,6 +464,8 @@ class StatusMixin(CodeRepoBase):
         out["code_chunks"] = chunks["n"]
         out["code_chunks_embedded"] = chunks["embedded"]
         out["code_chunks_embeddable"] = chunks["embeddable"]
+        if not keep:
+            return out
         try:
             await self.set_state(org, ns, "table_counts", json.dumps(out), detail=fingerprint)
         except Exception:  # the local answer is still good, unless it must land

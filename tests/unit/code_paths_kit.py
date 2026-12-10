@@ -324,6 +324,7 @@ class MemoryStore:
         self.parts: dict[tuple[str, str, str], dict[int, tuple[str, str]]] = {}
         self.ledger: dict[str, int] = {}  # merge commit -> merge time
         self.refreshed: list[str] = []
+        self.fingerprints: list[str] = []
         self.fail_inserts_into = ""  # a table whose next insert raises
 
     # -- the index tables ------------------------------------------------------------
@@ -430,12 +431,14 @@ class MemoryStore:
     async def live_path_set(self, org: str, ns: str) -> set[str]:
         return {str(r["path"]) for r in self._read("code_files", org, ns)}
 
-    async def refresh_table_counts(self, org: str, ns: str) -> dict[str, int]:
+    async def refresh_table_counts(self, org: str, ns: str, *, fingerprint: str) -> dict[str, int]:
         self.refreshed.append("table_counts")
+        self.fingerprints.append(fingerprint)
         return {}
 
-    async def refresh_coverage(self, org: str, ns: str) -> Any:
+    async def refresh_coverage(self, org: str, ns: str, *, fingerprint: str) -> Any:
         self.refreshed.append("coverage")
+        self.fingerprints.append(fingerprint)
         return {}, None, None
 
     async def newest_merge_among(self, org: str, ns: str, shas: list[str]) -> int:

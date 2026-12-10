@@ -702,7 +702,7 @@ async def test_the_coverage_report_names_no_commit_while_a_shipment_is_half_appl
             reads.append(sequential_reads_active())
             return dict(state)
 
-    async def counted(repo: Any, org: str, ns: str, state: Any) -> Any:
+    async def counted(repo: Any, org: str, ns: str, state: Any, **kw: Any) -> Any:
         empty = {"files": [], "chunks": [], "symbols": [], "edges": [], "misc": {}}
         return empty, None
 
@@ -768,6 +768,57 @@ async def test_the_fast_tier_lag_is_unknown_while_a_shipment_is_half_applied(
         assert (await index_status._repo_status(_entry(), state=state)).fast_tier_lag == 0
     finally:
         index_status.reset_repo_status_cache()
+
+
+async def test_the_coverage_counts_move_with_a_shipment_of_the_head_s_own_commit() -> None:
+    """The coverage counts are remembered and published under a key. For an entry
+    another Loom instance indexes it holds the shipment marks: after a complete snapshot
+    of the head's own commit the counts are computed again, though the head did not
+    move. While a shipment is half applied nothing is remembered or published, and the
+    row the last applied batch published answers."""
+    import json as _json
+
+    from server.code.app import index_status
+    from server.code.store.index import counts_fingerprint
+
+    cov = {"files": [], "chunks": [], "symbols": [], "edges": [], "misc": {}}
+    refreshed: list[str] = []
+
+    class Repo:
+        async def refresh_coverage(self, org: str, ns: str, *, fingerprint: str) -> Any:
+            refreshed.append(fingerprint)
+            return cov, {"code_files": len(refreshed)}, None
+
+    def state(applied: str, unfinished: str = "", published: str = "") -> dict[str, Any]:
+        row = {"value": _json.dumps({"cov": cov, "gaps": {"code_files": 0}}), "detail": published}
+        return {
+            "git_head": {"value": HEAD},
+            "index_shipment": {"value": applied},
+            "index_shipment_unfinished": {"value": unfinished},
+            "coverage": row,
+        }
+
+    index_status._coverage_cache.clear()
+    try:
+        first = state("batch-1")
+        first["coverage"]["detail"] = counts_fingerprint(first, shipped=True)
+        assert await index_status._coverage_cached(Repo(), ORG, NS, first, shipped=True) == (
+            cov,
+            {"code_files": 0},
+        )
+        # a complete snapshot of the same commit has reached its end: computed again
+        again = state("batch-2", published=first["coverage"]["detail"])
+        got = await index_status._coverage_cached(Repo(), ORG, NS, again, shipped=True)
+        assert got == (cov, {"code_files": 1})
+        assert refreshed == [counts_fingerprint(again, shipped=True)]
+        kept = dict(index_status._coverage_cache)
+
+        half = state("batch-2", unfinished="batch-3", published=refreshed[0])
+        got = await index_status._coverage_cached(Repo(), ORG, NS, half, shipped=True)
+        assert got == (cov, {"code_files": 0})  # the row the last applied batch published
+        assert len(refreshed) == 1 and index_status._coverage_cache == kept
+    finally:
+        index_status._coverage_cache.clear()
 
 
 async def test_a_mirror_command_refuses_an_externally_indexed_entry(
