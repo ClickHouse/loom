@@ -321,7 +321,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `namespace_write_marks` | `AggregatingMergeTree` | `(org, namespace, plane)` |  |  |  |
 | `namespaces` | `ReplacingMergeTree(updated_at)` | `(org, namespace)` | `org` |  |  |
 | `oauth_claims` | `KeeperMap('/loom/oauth_claims')` |  |  |  |  |
-| `oauth_signin_state` | `KeeperMap('/loom/oauth_signin_state', 500000)` |  |  |  |  |
+| `oauth_signin_state` | `KeeperMap('/loom/oauth_signin_state', 2000000)` |  |  |  |  |
 | `oauth_state` | `ReplacingMergeTree(version)` | `(record_type, id)` | `record_type` | `created_at + toIntervalDay(90)` |  |
 | `operator_edges` | `ReplacingMergeTree(created_at)` | `(org, namespace, from_key, to_key, relation)` | `toYYYYMM(created_at)` |  | 1 skip index (bloom_filter) |
 | `org_admins` | `ReplacingMergeTree(version)` | `(org, subject)` |  |  |  |
