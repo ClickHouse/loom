@@ -986,7 +986,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.proposals": (
         "List facts on trial (memory.set proposed=true) with the graded runs "
-        "that relied on each — passes, fails — and `ready`: `accept` = enough "
+        "that relied on each — passes, fails of runs started after its "
+        "current text was written (`graded_set_aside` = earlier runs) — and "
+        "`ready`: `accept` = enough "
         "passes for a person to review, `reject` = at the fail limit. "
         "`advice` is `ready` with `accept` emptied by a blocker, and "
         "`advice_reasons` says why: advice, not a decision. "

@@ -1802,7 +1802,7 @@ Accept (→ active, served by default) or reject one pending proposal per key.
 
 ## `memory.proposals`
 
-List facts on trial (memory.set proposed=true) with the graded runs that relied on each — passes, fails — and `ready`: `accept` = enough passes for a person to review, `reject` = at the fail limit.
+List facts on trial (memory.set proposed=true) with the graded runs that relied on each — passes, fails of runs started after its current text was written (`graded_set_aside` = earlier runs) — and…
 
 `POST /v1/memory.proposals` · MCP `loom_memory_proposals` · role `viewer` · read · not listed under the MCP `all` toolset
 

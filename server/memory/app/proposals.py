@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -35,7 +36,7 @@ from fastapi import HTTPException
 
 from server.core.ch import sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError
-from server.core.hashing import sha256_value
+from server.core.hashing import hash_text, sha256_value
 from server.core.repo_base import query_all_sliced
 from server.identity.app.reviewers import NotAReviewer, Reviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters, scope_and
@@ -108,44 +109,94 @@ def invalidate_policy(org: str, namespace: str) -> None:
 
 @dataclass(frozen=True)
 class GradedCounts:
+    """The graded runs of one key: the passes and fails of the runs that started at or
+    after the key's floor, the newest grade among them, and the runs before the floor,
+    which are set aside."""
+
     passes: int = 0
     fails: int = 0
     last_graded_at: str = ""
+    set_aside: int = 0
 
 
+# A run counts when it started in the floor's second or later: a version's write time
+# holds whole seconds. The floor of a key with none is 0, which every run is at or after.
 _GRADED_COUNTS_SQL = """
+    WITH {pairs:Array(Tuple(String, UInt32))} AS pairs,
+         arrayMap(p -> p.1, pairs) AS ks, arrayMap(p -> p.2, pairs) AS fs
     SELECT key,
-           countIf(grade = 'pass') AS passes,
-           countIf(grade = 'fail') AS fails,
-           toString(max(graded_at)) AS last_graded_at
-    FROM loom.agent_runs FINAL
-    ARRAY JOIN memories_used AS key
-    WHERE org = {org:String} AND namespace = {ns:String}
-      AND grade IN ('pass', 'fail')
-      AND key IN {keys:Array(String)}"""
+           countIf(grade = 'pass' AND at >= floor) AS passes,
+           countIf(grade = 'fail' AND at >= floor) AS fails,
+           countIf(at < floor) AS set_aside,
+           toString(maxIf(graded_at, at >= floor)) AS last_graded_at
+    FROM (
+        SELECT key, grade, graded_at, toUnixTimestamp(started_at) AS at,
+               fs[indexOf(ks, key)] AS floor
+        FROM loom.agent_runs FINAL
+        ARRAY JOIN memories_used AS key
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND grade IN ('pass', 'fail') AND has(ks, key)"""
 
 
 async def graded_counts(
-    ch: Any, org: str, namespace: str, keys: list[str], scope: ReadFilters
+    ch: Any,
+    org: str,
+    namespace: str,
+    keys: list[str],
+    scope: ReadFilters,
+    *,
+    floors: Mapping[str, int] | None = None,
 ) -> dict[str, GradedCounts]:
     """Graded runs inside `scope` that relied on each key: `memories_used` of every
-    such run with a pass / fail grade. A run counts once per key. The keys are bound a
-    slice at a time, so a full listing of long keys stays under the field limit; a key
-    is in one slice, which answers its whole count."""
+    such run with a pass / fail grade. A run counts once per key. `floors` gives, in
+    epoch seconds, when the current text of a key's proposal was written (`text_floors`):
+    a run that started before it is set aside and counts as neither a pass nor a fail.
+    Each key is bound with its floor, a slice at a time, so a full listing of long keys
+    stays under the field limit; a key is in one slice, which answers its whole count."""
     wanted = sorted({k for k in keys if k})
     if not wanted:
         return {}
-    params: dict[str, Any] = {"org": org, "ns": namespace, "keys": wanted}
-    sql = f"{_GRADED_COUNTS_SQL}{scope_and(scope, params)}\n    GROUP BY key"
-    rows = await query_all_sliced(ch, sql, params, "keys")
+    pairs = [(k, int((floors or {}).get(k, 0))) for k in wanted]
+    params: dict[str, Any] = {"org": org, "ns": namespace, "pairs": pairs}
+    sql = f"{_GRADED_COUNTS_SQL}{scope_and(scope, params)}\n    )\n    GROUP BY key"
+    rows = await query_all_sliced(ch, sql, params, "pairs")
     return {
         str(r["key"]): GradedCounts(
             passes=int(r.get("passes") or 0),
             fails=int(r.get("fails") or 0),
             last_graded_at=str(r.get("last_graded_at") or ""),
+            set_aside=int(r.get("set_aside") or 0),
         )
         for r in rows
     }
+
+
+async def text_floors(
+    ch: Any, org: str, namespace: str, rows: Iterable[Mapping[str, Any]]
+) -> dict[str, int]:
+    """For each key of the pending `rows` that held other text before, the floor of its
+    graded counts in epoch seconds: when the row's current text was first written in its
+    present unbroken run of versions (`proposals_repo.text_floors`). Each row names its
+    `agent`, `user_id`, `session_id`, `memory_key` and stored `content_sha256`. A key
+    that never held other text has no entry, and neither has a row with no stored hash:
+    every run of such a key counts. The graded counts are by key, so when several pending
+    rows share one the latest floor among them decides. A history that cannot be read
+    raises: counts of unknown text are not served."""
+    from server.memory.store import proposals as proposals_repo
+
+    identities = sorted(
+        {
+            (str(r["agent"]), str(r["user_id"]), str(r["session_id"]), str(r["memory_key"]), sha)
+            for r in rows
+            # A fixed-width hash read as text keeps its padding.
+            if hash_is_set(sha := hash_text(r.get("content_sha256")).rstrip("\x00"))
+        }
+    )
+    floors: dict[str, int] = {}
+    # A key's rows may fall in two slices of the read, so the latest is taken here.
+    for key, floor in await proposals_repo.text_floors(ch, org, namespace, identities):
+        floors[key] = max(floors.get(key, 0), floor)
+    return floors
 
 
 def policy_verdict(policy: ProposalPolicy, counts: GradedCounts) -> Decision | None:
@@ -604,8 +655,12 @@ async def apply_policy(
     among `keys` whose failed graded runs reach `reject_after_fails`
     (0 = never). It accepts nothing: `decide` takes an acceptance only from
     a human administrator who is not the proposer. The policy names no text,
-    so a key that several pending proposals hold is left to a person. Returns
-    what was rejected; nothing under `manual`."""
+    so a key that several pending proposals hold is left to a person. The
+    failed runs are those of a proposal's current text, as `memory.proposals`
+    counts them (`text_floors`); a history that cannot be read raises, and
+    nothing is rejected. Returns what was rejected; nothing under `manual`."""
+    import server.memory.store as memory_repo
+
     if ch is None:
         from server.core.ch import get_client
 
@@ -616,8 +671,14 @@ async def apply_policy(
     proposed = await proposal_keys_among(ch, org, namespace, keys)
     if not proposed:
         return []
+    # The pending rows under those keys, of every identity: each names the text whose
+    # runs count.
+    heads = await memory_repo.pending_heads_by_keys(
+        org, namespace, proposed, cap=settings.memory_proposals_scan_cap, ch=ch
+    )
+    floors = await text_floors(ch, org, namespace, heads)
     # The owner's rule judges for the namespace, whatever scope the grading request reads.
-    counts = await graded_counts(ch, org, namespace, proposed, WHOLE_NAMESPACE)
+    counts = await graded_counts(ch, org, namespace, proposed, WHOLE_NAMESPACE, floors=floors)
     rejected = [
         key
         for key in proposed

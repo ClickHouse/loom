@@ -20,6 +20,7 @@ from server.observability import degradations
 from server.tasks.store import runs as runs_store
 from tests.unit.ch_fake import Answer, RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.proposal_history import no_text_history
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -339,6 +340,7 @@ async def _advice(
     )
     monkeypatch.setattr(proposals, "policy_for", _policy)
     monkeypatch.setattr(proposals, "graded_counts", _graded)
+    no_text_history(monkeypatch)
     monkeypatch.setattr(proposals_ops, "get_client", lambda: listing)
     monkeypatch.setattr(proposals_ops, "request_scope", lambda: WHOLE_NAMESPACE)
     out = await proposals_ops.handle_memory_proposals(MemoryProposalsInput(org="o", namespace="n"))

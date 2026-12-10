@@ -19,6 +19,7 @@ from server.memory.domain import proposal_policy as pp
 from server.memory.domain import temporal_sql as ts
 from server.observability.audit import digest
 from tests.unit.memory_store import heads_from
+from tests.unit.proposal_history import no_text_history
 
 _HASH = sha256_value("candidate fact")
 
@@ -235,8 +236,13 @@ def test_graded_runs_cannot_automatically_accept_a_proposal(
     async def policy(*args: Any, **kwargs: Any) -> pp.ProposalPolicy:
         return pp.ProposalPolicy(mode="auto", min_passes=2)
 
+    from server.memory import store as memory_repo
+
     async def proposed(*args: Any, **kwargs: Any) -> list[str]:
         return ["p1"]
+
+    async def heads(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        return []
 
     async def counts(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return {"p1": p.GradedCounts(passes=20, fails=0)}
@@ -247,6 +253,8 @@ def test_graded_runs_cannot_automatically_accept_a_proposal(
     monkeypatch.setattr(p, "policy_for", policy)
     monkeypatch.setattr(p, "proposal_keys_among", proposed)
     monkeypatch.setattr(p, "graded_counts", counts)
+    monkeypatch.setattr(memory_repo, "pending_heads_by_keys", heads)
+    no_text_history(monkeypatch)
     monkeypatch.setattr(p, "decide", decide)
     assert asyncio.run(p.apply_policy("o", "n", ["p1"], ch=object())) == []
 

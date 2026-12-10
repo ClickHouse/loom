@@ -83,7 +83,14 @@ def trial(monkeypatch: pytest.MonkeyPatch) -> Any:
         return {}
 
     # The namespace holds no regression suite: no proposal lists checks.
-    ch = LocalCH(ddl("memory"), ddl("agent_runs"), ddl("knowledge_suites"), _MEMORY, _RUNS)
+    ch = LocalCH(
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("agent_runs"),
+        ddl("knowledge_suites"),
+        _MEMORY,
+        _RUNS,
+    )
     monkeypatch.setattr(proposals, "policy_for", _policy)
     monkeypatch.setattr(proposals_ops, "_usage_counts", _empty)
     monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
@@ -145,8 +152,12 @@ async def test_the_policy_counts_the_whole_namespace(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(proposals, "policy_for", _policy)
     monkeypatch.setattr(proposals, "proposal_keys_among", _proposed)
     monkeypatch.setattr(proposals, "decide", _decide)
+    # The policy reads the pending rows of the key and their history: there are none.
     ch = LocalCH(
-        ddl("agent_runs"), _runs(_run("r1", "u", "s1", "fail"), _run("r2", "v", "s1", "fail"))
+        ddl("memory"),
+        ddl("memory_versions"),
+        ddl("agent_runs"),
+        _runs(_run("r1", "u", "s1", "fail"), _run("r2", "v", "s1", "fail")),
     )
     with acting_as(principal("admin", org="o", namespaces=("n",), read_user_id="u")):
         assert request_scope() == _OWN_USER

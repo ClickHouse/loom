@@ -744,7 +744,9 @@ runs by `session_id` once its own check has run:
 
 Every memory in a graded run's `memories_used` is counted against the grade. Those
 counts are what `memory.proposals` shows beside each fact on trial (a
-`memory.set(proposed=true)` row). Pass counts mark a proposal ready for independent human review
+`memory.set(proposed=true)` row), for the runs that started at or after the proposal's
+current text was first written; the earlier ones are counted in `graded_set_aside`
+([proposals](memory/writing.md#proposals)). Pass counts mark a proposal ready for independent human review
 (`ready`); the listing's `advice` is `ready` with `accept` withheld while a recorded conflict, a
 harm report, unread usage counters or a `high` value blocks it, with the
 [reasons](memory/writing.md#proposals) beside it. When the namespace owner
