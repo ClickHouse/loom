@@ -618,6 +618,9 @@ jobs:
       # No Loom pod reaches the instance metadata service, with the policy on or off.
       - name: metadata egress
         run: python3 scripts/gates/helm_metadata_egress.py
+      # The workers StatefulSet: a claim per pod, a publish without a surge, the web cache unchanged.
+      - name: workers
+        run: python3 -m scripts.gates.helm_workers
       # Native assistant enablement adds no workload, store or network access.
       - name: assistant isolation
         run: python3 scripts/gates/helm_assistant_isolation.py
@@ -780,8 +783,8 @@ jobs:
   # Each part is its own runner and ClickHouse. The numbered parts each run their
   # share of tests/integration (LOOM_TEST_SHARD, whole files: tests/_shards.py)
   # against an auth-off server; the isolation gates part runs the provider staging
-  # tests, the tenant-isolation gates against an auth-on server, and the
-  # analyzer corpus.
+  # tests, the tenant-isolation gates against an auth-on server, the usage meter's
+  # cases against a server enforcing the history policy, and the analyzer corpus.
   integration:
     name: pytest integration ${{ matrix.part == 'isolation' && 'isolation gates' || format('part {0} of 6', matrix.part) }}
     needs: [validate-ref, clickhouse]
@@ -962,6 +965,7 @@ jobs:
           pytest tests/integration -q --durations=20
           --ignore=tests/integration/test_mirror_checked_search_http.py
           --ignore=tests/integration/test_mirror_checked_list_http.py
+          --ignore=tests/integration/test_usage_meter_requests.py
           --junitxml="junit-integration-${SHARD_PART}.xml"
       # Also after a failure: the shard-weights job reads the part's seconds per test file.
       - name: Upload this part's test times
@@ -1084,6 +1088,29 @@ jobs:
           tests/integration/test_copy_rule_erasure.py
           tests/integration/test_copy_rule_unattended.py
           tests/integration/test_copy_rule_runs_worker.py
+      # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
+      # against a server that enforces the history policy (`policy_mode` is read at boot).
+      - name: Boot control plane with the history policy enforced
+        id: policy_on
+        if: matrix.part == 'isolation' && !cancelled() && steps.migrate.outcome == 'success'
+        env:
+          LOOM_POLICY_MODE: enforce
+          LOOM_INSTANCE_LABEL: "ci:integration-policy"
+        run: |
+          LOOM_WEB_WORKERS=3 PORT=7779 nohup sh scripts/serve.sh > server-policy.log 2>&1 &
+          for _ in $(seq 1 60); do
+            curl -fsS http://localhost:7779/v1/health && exit 0
+            sleep 1
+          done
+          echo "policy-enforcing control plane never became healthy"
+          tail -100 server-policy.log
+          exit 1
+      - name: pytest usage meter (history policy enforced)
+        if: matrix.part == 'isolation' && !cancelled() && steps.policy_on.outcome == 'success'
+        env:
+          LOOM_BASE_URL: http://localhost:7779
+          LOOM_POLICY_MODE: enforce
+        run: pytest -q tests/integration/test_usage_meter_requests.py
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
       # with the builders. ~10 s; a rejection here is a statement that would
@@ -1099,6 +1126,7 @@ jobs:
           path: |
             server.log
             server-auth.log
+            server-policy.log
             extractor.log
 
   # The seconds per test file of both suites, which the next split balances by when

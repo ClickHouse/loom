@@ -1116,7 +1116,7 @@ read has a receipt or none by the replica that answered it, and a missing receip
 "not recorded". The older build reads and erases the rows this build wrote as any
 receipt, no gate holds the rollout, and a rollback has nothing to undo.
 
-An older build inserts a receipt without `as_of_ns` (rule 171), so a read about a past
+An older build inserts a receipt without `as_of_ns` (rule 172), so a read about a past
 time it serves leaves an unmarked receipt and `past_time` reads false for it. Through an
 older replica `run.reliance` ignores `include_content` and `keys`, names them in
 `ignored_args` and answers with no `coverage`; it refuses `request_id` without `run_id`

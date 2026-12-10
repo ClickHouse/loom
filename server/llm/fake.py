@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+from typing import ClassVar
 
 from server.llm import customer
 from server.llm.client import LLMResult
@@ -237,6 +238,9 @@ def _extract_facts_from_user_prompt(
 
 
 class FakeLLMClient:
+    # The module that reports this client's usage (usage meter); "": it sends no provider
+    # request.
+    usage_reporter: ClassVar[str] = ""
     provider = "fake"
 
     def __init__(self, model: str = "fake-echo-1") -> None:

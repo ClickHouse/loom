@@ -72,11 +72,11 @@ def main() -> None:
     names = sorted(f"LOOM_{switch.upper()}" for switch in compiler_tier_switches())
     one_job = (CLANG_JOBS, "1")
     off = [(name, "false") for name in names]
-    web, workers = "Deployment/loom", "Deployment/loom-workers"
+    web, workers = "Deployment/loom", "StatefulSet/loom-workers"
 
     docs = render()
     check(docs, web, [*off, one_job], "defaults")
-    assert workers not in loom_pods(docs), "defaults render a workers Deployment"
+    assert workers not in loom_pods(docs), "defaults render a workers StatefulSet"
 
     docs = render(*WORKERS_ON)
     check(docs, web, [one_job], "workers.enabled")

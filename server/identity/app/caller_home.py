@@ -104,23 +104,6 @@ async def _kinds_or_empty(org: str) -> dict[str, str]:
         return {}
 
 
-def caller_org(auth: Any) -> str | None:
-    """The org a caller acts in by default: its token's (the self-signup org for
-    a `*` token), or the single-user org with no auth; None when no caller can
-    be identified."""
-    from server.settings import settings
-
-    if auth is not None:
-        if not auth.subject:
-            return None
-        if auth.org and auth.org != "*":
-            return str(auth.org)
-        return settings.self_signup_org
-    if settings.effective_identity_provider() == "single-user":
-        return settings.self_signup_org
-    return None
-
-
 async def default_namespace(auth: Any, org: str) -> str:
     """The namespace a call from `auth` that names none lands in
     (`default_and_readable`)."""
@@ -351,7 +334,6 @@ async def _provisioned(auth: Any, org: str) -> str:
 
 
 __all__ = [
-    "caller_org",
     "default_and_readable",
     "default_namespace",
     "home_namespace",

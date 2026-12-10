@@ -3147,7 +3147,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `source_worker/tests/test_authorization.py` the worker's, and the mixed-version
      gate does not check this rule.
 
-171. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
+171. **Each org's use is metered in `loom.usage_meter`** (migration 172, a new table, fed
+     by the ledger's and the cost accumulator's hooks): N-1 meters nothing, so while
+     both serve, the requests and the model spend that N-1 replicas serve are in no
+     meter row. A day is fully metered only when every process that served that day
+     ran migration 172 or later, which billing checks by reading every row of
+     `loom.instances` hourly ([billing](../operations/billing.md#rolling-upgrades)).
+     N-1 never reads the table, and its rows are counts with no content. A rollback
+     leaves the table and its rows; nothing writes to it until N serves again, and the
+     meter's metrics and alerts go silent with N's processes. No gate holds the rollout.
+     `tests/unit/test_usage_meter.py` checks N's side, and the mixed-version gate does
+     not check this rule.
+
+172. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
      `loom.read_receipts`, `UInt64 DEFAULT 0`, and the index `request_id_bloom_idx`;
      the projection `by_key` on `loom.memory_versions`; `include_content`, `keys` and
      `request_id` on `run.reliance`; `served_key` on `run.list`). N-1 inserts a receipt
@@ -3160,7 +3172,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      caller of another client checks `coverage` itself
      ([read receipts](read-receipts.md#what-the-run-was-served-as-it-was-then)). The
      index is added without a mutation, so no part of `loom.read_receipts` is
-     rewritten during the roll. Migration `173_memory_versions_by_key.sql` gives
+     rewritten during the roll. Migration `174_memory_versions_by_key.sql` gives
      `loom.memory_versions` a ClickHouse projection, `by_key`, that holds the key
      columns of each part sorted by the key, and the two table settings a projection
      needs there, `deduplicate_merge_projection_mode` and

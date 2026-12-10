@@ -16,12 +16,13 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
+from server.auth.context import caller_org
 from server.code.api.models_search import CodeSearchInput
 from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
-from server.core import llm_free
+from server.core import llm_free, request_work
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -34,7 +35,7 @@ from server.core.errors import (
 from server.core.errors import ValidationError as LoomValidationError
 from server.core.logging_config import log_value
 from server.core.naming import named, present
-from server.identity.app.caller_home import caller_org, home_namespace, search_home
+from server.identity.app.caller_home import home_namespace, search_home
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.budgets import request_time_left_s
 from server.observability.consumer import ASSISTANT_CONSUMER, bind_current_consumer
@@ -970,6 +971,7 @@ async def _idempotency_gate(
         )
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
+        request_work.mark_replayed()  # no handler ran: the usage meter bills it once
         _emit_mcp_event(
             op.name, arguments, elapsed_ms, success=True, error_code="", request_id=request_id
         )

@@ -10,6 +10,7 @@ way.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Container, Iterator
 from contextlib import contextmanager
@@ -20,6 +21,8 @@ from typing import Any
 from server.core.operation_privacy import PRIVATE_STATUSES
 from server.observability.event_args import redact_args
 from server.observability.events import AgentEvent, get_emitter
+
+log = logging.getLogger(__name__)
 
 # The mentor hint the current response carries (`out_hint_code`); the
 # transports set it per call, '' when none.
@@ -128,7 +131,9 @@ def _attribution_fields(
 
 
 def _dispatch_event(event: AgentEvent) -> bool:
-    # Deliver the captured row through required, policy-witness or queued work.
+    # Deliver the captured row through required, policy-witness or queued work. The usage
+    # meter counts it once, where it is delivered: a second marked event of one request is
+    # not, and EventEmitter.emit drops some rows (private namespaces) that still bill.
     from server.observability.events import for_this_cell
 
     event = for_this_cell(event)
@@ -152,7 +157,17 @@ def _dispatch_event(event: AgentEvent) -> bool:
             raise
     elif _event_hold is None or not _event_hold(event):
         get_emitter().emit(event)
+    _meter(event)
     return True
+
+
+def _meter(event: AgentEvent) -> None:
+    from server.observability import usage_meter
+
+    try:
+        usage_meter.count_request(event)
+    except Exception:  # metering never fails the request
+        log.exception("usage_meter: a request row was not counted")
 
 
 def _private_status(result: Any) -> str:

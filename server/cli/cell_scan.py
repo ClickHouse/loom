@@ -62,6 +62,9 @@ LOG_TABLES = frozenset(
         # deployment's, which no check here placed, and an import's are those its map
         # names (the target orgs, and the orgs of its subjects' keys).
         "loom.instance_transfer_orgs",
+        # A model call's spend is metered under the org a `loom` command's --org names,
+        # which no check may have placed: a typo would pin its name to this cell.
+        "loom.usage_meter",
         # Refreshable views reading loom.agent_events.
         "loom.agent_cost_rollup_daily",
         "loom.agent_spend_hourly",

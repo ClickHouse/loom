@@ -279,7 +279,8 @@ async def with_single_user_identity(
     (`default_namespace`, as MCP asks it) and the agent on a SINGLE_USER_FILLED_OPS
     op. A field is filled when missing, null, or a string the gates read as absent
     (`_absent`: an agent of "-" is kept)."""
-    from server.identity.app.caller_home import caller_org, default_namespace
+    from server.auth.context import caller_org
+    from server.identity.app.caller_home import default_namespace
     from server.settings import settings
     from server.transport.arg_check import did_you_mean, unknown_args
 

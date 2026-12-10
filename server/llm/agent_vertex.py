@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Any, ClassVar
 
 from server.clients._http import get_model_client
 from server.core.errors import AssistantUpstreamError, GatewayRequiredError
@@ -198,6 +198,10 @@ class _VertexStream:
 
 
 class VertexAgentModel:
+    # The module that reports this client's usage (usage meter): this one fills
+    # `Turn.usage`, and the answer's loop reports it.
+    usage_reporter: ClassVar[str] = "server.assistant.app.agent"
+
     def __init__(self, model: str) -> None:
         _, endpoint = vertex_route(model, settings.vertex_project, settings.vertex_location)
         self._url = endpoint.removesuffix(":generateContent") + ":streamGenerateContent"
