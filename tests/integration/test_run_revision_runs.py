@@ -1683,10 +1683,10 @@ def test_the_guides_report_line_runs_as_printed(
 
     guide = (ROOT / "docs" / "guides" / "without-the-dashboard.md").read_text()
     [line] = re.findall(r"`(loom call run\.revision_runs [^`]*report_id=[^`]*)`", guide)
-    assert line == "loom call run.revision_runs namespace=<ns> report_id=<id>"
+    assert line == "loom call run.revision_runs namespace=<ns> report_id=<report>"
     _served_under(team, ch_client, KEY, "run-before")
     report_id = _file(team)
-    printed = line.replace("<ns>", team.ns).replace("<id>", report_id)
+    printed = line.replace("<ns>", team.ns).replace("<report>", report_id)
     argv = [*printed.split()[1:], "--org", team.org, "--server", team.base]
     # The command line signs in with the reporter's token and no stored session.
     monkeypatch.setenv("HOME", str(tmp_path))

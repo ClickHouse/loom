@@ -600,6 +600,44 @@ async def publications_owed(
     return await pg_documents.owed_ending(org, namespace, uri_suffix)
 
 
+async def copies_owed(
+    org: str,
+    namespace: str,
+    prefix: str,
+    actor: str,
+    after: str,
+    limit: int,
+    *,
+    tombstones: bool = False,
+) -> list[str]:
+    """The addresses under `prefix` whose newest commit, written by `actor`, still waits
+    on its publication to ClickHouse under the Postgres authority, live ones only unless
+    `tombstones` (`pg_documents.owed_heads`); none under the ClickHouse authority, where
+    a write lands before it answers."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.knowledge.store import pg_documents
+
+    return await pg_documents.owed_heads(
+        org, namespace, prefix, actor, after, limit, tombstones=tombstones
+    )
+
+
+async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
+    """Which of `uris`, in address order, have a live newest commit written by `actor`
+    that still waits on its publication to ClickHouse under the Postgres authority
+    (`pg_documents.owed_heads_at`); none under the ClickHouse authority."""
+    from server.core import pg
+
+    if not pg.enabled() or not uris:
+        return []
+    from server.knowledge.store import pg_documents
+
+    return await pg_documents.owed_heads_at(org, namespace, uris, actor)
+
+
 class DocumentListRow(TypedDict):
     """One `knowledge.list` row: the document's listing columns and its live
     chunk count."""

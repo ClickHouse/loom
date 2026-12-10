@@ -8,8 +8,8 @@ keeps its metadata and loses its payload: ClickHouse's history serves it from th
 its payload. A pass reads batches of LOOM_PG_DELIVERY_BATCH_ROWS until one comes back
 short or half its deadline has gone; the next, in any process, resumes where it stopped
 (the cursor in `loom.worker_status`), and one starts over after reaching the end. Idle
-under the ClickHouse authority, and until this process adopted the deployment's setting
-overrides. Off unless LOOM_PG_PAYLOAD_CLEAR_ENABLED.
+until this process adopted the deployment's setting overrides. Runs only under the
+Postgres authority, and only with LOOM_PG_PAYLOAD_CLEAR_ENABLED.
 """
 
 from __future__ import annotations
@@ -132,7 +132,7 @@ async def run_pass() -> ClearResult:
     result = ClearResult()
     # Before the overrides are adopted, the horizon and backup interval read here are the
     # ones the process started with, not an operator's override of them.
-    if not pg.enabled() or not settings_overrides.adopted():
+    if not settings_overrides.adopted():
         pass_context.mark_idle()
         return result
     # Batches, and ClickHouse's retries, within half the deadline: the pass ends with its

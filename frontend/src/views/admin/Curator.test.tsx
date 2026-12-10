@@ -13,7 +13,9 @@ import {
   curatorStatus,
   type CuratorDraft,
   type CuratorFinding,
+  type CuratorFlagged,
   type CuratorLastPass,
+  type CuratorReports,
   type CuratorSetup,
   type CuratorStatus,
   type CuratorStewardship,
@@ -136,6 +138,29 @@ const FULL: CuratorStatus = {
 
 const CARDS = ["Proposals", "Needs a second look", "Out of date", "Startup budget", "Worth pinning", "Pins to remove"];
 
+/** A namespace's reports as the server answers them when it read them and none is open. */
+const NO_REPORTS: CuratorReports = {
+  missing: 0,
+  incorrect: 0,
+  outdated: 0,
+  oldest_at: null,
+  documents: [],
+  not_listed: 0,
+  unavailable: "",
+};
+/** Reports the server did not read: it sends the code and no count. */
+const unread = (code: string): CuratorReports => ({ ...NO_REPORTS, unavailable: code });
+const REPORTED = "Reported incorrect or outdated";
+/** A fact with `count` open reports, the newest of them `ref`. */
+const problem = (key: string, count: number, ref: string) => finding(key, "problem_reported", REPORTED, { count, ref });
+/** Every section, with `flagged` as given over a section that lists nothing. */
+const reported = (flagged: Partial<CuratorFlagged>): CuratorStatus => ({
+  ...FULL,
+  flagged: { items: [], unavailable: "", ...flagged },
+});
+/** A time `hours` from now (before it when negative), as the server serves one. */
+const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
+
 beforeEach(() => {
   window.history.replaceState(null, "", "/admin/review_queue?tab=curator");
   resetNamespaceRoleCache();
@@ -166,6 +191,16 @@ async function show(status: CuratorStatus) {
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
   return view;
 }
+
+/** Renders the panel over `status` in place of the one a test drew before. */
+async function showNext(status: CuratorStatus) {
+  cleanup();
+  vi.mocked(curatorStatus).mockClear();
+  return show(status);
+}
+
+/** The address of the Reports tab for the namespace on screen, with `rest` of its query. */
+const reportsHref = (rest = "") => `/admin/review_queue?namespace=team&tab=reports${rest}`;
 
 const card = (title: string) => screen.getByRole("region", { name: title });
 const cards = () => screen.queryAllByRole("heading", { level: 2 }).map((h) => h.textContent);
@@ -532,6 +567,236 @@ describe("CuratorPanel", () => {
     expect(fireEvent.keyDown(document.body, { key: "ArrowUp" })).toBe(true);
   });
 
+  it("lists a reported memory with its open reports", async () => {
+    // Fails when a reported fact is not drawn as a finding, when its count is not said, or
+    // when its row no longer opens the fact.
+    vi.mocked(getMemoryById).mockResolvedValue(held("id-refund-window", "refund-window"));
+    const { container } = await show(
+      reported({ items: [problem("refund-window", 3, "r-9")], reports: { ...NO_REPORTS, incorrect: 2, outdated: 1 } }),
+    );
+    const row = within(rowOf("Needs a second look", "refund-window"));
+    expect(row.getByText(REPORTED)).toBeInTheDocument();
+    expect(row.getByRole("link", { name: "3 open reports on refund-window" })).toHaveTextContent(/^3$/);
+    await userEvent.click(row.getByRole("button", { name: "refund-window" }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("refund-window"));
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("links one open report to the report, several to the filtered tab", async () => {
+    // Fails when one report does not open by its id, when several do not open the tab
+    // filtered to the key, or when a plain click reloads the page in place of moving.
+    await show(
+      reported({
+        items: [problem("refund-window", 1, "r-1"), problem("sla-hours", 3, "r-7"), problem("no-id", 1, "")],
+        reports: { ...NO_REPORTS, incorrect: 5 },
+      }),
+    );
+    const link = (key: string, name: string) => within(rowOf("Needs a second look", key)).getByRole("link", { name });
+    const one = link("refund-window", "1 open report on refund-window");
+    expect(one).toHaveAttribute("href", reportsHref("&report=r-1"));
+    expect(link("sla-hours", "3 open reports on sla-hours")).toHaveAttribute("href", reportsHref("&key=sla-hours"));
+    // One report whose id the answer does not carry opens the tab at the key.
+    expect(link("no-id", "1 open report on no-id")).toHaveAttribute("href", reportsHref("&key=no-id"));
+    // A finding of another code keeps its plain count.
+    await showNext(FULL);
+    expect(within(rowOf("Needs a second look", "refund-window")).queryByRole("link")).toBeNull();
+    await showNext(reported({ items: [problem("refund-window", 1, "r-1")], reports: { ...NO_REPORTS, incorrect: 1 } }));
+    const count = within(rowOf("Needs a second look", "refund-window")).getByRole("link");
+    const tab = () => new URLSearchParams(window.location.search).get("tab");
+    // A click with a modifier is the browser's, which opens the address in a new tab: the
+    // page stays where it is.
+    expect(fireEvent.click(count, { ctrlKey: true })).toBe(true);
+    expect(tab()).toBe("curator");
+    // A plain click moves to the report without a page load.
+    expect(fireEvent.click(count)).toBe(false);
+    expect(useStore.getState().view).toBe("admin:review_queue");
+    expect(tab()).toBe("reports");
+    expect(new URLSearchParams(window.location.search).get("report")).toBe("r-1");
+  });
+
+  it("lists a reported document with no apply control", async () => {
+    // Fails when a reported document is not listed, when its address does not open it, when
+    // its count does not link to its reports, or when the row grows a control that changes it.
+    const { container } = await show(
+      reported({
+        reports: {
+          ...NO_REPORTS,
+          outdated: 4,
+          documents: [
+            { source_uri: "handbook/returns.md", count: 1, ref: "r-4" },
+            { source_uri: "handbook/sla.md", count: 3, ref: "r-8" },
+          ],
+        },
+      }),
+    );
+    const look = within(card("Needs a second look"));
+    // No fact is listed: the documents are the card's one table.
+    const table = within(look.getByRole("table", { name: "Reported documents" }));
+    expect(look.getAllByRole("table")).toHaveLength(1);
+    expect(table.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Document", "Count"]);
+    expect(table.getByRole("link", { name: "1 open report on handbook/returns.md" })).toHaveAttribute(
+      "href",
+      reportsHref("&report=r-4"),
+    );
+    expect(table.getByRole("link", { name: "3 open reports on handbook/sla.md" })).toHaveAttribute(
+      "href",
+      reportsHref(`&key=${encodeURIComponent("handbook/sla.md")}`),
+    );
+    // The address and the count are the row's only controls.
+    expect(table.getAllByRole("button").map((b) => b.textContent)).toEqual(["handbook/returns.md", "handbook/sla.md"]);
+    expect(table.getAllByRole("link")).toHaveLength(2);
+    // A reported document is a row the arrow keys reach.
+    expect(fireEvent.keyDown(document.body, { key: "ArrowDown" })).toBe(false);
+    expect(table.getByRole("button", { name: "handbook/returns.md" })).toHaveFocus();
+    expect(await axeViolations(container)).toEqual([]);
+    // Its address opens the document in Knowledge.
+    await userEvent.click(table.getByRole("button", { name: "handbook/sla.md" }));
+    expect(useStore.getState().view).toBe("knowledge");
+    expect(new URLSearchParams(window.location.search).get("doc")).toBe("handbook/sla.md");
+    act(() => useStore.setState({ pendingDocSourceUri: null }));
+  });
+
+  it("says the reported documents are the first when the table is as long as the tab asked for", async () => {
+    // Fails when a table cut at the tab's limit reads as every reported document.
+    const documents = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ source_uri: `handbook/page-${i}.md`, count: 1, ref: `r-${i}` }));
+    const said = () => within(card("Needs a second look")).queryByText("The first 20 documents are listed.");
+    await show(reported({ reports: { ...NO_REPORTS, outdated: 30, documents: documents(20) } }));
+    expect(said()).toBeInTheDocument();
+    // The sentence of a cut list of facts is not drawn for the documents.
+    expect(within(card("Needs a second look")).queryByText("The first 20 are listed.")).toBeNull();
+    await showNext(reported({ reports: { ...NO_REPORTS, outdated: 19, documents: documents(19) } }));
+    expect(said()).toBeNull();
+  });
+
+  it("links the open report counts to the Reports tab", async () => {
+    // Fails when a kind's count is dropped, when the oldest report's age is not said, or
+    // when the line no longer leads to the Reports tab.
+    await show(
+      reported({
+        items: [problem("refund-window", 2, "r-2")],
+        reports: { ...NO_REPORTS, missing: 4, incorrect: 2, outdated: 1, oldest_at: at(-72) },
+      }),
+    );
+    const look = within(card("Needs a second look"));
+    const line = must(look.getByText(/^Open reports:/).closest("p"), "the report line");
+    expect(line).toHaveTextContent("Open reports: 2 incorrect, 1 outdated, 4 missing knowledge.");
+    expect(line).toHaveTextContent(/The oldest was filed .+\. Open the Reports tab$/);
+    expect(within(line).getByRole("link", { name: "Open the Reports tab" })).toHaveAttribute("href", reportsHref());
+    expect(line).not.toHaveTextContent("not listed");
+
+    // With no oldest time the line says none.
+    await showNext(reported({ reports: { ...NO_REPORTS, missing: 1 } }));
+    const bare = must(
+      within(card("Needs a second look"))
+        .getByText(/^Open reports:/)
+        .closest("p"),
+      "the report line",
+    );
+    expect(bare).toHaveTextContent(
+      /^Open reports: 0 incorrect, 0 outdated, 1 missing knowledge\. Open the Reports tab$/,
+    );
+  });
+
+  it("says how many reported items are not listed", async () => {
+    // Fails when a reported item the card does not list goes unsaid, or one is said as many.
+    const line = () =>
+      within(card("Needs a second look"))
+        .getByText(/^Open reports:/)
+        .closest("p");
+    await show(reported({ reports: { ...NO_REPORTS, incorrect: 6, not_listed: 3 } }));
+    expect(line()).toHaveTextContent(/Open the Reports tab 3 reported items are not listed here\.$/);
+    await showNext(reported({ reports: { ...NO_REPORTS, incorrect: 2, not_listed: 1 } }));
+    expect(line()).toHaveTextContent(/Open the Reports tab 1 reported item is not listed here\.$/);
+  });
+
+  it("keeps the counts when there are too many reported items to list", async () => {
+    // Fails when the counts are dropped with the list, or a number of unlisted items is
+    // said for a list that was not built.
+    await show(
+      reported({
+        items: [finding("refund-window", "harm_reported", "Reported harmful", { count: 4 })],
+        reports: { ...NO_REPORTS, incorrect: 900, outdated: 400, unavailable: "too_large", not_listed: 0 },
+      }),
+    );
+    const look = within(card("Needs a second look"));
+    const line = must(look.getByText(/^Too many reported items to list here\./).closest("p"), "the report line");
+    expect(line).toHaveTextContent(
+      /^Too many reported items to list here\. Open reports: 900 incorrect, 400 outdated, 0 missing knowledge\. Open the Reports tab$/,
+    );
+    expect(line).not.toHaveTextContent("not listed");
+    // The section's other findings are still listed.
+    expect(within(rowOf("Needs a second look", "refund-window")).getByText("Reported harmful")).toBeInTheDocument();
+
+    // The section over its own cap says so and still says the reports.
+    await showNext(
+      reported({ items: [], unavailable: "too_large", reports: { ...NO_REPORTS, incorrect: 2, oldest_at: at(-3) } }),
+    );
+    const over = within(card("Needs a second look"));
+    expect(over.getByText("Too many rows to list here")).toBeInTheDocument();
+    expect(over.getByText(/^Open reports:/).closest("p")).toHaveTextContent("Open reports: 2 incorrect");
+  });
+
+  it("draws no report line for a server that sends none", async () => {
+    // Fails when an answer without the reports draws a line, a table or a zero for them.
+    for (const flagged of [
+      { items: [], unavailable: "" },
+      { items: [], unavailable: "", reports: null },
+    ]) {
+      await showNext({ ...FULL, flagged });
+      const look = within(card("Needs a second look"));
+      expect(look.getByText("Nothing to do")).toBeInTheDocument();
+      expect(look.queryByText(/report/i)).toBeNull();
+      expect(look.queryByRole("table")).toBeNull();
+      expect(look.queryByRole("link")).toBeNull();
+    }
+    // Its findings are drawn as before.
+    await showNext(FULL);
+    const look = within(card("Needs a second look"));
+    expect(look.getAllByRole("table")).toHaveLength(1);
+    expect(look.queryByText(/report/i, { ignore: "td, td *" })).toBeNull();
+  });
+
+  it("says nothing to do only when no report is open", async () => {
+    // Fails when an open report, an unlisted item or a reported document reads as nothing
+    // to do, or when no open report draws a line.
+    const said = () => within(card("Needs a second look")).queryByText("Nothing to do");
+    await show(reported({ reports: NO_REPORTS }));
+    expect(said()).toBeInTheDocument();
+    expect(within(card("Needs a second look")).queryByText(/report/i)).toBeNull();
+    for (const reports of [
+      { ...NO_REPORTS, missing: 1 },
+      { ...NO_REPORTS, incorrect: 1 },
+      { ...NO_REPORTS, outdated: 1 },
+      { ...NO_REPORTS, not_listed: 1 },
+      { ...NO_REPORTS, outdated: 1, documents: [{ source_uri: "handbook/sla.md", count: 1, ref: "r-1" }] },
+      { ...NO_REPORTS, unavailable: "unreadable" },
+      { ...NO_REPORTS, unavailable: "too_large" },
+    ]) {
+      await showNext(reported({ reports }));
+      expect(said()).toBeNull();
+    }
+  });
+
+  it("shows no count when the reports could not be read", async () => {
+    // Fails when reports that were not read show a number, which would read as none open.
+    for (const [code, words] of [
+      ["unreadable", "The open reports could not be read."],
+      ["a_code_of_a_later_build", "The open reports are not available."],
+    ]) {
+      await showNext(
+        reported({ items: [finding("refund-window", "harm_reported", "Reported harmful")], reports: unread(code) }),
+      );
+      const look = within(card("Needs a second look"));
+      const line = must(look.getByText(new RegExp(`^${words.replace(".", "\\.")}`)).closest("p"), "the report line");
+      expect(line).toHaveTextContent(new RegExp(`^${words.replace(".", "\\.")} Open the Reports tab$`));
+      expect(line).not.toHaveTextContent(/\d/);
+      expect(within(line).getByRole("link", { name: "Open the Reports tab" })).toHaveAttribute("href", reportsHref());
+      // The findings that were read are listed.
+      expect(within(rowOf("Needs a second look", "refund-window")).getByText("Reported harmful")).toBeInTheDocument();
+    }
+  });
+
   it("says the findings are not available when the server lacks the op", async () => {
     vi.mocked(curatorStatus).mockRejectedValueOnce(new ApiError({ status: 404 }));
     seed("admin");
@@ -555,9 +820,6 @@ describe("CuratorPanel", () => {
     expect(curatorStatus).toHaveBeenCalledTimes(2);
   });
 });
-
-/** A time `hours` from now (before it when negative), as the run ledger serves one. */
-const at = (hours: number) => new Date(Date.now() + hours * 3_600_000).toISOString();
 
 /** The newest pass as the report serves it: started an hour and a half ago. */
 const lastPass = (over: Partial<CuratorLastPass> = {}): CuratorLastPass => ({

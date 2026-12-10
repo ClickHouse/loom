@@ -1136,6 +1136,15 @@ export interface SharingAgentRow {
 /** One agent's activity inside one namespace: the rows the Flow page filters to the namespace it is showing. */
 export interface SharingAgentNamespaceRow extends SharingAgentRow {
   namespace: string;
+  /** Median size, in tokens, of the context packs the agent received in the namespace;
+   *  null when no pack recorded a size, absent from a server that answers none. */
+  pack_tokens_p50?: number | null;
+  /** Largest size, in tokens, of the pack section of guides and pinned memories of
+   *  taken-up namespaces; null and absent as above. */
+  other_namespaces_tokens_max?: number | null;
+  /** Largest size, in tokens, of the pack section of recalled hits from taken-up
+   *  namespaces; null and absent as above. */
+  taken_up_memories_tokens_max?: number | null;
 }
 export interface SharingNamespaceRow {
   namespace: string;
@@ -1144,6 +1153,9 @@ export interface SharingNamespaceRow {
   member_count: number;
   writes_7d: number;
   recalls_7d: number;
+  /** Memories the namespace served to agents in the window, context packs included;
+   *  null when the read failed, absent from a server that answers none. */
+  served_7d?: number | null;
 }
 export interface SharingSummary {
   subject: string;

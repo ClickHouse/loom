@@ -1,7 +1,7 @@
 """namespace.summary — at-a-glance rollup.
 
-Pure compose endpoint: three CH aggregates over existing tables, run
-concurrently.
+Pure compose endpoint: three CH aggregates over existing tables and the served
+figure, run concurrently.
 No new storage. Read-only.
 """
 
@@ -18,6 +18,7 @@ from server.identity.api.models_namespace_catalog import (
     _NamespaceTopEntity,
     _NamespaceTypeCount,
 )
+from server.memory.app import served_reads
 from server.memory.domain.graph_quality import is_lexical_junk_entity
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.observability.store.event_reads import MASKED_EVENTS
@@ -119,7 +120,9 @@ async def handle_namespace_summary(input: NamespaceSummaryInput) -> NamespaceSum
             },
         )
 
-    type_rows, entity_rows, activity_row = await asyncio.gather(_types(), _entities(), _activity())
+    type_rows, entity_rows, activity_row, served = await asyncio.gather(
+        _types(), _entities(), _activity(), served_reads.served_7d(input.org, input.namespace)
+    )
     type_counts = [
         _NamespaceTypeCount(memory_type=str(r["memory_type"]), n=int(r["n"])) for r in type_rows
     ]
@@ -142,4 +145,5 @@ async def handle_namespace_summary(input: NamespaceSummaryInput) -> NamespaceSum
         recent_recalls=int(activity_row["recalls"]),
         distinct_agents=int(activity_row["agents"]),
         last_activity_at=activity_row.get("last_at") or None,
+        served_7d=served,
     )

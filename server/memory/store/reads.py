@@ -248,9 +248,10 @@ async def versions_by_ids(
 ) -> dict[str, int]:
     """The newest version of each id among `ids` whose row the namespace holds live
     inside `scope`, read strongly: a tombstoned id, one outside the scope and a `high`
-    row past its retention are absent, as a read by id finds none of them. ClickHouse
-    answers under either storage authority, as `statuses_by_ids` does, so under the
-    Postgres authority a version not yet published reads as the one before it."""
+    row past its retention are absent, as a read by id finds none of them. Each mode
+    reads the store `get_by_id` reads, so a version compares with one read by id."""
+    if pg.enabled():
+        return await pg_memory.live_versions_by_ids(org, namespace, ids, scope=scope)
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "ns": namespace, "ids": ids}
     sql = _LIVE_VERSIONS_SQL % scope_and(scope, params)
@@ -919,8 +920,9 @@ async def pending_heads_by_keys(
     if not keys:
         return []
     if pg.enabled():
-        heads = await pg_memory.live_key_heads(org, namespace, keys, scope=WHOLE_NAMESPACE)
-        rows = [h for h in heads if h.get("status") == "proposed"]
+        rows = await pg_memory.live_key_heads(
+            org, namespace, keys, scope=WHOLE_NAMESPACE, status="proposed"
+        )
     else:
         ch = ch or _default_client()
         rows = await ch.query_all(

@@ -349,7 +349,13 @@ async function claudeSession(opts, box, url) {
   env.DISABLE_AUTOUPDATER = "1";
   const setup = [
     ["plugin", "marketplace", "add", repoRoot],
-    ["plugin", "install", "loom@loom", "--config", `server_url=${url}/mcp?toolset=coding&schema_profile=plugin`],
+    [
+      "plugin",
+      "install",
+      "clickhouse-loom@loom",
+      "--config",
+      `server_url=${url}/mcp?toolset=coding&schema_profile=plugin`,
+    ],
   ];
   for (const args of setup) {
     const r = await run(opts.bin, args, { env, cwd: box.work, timeoutMs: 120000 });
