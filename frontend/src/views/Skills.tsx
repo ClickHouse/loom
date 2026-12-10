@@ -27,7 +27,8 @@ import {
   type SkillRow,
   type SkillState,
 } from "../api";
-import { NOT_ANSWERED, PastTimeControl, SINCE, usePastTime } from "../components/PastTimeControl";
+import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
+import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { RowSkeleton } from "../components/Skeleton";
 import {

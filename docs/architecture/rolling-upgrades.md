@@ -3344,6 +3344,42 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_retention_restamp.py` and `tests/integration/test_instances.py`
      check N's side, and the mixed-version gate does not check this rule.
 
+180. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
+     `loom.read_receipts`, `UInt64 DEFAULT 0`, and the indexes `request_id_bloom_idx`
+     and `ts_minmax_idx`;
+     the projection `by_key` on `loom.memory_versions`; `include_content`, `keys` and
+     `request_id` on `run.reliance`; `served_key` on `run.list`). N-1 inserts a receipt
+     without the column, so a read about a past time it serves leaves an unmarked
+     receipt and `past_time` reads false for it. N-1 ignores `include_content` and
+     `keys`, names them in `ignored_args` and answers with no `coverage`; it refuses
+     `request_id` without `run_id` with 422; and it ignores `served_key`, answering the
+     unfiltered page. The Python client, `loom history run` and the dashboard treat an
+     answer without `coverage` as not answered when they sent one of those fields; a
+     caller of another client checks `coverage` itself
+     ([read receipts](read-receipts.md#what-the-run-was-served-as-it-was-then)). The
+     indexes are added without a mutation, so no part of `loom.read_receipts` is
+     rewritten during the roll. Migration `180_memory_versions_by_key.sql` gives
+     `loom.memory_versions` a ClickHouse projection, `by_key`, that holds the key
+     columns of each part sorted by the key, and the two table settings a projection
+     needs there, `deduplicate_merge_projection_mode` and
+     `lightweight_mutation_projection_mode`, both `rebuild`. It adds no column and no
+     statement to a write. N-1 inserts into and deletes from the table with the
+     statements it has: ClickHouse writes the projection with every part, whichever
+     build inserts, and rebuilds it in the parts a merge or an erasure rewrites.
+     `MATERIALIZE PROJECTION` is a mutation: ClickHouse writes the sorted key columns
+     into each stored part in the background, in a time that grows with the table's
+     rows. Both builds read and write the table meanwhile, a part that does not hold
+     the projection yet is read through the key's skip index, and the migration waits
+     for the mutation as rule 124 says. The projection names the identities that hold
+     a key and serves no version, so what a part holds of it changes the rows a read
+     of a run's text reads and never its answer. From the migration on, ClickHouse
+     checks the row ceiling of a caller-shaped read of `loom.memory_versions` as the
+     read starts, not while it plans the statement: both builds answer a scope past
+     the ceiling with the same 422, after the statement read its first block. No gate
+     holds the rollout; after a rollback the column stays and reads as 0, and the
+     projection and the settings stay. `tests/integration/test_run_as_served.py`
+     checks that a row inserted without the column reads as a current read, and the
+     mixed-version gate does not check this rule.
 181. **The receipt of a document passage a packed answer shows** (rows of
      `loom.read_receipts`, no migration, no column): N writes one receipt for each
      document passage that a `context.pack` or a `memory.stack` prints and for each

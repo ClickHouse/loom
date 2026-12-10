@@ -1,13 +1,24 @@
 import { useEffect, useMemo, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
-import { ApiError, getRunReliance, type Identity, type RunRelianceItem, type RunRelianceResponse } from "../api";
-import { Chip, ListTime, Loading, Panel, SectionHeading } from "../components/ui";
+import {
+  ApiError,
+  type Coverage,
+  getRunAsServed,
+  getRunReliance,
+  type Identity,
+  type RunRelianceItem,
+  type RunRelianceResponse,
+  type RunRelianceRevision,
+} from "../api";
+import { Alert, Chip, ListTime, Loading, Panel, SectionHeading } from "../components/ui";
 import { errorLine } from "../lib/errorWords";
-import { fmtInt, listTimeTitle } from "../lib/format";
+import { fmtInt, listTimeTitle, parseChTime } from "../lib/format";
 import { useStore } from "../lib/state";
 import { isOpAbsent } from "../lib/opAbsent";
+import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
 import { MAX_RUN_NAMESPACES, runNamespaces } from "../lib/runNamespaces";
 import { type ShowMoreRows, useShowMore } from "../lib/useShowMore";
 import { versionTime } from "../lib/versionTime";
@@ -28,6 +39,8 @@ const LABELS = new Map([
 ]);
 
 const HEADERS = [{ label: "Item" }, { label: "Revision" }, { label: "Recall and report" }, { label: "Last read" }];
+/** The two columns the text adds: what the run was served, and what the item says today. */
+const TEXT_HEADERS = [{ label: "As served" }, { label: "Now" }];
 /** The other namespaces named in the line under the list; the rest are counted. */
 const NAMES_SHOWN = 5;
 const NONE: readonly string[] = [];
@@ -71,19 +84,25 @@ type Load =
  *  run then lands on an unmounted section. `metadata` is the run's: a run that names its
  *  MCP session's run there is said to list that session's reads too. The read names the
  *  other namespaces the signed-in person can read, so the list holds what the run was
- *  served from them; the server refuses the whole read when it may not read one. */
+ *  served from them; the server refuses the whole read when it may not read one.
+ *  `ranAt` is the time the run completed, or started while it is open: the search
+ *  page opens on it from "Search as of this run". */
 export function RunReliance({
   identity,
   runId,
   metadata,
+  ranAt,
 }: {
   identity: Pick<Identity, "org" | "namespace">;
   runId: string;
   metadata?: Record<string, unknown>;
+  ranAt?: string | null;
 }) {
   const [load, setLoad] = useState<Load>({ at: "loading" });
   // Set by "Read this namespace alone" after a refusal: the read then names nothing.
   const [alone, setAlone] = useState(false);
+  // Set by "Show as served": the read then asks for the text, in the run's namespace alone.
+  const [asServed, setAsServed] = useState(false);
   const { org, namespace } = identity;
   const mine = useStore((s) => s.myNamespaces);
   const { names, leftOut } = useMemo(() => runNamespaces(mine, namespace), [mine, namespace]);
@@ -91,11 +110,14 @@ export function RunReliance({
   const sent = alone ? "" : names.join("\n");
   const sessionRun = metadata?.session_run;
   const sessionReads = typeof sessionRun === "string" && SESSION_RUN.test(sessionRun);
+  const navigate = useStore((s) => s.navigate);
+  // The instant as the search page's address takes it; none for a time that does not parse.
+  const searchAt = parseChTime(ranAt)?.toISOString() ?? null;
   useEffect(() => {
     let live = true;
     setLoad({ at: "loading" });
-    const named = sent ? sent.split("\n") : NONE;
-    getRunReliance({ org, namespace }, runId, named)
+    const named = sent && !asServed ? sent.split("\n") : NONE;
+    (asServed ? getRunAsServed({ org, namespace }, runId) : getRunReliance({ org, namespace }, runId, named))
       .then((answer) => {
         if (live) setLoad({ at: "ready", answer, named });
       })
@@ -110,7 +132,7 @@ export function RunReliance({
     return () => {
       live = false;
     };
-  }, [org, namespace, runId, sent]);
+  }, [org, namespace, runId, sent, asServed]);
 
   // A server a release behind: the rest of the run's detail stays as it is.
   if (load.at === "absent") return null;
@@ -130,11 +152,40 @@ export function RunReliance({
         </div>
       )}
       {load.at === "ready" && (
-        <Answer
-          answer={load.answer}
-          sessionReads={sessionReads}
-          reach={reachOf(load.answer, load.named, namespace, alone ? names.length + leftOut : leftOut, !alone)}
-        />
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-3">
+            {load.answer.found && (load.answer.items.length > 0 || asServed) && (
+              <Checkbox label="Show as served" checked={asServed} onCheckedChange={(c) => setAsServed(c === true)} />
+            )}
+            {load.answer.found && searchAt && (
+              <Button
+                type="empty"
+                htmlType="button"
+                onClick={() => navigate("recall", { query: { known_as_of: searchAt }, back: "the run" })}
+              >
+                Search as of this run
+              </Button>
+            )}
+          </div>
+          {asServed && load.answer.found && !load.answer.coverage ? (
+            // The text was asked of a server that did not read the field: its answer is the
+            // list without the text, never drawn as a run that was served none.
+            <Alert role="alert" state="danger" size="small" text={NOT_ANSWERED} />
+          ) : (
+            <Answer
+              answer={load.answer}
+              text={asServed}
+              sessionReads={sessionReads}
+              reach={reachOf(
+                load.answer,
+                load.named,
+                namespace,
+                asServed || alone ? names.length + leftOut : leftOut,
+                !alone && !asServed,
+              )}
+            />
+          )}
+        </div>
       )}
     </Panel>
   );
@@ -151,7 +202,17 @@ function reachOf(
   return { home, read: ignored ? NONE : named, ignored, notRead: ignored ? 0 : notRead, capped };
 }
 
-function Answer({ answer, sessionReads, reach }: { answer: RunRelianceResponse; sessionReads: boolean; reach: Reach }) {
+function Answer({
+  answer,
+  text,
+  sessionReads,
+  reach,
+}: {
+  answer: RunRelianceResponse;
+  text: boolean;
+  sessionReads: boolean;
+  reach: Reach;
+}) {
   if (!answer.found) return <p className="text-sm">This run was not found in this namespace.</p>;
   if (answer.items.length === 0) {
     return (
@@ -161,10 +222,34 @@ function Answer({ answer, sessionReads, reach }: { answer: RunRelianceResponse; 
           request names this run, as the coding-agent plugins and the SDK's run scope do.
         </p>
         <Covers sessionReads={sessionReads} reach={reach} />
+        <CoverageLine coverage={answer.coverage} />
       </div>
     );
   }
-  return <Items items={answer.items} cut={answer.truncated} sessionReads={sessionReads} reach={reach} />;
+  return (
+    <div className="space-y-2">
+      <Items items={answer.items} cut={answer.truncated} text={text} sessionReads={sessionReads} reach={reach} />
+      <CoverageLine coverage={answer.coverage} />
+    </div>
+  );
+}
+
+/** The server's own sentence on what the answer covers, with the mark every answer about
+ *  another time carries: a run with no record is then not read as a run that was served
+ *  nothing. A server a release behind sends none, and nothing is drawn. */
+export function CoverageLine({ coverage }: { coverage?: Coverage | null }) {
+  if (!coverage) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+      <Badge
+        size="sm"
+        state={coverage.complete ? "success" : "warning"}
+        text={coverage.complete ? "complete" : "incomplete"}
+        ellipsisContent={false}
+      />
+      <span>{coverage.summary}</span>
+    </div>
+  );
 }
 
 /** What the list covers, in view under it: a read that is not listed is not a read that did
@@ -202,11 +287,13 @@ function Covers({ sessionReads, reach }: { sessionReads: boolean; reach: Reach }
 function Items({
   items: listed,
   cut,
+  text,
   sessionReads,
   reach,
 }: {
   items: RunRelianceItem[];
   cut: boolean;
+  text: boolean;
   sessionReads: boolean;
   reach: Reach;
 }) {
@@ -218,8 +305,11 @@ function Items({
   // Drawn only when an item was read elsewhere: a run that read its own namespace keeps its columns.
   const elsewhere = items.some((item) => item.namespace !== home);
   const headers = useMemo(
-    () => (elsewhere ? [HEADERS[0], { label: "Namespace" }, ...HEADERS.slice(1)] : HEADERS),
-    [elsewhere],
+    () => [
+      ...(elsewhere ? [HEADERS[0], { label: "Namespace" }, ...HEADERS.slice(1)] : HEADERS),
+      ...(text ? TEXT_HEADERS : []),
+    ],
+    [elsewhere, text],
   );
   const how: ShowMoreRows<Placed, HTMLTableElement> = {
     key: itemId,
@@ -236,8 +326,8 @@ function Items({
   const drawn = more.shown.length;
   // Click UI's Badge measures its text on every render: the rows change only with the items drawn.
   const rows = useMemo(
-    () => items.slice(0, drawn).map((item) => itemRow(item, home, elsewhere)),
-    [items, drawn, home, elsewhere],
+    () => items.slice(0, drawn).map((item) => itemRow(item, home, elsewhere, text)),
+    [items, drawn, home, elsewhere, text],
   );
   return (
     <div className="space-y-2">
@@ -267,7 +357,7 @@ function Items({
   );
 }
 
-function itemRow(item: Placed, home: string, elsewhere: boolean): TableRowType {
+function itemRow(item: Placed, home: string, elsewhere: boolean, text: boolean): TableRowType {
   const label = LABELS.get(item.state);
   return {
     id: itemId(item),
@@ -277,6 +367,7 @@ function itemRow(item: Placed, home: string, elsewhere: boolean): TableRowType {
       { label: <Revisions item={item} /> },
       { label: label ? <Badge text={label} state="neutral" size="sm" ellipsisContent={false} /> : null },
       { label: <ListTime time={item.last_served_at} quiet className="text-text-muted" /> },
+      ...(text ? [{ label: <AsServed item={item} /> }, { label: <Now item={item} /> }] : []),
     ],
   };
 }
@@ -317,13 +408,86 @@ function Revisions({ item }: { item: RunRelianceItem }) {
     <div className="space-y-0.5">
       {item.revisions.slice(0, REVISIONS_SHOWN).map((revision, i) => (
         // The list never reorders: a revision has no id of its own on the wire.
-        <div key={i}>
-          <RevisionName kind={item.kind} versions={revision.versions} />
+        <div key={i} className="flex flex-wrap items-center gap-2">
+          <span>
+            <RevisionName kind={item.kind} versions={revision.versions} />
+          </span>
+          {revision.past_time && (
+            <Badge text="Read as of an earlier time" state="info" size="sm" ellipsisContent={false} />
+          )}
         </div>
       ))}
       {rest > 0 && <div className="text-text-muted">{`and ${rest} earlier revision${rest === 1 ? "" : "s"}`}</div>}
     </div>
   );
+}
+
+/** A value as text: a string as it is, anything else as JSON. */
+const shown = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
+
+/** What the history holds of one revision: its text, or why there is none to show. */
+function ServedText({ revision }: { revision: RunRelianceRevision }) {
+  const served = revision.served;
+  if (!served) return <span className="text-text-muted">Not retained</span>;
+  const since = served.since ? SINCE[served.since] : undefined;
+  const passages = served.passages ?? [];
+  return (
+    <div className="space-y-0.5">
+      {/* The receipt's version is gone: the text is the newest retained one at or below it. */}
+      {revision.match === "nearest_version" && (
+        <Badge text="Nearest retained version" state="warning" size="sm" ellipsisContent={false} />
+      )}
+      {served.redacted_at ? (
+        <span className="text-text-muted">Redacted</span>
+      ) : served.withheld === "refused" ? (
+        <span className="text-text-muted">{WITHHELD_WORDS}</span>
+      ) : served.withheld ? (
+        <span className="text-text-muted">Withheld: open the memory to read it</span>
+      ) : passages.length > 0 ? (
+        passages.map((passage) => (
+          <p key={passage.chunk_idx} className="whitespace-pre-wrap break-words">
+            {passage.text}
+          </p>
+        ))
+      ) : served.whole_document ? (
+        <span className="text-text-muted">The whole document</span>
+      ) : (
+        <p className="whitespace-pre-wrap break-words">{shown(served.value)}</p>
+      )}
+      {since && <Badge text={since.text} state={since.state} size="sm" ellipsisContent={false} />}
+    </div>
+  );
+}
+
+/** The text of each revision drawn, in the order of the Revision column. */
+function AsServed({ item }: { item: RunRelianceItem }) {
+  return (
+    <div className="space-y-1">
+      {item.revisions.slice(0, REVISIONS_SHOWN).map((revision, i) => (
+        // The list never reorders: a revision has no id of its own on the wire.
+        <ServedText key={i} revision={revision} />
+      ))}
+    </div>
+  );
+}
+
+/** What the item says today: its value when it changed since, else that it is as served. */
+function Now({ item }: { item: RunRelianceItem }) {
+  const now = item.now;
+  if (!now) return null;
+  if (!now.found) return <span className="text-text-muted">Not served today</span>;
+  if (now.withheld) return <span className="text-text-muted">Withheld: open the memory to read it</span>;
+  // An item with no served text (its receipts name no revision, or none is retained) has
+  // nothing today's can be the same as.
+  const served = item.revisions.find((r) => r.served)?.served;
+  if (!served) return <span className="text-text-muted">Served today: open the item to read it</span>;
+  if (now.value === null || now.value === undefined) {
+    // A document's and a skill's text of today is not in the answer: the newest revision
+    // the history holds says whether the item changed since.
+    const changed = served.since === "changed";
+    return <span className="text-text-muted">{changed ? "Changed: open the item to read it" : "Same as served"}</span>;
+  }
+  return <p className="whitespace-pre-wrap break-words">{shown(now.value)}</p>;
 }
 
 /** One revision by what a person can read: a memory's by the time its stored row was
