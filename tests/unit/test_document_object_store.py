@@ -839,23 +839,23 @@ def test_a_batch_whose_kept_writes_outgrow_a_parameter_splits_and_reads_each_lat
     _no_wait(monkeypatch)
     monkeypatch.setattr(steps_memory, "chunks_multi", partial(ch_params.chunks_multi, limit=400))
     shas = [f"{i:x}" * 64 for i in range(6)]
-    writes = [f"{j}" * 32 for j in range(4)]
+    writes = {sha: [f"{sha[0]}{j}" * 16 for j in range(4)] for sha in shas}
     for sha in shas:
         _store(s3, _key(sha, "alice"))
-        for w in writes:
+        for w in writes[sha]:
             _store(s3, _key(sha, w))
     ch = _Deletes(0, [{"namespace": "ns", "sha": sha} for sha in shas])
-    ch.uploads = [_bobs(sha, _key(sha, w), young=True) for sha in shas for w in writes]
+    ch.uploads = [_bobs(sha, _key(sha, w), young=True) for sha in shas for w in writes[sha]]
     asyncio.run(steps_memory.erase_blobs_by_user("o", "alice", ch=ch))
     sent = [p for sql, p in _blob_deletes(ch) if "NOT IN" in sql]
     assert len(sent) > 1
     for p in sent:
-        assert p["kept"] == writes
+        assert p["kept"] == sorted(w for _, sha in p["pairs"] for w in writes[sha])
         assert len(ch_params.format_bind_value(p["kept"]).encode()) <= 400
     assert [pair for p in sent for pair in p["pairs"]] == [("ns", sha) for sha in shas]
     # The listing's read, the batch's, one per later part, the second listing's.
     assert ch.upload_reads == 2 + len(sent)
-    assert sorted(s3.keys()) == sorted(_key(sha, w) for sha in shas for w in writes)
+    assert sorted(s3.keys()) == sorted(_key(sha, w) for sha in shas for w in writes[sha])
 
 
 def test_an_original_whose_kept_writes_alone_outgrow_a_parameter_fails_the_step(

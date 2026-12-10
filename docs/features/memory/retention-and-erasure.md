@@ -391,9 +391,9 @@ flowchart TD
   - Another user's upload whose record, object and row all land between the step's last
     read of the records and its delete of the rows loses its row.
   - Each upload of one original by other users within `LOOM_DOCUMENT_BLOB_MIN_AGE_SECONDS`
-    binds its write's id (36 bytes) in the delete of the rows. Past about 1,800 of them,
-    more than one parameter carries, the step fails and says so, and a retry goes through
-    once those uploads are older.
+    keeps its write's id (32 characters) in the delete of the rows. More than about 1,800
+    of them do not fit in one parameter: the step then fails and says so, and a retry goes
+    through once those uploads are older.
   - An upload with no record (a service's) loses its object, and its row, if it lands
     after the step, names a deleted object. So does a row of the user's own upload of
     those bytes that lands after the step's last delete, or between its two deletes of
