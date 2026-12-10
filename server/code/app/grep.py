@@ -642,8 +642,7 @@ async def _grep_lines(
             shipment=as_of.applied if isinstance(as_of, AsOfAcross) else None,
         )
     lead = await _grep_lead(org, ns, input, bodies, started, page_budget, offset, related_pattern)
-    # one entry per matched FILE (ids and paths alike — grep has no unit ids,
-    # so the outcome fold skips this op; the paths still feed opened_file)
+    # one entry per matched FILE: grep has no unit ids (no outcome fold); paths feed opened_file
     returned = matches + (extra_related.matches if extra_related is not None else [])
     dependencies = related.dependencies if related else []
     files = list(dict.fromkeys([*(m["path"] for m in returned), *(d.path for d in dependencies)]))
