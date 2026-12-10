@@ -323,7 +323,7 @@ async def test_a_private_mirrors_passage_gets_none(
     session, on a server that requires auth, which is where a mirrored copy is served.
     The same reader's pack of a namespace with no mirrored source is the control: its
     passage receipt lands through the same queue."""
-    from server.auth.context import current_auth_var
+    from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
     from server.core import instances, pg, request_work
     from server.core.ch import get_client
@@ -347,12 +347,16 @@ async def test_a_private_mirrors_passage_gets_none(
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
 
     async def served(op: str, input: Any, request_id: str) -> Any:
-        held = request_id_var.set(request_id)
-        try:
+        """One request in a task of its own, as the transport runs it: what a call binds
+        (its principal, the fan-out resolved for it, its request bag) ends with the call."""
+
+        async def call() -> Any:
+            set_current_auth(reader(input.namespace))
+            request_id_var.set(request_id)
             with request_work.bind(request_work.RequestWork()):
                 return await OPERATIONS_BY_NAME[op].handler(input)
-        finally:
-            request_id_var.reset(held)
+
+        return await asyncio.create_task(call())
 
     def reader(namespace: str) -> AuthInfo:
         return AuthInfo(
@@ -373,31 +377,23 @@ async def test_a_private_mirrors_passage_gets_none(
         )
         await _mirrored_copy.document(ORG, plain, "doc://plain", public, title="Reading room")
         at = {"org": ORG, "namespace": mirrored, "agent": "w"}
-        held = current_auth_var.set(reader(mirrored))
-        try:
-            pack = await served(
-                "context.pack",
-                ContextPackInput(**at, query=secret, include_knowledge=True),
-                requests["pack"],
-            )
-            stack = await served(
-                "memory.stack",
-                MemoryStackInput(**at, include_knowledge=True, seed_query=secret),
-                requests["stack"],
-            )
-        finally:
-            current_auth_var.reset(held)
-        held = current_auth_var.set(reader(plain))
-        try:
-            control = await served(
-                "context.pack",
-                ContextPackInput(
-                    org=ORG, namespace=plain, agent="w", query=public, include_knowledge=True
-                ),
-                requests["control"],
-            )
-        finally:
-            current_auth_var.reset(held)
+        pack = await served(
+            "context.pack",
+            ContextPackInput(**at, query=secret, include_knowledge=True),
+            requests["pack"],
+        )
+        stack = await served(
+            "memory.stack",
+            MemoryStackInput(**at, include_knowledge=True, seed_query=secret),
+            requests["stack"],
+        )
+        control = await served(
+            "context.pack",
+            ContextPackInput(
+                org=ORG, namespace=plain, agent="w", query=public, include_knowledge=True
+            ),
+            requests["control"],
+        )
         await after_write.drain()
     finally:
         try:
