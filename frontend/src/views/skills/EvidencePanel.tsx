@@ -9,7 +9,7 @@ import { getMemoryById, type SkillDetail, type SkillEvidenceEntry } from "../../
 import { SectionHeading } from "../../components/ui";
 import { errorLine } from "../../lib/errorWords";
 import { sentenceCase } from "../../lib/format";
-import { useMounted } from "../../lib/hooks";
+import { useAbortableEffect } from "../../lib/hooks";
 import { useIdentity, useStore } from "../../lib/state";
 import { authorName } from "./revision";
 
@@ -30,9 +30,11 @@ export const withheldCount = (count: number, answered: number) => Math.max(0, co
  *  or what the id names now is a copy elsewhere. The line names neither as the cause. */
 const UNOPENED = "This memory can no longer be opened.";
 
-/** A memory's link that did not open the drawer, with why. */
+/** A memory's link that did not open the drawer, with why. It holds the entry as the read
+ *  answered it, so the line shows under that entry alone: an entry of another read, also
+ *  one at the same position, is another object. */
 interface Unopened {
-  position: number;
+  entry: SkillEvidenceEntry;
   text: string;
 }
 
@@ -45,8 +47,29 @@ export function EvidencePanel({ detail }: { detail: SkillDetail }) {
   const identity = useIdentity();
   const navigate = useStore((s) => s.navigate);
   const inspect = useStore((s) => s.inspect);
+  // The memory link pressed last, until its read answered. A later press replaces it: the
+  // read of the one before is dropped, so the drawer opens on the memory pressed last.
+  const [asked, setAsked] = useState<{ entry: SkillEvidenceEntry } | null>(null);
   const [unopened, setUnopened] = useState<Unopened | null>(null);
-  const mounted = useMounted();
+
+  useAbortableEffect(
+    (signal, live) => {
+      if (!asked) return;
+      const { entry } = asked;
+      const say = (text: string) => live() && setUnopened({ entry, text });
+      // The row is only named here, so a high-sensitivity value is not read.
+      getMemoryById(identity.org, entry.id, { signal, omit_high_value: true })
+        .then((row) => {
+          if (!live()) return;
+          // The drawer reads by key in the header's namespace: a row the read does not find
+          // there is not opened.
+          if (!row.found || row.namespace !== identity.namespace) say(UNOPENED);
+          else inspect(row.memory_key, { agent: row.agent, userId: row.user_id, sessionId: row.session_id });
+        })
+        .catch((e: unknown) => say(`Couldn't open this memory: ${errorLine(e, { read: true })}`));
+    },
+    [asked],
+  );
 
   const count = detail.evidence_count ?? 0;
   if (count <= 0) return null;
@@ -54,20 +77,9 @@ export function EvidencePanel({ detail }: { detail: SkillDetail }) {
   const withheld = detail.evidence_withheld ? withheldCount(count, entries.length) : 0;
   const contributors = (detail.contributors ?? []).map(authorName).join(", ");
 
-  const openMemory = async (entry: SkillEvidenceEntry) => {
+  const openMemory = (entry: SkillEvidenceEntry) => {
     setUnopened(null);
-    const say = (text: string) => mounted.current && setUnopened({ position: entry.position, text });
-    try {
-      // The row is only named here, so a high-sensitivity value is not read.
-      const row = await getMemoryById(identity.org, entry.id, { omit_high_value: true });
-      if (!mounted.current) return;
-      // The drawer reads by key in the header's namespace: a row the read does not find
-      // there is not opened.
-      if (!row.found || row.namespace !== identity.namespace) say(UNOPENED);
-      else inspect(row.memory_key, { agent: row.agent, userId: row.user_id, sessionId: row.session_id });
-    } catch (e) {
-      say(`Couldn't open this memory: ${errorLine(e, { read: true })}`);
-    }
+    setAsked({ entry });
   };
 
   return (
@@ -100,7 +112,7 @@ export function EvidencePanel({ detail }: { detail: SkillDetail }) {
                       type="button"
                       size="sm"
                       aria-label={`Open memory ${entry.id}`}
-                      onClick={() => void openMemory(entry)}
+                      onClick={() => openMemory(entry)}
                     >
                       Open memory
                     </Link>
@@ -117,7 +129,7 @@ export function EvidencePanel({ detail }: { detail: SkillDetail }) {
                     </Link>
                   )}
                 </div>
-                {unopened?.position === entry.position && (
+                {unopened?.entry === entry && (
                   <div role="status" className="text-xs text-text-muted">
                     {unopened.text}
                   </div>

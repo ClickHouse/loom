@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -140,9 +140,63 @@ describe("The Evidence section", () => {
     await user.click(screen.getByRole("button", { name: `Open memory ${MEMORY_ID}` }));
     await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("deploy/rollback-steps"));
     expect(vi.mocked(getMemoryById)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(getMemoryById).mock.calls[0]).toEqual(["dev", MEMORY_ID, { omit_high_value: true }]);
+    expect(vi.mocked(getMemoryById).mock.calls[0].slice(0, 2)).toEqual(["dev", MEMORY_ID]);
+    expect(vi.mocked(getMemoryById).mock.calls[0][2]).toMatchObject({ omit_high_value: true });
     expect(useStore.getState().inspectedAgent).toBe("deploy-bot");
     expect(useStore.getState().inspectedOwner).toEqual({ user_id: "u-7", session_id: "s-9" });
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  // Fails if a read that answers after a later press opens its memory over the one pressed
+  // last, or draws its line under an entry the person has moved on from.
+  it("opens the memory pressed last when an earlier read answers late", async () => {
+    const second: SkillEvidenceEntry = {
+      position: 3,
+      kind: "memory",
+      namespace: "ns",
+      id: ELSEWHERE_ID,
+      available: true,
+    };
+    let answerFirst: (row: MemoryById) => void = () => {};
+    vi.mocked(getMemoryById).mockImplementation((_org, id) =>
+      id === MEMORY_ID
+        ? new Promise<MemoryById>((resolve) => {
+            answerFirst = resolve;
+          })
+        : Promise.resolve({ ...ROW, memory_id: id, memory_key: "deploy/second" }),
+    );
+    const user = userEvent.setup();
+    render(<EvidencePanel detail={detail({ evidence: [ENTRIES[1], second], evidence_count: 2 })} />);
+    await user.click(screen.getByRole("button", { name: `Open memory ${MEMORY_ID}` }));
+    await waitFor(() => expect(vi.mocked(getMemoryById)).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: `Open memory ${ELSEWHERE_ID}` }));
+    await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("deploy/second"));
+
+    // The first read answers now, with a row: the drawer stays on the memory pressed last.
+    await act(async () => answerFirst(ROW));
+    expect(useStore.getState().inspectedMemoryKey).toBe("deploy/second");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  // Fails if the line of a link that found no row stays on the page once it shows another
+  // revision: it would stand under whichever entry holds that position there.
+  it("drops the line of an unopened memory when another revision is shown", async () => {
+    vi.mocked(getMemoryById).mockResolvedValue({ ...ROW, found: false, namespace: "", memory_key: "" });
+    const user = userEvent.setup();
+    const { rerender } = render(<EvidencePanel detail={detail()} />);
+    await user.click(screen.getByRole("button", { name: `Open memory ${MEMORY_ID}` }));
+    expect(await screen.findByRole("status")).toHaveTextContent("This memory can no longer be opened.");
+
+    // Another revision, whose position 2 is another memory.
+    const other: SkillEvidenceEntry = {
+      position: 2,
+      kind: "memory",
+      namespace: "ns",
+      id: ELSEWHERE_ID,
+      available: true,
+    };
+    rerender(<EvidencePanel detail={detail({ revision: 4, evidence: [ENTRIES[0], other], evidence_count: 2 })} />);
+    expect(screen.getByRole("button", { name: `Open memory ${ELSEWHERE_ID}` })).toBeVisible();
     expect(screen.queryByRole("status")).toBeNull();
   });
 
