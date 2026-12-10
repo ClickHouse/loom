@@ -897,11 +897,15 @@ def test_the_two_label_statement_returns_the_union_of_the_two_single_label_reads
 
 _STATES = ("returned", "reported", "reported_and_served", "not_recorded")
 _DOMAIN = "server/tasks/domain/reliance.py"
-# The two names no other code has a reason to write as a whole string, and the files
-# that may: `not_recorded` is also a reason a read of the past gives for a gap.
+# A past-time coverage gap and an unrecorded source share the spelling of a reliance state.
 _SPELLED_IN = {
     "reported_and_served": {_DOMAIN},
-    "not_recorded": {_DOMAIN, "server/core/past_time.py"},
+    "not_recorded": {
+        _DOMAIN,
+        "server/core/past_time.py",
+        "server/knowledge/app/past_time.py",
+        "server/memory/domain/provenance.py",
+    },
 }
 
 
