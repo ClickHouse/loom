@@ -119,7 +119,7 @@ async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: st
             {
                 "org": org,
                 "namespace": namespace,
-                "subject": registration.admin_grantee(subject),
+                "subject": registration.admin_grantee(namespace, subject),
                 "role": "admin",
                 "granted_at": now,
                 "granted_by": subject,

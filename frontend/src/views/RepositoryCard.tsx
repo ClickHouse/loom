@@ -281,10 +281,11 @@ function StandingChip({
 const TOKEN_SCOPE_HINT = "Restricted, and this token does not name it";
 const CREATOR_HINT = "Not joinable with this token — the account that created it joins";
 
-/** Why a closed branch takes no join, where its row says more than its rule. */
+/** Why a closed branch takes no join, where its row says more than its rule: a closed
+ *  rule admits no join, the creator's either. */
 function closedHint(b: CodeRepoSummary, delegated: boolean): string | undefined {
   if (b.unreadable_reason === "token_scope") return TOKEN_SCOPE_HINT;
-  return joinsThroughCreator(delegated, b.classification) ? CREATOR_HINT : undefined;
+  return b.join_policy !== "closed" && joinsThroughCreator(delegated, b.classification) ? CREATOR_HINT : undefined;
 }
 
 /** A branch chip (the repository detail's branch switcher): member → Open, open/approval
@@ -340,7 +341,8 @@ function RecordChip({
   const onClick =
     st === "member" ? onOpen : st === "open" || st === "approval" ? onRequest : st === "pending" ? onCancel : undefined;
   const name = r.scope === "private" ? `${r.label} (restricted)` : r.label;
-  const creator = st === "closed" && joinsThroughCreator(delegated, r.ns.classification);
+  const creator =
+    st === "closed" && r.ns.join_policy !== "closed" && joinsThroughCreator(delegated, r.ns.classification);
   return (
     <StandingChip
       name={name}

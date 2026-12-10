@@ -668,7 +668,9 @@ describe("RepositoryCard: the branch table", () => {
       { delegated: true },
     );
     expect(screen.queryByRole("button", { name: /^Join|^Request/ })).toBeNull();
-    expect(screen.queryByRole("menuitem", { name: /^Join|^Request/ })).toBeNull();
+    // A branch row's menu would hold Join or Request alone: it has nothing to offer.
+    expect(screen.queryByRole("button", { name: "Actions for ClickHouse/ClickHouse @ master" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Actions for ClickHouse/ClickHouse @ 25.8" })).toBeNull();
     await user.hover(screen.getByText("Public: closed"));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 400));
@@ -676,6 +678,18 @@ describe("RepositoryCard: the branch table", () => {
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "Not joinable with this token — the account that created it joins",
     );
+  });
+
+  it("a delegated token is told the rule where the rule itself admits no join", async () => {
+    const user = userEvent.setup();
+    onTestFinished(() => useStore.setState({ whoami: null }));
+    useStore.setState({ whoami: { authenticated: true, subject: "sa:t", org: "dev", delegated: true } });
+    mount([], [source({ namespaces: [ns({ join_policy: "closed" })] })], null, { delegated: true });
+    await user.hover(screen.getByText("Public: closed"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 400));
+    });
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Not joinable — a maintainer adds readers directly");
   });
 
   it("a restricted branch a delegated token does not name offers no request to its maintainers", () => {

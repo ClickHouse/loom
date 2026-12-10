@@ -452,12 +452,14 @@ not a delegation.
 
 A delegated token is admitted by the person's grant, so that is the grant that matters:
 
-- A namespace the token creates (`code.repo.add`, `tracker.source.add`, `namespace.register`,
-  a new collection, a snapshot restored to a new name) gets its first admin grant for the
-  person, granted by the token's subject.
-- The token's own grant counts only on a restricted namespace, as one factor beside the
-  person's. Elsewhere a join or request of its own admits nothing, so the dashboard offers
-  the token none and says the account that created it joins.
+- A namespace the token creates (`code.repo.add`, `code.repo.add_branch`,
+  `tracker.source.add`, `namespace.register`, a snapshot restore) gets its first admin
+  grant for the person, granted by the token's subject. A collection the token creates
+  keeps the grant for the token: a collection reads the token's own grants.
+- The token's own grant counts on a restricted namespace, beside the person's grant and a
+  claim naming the namespace, and on a collection, within the person's role. Elsewhere a
+  join or request of its own admits nothing, so the dashboard offers the token none and
+  says the account that created it joins.
 
 ### Personal-agent reader identity
 

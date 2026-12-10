@@ -1,6 +1,8 @@
 """A new namespace's first admin grant goes to its creator: for a delegated token, the
 account that created that token, whose grant the token's gate reads everywhere but a
-restricted namespace (`authz._check_delegated`). The grant names the caller that made it."""
+restricted namespace (`authz._check_delegated`). A collection's stays the token's: its
+check reads the token's own grants within its creator's role (`sharing.check`). The grant
+names the caller that made it."""
 
 from __future__ import annotations
 
@@ -13,18 +15,21 @@ from server.identity.app import namespace as ns_app
 from server.identity.app import registration
 from tests.unit.principals import acting_as, principal
 
+DELEGATED = principal("writer", subject="tok", creator="ann")
+
 
 @pytest.mark.parametrize(
-    ("auth", "holder"),
+    ("auth", "namespace", "holder"),
     [
-        (principal("writer", subject="tok"), "tok"),
-        (principal("writer", subject="tok", creator="ann"), "ann"),
-        (None, "tok"),
+        (principal("writer", subject="tok"), "ns", "tok"),
+        (DELEGATED, "ns", "ann"),
+        (DELEGATED, "col-team", "tok"),
+        (None, "ns", "tok"),
     ],
-    ids=["own token", "delegated token", "auth off"],
+    ids=["own token", "delegated token", "delegated token's collection", "auth off"],
 )
 def test_the_first_admin_grant_goes_to_the_namespace_s_creator(
-    monkeypatch: pytest.MonkeyPatch, auth: Any, holder: str
+    monkeypatch: pytest.MonkeyPatch, auth: Any, namespace: str, holder: str
 ) -> None:
     rows: list[dict[str, Any]] = []
 
@@ -34,14 +39,29 @@ def test_the_first_admin_grant_goes_to_the_namespace_s_creator(
     async def _rows(batch: list[dict[str, Any]], **_k: Any) -> None:
         rows.extend(batch)
 
-    # code.repo.add and tracker.source.add write through the first; namespace.register,
-    # a new collection and a snapshot restored to a new name through the second.
+    # code.repo.add, code.repo.add_branch and tracker.source.add write through the first;
+    # namespace.register, a new collection and a snapshot restore through the second.
     monkeypatch.setattr(registration.grants_repo, "insert_row", _row)
     monkeypatch.setattr(ns_app.grants_repo, "insert_rows", _rows)
     with acting_as(auth):
-        asyncio.run(registration.grant_self_admin("o", "ns-a", "tok"))
-        asyncio.run(ns_app.insert_admin_grant(None, "o", "ns-b", "tok"))  # type: ignore[arg-type]
-    assert [(r["namespace"], r["subject"], r["role"], r["granted_by"]) for r in rows] == [
-        ("ns-a", holder, "admin", "tok"),
-        ("ns-b", holder, "admin", "tok"),
+        asyncio.run(registration.grant_self_admin("o", namespace, "tok"))
+        asyncio.run(ns_app.insert_admin_grant(None, "o", namespace, "tok"))  # type: ignore[arg-type]
+    for r in rows:
+        assert r.pop("granted_at") is not None and r.pop("version") > 0
+    granted = {"org": "o", "namespace": namespace, "subject": holder, "role": "admin"}
+    assert rows == [
+        {
+            **granted,
+            "status": "active",
+            "pending_role": None,
+            "pending_since": None,
+            "granted_by": "tok",
+            "revoked_at": None,
+        },
+        {**granted, "granted_by": "tok", "revoked_at": None},
     ]
+
+
+def test_a_subject_other_than_the_caller_s_keeps_its_grant() -> None:
+    with acting_as(DELEGATED):
+        assert registration.admin_grantee("ns", "someone") == "someone"

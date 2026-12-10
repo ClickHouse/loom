@@ -263,8 +263,10 @@ describe("a delegated token where neither it nor its creator reads", () => {
     expect(branchState({ ...open, my_status: "pending" }, true)).toBe("pending");
     expect(branchState({ ...open, my_status: "member" }, true)).toBe("held");
   });
-  it("is the rule as before for any other caller", () => {
+  it("is the rule as before for any other caller, and on a branch the token reads with no role", () => {
     expect([branchState(open), branchState(asked)]).toEqual(["open", "approval"]);
+    // An org-readable repository: its gate admits the read, so the row is not closed to it.
+    expect(branchState({ ...open, readable: true }, true)).toBe("open");
   });
 });
 

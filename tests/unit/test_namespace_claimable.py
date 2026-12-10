@@ -61,6 +61,31 @@ def test_a_namespace_is_claimable_only_when_free_or_taken_back_by_its_admin(
     assert asyncio.run(registration.namespace_claimable("acme", "code-x")) is claimable
 
 
+@pytest.mark.parametrize(
+    ("admins", "claimable"),
+    [({"ann"}, True), ({"sa:t"}, False), (set(), False)],
+    ids=["its creator administers it", "only the token does", "neither"],
+)
+def test_a_delegated_token_takes_back_a_soft_deleted_name_its_creator_administers(
+    monkeypatch: pytest.MonkeyPatch, admins: set[str], claimable: bool
+) -> None:
+    """The admin grant goes to the token's creator (`admin_grantee`), so that is whose
+    grant takes the name back; a grant of the token's own there would hand the creator a
+    name it does not administer."""
+    from tests.unit.principals import acting_as, principal
+
+    async def _row(org: str, namespace: str, **_k: Any) -> dict[str, Any] | None:
+        return {"active": False}
+
+    async def _role(org: str, namespace: str, who: str) -> Role | None:
+        return Role.ADMIN if who in admins else None
+
+    monkeypatch.setattr(registration, "namespace_row", _row)
+    monkeypatch.setattr("server.auth.authz.grant_role_for", _role)
+    with acting_as(principal("writer", org="acme", subject="sa:t", creator="ann")):
+        assert asyncio.run(registration.namespace_claimable("acme", "code-x")) is claimable
+
+
 def test_an_unverifiable_admin_check_refuses_a_name_in_use_as_the_server_s(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

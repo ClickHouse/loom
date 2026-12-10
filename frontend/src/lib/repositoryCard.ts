@@ -64,7 +64,8 @@ export function branchState(
   >,
   delegated = false,
 ): JoinState {
-  const closed = r.unreadable_reason === "token_scope" || joinsThroughCreator(delegated, r.classification);
+  const closed =
+    r.unreadable_reason === "token_scope" || (r.readable === false && joinsThroughCreator(delegated, r.classification));
   return joinState({
     member: !!r.my_role || (leavable(r) && r.readable !== false),
     pending: r.my_status === "pending",

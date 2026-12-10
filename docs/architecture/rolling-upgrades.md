@@ -3261,11 +3261,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      not check this rule.
 
 177. **A delegated token's first admin grant and join offer** (no migration): a namespace
-     a delegated token creates (`code.repo.add`, `tracker.source.add`, `namespace.register`,
-     a new collection, a snapshot restored to a new name) gets its first admin grant for
-     the token's creator on N and for the token's own subject on N-1. Both are ordinary
-     grant rows that either build reads; the one N-1 writes admits the token nowhere but a
-     restricted namespace, as before, and the creator joins or an admin grants them. N's
+     a delegated token creates (`code.repo.add`, `code.repo.add_branch`,
+     `tracker.source.add`, `namespace.register`, a snapshot restore) gets its first admin
+     grant for the token's creator on N and for the token's own subject on N-1; a
+     collection's stays the token's on both. Both are ordinary grant rows that either build
+     reads; the one N-1 writes admits the token nowhere but a restricted namespace, as
+     before, and the creator joins or an admin grants them. N's
      dashboard offers a delegated token no join or request off a restricted namespace,
      reading `delegated` from whoami, which both builds answer. Nothing runs after the
      rollout and a rollback needs no step. `tests/unit/test_admin_grantee.py` and the
