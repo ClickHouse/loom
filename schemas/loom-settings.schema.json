@@ -7999,6 +7999,11 @@
           "type": "number",
           "description": "Seconds between a process's usage-meter flushes (`loom.usage_meter`, the billing record): a crash loses at most this much metering; read at each pass."
         },
+        "vector_codec_required": {
+          "default": false,
+          "type": "boolean",
+          "description": "Refuse a `loom migrate` run, and so the boot migration, while new vector tables would be created plain: a plain table is coded only by a rebuild with every writer stopped. Off, they are created plain where the Quantized codec cannot be on."
+        },
         "vector_codes_state_probe_seconds": {
           "default": 60,
           "type": "integer",

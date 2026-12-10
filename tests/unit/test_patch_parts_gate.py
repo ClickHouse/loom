@@ -111,6 +111,12 @@ def test_vector_search_settings_quantized_override() -> None:
     assert vector_search_settings(quantized=True) == ""
 
 
+def test_quantized_true_still_needs_the_deployment_switch(settings_override) -> None:
+    # A cell that holds codes-first off reads full precision whatever a caller passes.
+    settings_override(vector_search_quantized_codes=False)
+    assert vector_search_settings(quantized=True) == ""
+
+
 def _fact_sql(ch: StubCH) -> str:
     return next(s for s, _ in ch.query_all_calls if "FROM loom.memory_embeddings AS e FINAL" in s)
 
