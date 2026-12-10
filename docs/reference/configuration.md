@@ -1414,6 +1414,9 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_COPY_RULE_RUNS_ENABLED` | `bool` | `True` | live | Scheduled and requested runs of copy rules: a run made with nobody signed in, on the authority of the rule's owner. Off: the schedule's worker runs no rule from its next pass on, and a service account's `memory.copy_rule.run` is refused; an owner's consent to a schedule is still stored, and the owner still runs the rule by hand. |
+| `LOOM_COPY_RULE_RUNS_MAX_RUNS_PER_PASS` | `int` | `50` | live | Most scheduled runs one pass of the copy rule schedule worker makes (1 to 1000); the rules left are due at its next pass, the longest due first. |
+| `LOOM_COPY_RULE_RUNS_PASS_SECONDS` | `int` | `60` | live | Seconds after which a pass of the copy rule schedule worker starts no further run (1 to 600). A run in flight ends inside its claim, so the pass ends inside its deadline. |
+| `LOOM_COPY_RULE_RUNS_BEHIND_INTERVAL_SECONDS` | `int` | `60` |  | Seconds the copy rule schedule worker waits, instead of its 900, after a pass that stopped at a bound with due rules left and moved them (1 to 900). |
 
 ### Code-linked memories
 

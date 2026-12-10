@@ -720,7 +720,8 @@ async def record_postgres(
 
 
 async def insert_postgres(conn: Any, policy: Sequence[Mapping[str, Any]]) -> None:
-    """Refusal rows as they are, each with every column; one the table holds is kept."""
+    """Refusal rows as they are, each with every column; one the table holds is kept.
+    A second statement adds the 'unmarked' hint of each long literal without its mark."""
     if policy:
         columns = tuple(policy[0])
         placeholders = ",".join(f"${n}" for n in range(1, len(columns) + 1))
@@ -729,6 +730,56 @@ async def insert_postgres(conn: Any, policy: Sequence[Mapping[str, Any]]) -> Non
             "ON CONFLICT DO NOTHING",
             [tuple(row[c] for c in columns) for row in policy],
         )
+        await hint_unmarked(conn, policy)
+
+
+_HINT_COLUMNS = (
+    "org",
+    "namespace",
+    "agent",
+    "user_id",
+    "session_id",
+    "scope_kind",
+    "scope_value",
+    "actor",
+    "source_class",
+    "units",
+    "digest",
+    "created_at",
+)
+# The literal's own row under kind 'unmarked', unless the table holds its mark.
+_UNMARKED = (
+    "INSERT INTO loom.memory_refusals (org, namespace, agent, user_id, session_id, "
+    "scope_kind, scope_value, actor, source_class, kind, units, digest, created_at) "
+    "SELECT org, namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
+    "source_class, 'unmarked', units, digest, created_at FROM unnest($1::text[], "
+    "$2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], "
+    "$9::text[], $10::integer[], $11::text[], $12::timestamptz[]) AS h(org, namespace, "
+    "agent, user_id, session_id, scope_kind, scope_value, actor, source_class, units, "
+    "digest, created_at) WHERE NOT EXISTS (SELECT 1 FROM loom.memory_refusals m WHERE "
+    "(m.org, m.scope_kind, m.scope_value, m.user_id, m.kind, m.units, m.digest) = "
+    "(h.org, h.scope_kind, h.scope_value, h.user_id, 'anchored', h.units, h.digest)) "
+    "ON CONFLICT DO NOTHING"
+)
+
+
+async def hint_unmarked(conn: Any, rows: Sequence[Mapping[str, Any]]) -> None:
+    """An 'unmarked' hint beside each literal of `rows` longer than ANCHOR whose mark is
+    neither in `rows` nor in the table (docs/architecture/memory-consent.md)."""
+    marks = {_mark_key(r) for r in rows if r["kind"] == "anchored"}
+    unmarked = [
+        r
+        for r in rows
+        if r["kind"] == "literal"
+        and int(r["units"]) > refusals.ANCHOR
+        and _mark_key(r) not in marks
+    ]
+    if unmarked:
+        await conn.execute(_UNMARKED, *([r[c] for r in unmarked] for c in _HINT_COLUMNS))
+
+
+def _mark_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    return tuple(row[c] for c in ("org", "scope_kind", "scope_value", "user_id", "units", "digest"))
 
 
 def content_policy_row(row: Mapping[str, Any], value: Any) -> dict[str, Any]:

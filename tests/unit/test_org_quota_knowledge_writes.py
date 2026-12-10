@@ -149,7 +149,8 @@ def _doc(*, deleted: bool, version: int = 3) -> documents_repo.DocumentRow:
 async def test_a_restore_taken_back_counts_a_delete_only_for_a_row_that_landed(
     funnel: _CH, monkeypatch: pytest.MonkeyPatch, landed: bool
 ) -> None:
-    org_quota.record("o", org_quota.DOCUMENTS, 1 if landed else 0)
+    # Another live source, and the restored row's take when it landed.
+    org_quota.record("o", org_quota.DOCUMENTS, 2 if landed else 1)
     newest = _doc(deleted=not landed, version=4 if landed else 3)
 
     async def get_one(*args: Any, **kw: Any) -> documents_repo.DocumentRow:
@@ -163,7 +164,103 @@ async def test_a_restore_taken_back_counts_a_delete_only_for_a_row_that_landed(
     monkeypatch.setattr(restore, "_relist", relist)
     await restore._undo(_doc(deleted=True), [], 4, datetime(2026, 1, 2), purge=False)
     assert funnel.inserted[-1]["superseded_at"] is not None
-    assert org_quota.usage("o", org_quota.DOCUMENTS) == 0
+    assert org_quota.usage("o", org_quota.DOCUMENTS) == 1
+
+
+class _PurgeUndo:
+    """A restore's undo under a purge, of the row it restored at version 4 over the
+    tombstone at 3: the head read answers `before` until the row's delete, `after` once
+    it is in, and a read that answers an exception raises it."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, before: Any, after: Any) -> None:
+        self.before, self.after = before, after
+        self.calls: list[str] = []
+        self.deleted: list[int] = []
+        self.relisted: list[int] = []
+        self.on_delete: Any = None
+        monkeypatch.setattr(documents_repo, "get_one", self.get_one)
+        monkeypatch.setattr(documents_repo, "drop_committed", self.drop_committed)
+        monkeypatch.setattr(restore.restore_repo, "delete_row", self.delete_row)
+        monkeypatch.setattr(restore.chunks_repo, "mark_doc_superseded", self.relist)
+
+    async def get_one(self, *args: Any, **kw: Any) -> Any:
+        self.calls.append("read")
+        head = self.after if self.deleted else self.before
+        if isinstance(head, BaseException):
+            raise head
+        return head
+
+    async def drop_committed(self, org: str, ns: str, uri: str, version: int) -> None:
+        self.calls.append("drop")
+
+    async def delete_row(self, org: str, ns: str, uri: str, version: int) -> None:
+        self.calls.append("delete")
+        self.deleted.append(version)
+        if self.on_delete is not None:
+            self.on_delete()
+
+    async def relist(self, *args: Any, only_version: int, when: Any) -> None:
+        self.calls.append("relist")
+        self.relisted.append(only_version)
+
+    async def run(self) -> None:
+        await restore._undo(_doc(deleted=True), [1, 2], 4, datetime(2026, 1, 2), purge=True)
+
+
+@pytest.mark.parametrize("landed", [False, True])
+@pytest.mark.asyncio
+async def test_a_restore_purged_counts_its_source_off_only_for_a_row_that_landed(
+    funnel: _CH, monkeypatch: pytest.MonkeyPatch, landed: bool
+) -> None:
+    # Fails when the read before the delete goes (not landed) or the count after it does.
+    org_quota.record("o", org_quota.DOCUMENTS, 2 if landed else 1)
+    before = _doc(deleted=False, version=4) if landed else _doc(deleted=True, version=3)
+    undo = _PurgeUndo(monkeypatch, before, None)
+    await undo.run()
+    assert undo.deleted == [4] and undo.relisted == [1, 2]
+    assert org_quota.usage("o", org_quota.DOCUMENTS) == 1
+
+
+@pytest.mark.parametrize(
+    ("after", "usage"),
+    [
+        # A text write landed over the restored row: it took 0, so the restore's take
+        # counts its live source.
+        (_doc(deleted=False, version=5), 2),
+        # A delete tombstoned the restored row and counted itself off.
+        (_doc(deleted=True, version=5), 1),
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_restore_purged_counts_nothing_off_when_another_write_landed_over_it(
+    funnel: _CH, monkeypatch: pytest.MonkeyPatch, after: documents_repo.DocumentRow, usage: int
+) -> None:
+    org_quota.record("o", org_quota.DOCUMENTS, 2)
+    undo = _PurgeUndo(monkeypatch, _doc(deleted=False, version=4), after)
+    if after.superseded_at is not None:
+        undo.on_delete = lambda: org_quota.record("o", org_quota.DOCUMENTS, -1)
+    await undo.run()
+    assert org_quota.usage("o", org_quota.DOCUMENTS) == usage
+
+
+@pytest.mark.parametrize("fails", ["before", "after"])
+@pytest.mark.asyncio
+async def test_a_restore_purged_runs_to_its_end_when_a_head_read_fails(
+    funnel: _CH, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """The reads only correct the tally: one that fails leaves the source counted, the
+    early-refusal side, and the undo still deletes the row and retires the chunks."""
+    org_quota.record("o", org_quota.DOCUMENTS, 2)
+    timeout = TimeoutError("read timed out")
+    if fails == "before":
+        undo = _PurgeUndo(monkeypatch, timeout, None)
+    else:
+        undo = _PurgeUndo(monkeypatch, _doc(deleted=False, version=4), timeout)
+    await undo.run()
+    reads_after = ["read"] if fails == "after" else []
+    assert undo.calls == ["read", "drop", "delete", "relist", "relist", *reads_after]
+    assert undo.deleted == [4] and undo.relisted == [1, 2]
+    assert org_quota.usage("o", org_quota.DOCUMENTS) == 2
 
 
 @pytest.mark.asyncio
