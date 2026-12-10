@@ -69,7 +69,9 @@ describe("GuidanceLabel", () => {
     expect(item).toHaveTextContent("Signed in during the last 90 days.");
     expect(screen.getByText("This definition applies to: not declared")).toBeVisible();
     expect(screen.getByText("None is preferred: show both, or ask which applies.")).toBeVisible();
-    expect(screen.queryByText("More definitions hold this name.")).toBeNull();
+    expect(
+      screen.queryByText("This list may not be complete: a definition or part of its text is left out."),
+    ).toBeNull();
   });
 
   it("shows Alternatives with both scopes and no Disputed word", async () => {
@@ -155,10 +157,15 @@ describe("GuidanceLabel", () => {
     expect(toggle()).toHaveFocus();
   });
 
-  it("says more definitions hold the name when the object is incomplete", async () => {
+  it("says the list may not be complete when the object is incomplete", async () => {
     render(<GuidanceLabel hit={hit(detail({ incomplete: true }))} reasons />);
     await open();
-    expect(screen.getByText("More definitions hold this name.")).toBeVisible();
+    expect(
+      screen.getByText("This list may not be complete: a definition or part of its text is left out."),
+    ).toBeVisible();
+    // `incomplete` is also set when only a listed text was cut or withheld, so the line
+    // never says that more definitions exist.
+    expect(screen.queryByText(/more definitions/i)).toBeNull();
     cleanup();
     // Nothing listed and something left out: the chip and the note, with no item.
     render(<GuidanceLabel hit={hit(detail({ others: [], incomplete: true }))} reasons />);

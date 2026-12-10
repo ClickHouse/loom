@@ -112,7 +112,7 @@ function OtherDefinitions({ detail, closing }: { detail: DefinitionDisputeDetail
           ))}
         </ul>
         <p>{closing}</p>
-        {detail.incomplete && <p>More definitions hold this name.</p>}
+        {detail.incomplete && <p>This list may not be complete: a definition or part of its text is left out.</p>}
         <DefinitionsTabLink term={detail.names[0] ?? ""} />
       </div>
     </div>

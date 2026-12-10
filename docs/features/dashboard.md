@@ -150,8 +150,8 @@ dispute was not read or when no other definition holds the name. Under **Why thi
 result** and in the Recall tab, **Other definitions** opens the list: what this definition
 applies to, then each other definition with its key, its writer, what it applies to and
 its text (or "Its text is not shown." when the search serves none), one line that says
-what the state means, "More definitions hold this name." when the list is cut, and **Open
-in the Review queue**, which opens the Definitions tab filtered to the name. The list
+what the state means, a line that says the list may not be complete when a definition
+or part of its text is left out, and **Open in the Review queue**, which opens the Definitions tab filtered to the name. The list
 marks no definition as the right one. In the Review queue's Definitions tab a name nobody
 decided reads **Disputed** too, and a name an admin allowed reads **Allowed**.
 
