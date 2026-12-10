@@ -1595,14 +1595,21 @@ def run_run(args: argparse.Namespace, base_url: str | None) -> int:
     except PastTimeNotAnswered:
         return _not_answered("run", args.fail_incomplete)
     coverage = answer.get("coverage")
-    if coverage is None:
-        return _not_answered("run", args.fail_incomplete)
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     elif args.served_key:
         print(render_served_runs(answer))
     else:
-        print(render_run(answer, content=args.content))
+        print(render_run(answer, content=args.content).rstrip("\n"))
+    if coverage is None:
+        # Only a run id alone gets here: the client refuses an answer with no block to
+        # every other call. A server one release behind answers it with the whole list.
+        print(
+            "loom history run: the server's answer carries no coverage, so nothing says "
+            "what the list leaves out (a server one release behind sends none)",
+            file=sys.stderr,
+        )
+        return 3 if args.fail_incomplete else 0
     # A list that leaves runs out is not the whole answer, whatever its coverage says.
     partial = not coverage.get("complete") or bool(args.served_key and _runs_not_shown(answer))
     return 3 if args.fail_incomplete and partial else 0

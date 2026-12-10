@@ -384,7 +384,9 @@ print(answer["coverage"]["summary"])
 `loom history run` prints the coverage sentence last and, with `--fail-incomplete`,
 exits 3 when the answer is not complete. The Python client and the command refuse an
 answer with no `coverage` to a call that sent `include_content`, `keys` or `request_id`
-(`PastTimeNotAnswered`): a build that does not read those fields answered it.
+(`PastTimeNotAnswered`): a build that does not read those fields answered it. A run id
+alone that such a build answers is printed, with a note that the answer carries no
+`coverage`, and exits 3 under `--fail-incomplete`.
 
 In the dashboard, **Show as served** in a run's "What this run read" adds two columns:
 the text of each revision as served, and what the item says now. A text that is the
@@ -995,6 +997,9 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
 - `run.reliance` takes at most 100 names in `namespaces`, and its 500 items and 32 pairs
   an item cover every named namespace together. With `include_content` it keeps 200
   items, 32 passages a document and 512 versions a key, and takes at most 200 `keys`.
+  A document with more passages, or a key with more versions, lists `cut` under its
+  kind in `coverage` and leaves `truncated` false: the list holds the item, and `keys`
+  reaches no more of it.
 - `run.list` with `served_key` reads the newest 1,000 runs that were served the item.
 - `run.revision_runs` lists at most 50 revisions a call, reads a window of at most 190
   days (30 by default), and reads at most 512 served pairs of version and content of

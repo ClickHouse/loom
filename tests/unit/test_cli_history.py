@@ -1384,6 +1384,30 @@ def test_history_run_prints_coverage_and_exits_3(
     assert _history_run(capsys, "r1", "--request-id", "q1")[0] == 2
 
 
+def test_history_run_of_a_run_id_alone_prints_an_answer_with_no_coverage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A build one release behind answers a run id alone with the whole list and no
+    `coverage`. Fails when the command prints nothing for that answer or exits 1, which
+    fails a plain read of a run while replicas of both builds serve, or when
+    `--fail-incomplete` takes an answer that names no coverage as complete."""
+    older = {k: v for k, v in RUN_ANSWER.items() if k != "coverage"}
+    wire = _wired(monkeypatch, tmp_path, _Wire(older))
+
+    code, out, err = _history_run(capsys, "r1")
+    assert code == 0 and "carries no coverage" in err
+    assert wire.calls[-1][1] == {"org": "acme", "namespace": "team", "run_id": "r1"}
+    lines = out.splitlines()
+    assert [line.split("  ")[1] for line in lines] == ["deploy_window", "freeze", "rota"]
+
+    code, out, err = _history_run(capsys, "r1", "--fail-incomplete")
+    assert code == 3 and "carries no coverage" in err
+    assert len(out.splitlines()) == 3
+
+    code, out, _ = _history_run(capsys, "r1", "--json")
+    assert code == 0 and json.loads(out) == older
+
+
 def test_history_run_served_key_lists_runs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

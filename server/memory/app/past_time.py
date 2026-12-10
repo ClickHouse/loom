@@ -2067,9 +2067,11 @@ async def shared_versions_served(
     check of `judge_shared`, and the fence and the probe of `serve_shared`. A version
     the history of shared copies does not hold, a demote's row, and a copy those
     guards hide are not served, as a version that never existed. A caller whose read
-    scope is narrowed to a user or a session reads none, and a fence over the shared
-    copies answers as a namespace that shares none. Nothing is written. A store, a
-    ledger or a probe that fails fails the request."""
+    scope is narrowed to a user or a session reads none. A fence over the shared copies
+    serves none and hides the current rows, and still names the versions the history
+    holds (`held`): a caller that took a fenced version for one the history never held
+    would answer it with another text. Nothing is written. A store, a ledger or a probe
+    that fails fails the request."""
     asked = list(dict.fromkeys(asked))
     if not asked or not row_in_read_scope(request_scope(), *_SHARED_IDENTITY):
         return SharedVersions()
@@ -2104,13 +2106,13 @@ async def shared_versions_served(
         free[key] = copy
     out: dict[tuple[str, int], SharedServed] = {}
     for copies in rounds:
-        # The first round reads the ledger whatever it serves: a fence hides the
-        # versions held and the current rows too.
+        # The first round reads the ledger whatever it serves: a fence hides every
+        # copy and the current rows too.
         served = await serve_shared(
             org, namespace, list(copies.values()), started_s, limit=max(len(copies), 1)
         )
         if served is None:
-            return SharedVersions()
+            return SharedVersions(held=held, cut=cut)
         out |= {(key, found.copy.version): found for key, found in served.items()}
     return SharedVersions(out, held, heads, cut)
 

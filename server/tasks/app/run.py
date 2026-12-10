@@ -1436,10 +1436,12 @@ async def handle_run_reliance(input: RunRelianceInput) -> RunRelianceOutput:
     if input.include_content:
         truncated = truncated or len(items) > run_as_served.CONTENT_ITEMS
         items = items[: run_as_served.CONTENT_ITEMS]
+        # A history that holds more of an item than is read (`content.cut`) is a gap of
+        # its kind in the coverage. It leaves `truncated` alone: the list holds the
+        # item, and `keys` reaches no more of it.
         content = await run_as_served.read_content(
             input.org, input.namespace, items, label, ch, started_s=started_s
         )
-        truncated = truncated or bool(content.cut)
     return RunRelianceOutput(
         found=True,
         items=[_reliance_item(item, content) for item in items],

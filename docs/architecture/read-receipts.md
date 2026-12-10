@@ -730,7 +730,9 @@ was served nothing.
   shared copies at a past time
   ([search and ask](../features/memory/past-time-reads.md#search-and-ask)): a copy
   demoted since is returned, marked `since: "deleted"`, and `now` gives its current
-  version with no text.
+  version with no text. While an erasure that may reach the shared copies is
+  unfinished, a version the history of shared copies holds answers `match: "none"` with
+  an empty `now`, never the nearest version of a writer's own row under the key.
 - **A served item whose receipts name no revision** (a chunk hit, or an entry whose
   notes disagree, stored with version 0 and no hash) answers one revision with
   `match: "none"` and no `versions`, counted as `not_recorded` under its kind,
@@ -741,8 +743,10 @@ was served nothing.
   A key with no head row now, a head an erasure stamped in place, a row a pending
   erasure may cover and a key past the memory retention window answer `match: "none"`
   with no `served`, as a revision the history never held does; the window alone is
-  listed as a gap, `retention_window`. A redacted version is its marker (`redacted_at`,
-  `redaction_reason`, no `value`). A value that matches a refusal has
+  listed as a gap, `retention_window`. Their `now` is empty too, whatever a read of
+  today still returns until the erasure or the window removes the row: `found: true`
+  would tell such a key from one that never existed. A redacted version is its marker
+  (`redacted_at`, `redaction_reason`, no `value`). A value that matches a refusal has
   `withheld: "refused"`. A key that ever held a `high` version has `withheld: "high"`
   on `served` and on `now`: `memory.get` with `version` reads it, checks the role and
   writes the sensitive-read audit row. The text of a key its writer deleted since is

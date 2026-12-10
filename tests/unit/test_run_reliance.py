@@ -442,6 +442,92 @@ def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, l
     return lambda: run_as_served.read_content("o", "n", items, label, None, started_s=0), sent
 
 
+async def test_a_fenced_shared_copy_is_not_answered_by_another_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run was served the namespace's shared copy of a key one writer also holds a
+    lower version of, and an erasure that may reach the shared copies is unfinished.
+    Fails when the fence hides that the history of shared copies holds the receipt's
+    version: the revision then falls to the nearest version and returns the writer's
+    own text as what the run was served. Fails too when the answer shows the copy of
+    today."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app import past_time
+    from server.memory.store import past_time as store
+    from server.tasks.app import run_as_served
+
+    sent: list[str] = []
+
+    def statement(name: str, answer: Any) -> Any:
+        async def read(*_a: Any, **_k: Any) -> Any:
+            sent.append(name)
+            return answer
+
+        return read
+
+    async def admitted(*_a: Any, **_k: Any) -> None:
+        return None
+
+    mine = [(("writer-a", "-", "-", "k"), V1, H1)]
+    monkeypatch.setattr(past_time, "_admit", admitted)
+    monkeypatch.setattr(past_time, "request_scope", lambda: WHOLE_NAMESPACE)
+    monkeypatch.setattr(store, "ladder", statement("ladder", ({"k": mine}, False)))
+    # The history of shared copies holds the receipt's version, and the copy is current.
+    monkeypatch.setattr(store, "shared_ladder", statement("ladder", ({"k": [(V2, False)]}, False)))
+    monkeypatch.setattr(store, "shared_heads", statement("heads", {"k": (V2, False)}))
+    monkeypatch.setattr(store, "shared_rows", statement("shared text", []))
+    monkeypatch.setattr(past_time, "shared_fenced", statement("ledger", True))
+    monkeypatch.setattr(store, "versions_naming", statement("the writer's text", {}))
+    monkeypatch.setattr(store, "bounds_and_heads", statement("heads", ({}, {}, None)))
+    monkeypatch.setattr(past_time, "_fence_and_sizes", statement("ledger", (past_time.Fence(), {})))
+    monkeypatch.setattr(past_time, "_refused", statement("probe", set()))
+
+    fenced = await past_time.shared_versions_served("o", "n", [("k", V2)], 0)
+    assert fenced.held == {("k", V2)} and fenced.served == {} and fenced.heads == {}
+
+    sent.clear()
+    items = reliance([_served("k", [("", V2)])], [], "n")
+    label = runs_store.run_label("r1", (T0, T1))
+    content = await run_as_served.read_content("o", "n", items, label, None, started_s=0)
+
+    [revision] = content.revisions[(MEMORY, "k")]
+    assert (revision.match, revision.served) == ("none", None)
+    assert "the writer's text" not in sent and content.nearest is False
+    assert content.now[(MEMORY, "k")].found is False
+    assert content.not_recorded == {"memory": 1}
+
+
+def test_a_key_the_guards_hide_shows_no_row_of_today() -> None:
+    """While an erasure that may reach a key is unfinished, and once the key's retention
+    window has passed, the item shows no row of today, as an item of a key the history
+    never held shows none. Fails when such a key shows today's version: the answer
+    would then tell it from a key that never existed, before the erasure or the window
+    removes its row."""
+    from datetime import UTC
+
+    from server.memory.app.past_time import KeyAnswer, VersionsRead
+    from server.memory.domain.past_time import Decision
+    from server.memory.store.past_time import Head
+    from server.tasks.app.run_as_served import _item_now
+
+    holder = ("writer-a", "-", "-", "k")
+    at = T0.replace(tzinfo=UTC)
+    head = Head(V2, None, None, at)
+
+    def today(*answers: KeyAnswer) -> tuple[bool, str]:
+        asked = {(holder, V1 + n): answer for n, answer in enumerate(answers)}
+        shown, _ = _item_now(holder, VersionsRead(asked, {holder: head}, {}, None), at)
+        return shown.found, shown.version
+
+    held = KeyAnswer(Decision("no_recorded_assertion"))
+    assert today(held) == (True, str(V2))
+    fenced = KeyAnswer(Decision("no_recorded_assertion"), dropped=True)
+    assert today(fenced) == (False, "")
+    # One version the fence hides is enough: the head lies above it.
+    assert today(held, fenced) == (False, "")
+    assert today(KeyAnswer(Decision("not_retained"))) == (False, "")
+
+
 async def test_postgres_barrier_then_content(monkeypatch: pytest.MonkeyPatch) -> None:
     """Under the Postgres authority the content read waits once at the delivery barrier
     a read by key waits at, before its first statement. Fails when a statement is sent
@@ -676,6 +762,34 @@ def test_a_cut_answer_says_so_and_keeps_every_reported_item(env) -> None:
     recorded = [i for i in out.items if i.state != "not_recorded"]
     assert len(recorded) == runs_store.DERIVED_LIMIT
     assert rows[-1]["item_key"] not in {i.key for i in out.items}
+
+
+def test_a_cut_history_is_a_gap_of_its_kind_and_not_a_cut_list(env) -> None:
+    """A key with more versions than the ladder names, or a document with more passages
+    than are read, cuts the text of that item and no item of the list. Fails when the
+    answer says its list is cut, which sends the caller to `keys` for an item the
+    answer already holds, when the coverage lists a cut of the receipts, or when the
+    answer reads as complete."""
+    from server.tasks.app import run_as_served
+
+    fake, h = env
+    # The run, then a receipt as old as its start: the receipts were being kept.
+    fake.one += [_run_row(), {"kept": 1}]
+    fake.all.append([_receipts("k", [(H1, V1)])])
+
+    async def read_content(*_a: Any, **_k: Any) -> run_as_served.Content:
+        return run_as_served.Content(cut={"memory", "documents"})
+
+    with patch.object(run_as_served, "read_content", read_content):
+        out = asyncio.run(
+            h.handle_run_reliance(
+                RunRelianceInput(org="o", namespace="n", run_id="r1", include_content=True)
+            )
+        )
+
+    assert [i.key for i in out.items] == ["k"] and out.truncated is False
+    assert out.coverage is not None and out.coverage.complete is False
+    assert _gaps(out.coverage) == [("memory", "cut", None), ("documents", "cut", None)]
 
 
 def test_a_report_holds_no_more_keys_than_the_cap() -> None:
@@ -1213,13 +1327,15 @@ def test_the_two_label_statement_returns_the_union_of_the_two_single_label_reads
 _STATES = ("returned", "reported", "reported_and_served", "not_recorded")
 _DOMAIN = "server/tasks/domain/reliance.py"
 # The two names no other code has a reason to write as a whole string, and the files
-# that may: `not_recorded` is also a reason a read of the past gives for a gap.
+# that may: `not_recorded` is also a reason a read of the past gives for a gap, and the
+# state of a proposal's source when its row holds no trace.
 _SPELLED_IN = {
     "reported_and_served": {_DOMAIN},
     "not_recorded": {
         _DOMAIN,
         "server/core/past_time.py",
         "server/knowledge/app/past_time.py",
+        "server/memory/domain/provenance.py",
         "server/tasks/app/run_as_served.py",
     },
 }
