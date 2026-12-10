@@ -807,6 +807,34 @@ async def test_a_take_up_read_with_no_answer_at_the_cut_answers_none(
     assert any(n.startswith("memory.search: taken_up_unread") for n in degradations.current())
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_resolved_list_is_read_with_no_take_up_read_inside_its_bound(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search inside `resolved` makes a take-up read of its own, reads
+    another list than the one handed over, loses its cut at three namespaces, or holds
+    the home answer longer than the share of the budget the caller's bound gives; and
+    when a search outside it reads anything but its own take-up."""
+    for ns in ("t1", "t2", "t3", "t4"):
+        world.namespace(ns, (f"{ns}-key", 0.9))
+    handed = list(world.taken)
+    world.taken = ["elsewhere"]  # what a take-up read of the search's own would answer
+    run = _Deadline(world, monkeypatch)
+    run.stuck_namespaces = {"t2"}
+    with taken_up.resolved(handed, seconds=0.1):
+        out = await run.search()
+    assert world.take_up_reads == 0
+    assert out.namespaces_searched == [HOME, "t1", "t3"] and out.namespaces_skipped == ["t4"]
+    assert _keys(out) == [("t1", "t1-key"), ("t3", "t3-key")]
+    cut_at = (taken_up.BUDGET_S - taken_up.ROW_READ_RESERVE_S) * 0.1 / taken_up.BOUND_S
+    assert run.cancelled == pytest.approx({"t2": cut_at})
+    assert run.left - run.entered == pytest.approx(cut_at)
+
+    run.stuck_namespaces = set()
+    out = await run.search()
+    assert world.take_up_reads == 1 and out.namespaces_searched == [HOME, "elsewhere"]
+
+
 # --- one taken-up read for a request whose home pool is read again -----------------
 
 
