@@ -1,7 +1,15 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, type Coverage, listRunsPage, PASS_AGENT, type RunGetResponse, type RunRow } from "../api";
+import {
+  ApiError,
+  type Coverage,
+  getRunReliance,
+  listRunsPage,
+  PASS_AGENT,
+  type RunGetResponse,
+  type RunRow,
+} from "../api";
 import { toastError } from "../components/Toast";
 import { readPlace } from "../lib/place";
 import { useStore } from "../lib/state";
@@ -158,6 +166,28 @@ describe("Runs keeps the open run in its address", () => {
     expect(screen.queryByText(MISSING)).toBeNull();
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(address()).toBe(`${HOME}&run=r-linked`);
+  });
+
+  // Fails when the search as of a finished run opened from the list reads the instant the
+  // run started: a list row carries no completion time, so the link waits for run.get.
+  it("Search as of this run waits for the run's own read and takes its completion time", async () => {
+    vi.mocked(listRunsPage).mockResolvedValueOnce({ runs: [row({ completed_at: "" })], total: 1, paged: true });
+    let settle!: (r: RunGetResponse) => void;
+    getRun.mockImplementation(
+      () =>
+        new Promise<RunGetResponse>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    show(HOME);
+    await userEvent.click(await screen.findByRole("button", { name: "fix the thing" }));
+    const dialog = await screen.findByRole("dialog", { name: "fix the thing" });
+    await waitFor(() => expect(vi.mocked(getRunReliance)).toHaveBeenCalled());
+    await act(async () => {});
+    expect(within(dialog).queryByRole("button", { name: "Search as of this run" })).toBeNull();
+    await act(async () => settle(answer(listed)));
+    await userEvent.click(await screen.findByRole("button", { name: "Search as of this run" }));
+    expect(new URLSearchParams(window.location.search).get("known_as_of")).toBe("2026-09-21T17:01:30.000Z");
   });
 
   // Fails when a closed run reopens on a reload, or when opening one adds a history entry.

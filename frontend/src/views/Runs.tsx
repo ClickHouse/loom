@@ -590,7 +590,8 @@ function refused(e: unknown): boolean {
 }
 
 /** The time a run completed, or started while it is open: the instant a search as of the
- *  run reads. */
+ *  run reads. It is read from run.get's row: a list row carries no completion time, and
+ *  would send a finished run's search to the instant the run started. */
 function ranAt(run: RunRow): string {
   const done = parseChTime(run.completed_at);
   return done && done.getTime() > 0 ? run.completed_at : run.started_at;
@@ -1302,7 +1303,7 @@ export function Runs() {
               identity={identity}
               runId={open.run_id}
               metadata={open.metadata}
-              ranAt={ranAt(replayed ?? open)}
+              ranAt={fetched ? ranAt(fetched) : null}
             />
           )}
           {replayed?.user_request && (
