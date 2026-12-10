@@ -1577,6 +1577,73 @@ async def test_a_reader_whose_block_stays_cached_follows_a_shipment_applied_else
     common.invalidate_index_as_of(ORG, NS)
 
 
+async def test_a_block_and_its_unfinished_shipment_are_of_one_read(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader holds the block of A. Shipment B is applied to its end elsewhere: the
+    reader's marks say that no shipment is unfinished and that the head is B, so it
+    builds its block again. Before that read, shipment C begins. The state the block is
+    built from holds head B and names C, and the answer says stale at B. With the marks
+    read before it, the answer would call B fresh while C's rows are in the index.
+
+    So a block that is built goes with what its own state says, on a miss too, where
+    that state is the only read; a cached block goes with the marks whose head is its
+    commit."""
+    from server.code.app import common
+    from server.core.ch import sequential_reads_active
+
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    monkeypatch.setattr(apply, "invalidate_index_as_of", lambda org, ns: None)  # elsewhere
+    common.invalidate_index_as_of(ORG, NS)
+    at_a = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A, remote_head=A, ahead=0)
+    assert await _apply(env, at_a) == "applied"
+    reads: list[tuple[str, bool]] = []
+    all_state, state_rows = env.store.all_state, env.store.state_rows
+    begins: list[str] = []
+
+    async def whole(org: str, ns: str) -> Any:
+        if begins:  # the shipment's first round lands before this read of the state
+            env.clock.allow(1)
+            with monkeypatch.context() as worker_side:  # the apply's own reads are not the reader's
+                worker_side.setattr(env.store, "all_state", all_state)
+                assert await _apply(env, begins.pop()) == "partial"
+        reads.append(("state", sequential_reads_active()))
+        return await all_state(org, ns)
+
+    async def marks(org: str, ns: str, keys: list[str]) -> Any:
+        reads.append(("marks", sequential_reads_active()))
+        return await state_rows(org, ns, keys)
+
+    async def said() -> tuple[str, str, str]:
+        reads.clear()
+        block = await common.index_as_of(env.store, ORG, NS)
+        return block["commit"], block["status"], block.get("stale_reason", "")
+
+    monkeypatch.setattr(env.store, "state_rows", marks)
+    with monkeypatch.context() as reader:
+        reader.setattr(env.store, "all_state", whole)
+        # a miss: the block and the flag are of the one read, which is sequentially consistent
+        assert await said() == (A, "fresh", "") and reads == [("state", True)]
+    at_b = {"commit_sha": B, "base_sha": A, "remote_head": B, "ahead": 0}
+    assert await _apply(env, _ship(env, 2, [_file("src/b.py", "g", commit=B)], **at_b)) == "applied"
+    files = [_file(f"src/c{i}.py", f"h{i}", commit=C) for i in range(2)]
+    begins.append(_ship(env, 3, files, commit_sha=C, base_sha=B, remote_head=C, ahead=0))
+    with monkeypatch.context() as reader:
+        reader.setattr(env.store, "all_state", whole)
+        # the marks see B settled; C begins before the state the block is built from
+        assert await said() == (B, "stale", "shipment_unfinished")
+        assert reads == [("marks", True), ("state", True)]
+        # the block of B is cached: it goes with the marks of each call, whose head is B
+        assert await said() == (B, "stale", "shipment_unfinished") and reads == [("marks", True)]
+        # a cold reader builds the same pair from one read of the state, and reads no marks
+        common.invalidate_index_as_of(ORG, NS)
+        assert await said() == (B, "stale", "shipment_unfinished") and reads == [("state", True)]
+    env.clock.allow(float("inf"))
+    assert await _apply(env, _id(3)) == "applied"  # C, to its end
+    assert await said() == (C, "fresh", "") and reads[0] == ("marks", True)
+    common.invalidate_index_as_of(ORG, NS)
+
+
 async def test_a_row_left_on_an_entry_this_deployment_indexes_is_not_asked(
     env: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
