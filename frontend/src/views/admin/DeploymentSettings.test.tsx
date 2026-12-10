@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SettingChange, SettingRow } from "../../api";
+import type { SettingChange, SettingRow, SettingWarning } from "../../api";
 import { useStore } from "../../lib/state";
 
 const api = vi.hoisted(() => ({
@@ -13,7 +13,7 @@ vi.mock("../../api", async (orig) => ({ ...(await orig<typeof import("../../api"
 // The confirm dialog renders in the app shell, not here: every confirmation says yes.
 vi.mock("../../components/ConfirmDialog", () => ({ confirmAction: vi.fn().mockResolvedValue(true) }));
 
-import { DeploymentSettings, matching, parsed, undoIsReset } from "./DeploymentSettings";
+import { DeploymentSettings, gapWords, matching, parsed, undoIsReset, warningSentence } from "./DeploymentSettings";
 
 const row = (over: Partial<SettingRow>): SettingRow => ({
   name: "memory_ask_recency_weight",
@@ -52,7 +52,8 @@ const CHANGE: SettingChange = {
 beforeEach(() => {
   api.adminSettingsList.mockResolvedValue(ROWS);
   api.adminSettingsHistory.mockResolvedValue([CHANGE]);
-  api.adminSettingSet.mockResolvedValue(row({ value: 0.4 }));
+  api.adminSettingSet.mockResolvedValue({ setting: row({ value: 0.4 }), warnings: [] });
+  api.adminSettingReset.mockResolvedValue({ setting: row({ value: 0.2, source: "default" }), warnings: [] });
   useStore.setState({ whoami: { authenticated: true, roles: ["platform_admin"] } as never });
 });
 afterEach(() => {
@@ -141,7 +142,6 @@ describe("DeploymentSettings", () => {
   });
 
   it("moves focus to the list when a reset takes the row off it", async () => {
-    api.adminSettingReset.mockResolvedValue(row({ value: 0.2, source: "default" }));
     render(<DeploymentSettings />);
     const reset = await screen.findByRole("button", { name: "Reset memory_ask_recency_weight" });
     api.adminSettingsList.mockResolvedValue([row({ value: 0.2, source: "default" }), ROWS[1]]);
@@ -162,6 +162,92 @@ describe("DeploymentSettings", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Change memory_ask_recency_weight" })),
     );
+  });
+
+  const BOUND = "knowledge_source_worker_copy_withhold_seconds";
+  const bound = (over: Partial<SettingRow>) =>
+    row({ name: BOUND, value: 129600, default: 129600, source: "default", description: "bound", ...over });
+  const WARNING: SettingWarning = {
+    code: "bound_shorter_than_turns",
+    setting: BOUND,
+    previous: 129600,
+    previous_source: "default",
+    sources: [
+      { org: "acme", namespace: "fleet-scout", name: "notes", gap_seconds: 7200 },
+      { org: "acme", namespace: "fleet-scout", name: "wiki", gap_seconds: 90000 },
+    ],
+    more: 3,
+  };
+
+  /** The page after a change of the bound to an hour that answered `warning`. */
+  async function warnedChange(warning: SettingWarning) {
+    api.adminSettingsList.mockResolvedValue([bound({ value: 7200, source: "override" })]);
+    api.adminSettingSet.mockResolvedValue({ setting: bound({ value: 3600, source: "override" }), warnings: [warning] });
+    render(<DeploymentSettings />);
+    fireEvent.click(await screen.findByRole("button", { name: `Change ${BOUND}` }));
+    fireEvent.change(screen.getByLabelText(`New value for ${BOUND}`), { target: { value: "3600" } });
+    api.adminSettingsList.mockResolvedValue([bound({ value: 3600, source: "override" })]);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
+  }
+
+  // Fails when a warned change shows no notice under its row, leaves out a source, its
+  // gap or the count of the others, or a change with no warning shows one.
+  it("a warning lists its sources", async () => {
+    await warnedChange(WARNING);
+    const notice = screen.getByRole("status");
+    expect(notice).toHaveTextContent(`${BOUND} is now shorter than the time between turns of 5 sources:`);
+    expect(notice).toHaveTextContent("acme / fleet-scout / notes: turns 2 h apart");
+    expect(notice).toHaveTextContent("acme / fleet-scout / wiki: turns 1 d 1 h apart");
+    expect(notice).toHaveTextContent("and 3 more");
+    expect(notice.closest("tr")).toHaveTextContent(BOUND);
+    expect(warningSentence({ ...WARNING, sources: WARNING.sources!.slice(0, 1), more: 0 })).toBe(
+      `${BOUND} is now shorter than the time between turns of 1 source:`,
+    );
+    expect(warningSentence({ code: "later_code", setting: BOUND })).toBe("");
+    expect([45, 300, 7200, 90000, 2592000].map(gapWords)).toEqual(["45 s", "5 min", "2 h", "1 d 1 h", "30 d"]);
+  });
+
+  // Fails when Undo of a change whose value before was an override resets the setting, or
+  // sends another value than the one before, or leaves the notice after it succeeded.
+  it("undo writes the previous value", async () => {
+    await warnedChange({ ...WARNING, previous: 7200, previous_source: "override" });
+    api.adminSettingSet.mockResolvedValue({ setting: bound({ value: 7200, source: "override" }), warnings: [] });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: `Undo the change of ${BOUND}` }));
+    });
+    expect(api.adminSettingSet).toHaveBeenLastCalledWith(BOUND, 7200, 3600);
+    expect(api.adminSettingReset).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(3));
+  });
+
+  // Fails when Undo of a change whose value before was the default writes that value as
+  // an override, or a refused Undo drops the notice.
+  it("undo of a value that was not an override resets", async () => {
+    await warnedChange(WARNING);
+    api.adminSettingReset.mockRejectedValueOnce(new Error("the value moved"));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: `Undo the change of ${BOUND}` }));
+    });
+    expect(api.adminSettingReset).toHaveBeenLastCalledWith(BOUND, 3600);
+    expect(screen.getByRole("status")).toHaveTextContent("and 3 more");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: `Undo the change of ${BOUND}` }));
+    });
+    expect(api.adminSettingReset).toHaveBeenCalledTimes(2);
+    expect(api.adminSettingSet).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
+
+  // Fails when a change whose sources could not be checked says nothing, names a source,
+  // or offers an Undo it has no value for.
+  it("advice that is unavailable says the change is stored", async () => {
+    await warnedChange({ code: "advice_unavailable", setting: BOUND });
+    expect(screen.getByRole("status")).toHaveTextContent("The change is stored; the sources could not be checked.");
+    expect(screen.queryByRole("button", { name: `Undo the change of ${BOUND}` })).toBeNull();
   });
 
   it("tells a caller without a platform admin claim, and reads nothing", () => {

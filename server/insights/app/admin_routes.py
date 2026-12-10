@@ -55,6 +55,7 @@ from server.insights.app.admin_models import (
     SettingsHistoryOutput,
     SettingsListInput,
     SettingsListOutput,
+    SettingWarning,
     TenantInflightSetInput,
     TenantInflightSetOutput,
     TenantQuotaSetInput,
@@ -792,21 +793,27 @@ async def admin_settings_set(
     """Install a deployment-wide override of a live setting ({name, value}) or
     remove it ({name, clear: true}); with `expected`, only while that is the value
     in force. Every process applies it within `runtime_overrides_refresh_seconds`;
-    this one at once."""
+    this one at once. A change of a copy bound or of the full sync interval also answers
+    `warnings`: the sources whose turns arrive less often than the new value, and the
+    value to set back."""
     from server.auth.single_user import single_user_subject
     from server.core.settings_overrides import NOT_GIVEN
     from server.insights.app import settings_changes
 
     set_query_tag("admin.settings_set")
     refuse_browser_reach(request, "setting changes")
-    row = await settings_changes.change(
+    row, warnings = await settings_changes.change(
         input.name,
         input.value,
         clear=input.clear,
         expected=input.expected if "expected" in input.model_fields_set else NOT_GIVEN,
         actor=info.subject if info is not None else (single_user_subject() or "dev-admin"),
     )
-    return SettingSetOutput(ok=True, setting=SettingRow(**row) if row else None)
+    return SettingSetOutput(
+        ok=True,
+        setting=SettingRow(**row) if row else None,
+        warnings=[SettingWarning(**w) for w in warnings],
+    )
 
 
 @admin_router.post("/v1/admin/settings.history")

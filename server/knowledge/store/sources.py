@@ -935,6 +935,50 @@ async def read_states_of(
     }
 
 
+class GapSource(NamedTuple):
+    """An active assigned source and the seconds between its last two verified turns."""
+
+    org: str
+    namespace: str
+    name: str
+    gap_seconds: int
+
+
+async def sources_with_gap_above(
+    bound: int, *, limit: int, ch: _CHClient | None = None
+) -> tuple[int, list[GapSource]]:
+    """How many active sources assigned to a worker subject, of every org, hold a gap
+    between their last two verified turns (`verified_gap_s` of the sync state) above
+    `bound` seconds, and `limit` of them in the order of org, namespace and name. One
+    statement: the registry's active assignments select their state rows by the state
+    table's sorting key `(org, namespace, state_key)`, so what it reads follows the
+    assigned sources and not the rows the state table holds. A source whose state holds
+    no gap is left out."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, namespace, substring(state_key, {start:UInt64}) AS source_name, "
+        "JSONExtractUInt(detail, 'verified_gap_s') AS gap, count() OVER () AS found "
+        f"FROM {STATE_TABLE} FINAL "
+        "WHERE (org, namespace, state_key) IN ("
+        "SELECT org, namespace, concat({prefix:String}, name) "
+        f"FROM {TABLE} FINAL "
+        f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject != '') "
+        "AND gap > {bound:UInt64} "
+        "ORDER BY org, namespace, state_key LIMIT {limit:UInt64}",
+        params={
+            "prefix": STATE_KEY_PREFIX,
+            "start": len(STATE_KEY_PREFIX) + 1,
+            "bound": bound,
+            "limit": limit,
+        },
+    )
+    found = int(rows[0]["found"]) if rows else 0
+    return found, [
+        GapSource(str(r["org"]), str(r["namespace"]), str(r["source_name"]), int(r["gap"]))
+        for r in rows
+    ]
+
+
 # The org's sources shown to every reader of their namespace (`domain.served`) whose last
 # turn failed, newest failure first, each row with how many there are. The state of a
 # removed source stays, so the registry's active row is joined in; a mirror's own state
@@ -1461,6 +1505,7 @@ __all__ = [
     "AssignedRow",
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
+    "GapSource",
     "REVISIONS_PAGE",
     "SUBJECT_SOURCES_MAX",
     "SubjectSource",
@@ -1496,6 +1541,7 @@ __all__ = [
     "source_documents",
     "source_revisions",
     "sources_in",
+    "sources_with_gap_above",
     "trust_made",
     "worker_history_exists",
     "worker_history_owners",

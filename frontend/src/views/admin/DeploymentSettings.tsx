@@ -14,6 +14,7 @@ import {
   adminSettingsList,
   type SettingChange,
   type SettingRow,
+  type SettingWarning,
 } from "../../api";
 import { EmptyState } from "../../components/EmptyState";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -26,7 +27,7 @@ import { TableSkeleton } from "../../components/Skeleton";
 import { toast, toastError } from "../../components/Toast";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { PageContainer } from "../../layout/PageContainer";
-import { PageHeader, SectionHeading } from "../../components/ui";
+import { Alert, PageHeader, SectionHeading } from "../../components/ui";
 
 const SOURCE_LABEL: Record<SettingRow["source"], string> = {
   override: "Override",
@@ -219,6 +220,32 @@ export function DeploymentSettings() {
   );
 }
 
+/** What a warning of a stored change says; "" for a code this build does not know. */
+export function warningSentence(w: SettingWarning): string {
+  if (w.code === "bound_shorter_than_turns") {
+    const n = (w.sources?.length ?? 0) + (w.more ?? 0);
+    return `${w.setting} is now shorter than the time between turns of ${n} ${n === 1 ? "source" : "sources"}:`;
+  }
+  if (w.code === "interval_reaches_bound")
+    return `${w.setting} is now at or above a copy bound: a source that lists everything has one turn per full interval, so its copies are withheld or deleted between turns. Raise the bound first.`;
+  if (w.code === "advice_unavailable") return "The change is stored; the sources could not be checked.";
+  return "";
+}
+
+/** Seconds between turns in days, hours and minutes: "2 h", "1 d 1 h", "45 s" under a minute. */
+export function gapWords(seconds: number): string {
+  if (seconds < 60) return `${seconds} s`;
+  const parts = [
+    [Math.floor(seconds / 86400), "d"],
+    [Math.floor((seconds % 86400) / 3600), "h"],
+    [Math.floor((seconds % 3600) / 60), "min"],
+  ] as const;
+  return parts
+    .filter(([n]) => n > 0)
+    .map(([n, unit]) => `${n} ${unit}`)
+    .join(" ");
+}
+
 const HEADERS = [{ label: "Setting" }, { label: "Value" }, { label: "Source" }, { label: "" }];
 
 /** The id of a row's control, so focus can land on it once it renders. */
@@ -237,6 +264,10 @@ function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () 
   // from): under "Changed only" a reset to the default takes the row off the list, and
   // focus then goes to the list itself.
   const [focusNext, setFocusNext] = useState<{ id: string; after?: SettingRow[] } | null>(null);
+  // The warnings of each setting's last change here, by name: shown under its row until
+  // the row is changed again or undone. Not stored: leaving the page drops them.
+  const [warnings, setWarnings] = useState<Record<string, SettingWarning[]>>({});
+  const warned = (name: string, found: SettingWarning[]) => setWarnings((all) => ({ ...all, [name]: found }));
   useEffect(() => {
     if (!focusNext || rows === focusNext.after) return;
     const el = document.getElementById(focusNext.id) ?? document.getElementById("settings-list");
@@ -252,7 +283,8 @@ function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () 
     setBusy(true);
     try {
       const after = await adminSettingSet(row.name, parsed(draft, row), expected);
-      toast(`${row.name} is ${shown(after.value)} on every replica within seconds`, "ok");
+      toast(`${row.name} is ${shown(after.setting.value)} on every replica within seconds`, "ok");
+      warned(row.name, after.warnings);
       close(row.name, true);
       onChanged();
     } catch (e) {
@@ -271,11 +303,29 @@ function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () 
     )
       return;
     try {
-      await adminSettingReset(row.name, row.value);
+      const after = await adminSettingReset(row.name, row.value);
+      warned(row.name, after.warnings);
       setFocusNext({ id: controlId("change", row.name), after: rows });
       onChanged();
     } catch (e) {
       toastError(`${row.name} not reset`, e);
+    }
+  };
+  // Takes a warned change back: the value before it when that was an override, else a
+  // reset. A refusal (the value moved since) keeps the notice.
+  const undo = async (row: SettingRow, w: SettingWarning) => {
+    setBusy(true);
+    try {
+      const after = undoIsReset(w)
+        ? await adminSettingReset(row.name, row.value)
+        : await adminSettingSet(row.name, w.previous, row.value);
+      warned(row.name, after.warnings);
+      setFocusNext({ id: controlId("change", row.name), after: rows });
+      onChanged();
+    } catch (e) {
+      toastError(`${row.name} not changed back`, e);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -298,6 +348,9 @@ function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () 
                   {r.live && <Badge text="Live" state="info" size="sm" />}
                 </div>
                 {r.description && <div className="text-xs text-text-muted mt-0.5 max-w-xl">{r.description}</div>}
+                {(warnings[r.name] ?? []).map((w) => (
+                  <ChangeWarning key={w.code} warning={w} busy={busy} onUndo={() => void undo(r, w)} />
+                ))}
               </div>
             ),
             overflowMode: "wrap",
@@ -368,11 +421,55 @@ function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () 
   );
 }
 
-/** Only an override is the deployment's value to set back; anything else but null (the
- *  reset of a setting this build lacks, which has no undo) was the changing process's
- *  own, which a reset restores (as `loom settings history` marks it). */
-export function undoIsReset(c: SettingChange): boolean {
-  return c.previous_source !== null && c.previous_source !== "override";
+/** One warning of a setting's last change, under its row: its sentence, the sources it
+ *  names, and Undo when the warning carries the value before. */
+function ChangeWarning({ warning, busy, onUndo }: { warning: SettingWarning; busy: boolean; onUndo: () => void }) {
+  const sentence = warningSentence(warning);
+  if (!sentence) return null;
+  const sources = warning.sources ?? [];
+  const more = warning.more ?? 0;
+  return (
+    <div className="mt-2 max-w-xl">
+      <Alert
+        role="status"
+        state="warning"
+        text={
+          <div className="space-y-1 text-sm">
+            <div className="break-words">{sentence}</div>
+            {sources.length > 0 && (
+              <ul className="font-mono text-xs break-all">
+                {sources.map((s) => (
+                  <li key={`${s.org}/${s.namespace}/${s.name}`}>
+                    {s.org} / {s.namespace} / {s.name}: turns {gapWords(s.gap_seconds)} apart
+                  </li>
+                ))}
+              </ul>
+            )}
+            {more > 0 && <div>and {more.toLocaleString()} more</div>}
+            {warning.previous_source != null && (
+              <Button
+                type="secondary"
+                htmlType="button"
+                loading={busy}
+                aria-label={`Undo the change of ${warning.setting}`}
+                onClick={onUndo}
+              >
+                Undo
+              </Button>
+            )}
+          </div>
+        }
+      />
+    </div>
+  );
+}
+
+/** Only an override is the deployment's value to set back; anything else but none (the
+ *  reset of a setting this build lacks, or a warning without a value before, which have
+ *  no undo) was the changing process's own, which a reset restores (as `loom settings
+ *  history` marks it). */
+export function undoIsReset(c: { previous_source?: string | null }): boolean {
+  return c.previous_source != null && c.previous_source !== "override";
 }
 
 const CHANGE_HEADERS = [{ label: "When" }, { label: "Who" }, { label: "Setting" }, { label: "Change" }];

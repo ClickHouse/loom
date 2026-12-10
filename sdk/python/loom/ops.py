@@ -15497,6 +15497,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
     copies_withheld: NotRequired[Optional[int]]
+    verified_gap_seconds: NotRequired[int]
+    outside_bound: NotRequired[str]
     next_due_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]

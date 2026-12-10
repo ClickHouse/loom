@@ -884,6 +884,9 @@ The source list says what follows from the last verification. For each assigned 
 - `copies_delete_at`: when they are deleted unless it does.
 - `copies_withheld`: how many of its copies are withheld now, present only between those
   two times, and 0 when the source holds no copy.
+- `verified_gap_seconds` and `outside_bound`: the seconds between its last two verified
+  turns, and `withhold` or `delete` when that is longer than the bound past which its
+  copies are withheld or deleted, so the source loses them between every two turns.
 
 `knowledge.source.list` also answers `copy_counts.withheld_sources`, how many of the
 namespace's sources are between the two times. `loom knowledge source list --namespace
@@ -894,8 +897,9 @@ show it as served while a search still leaves its copies out.
 In the dashboard, a withheld source's row reads "Copies withheld" where a source that
 waits for nobody reads "Synced", and says under it how many copies are withheld, since
 when nobody verified the connection, and when they are deleted unless the worker verifies
-them. A source that waits for a person keeps its own badge and shows the same line. The
-Library's **Sources** button carries a warning mark, and its name says how many sources
+them. A source that waits for a person keeps its own badge and shows the same line. A
+source whose turns arrive less often than a bound says so under its row, below that line.
+The Library's **Sources** button carries a warning mark, and its name says how many sources
 have withheld copies. The section opens from the address: `/library?namespace=<namespace>&sources=open`.
 
 The bound covers three cases:
