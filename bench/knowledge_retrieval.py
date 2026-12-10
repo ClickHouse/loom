@@ -156,6 +156,8 @@ def mean_by_kind(rows: list[dict]) -> dict[str, dict[str, float]]:
 # Fields that define the measurement: the depth the metrics are computed at, what is
 # searched, the filters that would score a subset of the corpus as the whole, and the
 # order and its cursor: a page ordered by date is not a ranking these metrics score.
+# `known_as_of` is one of those filters and stays unset: a record time reads the passages
+# the namespace held at that instant, not the corpus `check_corpus` counted.
 FIXED_FIELDS = (
     "top_k",
     "org",
@@ -173,6 +175,7 @@ FIXED_FIELDS = (
     "source_classes",
     "formats",
     "block_types",
+    "known_as_of",
     "live_sources",
     "order",
     "cursor",
