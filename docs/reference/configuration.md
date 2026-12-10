@@ -1222,9 +1222,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | `LOOM_MEMORY_CONFLICT_RESOLVER_RECHECK_IDLE_SECONDS` | `float` | `300.0` | live | Seconds before the re-check of unjudged `conflicted` rows runs again once its read came back short; the read scans every `conflicted` row. |
 | `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` | `int` | `200` |  | Entries per bulk call that get the conflict check; later entries are written unchecked and counted. 0 = none are checked. memory.import checks every entry whatever this says. |
 | `LOOM_MEMORY_BULK_FOLLOW_MAX_PAIRS` | `int` | `1024` | live | Supersession pairs one bulk write follows on the triple plane in the request; the rest are recorded for the projection repair to follow. 0 = the repair follows all. |
-| `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` | `int` | `8` |  | Similarity reads one request runs at once (at least 1): a bulk write's conflict checks, and a coding capture's reads of the stored memories nearest its facts. |
-| `LOOM_MEMORY_WRITE_CANDIDATE_BATCH` | `int` | `6` |  | Facts per batched candidate lookup (conflict and value-update peers) on the write path; matches the per-fact concurrency so wall time stays flat. 0 = one statement per fact. |
-| `LOOM_MEMORY_BULK_PEER_READ` | `'batched' \| 'per_fact'` | `'batched'` |  | How a bulk write reads each fact's conflict and value-update peers: batched = one join per memory_write_candidate_batch facts; per_fact = memory.set's codes-first read per fact, for large namespaces (it may pick another last peer where distances tie). |
+| `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` | `int` | `8` |  | Similarity reads one request runs at once (at least 1): a bulk write's conflict checks and value-update peer reads, and a coding capture's reads of the stored memories nearest its facts. |
 | `LOOM_DUPLICATE_THRESHOLD` | `float` | `0.97` |  | Cosine ≥ this with a canonical-form mismatch marks a write 'duplicate' with a duplicate_of pointer instead of 'conflicted'. Per-namespace override: loom.namespaces.duplicate_threshold. |
 
 ### Blacklist cache
@@ -1352,9 +1350,10 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | --- | --- | --- | --- | --- |
 | `LOOM_NAMESPACE_HEALTH_TTL_SECONDS` | `int` | `3600` |  | Seconds a namespace's health summary is cached per process (a failed lookup at most `memory_namespace_health_failure_ttl_s`). 0 disables the summary and its pack section. |
 | `LOOM_NAMESPACE_SCAN_CEILING_ROWS` | `int` | `1000000` | live | Vector rows past which a namespace's writes note `namespace_over_scan_ceiling` on `degraded` and namespace.audit flags it; 0 = off. |
-| `LOOM_NAMESPACE_SCAN_SIZE_TTL_S` | `int` | `300` | live | Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag before counting again. |
-| `LOOM_NAMESPACE_SCAN_SIZE_MAX_NAMESPACES` | `int` | `4096` | live | Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag; past it the oldest count goes. |
-| `LOOM_NAMESPACE_SCAN_SIZE_MAX_COUNTS` | `int` | `8` | live | Vector row counts for the `namespace_scan_ceiling_rows` flag running at once per process; a write that finds this many skips its refresh. |
+| `LOOM_SEARCH_SCOPE_CEILING_ROWS` | `int` | `1000000` | live | Vector rows (every memory_embeddings row of the namespace, about two a memory) past which a memory.search or memory.search_trace that reads the whole namespace answers 422 SCOPE_TOO_LARGE; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only flags writes and may be set lower. |
+| `LOOM_NAMESPACE_SCAN_SIZE_TTL_S` | `int` | `300` | live | Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before counting again. |
+| `LOOM_NAMESPACE_SCAN_SIZE_MAX_NAMESPACES` | `int` | `4096` | live | Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it the oldest count goes. |
+| `LOOM_NAMESPACE_SCAN_SIZE_MAX_COUNTS` | `int` | `8` | live | Vector row counts for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound running at once per process; a write or search that finds this many skips its refresh. |
 | `LOOM_ENTITY_COMMUNITIES_ENABLED` | `bool` | `False` |  | Label-propagation communities over the entity co-occurrence graph, per namespace, into loom.entity_communities (read by namespace.taxonomy and graph-mode expansion). A CPU pass over every namespace's edges. |
 | `LOOM_ENTITY_COMMUNITIES_INTERVAL_SECONDS` | `int` | `21600` |  | Seconds between community partition passes. |
 | `LOOM_ENTITY_COMMUNITIES_MAX_EDGES` | `int` | `200000` |  | Entity pairs read per namespace, strongest first; past it the rest are dropped and the namespace is reported truncated. |

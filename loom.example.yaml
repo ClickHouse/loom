@@ -3750,20 +3750,9 @@ settings:
   # memory_bulk_follow_max_pairs: 1024
 
   # Similarity reads one request runs at once (at least 1): a bulk write's conflict
-  # checks, and a coding capture's reads of the stored memories nearest its facts.
-  # [restart]
+  # checks and value-update peer reads, and a coding capture's reads of the stored
+  # memories nearest its facts. [restart]
   # bulk_conflict_check_concurrency: 8
-
-  # Facts per batched candidate lookup (conflict and value-update peers) on the write
-  # path; matches the per-fact concurrency so wall time stays flat. 0 = one statement
-  # per fact. [restart]
-  # memory_write_candidate_batch: 6
-
-  # How a bulk write reads each fact's conflict and value-update peers: batched = one
-  # join per memory_write_candidate_batch facts; per_fact = memory.set's codes-first
-  # read per fact, for large namespaces (it may pick another last peer where distances
-  # tie). [restart]
-  # memory_bulk_peer_read: "batched"
 
   # Cosine ≥ this with a canonical-form mismatch marks a write 'duplicate' with a
   # duplicate_of pointer instead of 'conflicted'. Per-namespace override:
@@ -4071,16 +4060,25 @@ settings:
   # `degraded` and namespace.audit flags it; 0 = off. [live]
   # namespace_scan_ceiling_rows: 1000000
 
+  # Vector rows (every memory_embeddings row of the namespace, about two a memory) past
+  # which a memory.search or memory.search_trace that reads the whole namespace answers
+  # 422 SCOPE_TOO_LARGE; 0 = off. Separate from `namespace_scan_ceiling_rows`, which
+  # only flags writes and may be set lower. [live]
+  # search_scope_ceiling_rows: 1000000
+
   # Seconds each process keeps a namespace's vector row count for the
-  # `namespace_scan_ceiling_rows` flag before counting again. [live]
+  # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before
+  # counting again. [live]
   # namespace_scan_size_ttl_s: 300
 
   # Namespaces whose vector row count each process keeps for the
-  # `namespace_scan_ceiling_rows` flag; past it the oldest count goes. [live]
+  # `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past
+  # it the oldest count goes. [live]
   # namespace_scan_size_max_namespaces: 4096
 
-  # Vector row counts for the `namespace_scan_ceiling_rows` flag running at once per
-  # process; a write that finds this many skips its refresh. [live]
+  # Vector row counts for the `namespace_scan_ceiling_rows` flag and the
+  # `search_scope_ceiling_rows` bound running at once per process; a write or search
+  # that finds this many skips its refresh. [live]
   # namespace_scan_size_max_counts: 8
 
   # Label-propagation communities over the entity co-occurrence graph, per namespace,

@@ -1408,12 +1408,13 @@ per row of it (the probes recorded no row count: the 250k rows are those after t
 scope is one agent's and one user's rows, about 1/400 of the namespace's: a scope of a few
 dozen rows still reads tens of MiB, a granule of every part of its partitions.
 
-**The write path's conflict check** reads the writer's scope too. At 250k, each
-`memory.set` read 164 to 185 MiB. With the batched read, `memory.bulk_set` read 6.0 to 6.6
-GiB a call, held up to 4.7 GiB in one statement and failed 65 to 93 statements a round of
-20 calls on the memory cap, leaving 5 to 22 entries unchecked; with
-`LOOM_MEMORY_BULK_PEER_READ=per_fact` it read 3.0 to 4.1 GiB, held at most 154 MiB and
-failed none (three rounds each, alternated on the same rows).
+**The write path's conflict check** reads the writer's scope too. At 250k, each `memory.set`
+read 164 to 185 MiB. Reading its facts' peers through one batched join, `memory.bulk_set`
+read 6.0 to 6.6 GiB a call, held up to 4.7 GiB in one statement and failed 65 to 93
+statements a round of 20 calls on the memory cap, leaving 5 to 22 entries unchecked; reading
+each fact's peers codes-first, the read `memory.set` and every bulk write take, it read 3.0
+to 4.1 GiB, held at most 154 MiB and failed none (three rounds each, alternated on the same
+rows).
 
 **Erasure** at zipf 200k (`erasure.request`, purge), of different orgs and users in each
 authority's run:
@@ -1602,11 +1603,11 @@ WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND position(query, '<org>'
   AND event_time BETWEEN toDateTime(<first>) AND toDateTime(<last>) + 1;
 ```
 
-`authority --to` switches the recorded authority between runs on these private stores,
-which a deployment never does. `measure --ops` and `--calls` narrow a run (the bulk peer
-read rounds ran `--ops memory.bulk_set,memory.set --calls 100`, alternating the server's
-`LOOM_MEMORY_BULK_PEER_READ`), `pg` without `--dead-fraction` times a vacuum of the rows
-as loaded, and `load-ch --offset` grows a load (the 500k run grew the 250k one).
+`authority --to` switches the recorded authority between runs on these private stores, which
+a deployment never does. `measure --ops` and `--calls` narrow a run (the bulk peer read
+rounds ran `--ops memory.bulk_set,memory.set --calls 100`, alternating the batched join and
+the per-fact codes-first read), `pg` without `--dead-fraction` times a vacuum of the rows as
+loaded, and `load-ch --offset` grows a load (the 500k run grew the 250k one).
 
 ### Documents at scale
 

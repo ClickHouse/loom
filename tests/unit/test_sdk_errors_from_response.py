@@ -120,6 +120,7 @@ def test_a_5xx_is_backend_unavailable_and_a_429_rate_limited_whatever_the_code()
 _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "VALIDATION_FAILED": ValidationError,
     "VECTOR_INPUT_TOO_LARGE": ValidationError,
+    "SCOPE_TOO_LARGE": ValidationError,  # a 422 a whole-namespace search is refused with
     "BAD_CONFIG": ValidationError,  # a 422 a document source's config or item is refused with
     "KNOWN_AS_OF_IN_FUTURE": ValidationError,  # a 422 a read of the past is refused with
     "AS_OF_AMBIGUOUS": ValidationError,  # a 422 a read of the past is refused with

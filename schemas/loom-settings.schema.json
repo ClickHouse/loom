@@ -297,7 +297,7 @@
           "default": 8,
           "minimum": 1,
           "type": "integer",
-          "description": "Similarity reads one request runs at once (at least 1): a bulk write's conflict checks, and a coding capture's reads of the stored memories nearest its facts."
+          "description": "Similarity reads one request runs at once (at least 1): a bulk write's conflict checks and value-update peer reads, and a coding capture's reads of the stored memories nearest its facts."
         },
         "bulk_conflict_check_max_entries": {
           "default": 200,
@@ -4821,15 +4821,6 @@
           "type": "integer",
           "description": "Supersession pairs one bulk write follows on the triple plane in the request; the rest are recorded for the projection repair to follow. 0 = the repair follows all."
         },
-        "memory_bulk_peer_read": {
-          "default": "batched",
-          "enum": [
-            "batched",
-            "per_fact"
-          ],
-          "type": "string",
-          "description": "How a bulk write reads each fact's conflict and value-update peers: batched = one join per memory_write_candidate_batch facts; per_fact = memory.set's codes-first read per fact, for large namespaces (it may pick another last peer where distances tie)."
-        },
         "memory_calibration_namespace_miss_ttl_s": {
           "default": 60.0,
           "exclusiveMinimum": 0,
@@ -6035,11 +6026,6 @@
           "type": "integer",
           "description": "Leases (max pass plus lease margin each) after a webhook.remove in which delivery passes still mark the removed memory webhook's events dead."
         },
-        "memory_write_candidate_batch": {
-          "default": 6,
-          "type": "integer",
-          "description": "Facts per batched candidate lookup (conflict and value-update peers) on the write path; matches the per-fact concurrency so wall time stays flat. 0 = one statement per fact."
-        },
         "mentor_max_hints_per_session": {
           "default": 6,
           "type": "integer",
@@ -6162,19 +6148,19 @@
           "default": 8,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Vector row counts for the `namespace_scan_ceiling_rows` flag running at once per process; a write that finds this many skips its refresh."
+          "description": "Vector row counts for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound running at once per process; a write or search that finds this many skips its refresh."
         },
         "namespace_scan_size_max_namespaces": {
           "default": 4096,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag; past it the oldest count goes."
+          "description": "Namespaces whose vector row count each process keeps for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound; past it the oldest count goes."
         },
         "namespace_scan_size_ttl_s": {
           "default": 300,
           "exclusiveMinimum": 0,
           "type": "integer",
-          "description": "Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag before counting again."
+          "description": "Seconds each process keeps a namespace's vector row count for the `namespace_scan_ceiling_rows` flag and the `search_scope_ceiling_rows` bound before counting again."
         },
         "namespace_taxonomy_ttl_s": {
           "default": 300.0,
@@ -7047,6 +7033,12 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds the schema status (applied against shipped migrations) is cached for the health probe."
+        },
+        "search_scope_ceiling_rows": {
+          "default": 1000000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Vector rows (every memory_embeddings row of the namespace, about two a memory) past which a memory.search or memory.search_trace that reads the whole namespace answers 422 SCOPE_TOO_LARGE; 0 = off. Separate from `namespace_scan_ceiling_rows`, which only flags writes and may be set lower."
         },
         "search_trace_log_enabled": {
           "default": false,
