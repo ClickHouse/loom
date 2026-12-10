@@ -95,6 +95,11 @@ def _caller_subject() -> str:
 
 async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCoverageWatchOutput:
     """Ask for a task-inbox message when the index covers a commit, instead of polling for it."""
+    from server.code.app.index.commit_coverage import (
+        SHIPMENT_UNFINISHED,
+        STATE_UNREAD,
+        commit_coverage,
+    )
     from server.code.domain.index.repos import externally_indexed
     from server.code.store.index import CodeRepo
     from server.core.ch import sequential_reads
@@ -112,8 +117,13 @@ async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCover
         state = await CodeRepo().all_state(org, ns)
     coverage = await svc.coverage_for(cfg, sha, state)
     emitted = False
-    # a shipment that moved since the state was read: not ready now, the pass delivers it
-    ready = bool(coverage.get("ready")) and await svc.still_settled(CodeRepo(), cfg, state)
+    if coverage.get("ready") and (moved := await svc.shipment_moved(CodeRepo(), cfg, state)):
+        # a shipment moved since the state was read, or its marks are unread: the block
+        # says why it is not ready, and the pass delivers the watch later
+        coverage = await commit_coverage(
+            "", sha, "", [], unfinished=moved == SHIPMENT_UNFINISHED, unread=moved == STATE_UNREAD
+        )
+    ready = bool(coverage.get("ready"))
     if ready and watch.delivered_at is None:
         emitted, watch = await svc.deliver(watch, coverage)
     return CodeCoverageWatchOutput(

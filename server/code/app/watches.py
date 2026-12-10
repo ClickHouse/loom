@@ -55,22 +55,29 @@ async def coverage_for(cfg: Any, commit: str, state: IndexState) -> dict[str, An
     return await commit_coverage(git_dir, commit, head, tiers, gap=gap, unfinished=unfinished)
 
 
-async def still_settled(repo: Any, cfg: Any, state: IndexState) -> bool:
-    """Whether a ready answer judged on `state` may be delivered: for an entry another
-    Loom instance indexes, the shipment marks read again now, sequentially consistent,
-    are those of `state` (`ShipmentWatch.moved`), so no shipment began, ended or was
-    applied whole since. False when they cannot be read. An entry this deployment
-    indexes itself reads nothing."""
+async def shipment_moved(repo: Any, cfg: Any, state: IndexState) -> str:
+    """Why a ready answer judged on `state` may not be delivered, in `commit_coverage`'s
+    words; "" when it may. For an entry another Loom instance indexes the shipment marks
+    are read again now, sequentially consistent: when they moved since `state`
+    (`ShipmentWatch.moved`) a shipment is being applied, and when they cannot be read
+    the commit is not checked. An entry this deployment indexes itself reads nothing."""
     from server.code.app.common import _marks_of, shipment_marks
+    from server.code.app.index.commit_coverage import SHIPMENT_UNFINISHED, STATE_UNREAD
     from server.code.domain.index.repos import externally_indexed
 
     if not externally_indexed(cfg):
-        return True
+        return ""
     try:
-        return not _marks_of(state).moved(await shipment_marks(repo, cfg.org, cfg.namespace))
+        later = await shipment_marks(repo, cfg.org, cfg.namespace)
     except Exception as e:  # noqa: BLE001 — unread marks: the watch waits for the next pass
         log.warning("coverage watch: shipment marks of %s unread: %s", cfg.namespace, e)
-        return False
+        return STATE_UNREAD
+    return SHIPMENT_UNFINISHED if _marks_of(state).moved(later) else ""
+
+
+async def still_settled(repo: Any, cfg: Any, state: IndexState) -> bool:
+    """Whether a ready answer judged on `state` may be delivered (`shipment_moved`)."""
+    return not await shipment_moved(repo, cfg, state)
 
 
 def tier_summary(coverage: dict[str, Any]) -> list[dict[str, Any]]:

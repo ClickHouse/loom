@@ -520,6 +520,24 @@ async def test_a_watch_is_not_delivered_when_a_shipment_begins_after_the_pass_re
         during.setattr(svc, "coverage_for", judged_then_named)
         out = await h.handle_code_coverage_watch(_watch(b, inbox="other-bot"))
     assert not out.ready and not out.emitted and not fake.events
+    # its coverage block says the same, not the ready block judged before the shipment
+    block = out.commit_coverage
+    assert block is not None and not block.ready and block.tiers == [] and block.fast is None
+    assert (block.waiting_on, block.paths_changed_count) == ([cc.SHIPMENT_UNFINISHED], -1)
+
+    # the marks cannot be read after the judgement: not checked, and nothing posted
+    fake.state = {"git_head": {"value": b}}
+    from server.code.store import index as code_repo
+
+    async def down(self: Any, org: str, ns: str, keys: list[str]) -> Any:
+        raise ConnectionError("the state did not answer")
+
+    monkeypatch.setattr(code_repo.CodeRepo, "state_rows", down)
+    fake.inboxes[(ORG, "third-bot")] = {"org": ORG, "inbox": "third-bot", "owner_namespace": "bots"}
+    out = await h.handle_code_coverage_watch(_watch(b, inbox="third-bot"))
+    assert not out.ready and not out.emitted and not fake.events
+    assert out.commit_coverage is not None and not out.commit_coverage.ready
+    assert out.commit_coverage.waiting_on == [cc.STATE_UNREAD]
 
 
 def test_the_event_id_is_fixed_per_commit_and_inbox() -> None:
