@@ -651,8 +651,8 @@ class Probe:
         """The reads in the run's scope as the server sends them under the settings in
         force. A renamed entry raises a KeyError here instead of losing its step."""
         reads = {r.name: [r] for r in CODED_READS}
-        reads["knowledge_scan"] = [self.knowledge_limit(*reads["knowledge_scan"])]
-        reads["code_chunks"] += self.alias_reads(*reads["code_chunks"])
+        reads["knowledge_scan"] = [self.knowledge_limit(reads["knowledge_scan"][0])]
+        reads["code_chunks"] += self.alias_reads(reads["code_chunks"][0])
         return [r for name, rs in reads.items() if self.args.read in ("", name) for r in rs]
 
     def alias_reads(self, code_chunks: Read) -> list[Read]:
