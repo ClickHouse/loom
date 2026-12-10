@@ -1123,6 +1123,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `found` | `bool` | False when no live, unexpired row of this user holds the key. |
 | `coverage` | `Coverage \| None` | What an answer for another time covers and what it may leave out; only on an answer to a request that sent a time field. |
 | `unchanged` | `bool` | True when `if_version` matched the live row: version below, no body. |
+| `held_version` | `HeldVersion \| None` | The newest write to the key still held for its admission, under the reader's user and session; on the answer only while one is held, found or not. |
 | `memory_id` | `str` | Stable row id, surfaced so a key-recalled row can record an outcome without a second lookup. |
 | `value` | `dict[str, Any] \| list[Any] \| str \| int \| float \| bool \| None` | The stored value as written (text, object, list or scalar). |
 | `memory_type` | `str \| None` | The row's memory type; None when not found. |
@@ -1261,6 +1262,35 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `top_recalled` | `list[MemoryHealthTopRow]` | The live rows with the most recall credits (then use count), at most `top_k`. |
 | `staleness` | `MemoryHealthStaleness` | Age buckets, validity-end, expiry and pin counts, and days since reinforced. |
 | `footprint` | `MemoryHealthFootprint` | Summed value length of the live rows and its chars/4 token estimate. |
+
+## `memory.held_status`
+
+What became of a held write.
+
+`POST /v1/memory.held_status` · MCP `loom_memory_held_status` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `held_id` | `str` | required | The `held_id` a memory.set or memory.update_by_id answered with `admission: "held"`. |
+| `user_id` | `str \| None` | `None` | The user a token whose read scope is its own user reads as, when the token does not pin one, as on memory.get; a held write of another user answers as not found, unless the caller's token wrote it. |
+| `session_id` | `str \| None` | `None` | The session a token whose read scope is its own session reads as, when the token does not pin one; a held write of another session answers as not found, unless the caller's token wrote it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `found` | `bool` | False when no held write of that id is in a namespace the caller reads and either in its read scope or written by the caller's token. |
+| `held_id` | `str` | The id asked about, when found. |
+| `status` | `str` | held, admitted, merged, refused or superseded; `detail` says why a write was refused or superseded. |
+| `namespace` | `str` | The namespace the write was to. |
+| `memory_key` | `str` | The key the write was to. |
+| `operation` | `str` | The op that was held: memory.set or memory.update_by_id. |
+| `content_sha256` | `str` | SHA-256 of the held value. |
+| `reason` | `str` | Why it was held: `embedder_unreachable` or `deadline`. |
+| `held_at` | `datetime \| None` | When the write was held. |
+| `decided_at` | `datetime \| None` | When the verdict was recorded; None while it is held. |
+| `memory_id` | `str` | The memory an admission committed or merged into; "" otherwise. |
+| `version` | `int` | The version an admission committed; 0 otherwise. |
+| `detail` | `str` | Why a write was refused or superseded (`redacted`, `deleted`); "" otherwise. |
 
 ## `memory.history`
 
@@ -1751,6 +1781,8 @@ WHAT: Save a standing fact and protect it.
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the server noticed about the VALUE that the agent should fix on its side — currently only "base64-encoded". |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `admission` | `str` | "held" when memory.set stored the write for a later admission instead of committing it (`version` 0; memory.held_status says what became of it), else "". memory.pin never holds, so its answer is always "". |
+| `held_id` | `str` | The held write's id for memory.held_status; "" unless `admission` is "held". |
 
 ## `memory.promote`
 
@@ -2441,6 +2473,8 @@ Save a fact to Loom — shared across every AI tool the user runs; native memory
 | `dry_run` | `bool` | Echo of the request's dry_run so a tool-call transcript is unambiguous. |
 | `advisories` | `list[str]` | One line per thing the server noticed about the VALUE that the agent should fix on its side — currently only "base64-encoded". |
 | `chunks_written` | `int` | Verbatim chunk rows this write added to the chunk plane for a long searchable value (0 for a short value, a non-searchable type, a merge or a dry run). |
+| `admission` | `str` | "held" when memory.set stored the write for a later admission instead of committing it (`version` 0; memory.held_status says what became of it), else "". memory.pin never holds, so its answer is always "". |
+| `held_id` | `str` | The held write's id for memory.held_status; "" unless `admission` is "held". |
 
 ## `memory.set_from_messages`
 
@@ -2754,6 +2788,8 @@ Update a memory by UUID with an optimistic concurrency check.
 | `conflict_verdict` | `str` | The semantic conflict verdict on the new value, as memory.set computes it — "" when the check did not run (flag off or a non-searchable type), else clear \| duplicate \| merge \| conflict \| refines. |
 | `conflict_peers` | `int` | How many existing rows the conflict check matched the new value to. |
 | `duplicate_of` | `str` | Set when the new value restates or near-duplicates another row: that row's memory_id (mirrors MemorySetOutput.duplicate_of). |
+| `admission` | `str` | "held" when the revision was stored for a later admission (`updated` is false until then; memory.held_status says what became of it), else "". |
+| `held_id` | `str` | The held revision's id for memory.held_status; "" unless `admission` is "held". |
 
 ## `memory.verify`
 

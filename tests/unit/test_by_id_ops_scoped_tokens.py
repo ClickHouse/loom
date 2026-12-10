@@ -44,6 +44,7 @@ _ROW_SCOPED = [
     "extraction_policy.get",
     "knowledge.source.worker.claim",
     "memory.get_by_id",
+    "memory.held_status",
     "memory.redact",
     "memory.update_by_id",
 ]
@@ -136,6 +137,10 @@ def test_exactly_the_id_addressed_ops_are_row_scoped() -> None:
         assert not op.deployment_scoped, name
 
 
+# A row-scoped op handler that wraps a write path, and the path it wraps.
+_WRAPPED = {update_mod.handle_memory_update_by_id_op: update_mod.handle_memory_update_by_id}
+
+
 def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
     """The flag moves the namespace check from the transport into the
     handler; a handler that forgot it would serve any namespace's row.
@@ -155,7 +160,12 @@ def test_every_row_scoped_handler_authorizes_the_rows_namespace() -> None:
         "reads_rules",
     )
     for name in _ROW_SCOPED:
-        src = inspect.getsource(_op(name).handler)
+        handler = _op(name).handler
+        src = inspect.getsource(handler)
+        if handler in _WRAPPED:
+            # An op's handler that wraps its write path (holding what it can) gates in the
+            # path it calls.
+            src += inspect.getsource(_WRAPPED[handler])
         assert any(g in src for g in gates), name
 
 

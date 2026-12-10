@@ -303,6 +303,7 @@ SCOPED_OPS = frozenset(
         "memory.extraction_status_mine",
         "memory.get",
         "memory.get_by_id",
+        "memory.held_status",
         "memory.history",
         "memory.list",
         "memory.owner_report",

@@ -6340,6 +6340,12 @@ class StorageSettings(BaseModel):
     # writes commit in its namespace (each round adds only those writes) before answering
     # 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue.
     pg_admission_deadline_ms: int = Field(default=3000, ge=100)
+    # Writes a namespace may hold for a later admission at once; 0 holds none, the only
+    # value this build accepts.
+    pg_held_writes_per_namespace: Annotated[int, LIVE] = Field(default=0, ge=0, le=0)
+    # Writes an org may hold at once, across its namespaces; 0 holds none, the only value
+    # this build accepts.
+    pg_held_writes_per_org: Annotated[int, LIVE] = Field(default=0, ge=0, le=0)
     # Revisions committed in a write's namespace during its check that its commit
     # reads to clear them; a longer gap sends the write back to its check.
     pg_admission_gap_rows: int = Field(default=200, ge=1)
@@ -7381,6 +7387,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.changes": 1500,
     "memory.get": 25,
     "memory.get_by_id": 50,
+    "memory.held_status": 50,
     "memory.health": 400,
     "memory.history": 80,
     # Up to 200 items in one embed batch, each conflict-checked, then the insert, as for

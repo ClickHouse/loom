@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from server.core.errors import BackendUnavailableError
 from server.core.repo_base import _CHClient
@@ -16,6 +17,7 @@ class ConsentPolicy:
     lock_postgres: Callable[..., Awaitable[None]]
     record_clickhouse: Callable[..., Awaitable[None]]
     record_postgres: Callable[..., Awaitable[None]]
+    held_text_rows: Callable[[Sequence[Mapping[str, Any]]], list[dict[str, Any]]]
 
 
 _policy: ConsentPolicy | None = None

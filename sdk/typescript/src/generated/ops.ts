@@ -7969,6 +7969,7 @@ export interface MemoryGetOutput {
   found: boolean;
   coverage?: Coverage | null;
   unchanged?: boolean;
+  held_version?: HeldVersion | null;
   memory_id?: string;
   value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
   memory_type?: string | null;
@@ -8016,6 +8017,13 @@ export interface MemoryGetOutput {
   locked_by?: string;
   recall_by_agent?: RecallByAgent[];
   sensitivity?: string;
+}
+
+export interface HeldVersion {
+  held_id: string;
+  held_at: string; // date-time
+  content_sha256?: string;
+  operation?: string;
 }
 
 export interface RecallByAgent {
@@ -9014,6 +9022,29 @@ export interface MemoryHealthOutput {
   footprint?: MemoryHealthFootprint;
 }
 
+export interface MemoryHeldStatusInput {
+  org: string;
+  held_id: string;
+  user_id?: string | null;
+  session_id?: string | null;
+}
+
+export interface MemoryHeldStatusOutput {
+  found: boolean;
+  held_id?: string;
+  status?: string;
+  namespace?: string;
+  memory_key?: string;
+  operation?: string;
+  content_sha256?: string;
+  reason?: string;
+  held_at?: string | null;
+  decided_at?: string | null;
+  memory_id?: string;
+  version?: number;
+  detail?: string;
+}
+
 export interface MemoryHistoryInput {
   org: string;
   namespace: string;
@@ -9678,6 +9709,8 @@ export interface MemorySetOutput {
   dry_run?: boolean;
   advisories?: string[];
   chunks_written?: number;
+  admission?: string;
+  held_id?: string;
 }
 
 export interface MemoryPromoteInput {
@@ -10716,6 +10749,8 @@ export interface MemoryUpdateByIdOutput {
   conflict_verdict?: string;
   conflict_peers?: number;
   duplicate_of?: string;
+  admission?: string;
+  held_id?: string;
 }
 
 export interface MemoryVerifyInput {
@@ -14930,6 +14965,7 @@ export type OpName =
   | "memory.get"
   | "memory.get_by_id"
   | "memory.health"
+  | "memory.held_status"
   | "memory.history"
   | "memory.import"
   | "memory.import_curated"
@@ -15401,6 +15437,7 @@ export interface OpMap {
   "memory.get": { input: MemoryGetInput; output: MemoryGetOutput };
   "memory.get_by_id": { input: MemoryGetByIdInput; output: MemoryGetByIdOutput };
   "memory.health": { input: MemoryHealthInput; output: MemoryHealthOutput };
+  "memory.held_status": { input: MemoryHeldStatusInput; output: MemoryHeldStatusOutput };
   "memory.history": { input: MemoryHistoryInput; output: MemoryHistoryOutput };
   "memory.import": { input: MemoryImportInput; output: MemoryImportOutput };
   "memory.import_curated": { input: MemoryImportCuratedInput; output: MemoryImportCuratedOutput };
@@ -15872,6 +15909,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.get", group: "memory", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 25, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of", "version"], coverageField: "coverage" },
   { name: "memory.get_by_id", group: "memory", method: "getById", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 50, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage" },
   { name: "memory.health", group: "memory", method: "health", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
+  { name: "memory.held_status", group: "memory", method: "heldStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "memory.history", group: "memory", method: "history", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "memory.import", group: "memory", method: "import", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "memory.import_curated", group: "memory", method: "importCurated", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
@@ -16075,4 +16113,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 468;
+export const GENERATED_OP_COUNT = 469;

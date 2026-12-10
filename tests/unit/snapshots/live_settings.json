@@ -401,6 +401,8 @@
  "otel_trust_surge_window_s",
  "pg_acquire_wait_ms",
  "pg_erasure_page_rows",
+ "pg_held_writes_per_namespace",
+ "pg_held_writes_per_org",
  "pg_payload_restore_horizon_minutes",
  "pg_publish_interval_ms",
  "pg_sweep_rescan_seconds",
