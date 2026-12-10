@@ -1428,7 +1428,13 @@ jobs:
           tests/integration/test_worker_disconnect.py
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
+          tests/integration/test_pg_retention_sweeps.py
+          tests/integration/test_audit_verifier.py
+          tests/integration/test_bench_drain_rate.py
+          tests/integration/test_worker_refused_picks.py
           tests/integration/test_knowledge_pg_heads.py
+          tests/integration/test_knowledge_pg_datasets.py
+          tests/integration/test_knowledge_pg_jobs.py
           tests/integration/test_knowledge.py
           tests/integration/test_knowledge_upsert.py
           tests/integration/test_knowledge_delete.py
@@ -1467,6 +1473,8 @@ jobs:
           tests/integration/test_memory_search.py
           tests/integration/test_served_status_fixture.py
           tests/integration/test_memory_apply.py
+          tests/integration/test_corrections_apply.py::test_accept_under_the_postgres_authority_publishes_once
+          tests/integration/test_memory_set_audit_ack.py::test_a_postgres_write_keeps_its_receipt_when_the_audit_emit_fails
           tests/integration/test_consolidate_apply.py
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
@@ -1476,6 +1484,7 @@ jobs:
           tests/integration/test_blacklist.py
           tests/integration/test_idempotency.py
           tests/integration/test_erasure.py
+          tests/integration/test_erasure_mirror_mark.py
           tests/integration/test_sql_surface_live_ch.py
           tests/integration/test_pg_clickhouse_live_ch.py
           tests/integration/test_cell_tenancy_pg.py
@@ -1489,6 +1498,9 @@ jobs:
           tests/integration/test_pg_owned_cleanup.py
           tests/integration/test_pg_refusal_hints.py
           tests/integration/test_cell_unset_gate_pg.py
+          tests/integration/test_cell_cli_unset_pg.py
+          tests/integration/test_cell_probe_stores.py
+          tests/integration/test_cell_scan.py
           tests/integration/test_upgrade_vacuum_check_pg.py
           tests/integration/test_backup_drill_pg.py
           tests/integration/test_cell_prepare.py
@@ -1515,6 +1527,8 @@ jobs:
           tests/integration/test_directory_control_cleanup.py
           tests/integration/test_cell_org_triggers_pg.py
           tests/integration/test_org_registry_pg.py
+          tests/integration/test_org_directory_pg.py
+          tests/integration/test_org_usage_counts_pg.py
           tests/integration/test_source_access_store.py
           tests/integration/test_source_document_store.py
           tests/integration/test_worker_copy_withhold.py
