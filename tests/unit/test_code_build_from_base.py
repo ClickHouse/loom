@@ -315,6 +315,25 @@ async def test_a_moved_head_starts_the_heal_tries_afresh(monkeypatch: pytest.Mon
     assert detail["head"] == head
 
 
+async def test_the_heal_scope_takes_a_generated_file_the_full_build_declares(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full build ingests every path under the prefixes, and a generated file refused
+    by the built-in rules still has its declarations indexed (`declared`): the seeded
+    build takes it too, a vendored or ignored file not."""
+    from server.code.app.index import denylist as dl
+
+    async def load(cfg: Any, head: str, show: Any) -> Any:
+        return dl.Denylist(builtin=True)
+
+    monkeypatch.setattr(dl, "load_denylist", load)
+    in_scope = await seed._scope(_cfg(), "c" * 40)
+    assert in_scope("src/types.generated.py")
+    assert in_scope("src/a.py")
+    assert not in_scope("src/node_modules/x.py")
+    assert not in_scope("other/a.py")
+
+
 async def test_a_give_up_after_the_copy_discards_what_the_copy_left() -> None:
     """Rows copied from the base stay live under the branch; a give-up hands it to the
     full build, whose manifest must not carry them. A full build resumes from the file
@@ -426,6 +445,30 @@ async def test_a_pass_clears_the_seed_state_a_build_that_is_not_the_seeds_finish
     id_seed.reset()
 
 
+async def test_a_pass_keeps_the_seed_of_a_build_that_is_publishing() -> None:
+    """`_finish` sets the cursor to `finish` before `finish_first_index` writes the head, so
+    a refresh between the head and the cursor's clear drops the cursor and keeps the seed."""
+    from server.code.app.index import id_seed
+
+    head = "c" * 40
+    repo = _StateRepo(
+        {
+            "code-feat": {
+                seed.CURSOR_KEY: {"value": seed.FINISH, "detail": "{}"},
+                id_seed.SEED_KEY: {"value": "code-main"},
+                "git_head": {"value": head},
+            },
+        }
+    )
+    id_seed.reset()
+    await id_seed.refresh(repo)
+
+    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
+    assert await repo.get_state(_ORG, "code-feat", id_seed.SEED_KEY) == "code-main"
+    assert not await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY)
+    id_seed.reset()
+
+
 async def test_the_heal_batch_returns_no_value_its_caller_never_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -484,30 +527,6 @@ class _EdgeRepo(_Repo):
             }
         )
         self.rows = rows  # path -> (row version, indexed commit)
-async def test_a_pass_keeps_the_seed_of_a_build_that_is_publishing() -> None:
-    """`_finish` sets the cursor to `finish` before `finish_first_index` writes the head, so
-    a refresh between the head and the cursor's clear drops the cursor and keeps the seed."""
-    from server.code.app.index import id_seed
-
-    head = "c" * 40
-    repo = _StateRepo(
-        {
-            "code-feat": {
-                seed.CURSOR_KEY: {"value": seed.FINISH, "detail": "{}"},
-                id_seed.SEED_KEY: {"value": "code-main"},
-                "git_head": {"value": head},
-            },
-        }
-    )
-    id_seed.reset()
-    await id_seed.refresh(repo)
-
-    assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
-    assert await repo.get_state(_ORG, "code-feat", id_seed.SEED_KEY) == "code-main"
-    assert not await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY)
-    id_seed.reset()
-
-
         self.head = head
 
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:

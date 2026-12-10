@@ -318,7 +318,7 @@ async def _nearest(
     tree = await gitrepo.ls_tree_blobs(cfg.git_dir, head)
     rules = await load_denylist(cfg, head, gitrepo.show_file)
     wanted = {
-        p: b for p, b in tree.items() if takes_path(cfg.path_prefixes, rules, p, declared=False)
+        p: b for p, b in tree.items() if takes_path(cfg.path_prefixes, rules, p, declared=True)
     }
     best, best_diff, best_total, why = "", -1, 0, "no candidate"
     for ns in [str(c) for c in detail.get("candidates") or []]:
@@ -337,7 +337,7 @@ async def _nearest(
         held = {
             p: b
             for p, b in (await gitrepo.ls_tree_blobs(base.git_dir, base_head)).items()
-            if takes_path(base.path_prefixes, rules, p, declared=False)
+            if takes_path(base.path_prefixes, rules, p, declared=True)
         }
         paths = wanted.keys() | held.keys()
         diff = sum(1 for p in paths if wanted.get(p) != held.get(p))
@@ -576,7 +576,8 @@ async def _scope(cfg: Any, head: str) -> Any:
     from server.code.app.index.denylist import load_denylist, takes_path
 
     rules = await load_denylist(cfg, head, gitrepo.show_file)
-    return lambda path: takes_path(cfg.path_prefixes, rules, path, declared=False)
+    # As the full build's: a generated file under the prefixes is declared, not searched.
+    return lambda path: takes_path(cfg.path_prefixes, rules, path, declared=True)
 
 
 async def _retire_error_payloads(repo: Any, cfg: Any, owed: dict[str, Any]) -> None:
@@ -851,15 +852,15 @@ async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any
 
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
     await repo.set_state(cfg.org, cfg.namespace, CARRIED_FROM_KEY, "")
+    # The head is written next: a cursor of `finish` with a head is this build publishing,
+    # not another build's finish (`id_seed.refresh`).
+    await repo.set_state(cfg.org, cfg.namespace, CURSOR_KEY, FINISH)
     stage = await finish_first_index(repo, cfg.org, cfg.namespace, head, files, seeded=True)
     await repo.set_state(
         cfg.org,
         cfg.namespace,
         CURSOR_KEY,
         "",
-    # The head is written next: a cursor of `finish` with a head is this build publishing,
-    # not another build's finish (`id_seed.refresh`).
-    await repo.set_state(cfg.org, cfg.namespace, CURSOR_KEY, FINISH)
         detail=json.dumps({"built_from": base_ns, "at": int(time.time())}),
     )
     return {"done": files, "total": files, "stage": stage}
