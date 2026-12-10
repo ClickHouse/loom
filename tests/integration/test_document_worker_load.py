@@ -274,9 +274,12 @@ class _Sim:
         return waiter
 
     def _wake(self) -> None:
-        if self._parked:
-            self.now, _, waiter = heapq.heappop(self._parked)
-            waiter.set_result(None)
+        while self._parked:
+            at, _, waiter = heapq.heappop(self._parked)
+            if not waiter.done():  # a done one is the wait of a worker that was cut
+                self.now = at
+                waiter.set_result(None)
+                return
 
     async def spend(self, seconds: float) -> None:
         waiter = self._park(self.now + seconds)
@@ -965,10 +968,13 @@ async def _saturated(
     documents: int,
     limit: ratelimit.Limit,
     op_seconds: float | None = None,
+    stop_s: float = 0,
 ) -> dict[str, Any]:
     """Import every source of `tenants` through the handlers in this process on a
     simulated clock, the org's write bucket at `limit`, an op costing its real seconds
-    or `op_seconds` (`_InProcess`). The first tenant starts at once,
+    or `op_seconds` (`_InProcess`). Fails after `stop_s` real seconds, when set, with
+    the turns taken so far: a source that never ends would run to the job's limit and
+    report nothing. The first tenant starts at once,
     each later one when a write was first refused, or when a source of the first ended
     with none refused. A worker claims again at once after
     a turn and after the wait a claim that answers none names; a turn whose last commit
@@ -1013,7 +1019,13 @@ async def _saturated(
                 return
 
     real = time.monotonic()
-    await sim.run([worker(n, source) for n, tenant in enumerate(tenants) for source in tenant])
+    workers = [worker(n, source) for n, tenant in enumerate(tenants) for source in tenant]
+    try:
+        await asyncio.wait_for(sim.run(workers), stop_s or None)
+    except TimeoutError:
+        pytest.fail(
+            f"cut after {stop_s} real seconds: turns {dict(turns_by)}, refused {dict(call.refused)}"
+        )
     return {
         "sources": [len(tenant) for tenant in tenants],
         "documents": documents,
@@ -1037,12 +1049,14 @@ async def _late_beside_busy(
     late: int,
     listed: int,
     op_seconds: float | None = None,
+    stop_s: float = 0,
 ) -> dict[str, Any]:
     """`late` sources of one trust domain, each of `listed` documents, imported alone
     and then, in a second org, beside `busy` sources of another domain that start first
     and empty the org's write bucket, which is a hundredth of the default in both runs.
     What each run measured, and `late_ratio`: the late domain's simulated seconds
-    beside the busy one over its seconds alone. Fails when a source does not end `ok`."""
+    beside the busy one over its seconds alone. Fails when a source does not end `ok`,
+    or when a run is still going after `stop_s` real seconds, when set."""
     limit = ratelimit.DEFAULT_ORG_LIMITS[WRITES]
     scaled = ratelimit.Limit(capacity=limit.capacity / 100, rate=limit.rate / 100)
     alone = worker_source_org(unique_org("worker-load-alone"))
@@ -1050,14 +1064,16 @@ async def _late_beside_busy(
     async with _in_process():
         only = await _fleet(ch_client, mint_test_token, alone, late, trust="late")
         measured: dict[str, Any] = {
-            "alone": await _saturated(monkeypatch, [only], listed, scaled, op_seconds)
+            "alone": await _saturated(monkeypatch, [only], listed, scaled, op_seconds, stop_s)
         }
         assert _copies(ch_client, alone) == (late * listed,) * 2
         tenants = [
             await _fleet(ch_client, mint_test_token, org, busy),
             await _fleet(ch_client, mint_test_token, org, late, trust="late"),
         ]
-        measured["together"] = await _saturated(monkeypatch, tenants, listed, scaled, op_seconds)
+        measured["together"] = await _saturated(
+            monkeypatch, tenants, listed, scaled, op_seconds, stop_s
+        )
         assert _copies(ch_client, org) == ((busy + late) * listed,) * 2
         states = ch_client.query(
             f"SELECT JSONExtractString(detail, 'status') FROM {STATE} FINAL "
@@ -1080,10 +1096,10 @@ async def test_a_late_trust_domain_gets_its_share_at_ci_size(
 ) -> None:
     """Fails when two sources of a trust domain that start once the org's write bucket
     is empty take three times as long beside eighteen sources of another domain as they
-    take alone, or more, or when a source does not end `ok`. With the org's bucket
-    alone between them the two are two of twenty equal contenders. Each op costs
-    OP_SECONDS on the simulated clock, so which worker a refusal ends, and with it both
-    times, is the same on every machine."""
+    take alone, or more, or when a source does not end `ok`, in either run within 600
+    real seconds. With the org's bucket alone between them the two are two of twenty
+    equal contenders. Each op costs OP_SECONDS on the simulated clock, so which worker
+    a refusal ends, and with it both times, is the same on every machine."""
     measured = await _late_beside_busy(
         monkeypatch,
         mint_test_token,
@@ -1093,6 +1109,7 @@ async def test_a_late_trust_domain_gets_its_share_at_ci_size(
         late=2,
         listed=10,
         op_seconds=OP_SECONDS,
+        stop_s=600,
     )
     _say("late-trust-domain", **measured)
     assert measured["late_ratio"] < 3, measured
