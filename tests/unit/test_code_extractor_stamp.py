@@ -521,6 +521,9 @@ class _Repo:
     async def symbol_resolution_revision(self, org, ns):
         return "symbols"
 
+    async def hierarchy_resolution_revision(self, org, ns):
+        return "hierarchy"
+
     async def file_corpus_revision(self, org, ns):
         if self.paths != self._corpus_paths:
             self._corpus_paths = list(self.paths)

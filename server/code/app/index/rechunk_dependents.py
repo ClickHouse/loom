@@ -95,11 +95,13 @@ async def refresh_completed(
     if (
         not pending(state)
         and detail.get("corpus_revision") == corpus
+        and "hierarchy_revision" in detail
         and not due
         and not changed_head
     ):
         return
     symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    hierarchy = await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace)
     hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
     files = file_revision(hashes)
     blobs = await input_blobs(cfg, head, selected)
@@ -107,6 +109,7 @@ async def refresh_completed(
         pending(state)
         or detail.get("file_revision") != files
         or detail.get("symbol_revision", symbols) != symbols
+        or detail.get("hierarchy_revision") != hierarchy
         or (due and "input_revision" not in detail)
         or (
             "input_revision" in detail
@@ -115,10 +118,11 @@ async def refresh_completed(
         )
     ):
         clear_inputs(detail)
-        detail.update(phase="edges", completed=False)
+        detail.update(phase="edges", completed=False, hierarchy_dirty=False)
     elif "input_revision" in detail:
         detail["input_head"] = head
     detail.update(corpus_revision=corpus, corpus_checked_at=checked_at, symbol_revision=symbols)
+    detail["hierarchy_revision"] = hierarchy
     await write(repo, cfg, detail)
 
 
@@ -169,6 +173,7 @@ async def _checkpoint(
     state = await repo.all_state(cfg.org, cfg.namespace)
     revision = name_revision(state)
     symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    hierarchy = await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace)
     # The final definition page may have changed file rows after the caller's read.
     corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
     checked_at = time.time()
@@ -186,12 +191,16 @@ async def _checkpoint(
         != input_revision(hashes, blobs, selected, bool(detail.get("input_membership")))
     ):
         clear_inputs(detail)
+        detail["hierarchy_dirty"] = False
         selected = set()
         through = ""
+    if through and detail.get("hierarchy_revision") != hierarchy:
+        detail["hierarchy_dirty"] = True
     detail.update(
         file_revision=files,
         name_revision=revision,
         symbol_revision=symbols,
+        hierarchy_revision=hierarchy,
         through=through,
         prefix_revision=prefix_revision(hashes, through),
         input_paths=detail.get("input_paths", []),
@@ -257,6 +266,7 @@ async def repair(
     # Only changed resolution inputs or covered paths invalidate durable work.
     after = await repo.all_state(cfg.org, cfg.namespace)
     after_symbols = await repo.symbol_resolution_revision(cfg.org, cfg.namespace)
+    after_hierarchy = await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace)
     corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
     checked_at = time.time()
     after_hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
@@ -287,9 +297,19 @@ async def repair(
         input_membership=membership,
         input_revision=inputs_before,
         input_head=head,
+        hierarchy_revision=after_hierarchy,
+        hierarchy_dirty=(
+            bool(detail.get("hierarchy_dirty")) or after_hierarchy != detail["hierarchy_revision"]
+        ),
     )
+    finished = not any(path > candidate for path in after_hashes)
+    replay = finished and detail["hierarchy_dirty"]
+    if replay:
+        # Finish repairing bases before replaying callers, so small pages reach every base.
+        clear_inputs(detail)
+        detail["hierarchy_dirty"] = False
     await write(repo, cfg, detail)
     if repaired.retry_paths:
         result.cut(f"{cfg.namespace}:rechunk-dependents@{cursor + completed}/{len(paths)}", cfg=cfg)
         return False
-    return not any(path > candidate for path in after_hashes)
+    return finished and not replay

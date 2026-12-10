@@ -624,6 +624,10 @@ identities. A path-membership query makes the live path set a resolution input;
 a changed set then restarts the walk conservatively. Unconsulted suffix additions
 remain pending until visited. Resolver caches and shared reads are scoped to the
 repair page so cached answers contribute to its input record.
+Pages compare live inheritance edges before and after writes. A hierarchy change
+marks the sweep for replay; it still visits every remaining base before restarting
+callers. Stable hierarchy rewrites do not invalidate progress. Completed receipts
+check hierarchy changes when their content validation is due.
 Definition, primary file and pattern-file reads distinguish verified absence from a failed read;
 a failed read leaves the page pending. Each header walk keeps its sibling include
 lists until it consumes them, independently of shared text-cache eviction.

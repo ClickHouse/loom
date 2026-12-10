@@ -91,6 +91,11 @@ async def test_completed_unchanged_corpus_does_not_read_file_hashes(walk, monkey
     hashes = AsyncMock(side_effect=AssertionError("completed repair scanned file hashes"))
     monkeypatch.setattr(walk.repo, "file_corpus_revision", revision, raising=False)
     monkeypatch.setattr(walk.repo, "live_file_hashes", hashes)
+    monkeypatch.setattr(
+        walk.repo,
+        "hierarchy_resolution_revision",
+        AsyncMock(side_effect=AssertionError("idle repair scanned hierarchy")),
+    )
     edges = list(walk.edges)
 
     for _ in range(3):

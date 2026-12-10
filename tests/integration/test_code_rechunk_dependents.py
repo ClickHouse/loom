@@ -27,8 +27,9 @@ pytestmark = pytest.mark.asyncio
 
 @pytest.mark.parametrize("round_files", [0, 2])
 @pytest.mark.parametrize("failure", ["no-reply", "exception"])
+@pytest.mark.parametrize("read_path", ["primary", ".loomignore", ".gitattributes"])
 async def test_definition_read_failure_keeps_old_symbols_before_the_cursor(
-    env, monkeypatch, round_files, failure
+    env, monkeypatch, round_files, failure, read_path
 ):
     from server.code.app.index import gitrepo, ingest_pass, rechunk_dependents
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
@@ -37,7 +38,14 @@ async def test_definition_read_failure_keeps_old_symbols_before_the_cursor(
 
     repo, cfg, work, embedder = env
     path = "src/a.cpp"
-    head = _commit(work, {path: b"int old_name() { return 1; }\n"})
+    head = _commit(
+        work,
+        {
+            path: b"int old_name() { return 1; }\n",
+            ".loomignore": b"# repository policy\n",
+            ".gitattributes": b"# repository attributes\n",
+        },
+    )
     await _index(repo, cfg, embedder, head, [path])
     head = _commit(work, {path: b"int new_name() { return 1; }\n"})
     await repo.set_state(cfg.org, cfg.namespace, "extractor_stamp", "old")
@@ -56,7 +64,7 @@ async def test_definition_read_failure_keeps_old_symbols_before_the_cursor(
 
     async def read(git_dir, sha, requested, **kwargs):
         nonlocal failed
-        if requested == path and not failed:
+        if requested == (path if read_path == "primary" else read_path) and not failed:
             failed = True
             if failure == "exception":
                 raise gitrepo.GitError("temporary definition read failure")

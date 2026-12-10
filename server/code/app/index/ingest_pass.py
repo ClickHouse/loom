@@ -895,22 +895,24 @@ async def _rechunk_batch(
     if not batch:
         return 0, 0
     from server.code.app.index.gitrepo import file_at
+    from server.code.app.index.rechunk_inputs import capture
     from server.code.app.index.reconcile import heal
     from server.embedding.embedder import get_embedder
 
     result.files_planned += len(batch)
-    healed = await heal(
-        repo,
-        cfg,
-        head,
-        batch,
-        embedder=get_embedder(),
-        stages=stages,
-        live_hashes=hashes,
-        show_file=file_at,
-        stop_after=budget.stop_after if budget is not None else None,
-        concurrency=settings.code_extractor_rechunk_concurrency,
-    )
+    with capture():
+        healed = await heal(
+            repo,
+            cfg,
+            head,
+            batch,
+            embedder=get_embedder(),
+            stages=stages,
+            live_hashes=hashes,
+            show_file=file_at,
+            stop_after=budget.stop_after if budget is not None else None,
+            concurrency=settings.code_extractor_rechunk_concurrency,
+        )
     identical = int(getattr(healed, "identical", 0) or 0)
     if healed.errors:
         raise RuntimeError(f"re-chunk failed for {healed.errors} files")

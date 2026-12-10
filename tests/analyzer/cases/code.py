@@ -505,8 +505,18 @@ async def _symbol_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _repo(ch).symbol_resolution_revision(ORG, NS)
 
 
+async def _hierarchy_revision(ch: RecordingCH, c: dict[str, Any]) -> None:
+    await _repo(ch).hierarchy_resolution_revision(ORG, NS)
+
+
 def cases() -> list[Case]:
     return [
+        Case(
+            "code_repo.hierarchy_resolution_revision",
+            MODULE,
+            _hierarchy_revision,
+            rows=lambda *_: [{"revision": "hierarchy"}],
+        ),
         Case(
             "code_repo.symbol_resolution_revision",
             MODULE,
