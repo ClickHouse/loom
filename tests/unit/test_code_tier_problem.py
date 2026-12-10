@@ -962,3 +962,32 @@ def test_an_ssh_refusal_before_the_kept_tail_keeps_its_fix_on_the_record() -> No
     health = _failing_with(f"{refusal}\n{retries}")
     assert health.kind == "credential" and refusal not in health.error
     assert health.fix.startswith("The ssh key was refused")
+
+
+@pytest.mark.asyncio
+async def test_a_shipped_entry_s_failing_parser_tier_keeps_its_lag_while_a_shipment_is_unfinished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch that failed part way leaves its shipment unfinished until a complete
+    snapshot replaces it, and the status says the lag is unknown meanwhile. The tier
+    health keeps the published lag as the lower bound its error threshold reads, so a
+    failing parser tier far behind can still escalate."""
+    cfg = _Cfg("code-x")
+    cfg.indexer = "external"  # type: ignore[attr-defined]
+    state = {**_state(), "index_shipment_unfinished": {"value": "batch-2"}}
+    snap = json.loads(state["status_snapshot"]["value"])
+    state["status_snapshot"] = {"value": json.dumps({**snap, "fast_tier_lag": 250})}
+    store = _Store([_row("code-x", "ingest", _failing(4))], {("o", "code-x"): state})
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda ch=None: store)
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [cfg])
+
+    async def restricted_set(org: str) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification.restricted_set", restricted_set
+    )
+    monkeypatch.setattr("server.code.app.index.repo_registry.registry_read", lambda: True)
+    await recorder.refresh_failing()
+    [failing] = recorder._FAILING or ()
+    assert (failing.health.tier, failing.lag_commits) == ("ingest", 250)

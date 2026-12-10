@@ -153,7 +153,7 @@ async def refresh_failing(ch: Any | None = None) -> None:
     registry is first read, which entries are configured is unknown, and the snapshot
     stays as it was. Never raises: a failed read keeps the last snapshot."""
     global _FAILING
-    from server.code.domain.index.repos import configured_repos, derived_once, externally_indexed
+    from server.code.domain.index.repos import configured_repos, derived_once
     from server.code.store.index import CodeRepo
     from server.settings import settings
 
@@ -187,9 +187,7 @@ async def refresh_failing(ch: Any | None = None) -> None:
                         org,
                         ns,
                         health,
-                        _published_lag(
-                            states.get((org, ns)) or {}, health.tier, externally_indexed(cfg)
-                        ),
+                        _published_lag(states.get((org, ns)) or {}, health.tier),
                         cfg.repo,
                         cfg.git_branch,
                         await _restricted(org, ns),
@@ -211,12 +209,17 @@ async def _restricted(org: str, ns: str) -> bool:
         return True
 
 
-def _published_lag(state: IndexState, tier: str, shipped: bool = False) -> int:
+def _published_lag(state: IndexState, tier: str) -> int:
     """How far the watermark `tier` advances trailed the fetched tip when the entry's
     status was last published, while that watermark has not moved since: a lower bound
     of the lag now (the tip only advances), enough for the error threshold. -1 for the
-    fetch tier or when unknown, and for the parser tier of an entry another Loom instance
-    indexes (`shipped`) while a shipment is half applied."""
+    fetch tier or when unknown.
+
+    While a shipment is half applied to an entry another Loom instance indexes, an
+    answer's block and the status say the lag is unknown (-1). This keeps the last
+    shipment's lag instead: a batch that failed part way leaves its shipment unfinished
+    until a complete snapshot replaces it, and a failing tier must still escalate
+    meanwhile."""
     from server.code.app.index_status import STATUS_SNAPSHOT_KEY, published_lags
 
     key = tier_health.WATERMARK_FOR_TIER.get(tier, "")
@@ -230,7 +233,7 @@ def _published_lag(state: IndexState, tier: str, shipped: bool = False) -> int:
     # The snapshot's own tip: `published_lags` then checks only that the watermark is
     # the one it counted from, not that the tip has not moved since.
     tip = str(snap.get("clone_head") or "") if isinstance(snap, dict) else ""
-    return published_lags(state, {key: mark}, tip, shipped=shipped)[key]
+    return published_lags(state, {key: mark}, tip)[key]
 
 
 def reset_for_tests() -> None:
