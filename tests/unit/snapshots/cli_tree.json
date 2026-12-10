@@ -21888,7 +21888,7 @@
     },
     {
      "dest": "skill",
-     "help": "List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, and report which revisions were fetched (`loom skill --help`).",
+     "help": "List and read the server's skills, check a skill folder, save one as a draft, publish, reject, archive or delete it, write a published skill to a folder, report which revisions were fetched, and fork another namespace's skill (`loom skill --help`).",
      "metavar": "skill"
     },
     {

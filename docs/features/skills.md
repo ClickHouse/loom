@@ -98,7 +98,7 @@ A session with a token narrowed to one user or one session is listed nothing. [S
 | [`skill.get`](../reference/operations/skill.md#skillget)       | Reads one skill: its text and its files               | `POST /v1/skill.get`    | `loom_op` with `op: "skill.get"`   | `skill.get` method    | `loom skill show`, `loom skill pull`      | A skill's own page     |
 | [`skill.check`](../reference/operations/skill.md#skillcheck)   | Checks a folder against the package rules             | `POST /v1/skill.check`  | `loom_op` with `op: "skill.check"` | `skill.check` method  | `loom skill check <dir>`                  | **Check a folder**     |
 | [`skill.save`](../reference/operations/skill.md#skillsave)     | Saves a folder as a namespace's next draft            | `POST /v1/skill.save`   | `loom_op` with `op: "skill.save"`  | `skill.save` method   | `loom skill save <dir> [--evidence]`      | The editor, the import |
-| [`skill.fork`](../reference/operations/skill.md#skillfork)     | Copies another namespace's published skill as a draft | `POST /v1/skill.fork`   | `loom_op` with `op: "skill.fork"`  | `skill.fork` method   | `loom call skill.fork`                    | No control             |
+| [`skill.fork`](../reference/operations/skill.md#skillfork)     | Copies another namespace's published skill as a draft | `POST /v1/skill.fork`   | `loom_op` with `op: "skill.fork"`  | `skill.fork` method   | `loom skill fork <namespace>/<name>`      | No control             |
 | [`skill.delete`](../reference/operations/skill.md#skilldelete) | Deletes a revision or a whole skill                   | `POST /v1/skill.delete` | Not served                         | `skill.delete` method | `loom skill delete <namespace>/<name>`    | **Delete…**            |
 | [`skill.decide`](../reference/operations/skill.md#skilldecide) | Publishes, rejects or archives                        | `POST /v1/skill.decide` | Not served                         | `skill.decide` method | `loom skill publish`, `reject`, `archive` | A skill page's review  |
 | [`skill.usage`](../reference/operations/skill.md#skillusage)   | Reports which revisions were fetched                  | `POST /v1/skill.usage`  | `loom_op` with `op: "skill.usage"` | `skill.usage` method  | `loom skill usage <namespace>`            | The **Fetches** tab    |
@@ -193,6 +193,8 @@ loom skill show loom-memory --builtin --files
 ```
 
 `show` prints the notice first, then a `source:` line that says [where the text lives](#where-a-skills-text-lives), then `SKILL.md`, then each other file's path, size and SHA-256. `--files` adds each file's text. A built-in skill is named alone with `--builtin`; a namespace's skill is named `<namespace>/<name>`. A skill that does not exist prints `no such skill` and exits 1.
+
+For a revision that is a [fork](#fork-a-skill-to-another-namespace), `show` prints one line after the `source:` line: `forked from <namespace>/<name>, revision R` while the revision holds the text it was forked from, `changed since it was forked from <namespace>/<name>, revision R` once it does not, and `a fork (the original is in a namespace this token cannot read)` for a caller who may not read the original's namespace.
 
 `skill.get` answers:
 
@@ -437,6 +439,38 @@ The three commands exit 0 when they printed a plan or the decision was answered,
 ## Fork a skill to another namespace
 
 A team that wants another team's skill to work against its own namespace forks it. `skill.fork` copies the published revision of a skill of one namespace, the **original**, into a namespace the caller writes to, as the next draft of the skill of the same name there. The copy is a **fork**. The server reads the files, so the fork holds the original's bytes under the same `content_sha256`, and it records which skill and revision they came from.
+
+```bash
+loom skill fork platform/deploy-notes --namespace apps
+loom skill fork platform/deploy-notes --namespace apps --apply --expected-revision 2
+```
+
+The original is named `<namespace>/<name>`, and `--namespace` is the namespace the fork is saved to. Without `--apply` the command saves nothing and prints a plan:
+
+```text
+original: platform/deploy-notes revision 3 (content_sha256 <hash>)
+next revision: 3
+replaces: revision 2 (published), saved by human:ana@example.com at <time>
+--- apps/deploy-notes@2/SKILL.md
++++ platform/deploy-notes@3/SKILL.md
+@@ -5,4 +5,3 @@
+
+ Roll back with the last tag.
+-Tell the apps channel first.
+ Save the outcome to platform.
+The fork's text replaces apps/deploy-notes's: lines apps added are removed. To keep them, fork, then add them back in the draft before review.
+names platform  SKILL.md:7
+Sessions of apps would be told to use platform. Write `{{loom.skill_namespace}}` in its place.
+nothing was saved. To fork:
+  loom skill fork platform/deploy-notes --namespace apps --apply --expected-revision 2
+```
+
+- **What the plan reads.** The original's published revision, the latest revision of the target's skill of that name, and [`skill.check`](#check-a-folder) of the original's files under the original's namespace. Each skill is read as `loom skill show` reads one, so a plan is not counted as a fetch of the original.
+- **What the plan says.** The original's revision and hash; the revision the fork would write and the one it would replace; the diff from the target's latest revision to the original, since the fork's text replaces the target's; and each line that writes the original's namespace out by name. When the target holds the same text saved by hand, the plan says the draft only records where the text came from. When the target's latest revision already holds the text and records the original, the plan says there is nothing to write and prints no command.
+- **What `--apply` sends.** `from_namespace`, `name`, `--expected-revision N` (0 without the flag) and `--note` when given. The command sends no file and makes no read, so the number is never filled in from one: a fork replaces only a revision its writer has seen. It prints the answer as `loom skill save` prints one, then `Forked from <namespace>/<name>, revision R.` for a fork that was stored, then each finding.
+- **Exit codes.** 0 when the plan was printed, the fork was stored or nothing changed. 1 when no published skill of that name is read by this token, on a conflict, on a refusal or when the request fails. 2, before any request, when the skill is not named `<namespace>/<name>` or `--namespace` is the original's namespace, and when the server does not serve `skill.fork`: no other operation stands in for it.
+
+The command calls `skill.fork`:
 
 ```bash
 loom call skill.fork namespace=apps from_namespace=platform name=deploy-notes
