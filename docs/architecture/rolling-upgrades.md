@@ -2208,14 +2208,15 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      the projection yet is read in the table's order. The migration waits for the
      mutation ([upgrades](../operations/upgrades.md#how-migrations-run)): one that
      outlasts `LOOM_MIGRATE_MUTATION_WAIT_S` stops the boot with the file unrecorded
-     and goes on in ClickHouse, and the next boot runs the file again, each statement
-     of which can run twice. After a rollback the projection and the settings stay
-     and N-1 keeps writing through them. `tests/integration/test_graph_link_projection.py`
-     checks that the reads by fact use the projection, that parts stored before the
-     migration carry it afterwards, that a link delete and an erasure remove their
-     links from it, and that the file runs twice. The mixed-version gate has N-1
-     insert a row link and then delete it, and checks that the link enters and then
-     leaves the projection.
+     and goes on in ClickHouse, and the next boot runs the file again: its metadata
+     statements run twice, and a `MATERIALIZE PROJECTION` whose mutation is still
+     running is waited on instead of being issued again. After a rollback the
+     projection and the settings stay and N-1 keeps writing through them.
+     `tests/integration/test_graph_link_projection.py` checks that the reads by fact
+     use the projection, that parts stored before the migration carry it afterwards,
+     that a link delete and an erasure remove their links from it, and that the file
+     runs twice. The mixed-version gate has N-1 insert a row link and then delete it,
+     and checks that the link enters and then leaves the projection.
 125. **A list ordered by date** (`order` on `knowledge.list`; no migration): N answers
      `order: "recent"` with the documents newest first by the `dated_at` column of rule
      106, which N's schema holds before N serves, and issues for that order a cursor
