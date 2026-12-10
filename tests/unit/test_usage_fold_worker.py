@@ -818,3 +818,18 @@ async def test_a_saved_cursor_behind_the_watermark_takes_it_back() -> None:
         finally:
             pass_context.clear()
         assert next_ch.query_all_calls[0][1]["after"] == after
+
+
+async def test_a_shut_cell_gate_folds_nothing_and_keeps_the_watermark(monkeypatch) -> None:
+    from server.core import org_registry
+
+    async def shut() -> None:
+        return None
+
+    monkeypatch.setattr(org_registry, "work_refused", shut)
+    before = usage_fold.current_watermark()
+    ch = StubCH()
+    _seed_active_pass(ch, totals=[_totals_row()], idents=[_ident_row()])
+    result = await run_pass(ch=ch)
+    assert result.candidates == 0 and ch.query_all_calls == [] and ch.insert_calls == []
+    assert usage_fold.current_watermark() == before

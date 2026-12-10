@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from server.core import org_registry
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
@@ -418,12 +419,16 @@ async def _close_each(
     close_one: Callable[[RunLedgerRow], Awaitable[bool]],
     deadline: float,
 ) -> int:
-    """Close `rows` a few at a time until `deadline`; how many closed."""
+    """Close `rows` a few at a time until `deadline`; how many closed. A run of an org that
+    is not active on this cell stays open until it is (`org_registry.work_refused`)."""
     slots = asyncio.Semaphore(IDLE_CLOSES_AT_ONCE)
+    refused = await org_registry.work_refused()
 
     async def close(row: RunLedgerRow) -> bool:
         async with slots:
             if time.monotonic() >= deadline:
+                return False
+            if not org_registry.takes_work(str(row["org"]), refused):
                 return False
             try:
                 return await close_one(row)

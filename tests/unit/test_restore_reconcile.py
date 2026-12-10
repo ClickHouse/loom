@@ -184,6 +184,59 @@ def test_a_live_worker_refuses_unless_allowed() -> None:
     assert asyncio.run(cli_restore._refusal("postgres", _now(), live=True, ch=_CH(live=1))) == ""
 
 
+def test_allow_live_is_refused_on_a_cell(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The org stop wait covers the processes that check the registry per item, not a
+    reconcile's publishes run beside live workers."""
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    why = asyncio.run(cli_restore._refusal("postgres", _now(), live=True, ch=_CH(live=1)))
+    assert "--allow-live on a cell" in why and "org stop wait" in why
+
+
+@pytest.mark.asyncio
+async def test_publish_held_reads_the_registry_once_per_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each batch claims none of a suspended org's deliveries and publishes what it
+    claimed; a registry that cannot be read ends the command before a claim."""
+    from server.core import org_registry
+    from server.core.errors import BackendUnavailableError
+    from server.memory.app import pg_delivery, restore_reconcile
+
+    reads: list[int] = []
+    sent: list[list[str]] = []
+    batches = [[object(), object()], [object()], []]
+
+    async def work_refused() -> list[str]:
+        reads.append(1)
+        return ["hold"]
+
+    async def claim_due(limit: int, *, refused: list[str]) -> list[Any]:
+        sent.append(list(refused))
+        return batches.pop(0)
+
+    async def publish_claims(claims: list[Any], *, refused: list[str], worker: bool) -> Any:
+        assert refused == ["hold"] and not worker
+        return len(claims), 0
+
+    async def released() -> None:
+        return None
+
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    monkeypatch.setattr(pg_memory, "claim_due", claim_due)
+    monkeypatch.setattr(pg_memory, "release_held", released)
+    monkeypatch.setattr(pg_delivery, "publish_claims", publish_claims)
+    assert await restore_reconcile.publish_held() == 3
+    assert len(reads) == 3 and sent == [["hold"]] * 3
+
+    async def unreadable() -> list[str]:
+        raise BackendUnavailableError("down", operation="org_registry")
+
+    monkeypatch.setattr(org_registry, "work_refused", unreadable)
+    with pytest.raises(BackendUnavailableError):
+        await restore_reconcile.publish_held()
+    assert len(sent) == 3
+
+
 def test_a_clickhouse_restore_holds_then_erases_then_publishes_then_redacts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

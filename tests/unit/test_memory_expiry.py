@@ -397,7 +397,7 @@ async def test_expired_candidates_leave_ttl_managed_namespaces_to_their_ttl(
             seen.append(sql)
             return [{"1": 1}] if "SELECT 1" in sql else []
 
-    await memory_repo.find_expired_candidates(batch_size=5, ch=_CH())
+    await memory_repo.find_expired_candidates(batch_size=5, ch=_CH(), refused=())
     assert len(seen) == 2
     ttl_managed = (
         "NOT IN (SELECT org, namespace FROM loom.namespaces FINAL WHERE retention_days > 0)"
@@ -429,11 +429,11 @@ async def test_expired_candidates_probe_before_the_final_read() -> None:
             return []
 
     quiet = _ECH(hit=False)
-    assert await memory_repo.find_expired_candidates(batch_size=5, ch=quiet) == []
+    assert await memory_repo.find_expired_candidates(batch_size=5, ch=quiet, refused=()) == []
     assert len(quiet.sqls) == 1 and "SELECT 1" in quiet.sqls[0]
 
     due = _ECH(hit=True)
-    await memory_repo.find_expired_candidates(batch_size=5, ch=due, org_filter="o")
+    await memory_repo.find_expired_candidates(batch_size=5, ch=due, org_filter="o", refused=())
     assert len(due.sqls) == 2
     assert "FINAL" in due.sqls[1] and "expires_at <= now()" in due.sqls[1]
     assert "org = {org_filter:String}" in due.sqls[0]  # the probe keeps the scope
@@ -523,7 +523,7 @@ async def test_rows_whose_lock_refuses_their_expiry_are_left_out_before_the_limi
             seen.append(" ".join(sql.split()))
             return [{"1": 1}] if "SELECT 1" in sql else []
 
-    await memory_repo.find_expired_candidates(batch_size=5, ch=_CH())
+    await memory_repo.find_expired_candidates(batch_size=5, ch=_CH(), refused=())
     assert len(seen) == 2, seen
     for sql in seen:
         cut = sql.index("AND NOT (lock_mode")

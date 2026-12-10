@@ -17,7 +17,7 @@ from collections.abc import Mapping, Sequence, Set
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
-from server.core import pg, pg_lease
+from server.core import org_registry, pg, pg_lease
 from server.core.datetimes import to_naive_utc_second
 from server.core.errors import NotFoundError, PreconditionFailedError, ValidationError
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
@@ -493,25 +493,28 @@ async def committed_revision(
     return None if got is None else int(got)
 
 
-async def claim_due(limit: int) -> tuple[list[Delivery], float]:
+async def claim_due(limit: int, *, refused: Sequence[str]) -> tuple[list[Delivery], float]:
     """Deliveries whose lease ran out, taken under the next token for another lease:
     publications a request did not finish, and the `time.monotonic()` past which their
     publication must send nothing more (`pg_lease.leased`). `attempts` counts the
-    publishes ClickHouse refused before (`failed`)."""
+    publishes ClickHouse refused before (`failed`). Those of the `refused` orgs and of
+    deleted ones are left out (`org_registry.work_refused`)."""
     lease_s = float(settings.pg_delivery_lease_seconds)  # the worker's, as memory's
     started = time.monotonic()  # before the claim: the lease runs from its start
     got = await pg.fetch(
         "UPDATE loom.knowledge_deliveries d SET lease_token = d.lease_token + 1, "
         "lease_until = now() + make_interval(secs => $2) "
         "FROM (SELECT org, namespace, source_uri, version FROM loom.knowledge_deliveries "
-        "WHERE lease_until < now() AND NOT settled ORDER BY lease_until LIMIT $1 "
-        "FOR UPDATE SKIP LOCKED) due "
+        "WHERE lease_until < now() AND NOT settled "
+        f"AND {org_registry.pg_refused_sql('knowledge_deliveries.org', 3)} "
+        "ORDER BY lease_until LIMIT $1 FOR UPDATE SKIP LOCKED) due "
         "WHERE (d.org, d.namespace, d.source_uri, d.version) = "
         "(due.org, due.namespace, due.source_uri, due.version) "
         "RETURNING d.org, d.namespace, d.source_uri, d.version, d.row, d.targets, "
         "d.lease_token, d.attempts",
         limit,
         lease_s,
+        list(refused),
     )
     claims = [
         Delivery(

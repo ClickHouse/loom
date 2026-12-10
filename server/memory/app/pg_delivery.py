@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_errors, pg, pg_lease
+from server.core import ch_errors, org_registry, pg, pg_lease
 from server.core.error_summary import error_summary
 from server.memory.store import pg_memory, pg_publish, refusals
 from server.memory.store.pg_memory import Claimed
@@ -85,13 +85,19 @@ async def publish_audit_outbox(limit: int) -> int:
     (`ch_errors.refused_nothing`) or a claim that ran out refused nothing: the pass stops and the
     rows wait for their claim to end. Returns how many were published."""
     published = claimed = 0
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return 0
     while claimed < limit:
-        rows, parked, start_by = await pg_memory.claim_outbox(limit - claimed)
+        rows, parked, start_by = await pg_memory.claim_outbox(limit - claimed, refused=refused)
         if not rows and not parked:
             break
         claimed += len(rows) + parked
         if not rows:
             continue  # the claim only parked rows: others may be due
+        # One namespace's rows: an org suspended since the claim waits for its due time.
+        if not org_registry.takes_work(str(rows[0]["org"]), refused):
+            continue
         error = await _publish_audits(rows, start_by)
         if error is None:
             published += len(rows)
@@ -343,7 +349,9 @@ class _Pass:
             raise _Stopped
 
 
-async def publish_claims(claims: list[Claimed], *, worker: bool = True) -> tuple[int, int]:
+async def publish_claims(
+    claims: list[Claimed], *, refused: Sequence[str], worker: bool = True
+) -> tuple[int, int]:
     """Publish claimed deliveries, a namespace at a time; how many landed, and how many
     failed attempts were counted. A namespace whose batch fails is retried claim by
     claim, and so is a claim taken over from a publish that stopped the process; a
@@ -353,7 +361,9 @@ async def publish_claims(claims: list[Claimed], *, worker: bool = True) -> tuple
     again, it counts no attempt (`pg_memory.release`); the worker's cancelled pass keeps
     the mark of the publish that was running (`_Pass`). The claims of a namespace an
     erasure holds (`refusals.RefusalLocked`) are released the same way, and the pass
-    goes on to the next namespace."""
+    goes on to the next namespace. A namespace of an org that is not active now
+    (`org_registry.takes_work` against `refused`) gets nothing, not even a release: its
+    claims wait for their lease to run out."""
     run = _Pass(worker=worker)
     # A namespace at a time, the one holding the oldest claim first (`claim_due`'s order).
     groups: dict[tuple[str, str], list[Claimed]] = {}
@@ -362,23 +372,32 @@ async def publish_claims(claims: list[Claimed], *, worker: bool = True) -> tuple
     try:
         for group in groups.values():
             run.check_time()
+            # At each namespace's turn, so an org suspended mid-pass loses the rest.
+            if not org_registry.takes_work(group[0].org, refused):
+                continue
             try:
                 await _publish_namespace(group, run)
             except refusals.RefusalLocked:
                 log.info("pg_delivery: an erasure holds %s; its claims wait", _ns(group[0]))
                 await pg_memory.release(group)
     except _Stopped:
-        await pg_memory.release(claims)
+        await pg_memory.release(_taken(claims, refused))
     except asyncio.CancelledError:
         # The publish running when the pass was cut keeps its mark: one that always
         # outlasts the pass counts and parks like any other. Shielded, so the rest are
         # forgotten however the cancellation lands.
-        await asyncio.shield(pg_memory.release([c for c in claims if _key(c) not in run.running]))
+        rest = [c for c in _taken(claims, refused) if _key(c) not in run.running]
+        await asyncio.shield(pg_memory.release(rest))
         raise
     except BaseException:
-        await asyncio.shield(pg_memory.release(claims))
+        await asyncio.shield(pg_memory.release(_taken(claims, refused)))
         raise
     return run.landed, run.failed
+
+
+def _taken(claims: list[Claimed], refused: Sequence[str]) -> list[Claimed]:
+    """The claims a release may write to: none of an org that is not active."""
+    return [c for c in claims if org_registry.takes_work(c.org, refused)]
 
 
 async def _publish_namespace(group: list[Claimed], run: _Pass) -> None:
@@ -497,10 +516,11 @@ async def deliver_namespace(org: str, namespace: str, seqs: Sequence[int] | None
     them does instead of waiting for the next pass. Never raises: another writer's revision
     that fails is the delivery worker's to retry, and the admission keeps waiting."""
     try:
+        # The request gate admitted this org, so its own namespace leaves none out.
         claims = await pg_memory.claim_due(
-            settings.pg_admission_help_rows, scope=(org, namespace), seqs=seqs
+            settings.pg_admission_help_rows, refused=[], scope=(org, namespace), seqs=seqs
         )
-        landed, _ = await publish_claims(claims, worker=False) if claims else (0, 0)
+        landed, _ = await publish_claims(claims, refused=[], worker=False) if claims else (0, 0)
         return landed
     except Exception as e:  # noqa: BLE001 — someone else's delivery must not fail this write
         log.warning("pg_delivery: help for %s/%s failed: %s", org, namespace, error_summary(e))

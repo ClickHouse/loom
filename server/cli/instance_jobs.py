@@ -28,8 +28,14 @@ from server.cli.instance_bundle import (
     pack,
     unpack,
 )
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import LoomServerError, PreconditionFailedError, caller_text
+from server.core.errors import (
+    LoomServerError,
+    OrgSuspendedError,
+    PreconditionFailedError,
+    caller_text,
+)
 from server.core.shielded import in_thread
 from server.identity.api.models_instance import BUNDLE_PART_BYTES
 from server.identity.app.instance_transfers import (
@@ -63,6 +69,34 @@ async def _hold_for_rollout() -> None:
         raise _Held
 
 
+class _OrgWaits(Exception):
+    """An org the transfer acts on is not active on this cell (suspended, or in a state
+    this build does not know): the transfer waits, with no run counted, until it is."""
+
+
+async def _wait_for_orgs(orgs: list[str]) -> None:
+    """Raise `_OrgWaits` while the cell gate is shut or `orgs` holds an org that
+    `org_registry.work_refused` lists. An org with no row, or a deleted one, is not
+    listed: the run's own refusals end such a transfer rather than holding it for ever."""
+    refused = await org_registry.work_refused()
+    if refused is None or not set(orgs).isdisjoint(refused):
+        raise _OrgWaits
+
+
+async def _checked_orgs(row: dict[str, Any]) -> tuple[Any, list[str]]:
+    """An import's map and the orgs it names, parsed off the event loop, once
+    `_wait_for_orgs` passed them; an export's orgs are checked the same way. An upload
+    writes no org's rows and is not checked: the import of its bundle is."""
+    if row["kind"] == "import":
+        rules = await in_thread(load_map, row["map_yaml"])
+        named = await in_thread(named_orgs, row["orgs"], rules)
+        await _wait_for_orgs(named)
+        return rules, named
+    if row["kind"] == "export":
+        await _wait_for_orgs(row["orgs"])
+    return None, []
+
+
 # An upload that took no part for this long was left: it is failed and its parts dropped.
 _IDLE = timedelta(hours=1)  # not a setting: far longer than any client waits between parts
 
@@ -87,7 +121,10 @@ async def run_pass() -> int:
                 await store.drop_parts(left["id"])
         except Exception:  # one leftover must not stop the queue: the next pass retries it
             log.exception("instance transfer %s keeps its leftovers for now", left["id"])
-    for row in await store.open_transfers(_SCAN, _idle_before()):
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return 0
+    for row in await store.open_transfers(_SCAN, _idle_before(), refused=refused):
         lease = await leases.take(lease_name(row["id"]), ttl_s=_LEASE_S)
         if lease is None:
             continue
@@ -113,6 +150,7 @@ async def _run(transfer_id: str) -> bool:
         return False  # deleted, or run by another process since the scan read it
     claimed = row
     try:
+        rules, named = await _checked_orgs(row)
         await _hold_for_rollout()
         if row["attempts"] >= _ATTEMPTS:
             error = f"stopped {_ATTEMPTS} times before it ended"
@@ -126,14 +164,18 @@ async def _run(transfer_id: str) -> bool:
         tmp, held = _scratch()  # inline: a cancel between its lock and the try would keep both
         try:
             with pipeline_actor(row["requested_by"]):
-                changes = await _KINDS[row["kind"]](row, tmp)
+                if row["kind"] == "import":
+                    changes = await _import(row, tmp, rules, named)
+                else:
+                    changes = await _KINDS[row["kind"]](row, tmp)
         finally:
             try:  # a file per document original: off the event loop
                 await in_thread(shutil.rmtree, tmp, ignore_errors=True)
             finally:
                 os.close(held)
-    except _Held:
-        log.info("instance transfer %s waits for every replica to run its tables", transfer_id)
+    except (_Held, _OrgWaits) as e:
+        why = "an org it acts on" if isinstance(e, _OrgWaits) else "every replica to run its tables"
+        log.info("instance transfer %s waits for %s", transfer_id, why)
         # A rollback since this run began undoes its attempt; one cut off before it goes
         # back to the queue too, so a transfer the rollout holds reads `queued`.
         if row is not claimed or claimed["status"] == "running":
@@ -371,7 +413,9 @@ async def _erased(erased: list[str], bundle_id: str) -> dict[str, Any]:
     return {"status": "failed", "error": error, "map_yaml": "", "result": ""}
 
 
-async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
+async def _import(row: dict[str, Any], tmp: Path, rules: Any, named: list[str]) -> dict[str, Any]:
+    """`rules` and `named`: the row's map and the orgs it names, which `_run` read to
+    check them."""
     from server.auth import tenancy
     from server.cli.instance_import import apply, plan_import
     from server.core.ch import get_client, sequential_reads
@@ -380,8 +424,6 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     # Named again, as the write at queue time may have failed: an erasure of an org the
     # map names finds the import from now on, and one requested since it was queued,
     # whose step may not have, ends it with no map. `instance.import` checked the map.
-    rules = await in_thread(load_map, row["map_yaml"])
-    named = await in_thread(named_orgs, row["orgs"], rules)
     await store.index_orgs(row["id"], named, row["expires_at"])
     if erased := await store.erased_since(named, row["created_at"]):
         return await _erased(erased, row["bundle_id"])
@@ -415,7 +457,10 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
         # the bundle too, or fails its census when its step read the index before this.
         await store.index_orgs(source["id"], named, source["expires_at"])
         for org in planned.orgs:  # each target org held here, or placed as the cell allows
-            await tenancy.ensure_held(org, None)
+            try:
+                await tenancy.ensure_held(org, None)
+            except OrgSuspendedError:  # suspended since `_run` checked: nothing applied yet
+                raise _OrgWaits from None
         try:
             result["receipt"] = await apply(ch, bundle, p, planned.targets)
         except BundleError as e:
@@ -432,4 +477,4 @@ async def _import(row: dict[str, Any], tmp: Path) -> dict[str, Any]:
     return {"status": "done", "result": json.dumps(result, default=str)}
 
 
-_KINDS = {"export": _export, "upload": _upload, "import": _import}
+_KINDS = {"export": _export, "upload": _upload}

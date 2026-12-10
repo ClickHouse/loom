@@ -1368,10 +1368,21 @@ an org is a claim its tokens carry.
 - **Required is a Postgres fact.** `required_at` is set once and never cleared. A CLI's org
   declaration (`check_orgs`) and an instance import reach `ensure_held` and are refused for
   an org with no row, and `loom cell place` refuses every org while it is set.
-- **Calls, not workers.** The registry refuses calls and the paths above. Background workers
-  ask it only through a crawl's authority check, so a crawl source's sync is refused for a
-  suspended org. Other work already queued for one (extraction, curation, profile
-  consolidation, webhook deliveries, syncs of other sources) keeps running.
+- **Workers too.** A worker pass takes an org's work only while the org is active here.
+  It reads `org_registry.work_refused` once before its pick reads, which leave out the
+  orgs it lists; a pass whose gate is shut takes nothing. That check at the start of a
+  pass is what the org stop wait rests on: the pass writes until its deadline, within the
+  wait (`tests/unit/test_org_stop_model.py`). Each item also passes
+  `org_registry.takes_work` before its first write, outward call or provider call. That
+  refuses the rows a deleted org left in ClickHouse, which no pick read leaves out, with
+  one warning per pass until `loom org erase` removes them; a pass that checks as it
+  reaches each item also stops an org suspended mid-pass sooner. A suspended org's queued
+  work waits in place, takes no slot and counts no attempt, and runs once the org is
+  active again. The rule and each worker's reads and checks are in
+  `server/workers/registry.py`. Deletion work is not checked: a sweep by age, a delete or
+  an erasure its writer asked for runs for a suspended org too. Workers that walk a cursor
+  step past a refused org's rows rather than hold the cursor for it, and hold the cursor
+  when their gate is shut.
 
 A build ships the gate one release before anything writes a state other than `active` to
 `loom.orgs`: an active row and a missing row admit the same calls on a build with no gate,
