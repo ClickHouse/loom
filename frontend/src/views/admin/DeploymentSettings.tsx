@@ -130,7 +130,7 @@ export function DeploymentSettings() {
       (r) => kept.has(r) || (warnings[r.name]?.found ?? []).some((w) => warningSentence(w) !== ""),
     );
   }, [rows, query, changedOnly, liveOnly, warnings]);
-  // The table places focus once the list is read again (`listed`), not when this array changes.
+  // The table looks at focus again once the list is read (`listed`), not when this array changes.
   const pageRows = useMemo(() => shownRows.slice(page * pageSize, (page + 1) * pageSize), [shownRows, page, pageSize]);
 
   if (!allowed) {
@@ -287,17 +287,23 @@ function SettingsTable({
   const [expected, setExpected] = useState<SettingRow["value"]>(null);
   const [busy, setBusy] = useState(false);
   // The control that takes focus once it renders: the edit field when Change opens it,
-  // the row's Change button when Save, Cancel or Reset takes the focused one away. After
-  // a save, a reset or an undo it waits for the list to be read again (`after` is the
-  // list as read when it started): under "Changed only" a reset to the default takes the
-  // row off the list, and focus then goes to the list itself.
-  const [focusNext, setFocusNext] = useState<{ id: string; after?: SettingRow[] } | null>(null);
+  // the row's Change button when Cancel closes it. A save, a reset or an undo hands focus
+  // on only when nothing holds it (its control left the page), so a control that stays
+  // keeps it and someone who moved on is not pulled back. It looks twice: at once, and
+  // when the list is read again (`after` is the list as read when it started). Under
+  // "Changed only" a reset to the default takes the row off the list, so a row that may
+  // leave (`leaves`) hands focus to the list itself until that read, and the list keeps
+  // it when the row is gone.
+  const [focusNext, setFocusNext] = useState<{ id: string; after?: SettingRow[]; leaves?: boolean } | null>(null);
   useEffect(() => {
-    if (!focusNext || listed === focusNext.after) return;
-    const el = document.getElementById(focusNext.id) ?? document.getElementById("settings-list");
-    el?.focus();
-    setFocusNext(null);
-  });
+    if (!focusNext) return;
+    const list = document.getElementById("settings-list");
+    const read = listed !== focusNext.after;
+    const active = document.activeElement;
+    if (!focusNext.after || !active || active === document.body || active === list)
+      ((read || !focusNext.leaves ? document.getElementById(focusNext.id) : null) ?? list)?.focus();
+    if (read) setFocusNext(null);
+  }, [focusNext, listed]);
   const close = (name: string, refreshed: boolean) => {
     setEditing(null);
     setFocusNext({ id: controlId("change", name), after: refreshed ? listed : undefined });
@@ -329,7 +335,7 @@ function SettingsTable({
     try {
       const after = await adminSettingReset(row.name, row.value);
       warned(row.name, after);
-      setFocusNext({ id: controlId("change", row.name), after: listed });
+      setFocusNext({ id: controlId("change", row.name), after: listed, leaves: true });
       onChanged();
     } catch (e) {
       toastError(`${row.name} not reset`, e);
@@ -344,7 +350,7 @@ function SettingsTable({
         ? await adminSettingReset(row.name, stored)
         : await adminSettingSet(row.name, w.previous, stored);
       warned(row.name, after);
-      setFocusNext({ id: controlId("change", row.name), after: listed });
+      setFocusNext({ id: controlId("change", row.name), after: listed, leaves: true });
       onChanged();
     } catch (e) {
       toastError(`${row.name} not changed back`, e);

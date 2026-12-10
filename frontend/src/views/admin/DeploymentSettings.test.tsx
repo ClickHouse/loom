@@ -177,6 +177,57 @@ describe("DeploymentSettings", () => {
     expect(document.activeElement?.id).toBe("settings-list");
   });
 
+  /** Holds every list read from here on until the returned function gives its rows. */
+  function heldList(): (rows: SettingRow[]) => Promise<void> {
+    let land: (rows: SettingRow[]) => void = () => {};
+    api.adminSettingsList.mockReturnValue(
+      new Promise<SettingRow[]>((resolve) => {
+        land = resolve;
+      }),
+    );
+    return (rows) =>
+      act(async () => {
+        land(rows);
+      });
+  }
+
+  // Fails when a save pressed while the field holds focus leaves focus on the page while
+  // the list is read again: the field is gone, and the row's Change button, which stays,
+  // has not taken it.
+  it("hands focus to Change at once after a save, before the list is read again", async () => {
+    render(<DeploymentSettings />);
+    fireEvent.click(await screen.findByRole("button", { name: "Change memory_ask_recency_weight" }));
+    const field = screen.getByLabelText("New value for memory_ask_recency_weight");
+    fireEvent.change(field, { target: { value: "0.4" } });
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    const land = heldList();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Change memory_ask_recency_weight" }));
+    await land([row({ value: 0.4 }), ROWS[1]]);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Change memory_ask_recency_weight" }));
+  });
+
+  // Fails when the list read after a save pulls focus back to the row from where the user
+  // went meanwhile.
+  it("leaves focus where the user moved it while the list is read again", async () => {
+    render(<DeploymentSettings />);
+    fireEvent.click(await screen.findByRole("button", { name: "Change memory_ask_recency_weight" }));
+    fireEvent.change(screen.getByLabelText("New value for memory_ask_recency_weight"), { target: { value: "0.4" } });
+    const land = heldList();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(2));
+    const filter = screen.getByPlaceholderText(/Filter by name or description/);
+    filter.focus();
+    await land([row({ value: 0.4 }), ROWS[1]]);
+    expect(screen.getByText("0.4")).toBeTruthy();
+    expect(document.activeElement).toBe(filter);
+  });
+
   it("moves focus to the field it opens and back to Change when it closes", async () => {
     render(<DeploymentSettings />);
     fireEvent.click(await screen.findByRole("button", { name: "Change memory_ask_recency_weight" }));
@@ -277,6 +328,40 @@ describe("DeploymentSettings", () => {
     expect(api.adminSettingReset).toHaveBeenCalledTimes(2);
     expect(api.adminSettingSet).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  });
+
+  /** Presses a focused Undo whose answer drops the notice, with the list read after it held. */
+  async function undoHeld() {
+    const land = heldList();
+    const undo = screen.getByRole("button", { name: `Undo the change of ${BOUND}` });
+    undo.focus();
+    await act(async () => {
+      fireEvent.click(undo);
+    });
+    await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(3));
+    expect(screen.queryByRole("status")).toBeNull();
+    return land;
+  }
+
+  // Fails when an undo leaves focus on the page while the list is read again (Undo left
+  // with its notice), or takes the row's Change button before that read says the row stays.
+  it("an undo hands focus to the list at once, then to Change when the row stays", async () => {
+    await warnedChange({ ...WARNING, previous: 7200, previous_source: "override" });
+    api.adminSettingSet.mockResolvedValue({ setting: bound({ value: 7200, source: "override" }), warnings: [] });
+    const land = await undoHeld();
+    expect(document.activeElement?.id).toBe("settings-list");
+    await land([bound({ value: 7200, source: "override" })]);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: `Change ${BOUND}` }));
+  });
+
+  // Fails when an undo that takes its row off "Changed only" leaves focus on nothing.
+  it("an undo keeps focus on the list when the row leaves it", async () => {
+    await warnedChange(WARNING);
+    const land = await undoHeld();
+    expect(document.activeElement?.id).toBe("settings-list");
+    await land([bound({})]);
+    expect(screen.queryByRole("button", { name: `Change ${BOUND}` })).toBeNull();
+    expect(document.activeElement?.id).toBe("settings-list");
   });
 
   // Fails when a change whose sources could not be checked says nothing, names a source,
