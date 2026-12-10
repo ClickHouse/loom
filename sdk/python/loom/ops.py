@@ -15437,6 +15437,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     unconverted_reasons: NotRequired[dict[str, int]]
     skipped: NotRequired[int]
     error: NotRequired[str]
+    cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
     last_extracted_at: NotRequired[str]
     extracted: NotRequired[int]
