@@ -307,16 +307,19 @@ async def _require_taking_parts(repo: CodeRepo, org: str, ns: str, batch_id: str
     its cursor is counted in them. The apply fails such a batch at the part it cannot
     read.
 
-    Nor does a batch started more than `PARTS_WINDOW_DAYS` days ago, or one whose row is
-    gone. So a part is stored only beside a batch row that has weeks left: the row is
-    there when the part lands, and a namespace that holds no batch row has no part on
-    its way."""
+    Nor does a batch the apply settled since the part's first check, failed with no
+    cursor (its entry removed or turned local, or refused before it was taken), a batch
+    started more than `PARTS_WINDOW_DAYS` days ago, or one whose row is gone. So a part
+    is stored only beside a batch row that has weeks left: the row is there when the
+    part lands, and a namespace that holds no batch row has no part on its way."""
     with sequential_reads():
         batch = await repo.get_paths_batch(org, ns, batch_id)
     if batch is None:
         raise ValidationError(
             f"batch {batch_id} is no longer stored; start a new batch", code="BATCH_CONFLICT"
         )
+    if (status := str(batch["status"])) != "pending":  # the answer of the first check
+        raise ValidationError(f"batch {batch_id} is already {status}", code="BATCH_CONFLICT")
     if batch["cursor"]:
         raise ValidationError(
             f"batch {batch_id} is being applied and part {seq} of it is no longer stored; "

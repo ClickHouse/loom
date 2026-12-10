@@ -494,6 +494,29 @@ def test_a_batch_whose_apply_has_begun_takes_no_part(repo: _Repo) -> None:
     assert _ingest(0, first).parts_received == 1 and repo.part_inserts == 3
 
 
+def test_a_batch_failed_before_the_part_s_lease_takes_no_part(
+    repo: _Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The part's first check finds the batch pending. Before its lease is held the
+    apply fails the batch with no cursor (its entry was removed): under the lease the
+    row is read again, and the part is refused as the first check would refuse it."""
+    first, last = _payloads()
+    key = (ORG, NS, BATCH)
+    _ingest(0, first)
+    leased = h._leased
+
+    def failed_meanwhile(*args: Any, **kw: Any) -> Any:
+        if repo.batches[key]["status"] == "pending":
+            repo.batches[key]["status"] = "failed"  # the apply, between the two checks
+        return leased(*args, **kw)
+
+    monkeypatch.setattr(h, "_leased", failed_meanwhile)
+    refused = _refused("BATCH_CONFLICT", seq=1, payload=last)
+    assert refused.message == f"batch {BATCH} is already failed"
+    assert sorted(repo.parts[key]) == [0] and repo.part_inserts == 1
+    assert repo.batches[key]["cursor"] == ""
+
+
 def test_a_batch_takes_parts_only_in_its_first_six_days(
     repo: _Repo, locks: FakeLockTable, monkeypatch: pytest.MonkeyPatch
 ) -> None:
