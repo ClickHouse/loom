@@ -743,6 +743,11 @@ was served nothing.
   statement: a caller-shaped read of `loom.memory_versions` past its ceiling is refused
   with the same error, on the same count of the rows it would read, after the
   statement read its first block (`tests/integration/test_past_time_sql_twin.py`).
+  ClickHouse answers no read of a table from a projection while the table holds a
+  patch part, in any partition. A retention change written onto the table's rows by a
+  lightweight update (`retention_restamp`) leaves one until a merge or the worker's
+  fold applies it: until then the read by key goes through the skip index on the key,
+  with the same answer and more rows read.
 - **`match` says how the history names a memory revision**, by the first that holds:
   `hash`, a version with the content hash the read held; `version`, the version the
   receipt names, or, when the memory history holds no version there, the namespace's
@@ -1206,7 +1211,7 @@ read has a receipt or none by the replica that answered it, and a missing receip
 "not recorded". The older build reads and erases the rows this build wrote as any
 receipt, no gate holds the rollout, and a rollback has nothing to undo.
 
-An older build inserts a receipt without `as_of_ns` (rule 179), so a read about a past
+An older build inserts a receipt without `as_of_ns` (rule 180), so a read about a past
 time it serves leaves an unmarked receipt and `past_time` reads false for it. Through an
 older replica `run.reliance` ignores `include_content` and `keys`, names them in
 `ignored_args` and answers with no `coverage`; it refuses `request_id` without `run_id`

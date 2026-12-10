@@ -1221,10 +1221,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.retention": ("sdk_method",),
     "org.set_model_calls": (
         "sdk_method",
         "dashboard",
     ),
+    "org.set_retention": ("sdk_method",),
     "org.update": ("sdk_method",),
     "policy.check": (
         "sdk_method",

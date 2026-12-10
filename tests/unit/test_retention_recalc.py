@@ -9,9 +9,9 @@ from typing import Any
 
 import pytest
 
+from server.erasure.domain.retention_restamp import Entry
 from server.erasure.store import retention_recalc as store
 from server.erasure.store.mutations import MutationFailed
-from server.erasure.store.retention_recalc import Entry
 from server.erasure.workers import retention_recalc as worker
 from server.storage import retention_overrides
 
@@ -32,7 +32,8 @@ class _World:
         self.clause_on_table = True
 
     def entry(self, namespace: str) -> Entry:
-        return self.ledger.get(namespace) or Entry("o", namespace, self.lowered[namespace])
+        lowered = self.lowered[namespace]
+        return self.ledger.get(namespace) or Entry("o", namespace, lowered, 7, lowered_at=lowered)
 
     def due(self) -> list[Entry]:
         rows = [replace(self.entry(ns), lowered_at=at) for ns, at in self.lowered.items()]
@@ -199,7 +200,7 @@ async def test_a_ledger_row_carries_every_column_of_the_ledger() -> None:
     from tests.unit.schema_ddl import columns
 
     ch = RecordingCH()
-    await store.record(TABLE, [Entry("o", "a", NOW)], ch=ch)
+    await store.record(TABLE, [Entry("o", "a", NOW, 7, lowered_at=NOW)], ch=ch)
     (row,) = ch.inserted(store.LEDGER)
     assert set(row) == set(columns("retention_restamps"))
 
@@ -208,23 +209,23 @@ async def test_a_ledger_row_carries_every_column_of_the_ledger() -> None:
 async def test_a_table_that_fails_does_not_stop_the_others(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    tables = [
-        t.table
-        for t in retention_overrides.TARGETS
-        if retention_overrides.namespace_retention_applies(t.table)
-    ]
+    tables = [t.table for t in retention_overrides.TARGETS]
     reached: list[str] = []
 
     async def due(names: list[str], *, ch: Any = None) -> dict[str, list[Entry]]:
-        return {name: [Entry("o", "a", NOW)] for name in names}
+        return {name: [Entry("o", "a", NOW, 7, lowered_at=NOW)] for name in names}
 
-    async def recalculate_table(ch: Any, table: str, rows: list[Entry]) -> dict[str, int]:
+    async def recalculate_table(ch: Any, table: str, rows: list[Entry], **_: Any) -> dict[str, int]:
         reached.append(table)
         if table == tables[0]:
             raise RuntimeError("Code: 241. Memory limit exceeded")
         return {"recalc_running": 1}
 
+    async def no_states(ch: Any) -> dict[str, Any]:
+        return {}
+
     monkeypatch.setattr(worker, "get_client", lambda: None)
+    monkeypatch.setattr(worker.retention_state, "table_states", no_states)
     monkeypatch.setattr(store, "due", due)
     monkeypatch.setattr(worker, "recalculate_table", recalculate_table)
     with pytest.raises(RuntimeError, match="Memory limit"):

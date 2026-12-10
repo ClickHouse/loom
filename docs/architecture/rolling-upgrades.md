@@ -3308,7 +3308,36 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `trackerSources` and `RepositoryCard` tests check N's side, and the mixed-version
      gate does not check this rule.
 
-179. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
+179. **Under the Postgres memory authority, TTLs read the retention stamps** (migration
+     176: the restamp columns of `loom.retention_restamps`, `retention_lengthened_at` on
+     `loom.namespaces` and `loom.org_retention`, `loom.retention_backfills` and
+     `loom.retention_tables`): a ClickHouse-only deployment keeps TTLs that name each
+     namespace, and its new workers do nothing. Under the Postgres authority N's
+     `retention_backfill` and `retention_restamp` workers and N's `org.set_retention` wait
+     until no live process runs a schema below migration 176 (`instances.read_below`),
+     and N counts a backfill walk only if it started after the last heartbeat of every
+     N-1 process (`retention_state.walks_trusted_after`), known however long ago it
+     stopped (`instances._prune` keeps the newest row of each schema version): an N-1
+     process that joins after a table switched (a rollback, a pod restarted on the old
+     image) sends every table back to the clause that names each namespace at N's next
+     reconcile pass, and the backfill walks every stamp again once it is gone,
+     whichever build held the lease. So nothing reads a stamp N-1 could have written: an
+     N-1 writer stamps without the send deadline the restamp's delay counts on, and N-1's
+     `namespace.register` writes `retention_lengthened_at` back to 0, so no hold list
+     names a lengthening it made. The backfill trusts no stamp N-1 wrote: it sets every
+     row's stamps to its namespace's and org's current values. N-1 serving beside an N
+     process that already waits writes the directory rows N's reads expect, since each
+     new column defaults to 0. N's clause that names each namespace applies each
+     namespace's current value at once and names each org default after them, so the
+     rows of an org's namespaces keep the org's days while the walk runs. Only while an
+     N-1 process holds the lease does its clause leave the org defaults out, and those
+     rows follow the table default. Before a rollback, set `retention_days` on those
+     namespaces where the table default is shorter than the org's.
+     `tests/unit/test_retention_fixed_clause.py`, `tests/unit/test_retention_restamp.py`,
+     `tests/integration/test_retention_restamp.py` and `tests/integration/test_instances.py`
+     check N's side, and the mixed-version gate does not check this rule.
+
+180. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
      `loom.read_receipts`, `UInt64 DEFAULT 0`, and the indexes `request_id_bloom_idx`
      and `ts_minmax_idx`;
      the projection `by_key` on `loom.memory_versions`; `include_content`, `keys` and
@@ -3322,7 +3351,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      caller of another client checks `coverage` itself
      ([read receipts](read-receipts.md#what-the-run-was-served-as-it-was-then)). The
      indexes are added without a mutation, so no part of `loom.read_receipts` is
-     rewritten during the roll. Migration `177_memory_versions_by_key.sql` gives
+     rewritten during the roll. Migration `178_memory_versions_by_key.sql` gives
      `loom.memory_versions` a ClickHouse projection, `by_key`, that holds the key
      columns of each part sorted by the key, and the two table settings a projection
      needs there, `deduplicate_merge_projection_mode` and
