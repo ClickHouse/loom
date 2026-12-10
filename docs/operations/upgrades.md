@@ -791,12 +791,13 @@ newer build serves alone and the setting is raised
 index takes the same step before a rollback to a build without it: set
 `memory_vector_index_max_namespaces_per_org` to `0`, then run
 `SELECT count() FROM loom.memory_vectors` until it answers 0, with the
-`memory_vector_index` worker running (rule 173). Before rolling back to a build that cannot read a local embedder saved in
-Admin › Models, reset the model settings to the environment (Admin › Models, or
-`POST /v1/admin/models/reset`), once any model change in progress has finished: a
-queued, validating, rebuilding or failed change refuses the reset, and a failed one is
-retried (Retry in Admin › Models, or `POST /v1/admin/models/retry`) until it commits. The reset compares the saved model
-with the environment each process started with, not an edited `.env` file. Where that
+`memory_vector_index` worker running (rule 173). Before rolling back to a build that
+cannot read a local embedder saved in Admin › Models, reset the model settings to the
+environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
+progress has finished: a queued, validating, rebuilding or failed change refuses the
+reset, and a failed one is retried (Retry rebuild in Admin › Models, or
+`POST /v1/admin/models/retry`) until it commits. The reset compares the saved model with
+the environment each process started with, not an edited `.env` file. Where that
 environment already names the saved local model and its width (the standalone stack's
 `LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild
 to the environment's embedder, and the rollback waits for it to finish. The reset drops

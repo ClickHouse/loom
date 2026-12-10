@@ -87,6 +87,56 @@ def test_acknowledging_a_grant_puts_the_namespace_in_the_next_pack(
     assert after["stable_sections"][0] == "other_namespaces"
 
 
+def test_the_event_row_holds_the_estimate_and_the_team_section_is_at_most_400(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """Fails when the event row of a pack does not hold the answer's `tokens_estimate` as
+    `out_pack_tokens`, when `out_pack_sections` differs from the answer's blocks, or when
+    the size it records for a taken-up namespace's guide and five pins is absent or over
+    the 400 tokens the section may add."""
+    s = shared_namespace(control_plane_url, mint_test_token)
+    team = {"namespace": s.team}
+    guide = {"content": "Keys are area/topic. " * 20, "summary": "Team rules"}
+    s.ok(s.owner, "namespace.guide_set", {**team, **guide, "expected_revision": 0})
+    # Five unlike rules, each long enough that the five pass the section's 400 tokens.
+    rules = {
+        "lint": "Run make lint and the focused tests before a change is sent for review.",
+        "deploys": "Production deploys go out on Tuesday after the release review ends.",
+        "naming": "Memory keys are written as area/topic in lower case with dashes.",
+        "oncall": "The on-call engineer acknowledges a page within fifteen minutes.",
+        "owners": "Every change waits for one approval from an owner of the code.",
+    }
+    for key, rule in rules.items():
+        pin = {"agent": "setup", "memory_key": f"rules/{key}", "value": f"{rule} " * 6}
+        s.ok(s.owner, "memory.pin", {**team, **pin})
+    s.take_up()
+
+    def served() -> httpx.Response | None:
+        r = s.post(s.member, "context.pack", {"namespace": s.home, "agent": "a", "mode": "startup"})
+        assert r.status_code == 200, r.text
+        return r if "other_namespaces" in r.json()["sections"] else None
+
+    answer = wait_until(served, description="the taken-up namespace in the pack")
+    out = answer.json()
+
+    def recorded() -> dict[str, str] | None:
+        rows = ch_client.query(
+            "SELECT args FROM loom.agent_events WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND operation = 'context.pack'"
+            " AND request_id = {rid:String}",
+            parameters={"org": s.org, "ns": s.home, "rid": answer.headers["X-Request-Id"]},
+        ).result_rows
+        return dict(rows[0][0]) if rows else None
+
+    args = wait_until(recorded, description="the pack's event row")
+    assert args["out_pack_tokens"] == str(out["tokens_estimate"])
+    sections = dict(pair.split("=") for pair in args["out_pack_sections"].split(","))
+    assert sections == {b["section"]: str(b["tokens_estimate"]) for b in out["blocks"]}
+    assert 0 < int(sections["other_namespaces"]) <= 400
+    # The row holds sizes and section names, never what a section printed.
+    assert not any("Tuesday" in value for value in args.values())
+
+
 # --- `namespace_scope: taken_up`: the `taken_up_memories` section -----------------------
 
 

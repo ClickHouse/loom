@@ -1054,8 +1054,9 @@ does not run under the Postgres memory authority; the run prints it as not run.
 ## Facts that need a second look
 
 `curator.status` tells a namespace admin what waits for a person: how many proposals are
-pending and how long the oldest has waited, the accepted facts with a harm report or a
-failed graded run (`flagged`), the served facts whose linked code or source document
+pending and how long the oldest has waited, the accepted facts with an open report that
+they are incorrect or outdated, a harm report or a failed graded run (`flagged`), the
+served facts whose linked code or source document
 changed (`stale`), and [what to pin and what to unpin](#what-to-pin-and-what-to-unpin).
 The `stale` list includes a fact whose
 [cited document](../../architecture/curator.md#a-cited-document) holds another title or
@@ -1069,11 +1070,29 @@ the write is refused with 409 `PRECONDITION_FAILED` when the fact changed after 
 report. A high-sensitivity fact is listed with no write, because a report cites no hash
 of one.
 
+A fact somebody reported with
+[`knowledge.reports.submit`](../../architecture/knowledge-reports.md#filing-a-report) as
+`incorrect` or `outdated` leads the `flagged` list as `problem_reported` while a report
+on it is open, with its open reports as the count and the newest one's id as `ref`. The
+fact listed is the accepted row the report names: its agent, user, session and key.
+`flagged.reports` holds the namespace's open reports of each kind, when the oldest was
+filed, and the reported documents the namespace holds, each with its address, its count
+and its newest report's id. A document has no write to run: open its report and correct
+the document at its source. `not_listed` counts the reported items the answer does not
+list, such as a report on a deleted fact or on a mirrored copy. Reports that could not be
+read answer `unavailable: "unreadable"` with every count 0, which is not a count of none,
+and the command prints `reports: not computed (unreadable)`. Resolving or dismissing a
+report takes its fact or document off the list
+([the `flagged` section](../../architecture/curator.md#flagged)).
+
 ```console
 $ loom curator status --namespace support
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
-flagged: 1
+flagged: 2
+  Reported incorrect or outdated (2): returns-policy (report 7f3c2a9e5b1d4c60)  fix with memory.update_by_id
   Reported harmful (4): refund-window  fix with memory.update_by_id
+  Reported document (1): handbook/returns.md (report 2b8e6d1f0a4c7359)
+reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days
 stale: 0
 primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
 pin: 1

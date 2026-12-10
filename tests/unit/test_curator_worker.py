@@ -14,6 +14,7 @@ import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceAuditInput,
     NamespaceValidateInput,
 )
+from server.memory.api.models_curator import CuratorReportedDocument, CuratorReports
 from server.memory.app import curator_gates as gates
 from server.memory.app import curator_opinions, curator_status, finding_counts
 from server.memory.domain import curator as codes
@@ -586,7 +588,9 @@ async def test_a_section_that_cannot_be_computed_stores_its_code_and_no_count(
 async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) -> None:
     """The row is readable by every viewer of the namespace through `run.get`: a key,
     an id or a link of a finding in it would show a viewer what the admin's report
-    holds. It stays small, counts and codes only, however many findings there are."""
+    holds, and a count of the open problem reports would show what the worklist lists
+    to an admin only. It stays small, counts and codes of its sections only, however
+    many findings and open reports there are."""
     limit = 50  # the most a section lists
     secret = "customer-key-1"
     listed = tuple(
@@ -614,9 +618,23 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
         )
         return (over if primer else None), (curator_status._Section(listed) if unpin else None)
 
+    async def flagged(org: str, ns: str, limit: int) -> curator_status._Section:
+        # Every fact it lists is a reported one, and the open reports are at their most.
+        reported = tuple(replace(f, code=codes.PROBLEM_REPORTED) for f in listed)
+        document = CuratorReportedDocument(source_uri=f"kb://{secret}", count=2**32, ref=secret)
+        reports = CuratorReports(
+            missing=2**32,
+            incorrect=2**32,
+            outdated=2**32,
+            oldest_at="2026-01-05T09:30:00.123Z",
+            documents=[document] * limit,
+            not_listed=2**32,
+        )
+        return curator_status._Section(reported, reports=reports)
+
     monkeypatch.setattr(curator_status, "_proposals", proposals)
-    for name in ("_flagged", "_pin"):
-        monkeypatch.setattr(curator_status, name, section)
+    monkeypatch.setattr(curator_status, "_flagged", flagged)
+    monkeypatch.setattr(curator_status, "_pin", section)
     monkeypatch.setattr(curator_status, "_stale", too_large)
     monkeypatch.setattr(curator_status, "_pinned", pinned)
 
@@ -625,6 +643,8 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
         counted |= await curator_status.count_sections(ORG, "team", sections, limit)
     assert counted == {
         "proposals": (2**32, ""),
+        # The reported facts are findings of the section, and nothing says how many of
+        # its findings they are or how many reports are open.
         "flagged": (limit, ""),
         # A section that cannot be computed answers its code, which the pass stores.
         "stale": (0, codes.TOO_LARGE),

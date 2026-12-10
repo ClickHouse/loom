@@ -1,5 +1,6 @@
 """The reads behind `curator.status`: a namespace's proposal queue in counts, its facts
-with a harm report, the keys its failed graded runs relied on, its facts under a tag,
+with a harm report, the keys its failed graded runs relied on, the rows at the
+identities its open problem reports name, its facts under a tag,
 its pinned facts, the facts served on several days and the `used` labels of its pins.
 Every statement of a section names one (org, namespace) and returns no value and no
 content hash. One reads the value column, of the pinned rows alone, and returns the
@@ -281,6 +282,37 @@ async def rows_by_key(
             "lim": int(limit),
         },
         "keys",
+    )
+
+
+async def rows_by_identity(
+    org: str,
+    namespace: str,
+    identities: Sequence[tuple[str, str, str, str]],
+    *,
+    statuses: Sequence[str],
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The namespace's live rows at `identities`, each an exact `(agent, user_id,
+    session_id, memory_key)`, whose status is one of `statuses`: each with its `id` and
+    the four columns that name it. An identity with no such row is absent, and another
+    holder of its key is never returned. The identities are bound a slice at a time."""
+    named = sorted(set(identities))
+    if not named:
+        return []
+    return await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT {_ROW}, agent, user_id, session_id {_LIVE} "
+        "AND (agent, user_id, session_id, memory_key) "
+        "IN {identities:Array(Tuple(String, String, String, String))} LIMIT {lim:UInt32}",
+        {
+            "org": org,
+            "ns": namespace,
+            "statuses": list(statuses),
+            "identities": named,
+            "lim": len(named),
+        },
+        "identities",
     )
 
 
