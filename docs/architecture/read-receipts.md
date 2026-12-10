@@ -694,6 +694,13 @@ WHERE org = {org:String} AND namespace = {ns:String} AND ts <= {start:DateTime}
 LIMIT 1
 ```
 
+The table's order ends in `ts` after the item, so the stamp prunes nothing there. The
+minmax index `ts_minmax_idx` skips every granule whose receipts are all newer than the
+run's start, and the read stops at its first row: without the index it takes the stamp
+of every receipt the namespace holds in the run's month when none is old enough. The
+index is added without a mutation, so a part written before it is read without it until
+a merge rewrites the part.
+
 With no receipt stamped at or before the run's start, the coverage lists
 `before_retained_history` for the receipts. An answer with no served item, or with an
 item in state `not_recorded`, lists `not_recorded`, and a cut answer lists `cut`.
@@ -777,6 +784,9 @@ was served nothing.
   document deleted since still returns the passages the run read, marked
   `since: "deleted"`; a read of the whole document is marked `whole_document`, and
   `knowledge.get` with `revision` returns its text. The title and tags are today's.
+  An answer keeps 32 passages a document, those of the ingestions the run read last:
+  a revision whose passages all fall past them answers `match: "none"`, and `cut` is
+  listed under documents.
 - **A skill's body is the revision's**, when the revision is still readable: one a
   `delete` act removed since, or whose files no longer hash to the receipt's hash,
   returns nothing.

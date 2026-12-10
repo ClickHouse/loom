@@ -1012,7 +1012,9 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   A document with more passages, or a key with more versions, lists `cut` under its
   kind in `coverage` and leaves `truncated` false: the list holds the item, and `keys`
   reaches no more of it. A revision that names a version older than those 512 answers
-  `match: "none"` unless the history holds its content hash.
+  `match: "none"` unless the history holds its content hash. The 32 passages are those
+  of the ingestions the run read last, and a revision whose passages all fall past
+  them answers `match: "none"`.
 - `run.list` with `served_key` reads the newest 1,000 runs that were served the item.
 - `run.revision_runs` lists at most 50 revisions a call, reads a window of at most 190
   days (30 by default), and reads at most 512 served pairs of version and content of

@@ -677,6 +677,52 @@ async def test_a_cut_list_keeps_the_current_read_of_its_lowest_version(
     assert listed == [([str(lowest + n)], False) for n in range(RECEIPT_PAIRS - 1, -1, -1)]
 
 
+async def test_the_receipts_kept_check_reads_no_newer_receipt(
+    client: httpx.AsyncClient,  # noqa: F811
+    me: dict[str, str],  # noqa: F811
+    ch_client: Any,
+) -> None:
+    """A run began before its namespace kept a receipt, and the namespace holds many
+    newer ones, written with an older receipt of another namespace so that no part is
+    skipped whole by its stamps. The answer lists `before_retained_history`, and the
+    statement that decides it reads under a tenth of the namespace's receipts. Fails
+    when that statement takes the stamp of every receipt the namespace holds."""
+    begun = await client.post(
+        "/v1/run.begin", json={**_scope(me), "agent": "writer", "goal": "read"}
+    )
+    assert begun.status_code == 200, begun.text
+    run = str(begun.json()["run_id"])
+    since = ch_client.query("SELECT now64(6)").result_rows[0][0]
+    newer = 100_000
+    ch_client.command(
+        "INSERT INTO loom.read_receipts"
+        " (ts, org, namespace, kind, item_key, version, content_sha256, run_id)"
+        " SELECT now() + 2 + number % 60, {org:String}, {ns:String}, 'memory',"
+        " concat('key/', leftPad(toString(number), 7, '0')), 1, '', 'another-run'"
+        " FROM numbers({newer:UInt32})"
+        " UNION ALL SELECT now() - 3600, {org:String}, {other:String}, 'memory', 'older', 1, '', ''",
+        parameters={
+            "org": me["org"],
+            "ns": me["namespace"],
+            "other": f"{me['namespace']}-older",
+            "newer": newer,
+        },
+    )
+
+    r = await client.post("/v1/run.reliance", json={**_scope(me), "run_id": run})
+    assert r.status_code == 200, r.text
+    assert ("receipts", "before_retained_history") in _gaps(r.json())
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    read = ch_client.query(
+        "SELECT read_rows FROM system.query_log"
+        " WHERE type = 'QueryFinish' AND startsWith(log_comment, 'run.reliance')"
+        " AND position(query, {org:String}) > 0 AND position(query, 'AS kept') > 0"
+        " AND query_start_time_microseconds >= {since:DateTime64(6)}",
+        parameters={"org": me["org"], "since": since},
+    ).result_rows
+    assert read and all(int(rows) < newer // 10 for (rows,) in read), read
+
+
 async def _served_of(
     client: httpx.AsyncClient,  # noqa: F811 — the fixture's value
     me: dict[str, str],  # noqa: F811
@@ -1137,6 +1183,68 @@ async def test_document_passages_as_served(
     for item in after["items"]:
         assert [(r["match"], r["served"]) for r in item["revisions"]] == [("none", None)]
         assert item["now"]["found"] is False
+
+
+async def test_a_cut_passage_list_keeps_the_ingestion_read_last(
+    control_plane_url: str, ch_client: Any, mint_test_token: Any
+) -> None:
+    """A run read more passages of a document's first ingestion than an answer keeps,
+    then a passage of its second. The answer lists `cut` under documents and returns a
+    passage of each ingestion. Fails when the cut keeps the first ingestion's passages
+    alone, so the revision the run read last answers `none` as one never stored."""
+    from server.tasks.store.runs import DOCUMENT_PASSAGES
+
+    space = _Documents(control_plane_url)
+    uri = f"doc://served/{uuid.uuid4().hex[:6]}"
+    writer = mint_test_token(
+        org=space.org, namespaces=[space.ns], read_user_id=f"u-{uuid.uuid4().hex[:6]}"
+    )
+    named = {"org": space.org, "namespace": space.ns}
+
+    async def write(op: str, content: str, title: str) -> None:
+        body = {**named, "source_uri": uri, "content": content, "title": title}
+        await _sent(control_plane_url, op, body, f"ras-{uuid.uuid4().hex[:8]}", writer)
+
+    async def search(query: str) -> None:
+        request_id = f"ras-doc-{uuid.uuid4().hex[:8]}"
+        body = {**named, "query": query}
+        found = await _sent(control_plane_url, "knowledge.search", body, request_id, run=run)
+        assert [hit["source_uri"] for hit in found["results"]] == [uri]
+        await _landed_in(ch_client, space.ns, space.org, request_id=request_id)
+
+    await write("knowledge.add", GIRAFFES, "first")
+    run = str((await space.call("run.begin", agent="w", goal="read a document"))["run_id"])
+    await search("teal giraffes north ridge")
+    columns = [*_COLUMNS, "doc_version"]
+    [receipt] = ch_client.query(
+        f"SELECT {', '.join(columns)} FROM loom.read_receipts WHERE org = {{org:String}}"
+        " AND namespace = {ns:String} AND run_id = {run:String} AND kind = 'document'",
+        parameters={"org": space.org, "ns": space.ns, "run": run},
+    ).result_rows
+    # As many more passages of the first ingestion as an answer keeps of a document.
+    ch_client.insert(
+        "loom.read_receipts",
+        [[*receipt, 1000 + n] for n in range(DOCUMENT_PASSAGES)],
+        column_names=[*columns, "chunk_idx"],
+    )
+    await _quiet_instant()
+    await write("knowledge.upsert", HERONS, "second")
+    await search("ochre herons weir")
+
+    async def listed() -> dict[str, Any]:
+        got = await space.call("run.reliance", run_id=run, include_content=True)
+        return got if got["items"] and len(got["items"][0]["revisions"]) == 2 else {}
+
+    answer = await eventually(listed, description="both revisions are listed")
+    [item] = answer["items"]
+    last, first = item["revisions"]
+    assert [(r["match"], (r["served"] or {}).get("version")) for r in (last, first)] == [
+        ("version", "2"),
+        ("version", "1"),
+    ]
+    assert all("herons" in p["text"] for p in last["served"]["passages"])
+    assert all("giraffes" in p["text"] for p in first["served"]["passages"])
+    assert ("documents", "cut") in _gaps(answer)
 
 
 # ------------------------------------------------------------------------- skills

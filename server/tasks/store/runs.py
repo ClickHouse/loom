@@ -762,7 +762,9 @@ async def receipts_kept_by(ch: Any, org: str, ns: str, start: datetime) -> bool:
     """Whether the namespace holds a receipt stamped at or before `start`: receipts were
     being kept when a run that started then made its reads. A run with no receipt in a
     namespace with none that old cannot be told from a run whose receipts were never
-    kept."""
+    kept. The table's order ends in `ts` after the item, so the stamp prunes nothing
+    there: the minmax index `ts_minmax_idx` skips every granule whose receipts are all
+    newer, and the read stops at the first row."""
     row = await ch.query_one(
         """
         SELECT 1 AS kept FROM loom.read_receipts
@@ -782,9 +784,10 @@ async def receipted_passages(
     ch: Any, org: str, ns: str, label: ReceiptLabel, uris: Sequence[str]
 ) -> tuple[dict[str, list[tuple[int, int, int]]], bool]:
     """The passages the receipts under `label` name of each document of `uris`: its
-    (revision, ingestion, chunk) triples in ingestion and chunk order, a chunk of -1
-    for a read of the whole document; and whether any document's list is cut at
-    DOCUMENT_PASSAGES."""
+    (revision, ingestion, chunk) triples, the newest ingestion first and each in chunk
+    order, a chunk of -1 for a read of the whole document; and whether any document's
+    list is cut at DOCUMENT_PASSAGES. A cut keeps the passages of the ingestions the
+    run read last, as the cap on an item's revisions keeps the highest."""
     if not uris:
         return {}, False
     with caller_shaped(label.narrow):
@@ -795,7 +798,7 @@ async def receipted_passages(
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {label.sql}
               AND kind = {{document:String}} AND item_key IN {{uris:Array(String)}}
             GROUP BY item_key, doc_version, chunk_idx
-            ORDER BY item_key, doc_version, chunk_idx
+            ORDER BY item_key, doc_version DESC, chunk_idx
             LIMIT {{per:UInt32}} BY item_key
             """,
             params={

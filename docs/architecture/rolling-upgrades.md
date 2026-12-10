@@ -3181,7 +3181,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      side, and the mixed-version gate does not check this rule.
 
 173. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
-     `loom.read_receipts`, `UInt64 DEFAULT 0`, and the index `request_id_bloom_idx`;
+     `loom.read_receipts`, `UInt64 DEFAULT 0`, and the indexes `request_id_bloom_idx`
+     and `ts_minmax_idx`;
      the projection `by_key` on `loom.memory_versions`; `include_content`, `keys` and
      `request_id` on `run.reliance`; `served_key` on `run.list`). N-1 inserts a receipt
      without the column, so a read about a past time it serves leaves an unmarked
@@ -3192,7 +3193,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      answer without `coverage` as not answered when they sent one of those fields; a
      caller of another client checks `coverage` itself
      ([read receipts](read-receipts.md#what-the-run-was-served-as-it-was-then)). The
-     index is added without a mutation, so no part of `loom.read_receipts` is
+     indexes are added without a mutation, so no part of `loom.read_receipts` is
      rewritten during the roll. Migration `175_memory_versions_by_key.sql` gives
      `loom.memory_versions` a ClickHouse projection, `by_key`, that holds the key
      columns of each part sorted by the key, and the two table settings a projection
