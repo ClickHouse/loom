@@ -643,8 +643,8 @@ def _rate_limit_org(auth: AuthInfo | None, target: Target) -> str | None:
 def _trust_group(auth: AuthInfo | None) -> str:
     """The trust domain whose share of the org's worker buckets a call draws: the trust
     of an agent's service-account token, from the verified subject; '' for any other
-    caller."""
-    if auth is None or not auth.is_service_account:
+    caller, a token of every org among them."""
+    if auth is None or not auth.is_service_account or auth.org == "*":
         return ""
     return agents.trust_of(auth.subject or "")
 

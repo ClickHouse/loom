@@ -308,10 +308,10 @@ class _Recorder:
         return CheckResult(False, 1.0, 1.0, 0.0, 1.0)
 
 
-def _auth(subject: str, *, service_account: bool = True) -> AuthInfo:
+def _auth(subject: str, *, service_account: bool = True, org: str = ORG) -> AuthInfo:
     return AuthInfo(
         subject=subject,
-        org=ORG,
+        org=org,
         namespaces=("*",),
         roles=(Role.WRITER,),
         is_service_account=service_account,
@@ -331,6 +331,8 @@ def test_the_transport_gate_and_the_claim_pass_the_trust_domain(
     # A person's subject of an agent's form names no trust: only a service account's does.
     callers = [(agent, "fleet"), (_auth("sa:fleet:a0", service_account=False), ""), (None, "")]
     callers += [(_auth("sa:bot"), ""), (_auth("ada@example.com", service_account=False), "")]
+    # A token of every org is no worker of the target org, whatever its subject.
+    callers += [(_auth("sa:fleet:a0", org="*"), "")]
     for auth, group in callers:
         seen.groups.clear()
         gates.charge_call(PUT, auth, {"org": ORG, "namespace": "fleet-a0"})
