@@ -302,7 +302,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `memory_usage_totals` | `SummingMergeTree` | `(org, namespace, memory_id)` |  |  |  |
 | `memory_vector_state` | `ReplacingMergeTree(written_at)` | `(org, namespace, slot)` |  |  |  |
 | `memory_vectors` | `MergeTree` | `(org, namespace, embedding_model, scope, agent, user_id, session_id, memory_key, version)` | `(org, namespace, embedding_model, scope)` |  | 1 skip index (vector_similarity) |
-| `memory_versions` | `ReplacingMergeTree` | `(org, namespace, agent, user_id, session_id, memory_key, version)` | `toYYYYMM(created_at)` |  | 2 skip index (bloom_filter) |
+| `memory_versions` | `ReplacingMergeTree` | `(org, namespace, agent, user_id, session_id, memory_key, version)` | `toYYYYMM(created_at)` |  | 2 skip index (bloom_filter); 1 projection |
 | `memory_webhook_attempts` | `MergeTree` | `(event_id, version)` | `toDate(recorded_at)` | `toDateTime(recorded_at) + toIntervalDay(3)` |  |
 | `memory_webhook_outbox` | `MergeTree` | `(org, namespace, webhook_id, occurred_at, event_id)` | `toDate(occurred_at)` | `toDateTime(occurred_at) + toIntervalDay(3)` |  |
 | `memory_webhooks` | `ReplacingMergeTree(version)` | `(org, namespace, webhook_id)` |  |  |  |
@@ -341,7 +341,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `qa_test_daily` | `ReplacingMergeTree(version)` | `(org, qa_namespace, test_name, day)` |  |  |  |
 | `query_history_sources` | `ReplacingMergeTree(version)` | `(org, namespace, name)` |  |  |  |
 | `query_nodes` | `AggregatingMergeTree` | `(org, namespace, query_hash)` |  |  |  |
-| `read_receipts` | `MergeTree` | `(org, namespace, kind, item_key, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(190)` | 1 skip index (bloom_filter) |
+| `read_receipts` | `MergeTree` | `(org, namespace, kind, item_key, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(190)` | 3 skip index (bloom_filter, minmax) |
 | `retention_backfills` | `ReplacingMergeTree(updated_at)` | `(table_name, stamp)` |  |  |  |
 | `retention_restamps` | `ReplacingMergeTree(updated_at)` | `(org, namespace, table_name)` |  |  |  |
 | `retention_tables` | `ReplacingMergeTree(updated_at)` | `table_name` |  |  |  |

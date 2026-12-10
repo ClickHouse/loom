@@ -22,8 +22,9 @@ or time of a revision that was never published. The text of a revision that is n
 the served one is never answered where a reader looks for a skill to follow
 (`content`, `files`), only under `unserved_content` and `unserved_files`.
 
-A `skill.get` that answers the served text of a team skill notes a read receipt of
-kind `skill` (`read_receipts.note_skill`), unless the caller is an inspector
+A `skill.get` that answers the served text of a team skill, or with `known_as_of`
+the text of the revision served then, notes a read receipt of kind `skill`
+(`read_receipts.note_skill`), unless the caller is an inspector
 (`INSPECTOR_CONSUMERS`): looking at a skill is not using it.
 
 A `skill.get` says whether the revision it answers is a fork (`forked`), read from
@@ -652,8 +653,9 @@ def _origin(stored: str) -> SkillOrigin:
 
 
 def _note_fetch(namespace: str, name: str, revision: Revision) -> None:
-    """The receipt of a fetch that answered the served text. An inspector's look is not
-    a fetch; a token minted with a `consumer` claim keeps that name, so its reads count."""
+    """The receipt of a fetch that answered a revision's text. An inspector's look is
+    not a fetch; a token minted with a `consumer` claim keeps that name, so its reads
+    count."""
     if recall_credit.current_named_consumer() in INSPECTOR_CONSUMERS:
         return
     note_skill(namespace, name, revision=revision.revision, sha256=revision.content_sha256)
@@ -895,7 +897,7 @@ async def _team_get_at(input: SkillGetInput, known_as_of: datetime) -> SkillGetO
     text of a revision that is no longer the published one comes as unserved text. A
     time before the skill's newest `delete` is before its retained history. An
     erasure of the namespace that may be removing the rows answers the same empty
-    body, and only a fetch of the text served now notes a receipt."""
+    body. An answer that returns a revision's text notes its receipt."""
     instants = past_reads.record_instants(known_as_of, input.revision)
     missing = SkillGetOutput(
         coverage=past_reads.coverage(
@@ -919,7 +921,9 @@ async def _team_get_at(input: SkillGetInput, known_as_of: datetime) -> SkillGetO
     oldest = min(as_aware_utc(row["at"]) for row in rows)
     if answer is None or await past_reads.fenced(input.org, input.namespace, oldest):
         return missing
-    if answer.revision_state == PUBLISHED:
+    if answer.found:
+        # The revision in force at the time asked, served now or not: the receipt
+        # carries the read's record time, which tells it from a fetch of today's text.
         _note_fetch(input.namespace, input.name, now.revisions[answer.revision])
     times = _times_readable(rows, now, writer=writer)
     # A `delete` removes the rows of its revision, so the rows left are the skill's
@@ -939,6 +943,112 @@ async def _team_get_at(input: SkillGetInput, known_as_of: datetime) -> SkillGetO
         todays=_TODAYS,
     )
     return answer.model_copy(update={"coverage": block})
+
+
+class RevisionAsServed(NamedTuple):
+    """One revision of a skill a run was served, as it is held now."""
+
+    # `hash`: the revision holds the hash the read held; `version`: the read held none.
+    match: Literal["hash", "version"]
+    content: str
+    recorded_at: datetime
+    since: Literal["current", "changed", "deleted"]
+
+
+class SkillAsServed(NamedTuple):
+    # By the (revision number, content hash) asked; a revision that is not returned is
+    # absent.
+    revisions: dict[tuple[int, str], RevisionAsServed]
+    # The revision served now, with the time it was published; None when none is.
+    now: tuple[int, datetime] | None = None
+    # The text served now, read when a returned revision is no longer the served one.
+    now_content: str | None = None
+
+
+async def revisions_as_served(
+    org: str, namespace: str, asked: Mapping[str, Sequence[tuple[int, str]]]
+) -> dict[str, SkillAsServed]:
+    """The text of the revisions of a namespace's skills that read receipts name, by
+    skill name: each a revision number with the content hash the read held ('' for
+    none), by the removal and access rules of a read of the skill at a past time. A
+    revision a `delete` voided since is not returned whether or not its rows are gone,
+    a revision whose hash is not the one the read held is not returned (no other text
+    stands in), a caller below writer gets no text of a revision whose state now is
+    neither published nor superseded or of a skill that serves nothing now, and an
+    erasure that may be removing the namespace's rows hides every text.
+
+    One statement reads the acts of every skill named, one the text of the revisions
+    kept and of what each changed skill serves now, and one the erasure ledger, from
+    the oldest act read. Nothing is noted, stored or credited."""
+    readable, writable, _ = await reach(org, [namespace])
+    writer = bool(writable)
+    if not readable or not asked:
+        return {}
+    with sequential_reads():
+        acts = await repo.acts_of(org, namespace, list(asked))
+    states = {name: fold(rows) for name, rows in acts.items()}
+    states = {name: now for name, now in states.items() if writer or now.served}
+    kept: dict[tuple[str, int, str], Revision] = {}
+    wanted: dict[tuple[str, int], Revision] = {}
+    for name, now in states.items():
+        for number, sha256 in dict.fromkeys(asked[name]):
+            revision = now.revisions.get(number)
+            if revision is None or (sha256 and sha256 != revision.content_sha256):
+                continue
+            if not (writer or revision.state in (PUBLISHED, SUPERSEDED)):
+                continue
+            kept[(name, number, sha256)] = wanted[(name, number)] = revision
+            # Today's text stands beside a revision that is no longer the served one.
+            current = None if now.served is None else now.revisions.get(now.served.revision)
+            if current is not None and revision.state != PUBLISHED:
+                wanted[(name, current.revision)] = current
+    if not states:
+        return {}
+    with sequential_reads():
+        texts = (
+            await repo.contents(
+                org,
+                namespace,
+                [
+                    (name, int(revision.row["seq"]), number, revision.content_sha256)
+                    for (name, number), revision in wanted.items()
+                ],
+            )
+            if wanted
+            else {}
+        )
+    # After the rows were read: an erasure registered meanwhile is seen.
+    oldest = min(as_aware_utc(row["at"]) for name in states for row in acts[name])
+    if await past_reads.fenced(org, namespace, oldest):
+        return {}
+    out: dict[str, SkillAsServed] = {}
+    for name, now in states.items():
+        served = now.served
+        found: dict[tuple[int, str], RevisionAsServed] = {}
+        for (held, number, sha256), revision in kept.items():
+            content = texts.get((name, number))
+            if held != name or content is None:
+                continue
+            since: Literal["current", "changed", "deleted"] = (
+                "current"
+                if revision.state == PUBLISHED
+                else "deleted"
+                if served is None
+                else "changed"
+            )
+            found[(number, sha256)] = RevisionAsServed(
+                "hash" if sha256 else "version", content, revision.row["at"], since
+            )
+        if served is None:
+            out[name] = SkillAsServed(found)
+            continue
+        changed = any(r.since == "changed" for r in found.values())
+        out[name] = SkillAsServed(
+            found,
+            (served.revision, served.row["at"]),
+            texts.get((name, served.revision)) if changed else None,
+        )
+    return out
 
 
 @records_receipts()
