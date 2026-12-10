@@ -259,6 +259,23 @@ async def test_an_opted_in_namespace_gets_one_pass_per_cadence(org: _Org) -> Non
     ]
 
 
+async def test_the_selection_leaves_out_a_refused_orgs_namespaces(
+    org: _Org, mint_test_token: Any
+) -> None:
+    """A suspended org's namespaces left in the read would take slots under its limit
+    and be dropped after it. The limit is above any the suite reaches, so other tests'
+    namespaces cannot push these two out."""
+    other = _Org(org.client, mint_test_token)
+    kept, waiting = await org.namespace("assist"), await other.namespace("assist")
+
+    async def selected(refused: list[str]) -> set[tuple[str, str]]:
+        rows = await curator_store.opted_in(limit=1_000_000, refused=refused)
+        return {(r["org"], r["namespace"]) for r in rows if r["org"] in (org.org, other.org)}
+
+    assert await selected([other.org]) == {(org.org, kept)}
+    assert await selected([]) == {(org.org, kept), (other.org, waiting)}
+
+
 async def test_a_namespace_set_to_off_gets_none(org: _Org) -> None:
     """The mode is the namespace's consent to be read: a pass on a namespace that
     turned it off, or never set it, reads what nobody allowed."""
