@@ -11,7 +11,10 @@ Deployment of web pods over one ClickHouse service, each pod a full replica. It 
 any conformant cluster; `values-eks.yaml` sets it up on EKS, `values-kind.yaml` runs it on
 a laptop, and `values-clickhouse-cloud.yaml`, over the EKS one, adds ClickHouse Managed
 Postgres as the memory authority ([ClickHouse Cloud and Managed
-Postgres](./clickhouse-cloud.md)).
+Postgres](./clickhouse-cloud.md)). `values-cell.yaml` configures a deployment that holds
+many orgs, over both for a cell behind a router, or over the EKS one alone with ClickHouse
+only ([a cell of a multi-org
+deployment](./clickhouse-cloud.md#a-cell-of-a-multi-org-deployment)).
 
 | Object                                | What it does                                                                                                                                                                                                                       |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -388,6 +391,25 @@ A workers pod keeps a claim of its own by default (`workers.claim`, below).
 leaves the StatefulSet, the chart refuses more than one `workers.replicaCount`, and the
 StatefulSet replaces its pod one ordinal at a time, so the claim is never on two pods. It is
 fixed at install with the rest of the template.
+
+With the workers pods on (`workers.enabled`), `cache.cloneMirrors: false` leaves the
+cloning to them: the web pods run with `LOOM_CODE_MIRROR_WARMUP` and
+`LOOM_CODE_HISTORY_CLONE_ON_READ` off and clone no mirror, at boot or on a read, while the
+workers pods keep the defaults, clone onto their claims and index from there. A history
+read on a web pod answers `no_git_mirror: <entry> not on this host
+(code_history_clone_on_read off)`, or serves without the mirror and says so, and
+`LOOM_READY_REQUIRES_MIRRORS` waits for nothing there. A web pod still serves and fetches
+the mirrors its volume holds, so with `cache.ephemeral.dataSourceRef` (below) the web pods
+serve history from the snapshot's mirrors without cloning, and an entry newer than the
+snapshot answers `no_git_mirror` until the snapshot is refreshed. `loom doctor` on such a
+web pod names no missing mirror; check the paths on a workers pod
+(`kubectl -n loom exec sts/loom-workers -- loom doctor`). The chart refuses either name set
+through `env`, `extraEnv`, `secrets.extra` or `settingsFile` beside it.
+
+The default suits most releases, `values-eks.yaml` included: each web pod serves history
+from mirrors of its own. Turn `cloneMirrors` off once the mirrors outgrow the web pods'
+cache, or once their clones after a rollout take longer than history reads on the web pods
+are worth; `values-cell.yaml` does, for a deployment of many orgs.
 
 `cache.ephemeral.dataSourceRef` starts each new web pod's volume from a snapshot instead of
 empty (on EKS this needs the CSI snapshot controller and a `VolumeSnapshotClass` for the EBS

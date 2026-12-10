@@ -11,9 +11,10 @@ and gives the largest of each org by rows with no tombstone, at or above
 `size` row with the counts for every namespace it indexes, which a search compares
 with the floor. It writes nothing while a process below the index's migration is live
 or the fleet cannot be read: such a process writes search documents with no index row
-and erases without the drop. Nothing is selected while the cap is 0: the build then
-drops every partition. A selection that fails is noted on the pass and tried again an
-hour later; the build runs either way.
+and erases without the drop. Nor does it write for an org that is not active on its
+cell (`org_registry.work_refused`), or for any org while the cell gate is shut. Nothing
+is selected while the cap is 0: the build then drops every partition. A selection that
+fails is noted on the pass and tried again an hour later; the build runs either way.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ import json
 import logging
 import time
 
-from server.core import instances
+from server.core import instances, org_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.error_summary import error_summary
 from server.core.vectors.index import build
@@ -80,11 +81,18 @@ async def select() -> dict[str, int]:
     _below_age_ms, below_live = await instances.read_below(get_client(), MEMORY_INDEX.migration)
     if below_live:
         return {"held": 1}
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return {}
     min_rows = settings.memory_vector_index_min_rows
-    sizes = await repo.sizes(min_rows=min_rows)
+    all_sizes = await repo.sizes(min_rows=min_rows)
     with own_write_reads():
         states = await index_state.build_states(MEMORY_INDEX)
-    indexed = {(s.org, s.namespace) for s in states if s.method == vi.HNSW}
+    # Admit each org once, after both reads, so its sizes and its states agree.
+    orgs = {s.org for s in all_sizes} | {s.org for s in states}
+    admitted = {org for org in orgs if org_registry.takes_work(org, refused)}
+    sizes = [s for s in all_sizes if s.org in admitted]
+    indexed = {(s.org, s.namespace) for s in states if s.method == vi.HNSW and s.org in admitted}
     chosen = memory_index.select(sizes, indexed=indexed, cap=MEMORY_INDEX.cap(), min_rows=min_rows)
     actor = MEMORY_INDEX.actor
     outcome = {"hnsw": 0, "brute_force": 0, "size": 0}

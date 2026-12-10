@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import org_registry, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import caller_text
@@ -200,10 +200,14 @@ async def run_pass(cfg: ExpiryConfig | None = None) -> ExpiryResult:
     res = ExpiryResult(dry_run=cfg.dry_run)
     started = time.monotonic()
     try:
+        refused = await org_registry.work_refused()
+        if refused is None:  # a shut cell gate: nothing may be taken
+            return res
         rows = await memory_repo.find_expired_candidates(
             batch_size=cfg.batch_size,
             org_filter=cfg.org_filter,
             namespace_filter=cfg.namespace_filter,
+            refused=refused,
         )
         now = naive_utc_now()
         current = await memory_repo.current_heads(rows, lambda _, h: _still_expired(h, now))
@@ -228,6 +232,8 @@ async def run_pass(cfg: ExpiryConfig | None = None) -> ExpiryResult:
     mirrors: list[tuple[str, Any, int]] = []  # (action, row, version) for the embeddings side
     for row in rows:
         res.scanned += 1
+        if not org_registry.takes_work(row.org, refused):
+            continue
         action = effective_action(row)
         mode = _lock.effective_mode(row, now=now)
         if mode and _LOCK_CLASS[action] in _lock.REFUSES[mode]:

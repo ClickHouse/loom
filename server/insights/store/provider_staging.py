@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from server.core.ch_names import qualify, unqualify
+from server.core.ch_names import PROVIDER_COPY_PREFIX, qualify, unqualify
 from server.core.repo_base import _CHClient, _default_client
 from server.insights.domain.provider_rebuild import EMBEDDING_SURFACES, REBUILD_TABLES
 from server.insights.domain.provider_source_policy import MODEL_KEYED_SOURCES, SOURCE_POLICY_VERSION
@@ -44,19 +44,19 @@ class StagingNames:
 
     @property
     def snapshot(self) -> str:
-        return f"_provider_rebuild_{self.job_id.hex}_{self.table}_source"
+        return f"{PROVIDER_COPY_PREFIX}{self.job_id.hex}_{self.table}_source"
 
     @property
     def target(self) -> str:
-        return f"_provider_rebuild_{self.job_id.hex}_{self.table}_target"
+        return f"{PROVIDER_COPY_PREFIX}{self.job_id.hex}_{self.table}_target"
 
     @property
     def prepared(self) -> str:
-        return f"_provider_rebuild_{self.job_id.hex}_{self.table}_publish"
+        return f"{PROVIDER_COPY_PREFIX}{self.job_id.hex}_{self.table}_publish"
 
     @property
     def backup(self) -> str:
-        return f"_provider_rebuild_{self.job_id.hex}_{self.table}_backup"
+        return f"{PROVIDER_COPY_PREFIX}{self.job_id.hex}_{self.table}_backup"
 
     def marker(self, source_uuid: UUID) -> str:
         if not isinstance(source_uuid, UUID):

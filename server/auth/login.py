@@ -207,7 +207,23 @@ async def _with_restricted_grants(
     identity (password and OIDC share it so the two never drift on the
     namespace set)."""
     subject, org, namespaces, roles = identity
-    return subject, org, await widen_with_restricted_grants(subject, org, namespaces), roles
+    namespaces = await widen_with_restricted_grants(subject, org, namespaces)
+    if roles == ["writer"] and await _org_admin(subject, org):
+        roles = ["org_admin"]
+    return subject, org, namespaces, roles
+
+
+async def _org_admin(subject: str, org: str) -> bool:
+    """Whether `subject` holds a live org admin row of `org` (an owner claim it redeemed,
+    docs/architecture/cells.md "Owner claims"). A failed read answers no: the sign-in goes on
+    with writer, the lesser role."""
+    from server.core import org_admins
+
+    try:
+        return await org_admins.is_admin(org, subject)
+    except Exception:  # noqa: BLE001 — a sign-in never fails on this read; writer is the lesser role
+        log.warning("login: org admin read failed for %r in %r; signing in as writer", subject, org)
+        return False
 
 
 async def widen_with_restricted_grants(subject: str, org: str, namespaces: list[str]) -> list[str]:
@@ -296,8 +312,9 @@ def platform_roles(subject: str, *, verified_email: str = "") -> list[str]:
 async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str] | None:
     """The roles an OAuth refresh may carry now, or None when the subject has
     no active account left in `org` (deactivated, claim-released) — the refresh
-    chain ends there. Re-derived from LOOM_PLATFORM_ADMINS, so removing a host
-    demotes their next refresh; a refresh never promotes. An account's stored
+    chain ends there. Re-derived from LOOM_PLATFORM_ADMINS and loom.org_admins, so
+    removing a host or revoking an org admin demotes their next refresh; a refresh
+    never promotes. An account's stored
     email counts only when it is verified (`VERIFIED_EMAIL_SQL`), as at sign-in
     (`platform_roles`)."""
     from server.core.grant_sql import VERIFIED_EMAIL_SQL
@@ -316,7 +333,10 @@ async def refreshed_roles(subject: str, org: str, roles: list[str]) -> list[str]
     if not int(row.get("accounts") or 0):
         return None
     if "platform_admin" not in roles:
-        return ["writer"]
+        # org_admin only while its row is live: a revoked one demotes this refresh.
+        return (
+            ["org_admin"] if "org_admin" in roles and await _org_admin(subject, org) else ["writer"]
+        )
     return platform_roles(subject, verified_email=str(row.get("verified_email") or ""))
 
 

@@ -61,7 +61,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from server.core import instances
+from server.core import instances, org_registry
 from server.core.ch import get_client, own_write_reads, write_limit_s
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
@@ -785,7 +785,14 @@ async def run_once(plane: Plane) -> dict[str, int]:
         states = await index_state.build_states(plane.spec)
     outcome: Counter[str] = Counter()
     disabled = index_state.disabled(plane.spec)
-    indexed = [s for s in states if s.method == vi.HNSW and not disabled]
+    # An org that is not active on this cell gets no build or stamp; turning an index off
+    # below only drops it.
+    refused = await org_registry.work_refused()
+    indexed = [
+        s
+        for s in states
+        if s.method == vi.HNSW and not disabled and org_registry.takes_work(s.org, refused)
+    ]
     if indexed:
         env = await read_pass(plane, states)
         # The indexes a search trusts first: a build's or a stale index's walk may use

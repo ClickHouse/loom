@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from server.core import org_registry
 from server.core.ch import set_query_tag
 from server.core.ch_params import fitting
 from server.core.leases import LeaseUnavailable
@@ -87,6 +88,9 @@ class _Pass:
         self.refused: list[dict[str, Any]] = []
         # The identities the pass took, judged once a pass whatever the burst reads again.
         self.tried: set[tuple[str, ...]] = set()
+        # The orgs not active on this cell when the pass read them
+        # (`org_registry.work_refused`).
+        self.inactive: list[str] = []
 
 
 def _cap_share() -> dict[str, Any]:
@@ -104,6 +108,10 @@ async def _queued(p: _Pass) -> tuple[dict[tuple[str, str], list[dict[str, Any]]]
     its rows take no place in the pass."""
     from server.observability.budget import namespaces_over_cap
 
+    refused = await org_registry.work_refused()
+    if refused is None:  # a shut cell gate: nothing may be taken
+        return {}, False
+    p.inactive = refused
     recheck = int(settings.memory_conflict_resolver_recheck_batch)
     due = recheck > 0 and time.monotonic() >= _state.recheck_after
     max_age = int(settings.memory_conflict_resolver_max_owed_age_days)
@@ -114,8 +122,8 @@ async def _queued(p: _Pass) -> tuple[dict[tuple[str, str], list[dict[str, Any]]]
     now = time.monotonic()
     paused = {ns for ns, until in _state.paused_namespaces.items() if until > now}
     _state.paused_namespaces = {ns: _state.paused_namespaces[ns] for ns in paused}
-    # A switched-off org's rows stay owed and take no place while it is off.
-    off = await customer.switched_off_orgs()
+    # A switched-off or suspended org's rows stay owed and take no place while it is.
+    off = await customer.switched_off_orgs() | set(refused)
     capped = sorted(set(capped) | paused | {pair for pair in pairs if pair[0] in off})
     batch = int(settings.memory_conflict_resolver_batch)
     held = fitting(sorted(_HELD.current()))
@@ -153,6 +161,8 @@ async def _resolve_one(p: _Pass, r: dict[str, Any], policy: str) -> None:
     async with p.slots:
         if p.unavailable is not None or (org, namespace) in p.stopped:
             return  # the model, the locks or this namespace's requests fail: the row stays owed
+        if not org_registry.takes_work(org, p.inactive):
+            return  # its org is not active: the row stays owed
         started = time.monotonic()
         counts = resolver.Counts()
         # Each row's call bills its own namespace, which the cost cap reads. This runs

@@ -560,6 +560,11 @@ module ClickHouse
       CODE = "LOCKED"
     end
 
+    # `MAIL_UNAVAILABLE`: Server code
+    class MailUnavailable < Error
+      CODE = "MAIL_UNAVAILABLE"
+    end
+
     # `MAPPING_FAILED`: Server code
     class MappingFailed < Error
       CODE = "MAPPING_FAILED"
@@ -725,7 +730,7 @@ module ClickHouse
       CODE = "ORDER_RECENT_NO_RERANK"
     end
 
-    # `ORG_EXISTS`: HTTP 409. 409 — `org.create` names an org the router's org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name…
+    # `ORG_EXISTS`: HTTP 409. 409 — `org.create` names an org the org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name; with no router, a…
     class OrgExists < Error
       CODE = "ORG_EXISTS"
     end
@@ -750,6 +755,11 @@ module ClickHouse
       CODE = "ORG_REGISTRY_UNAVAILABLE"
     end
 
+    # `ORG_SIGNUP_DISABLED`: Server code
+    class OrgSignupDisabled < Error
+      CODE = "ORG_SIGNUP_DISABLED"
+    end
+
     # `ORG_SUSPENDED`: HTTP 403. 403 — the org a call acts in is not active in this cell's org registry: suspended, or in a state this build does not know (docs/architecture/cells.md, "The org registry").
     class OrgSuspended < Error
       CODE = "ORG_SUSPENDED"
@@ -768,6 +778,11 @@ module ClickHouse
     # `OVERRIDE_NOT_STORED`: HTTP 409. 409 — ClickHouse refused to store the override (a read-only user, for example), so no process changed; the server log has the reason.
     class OverrideNotStored < Error
       CODE = "OVERRIDE_NOT_STORED"
+    end
+
+    # `OWNER_CLAIM_SPENT`: HTTP 409. 409 — an org's owner claim was redeemed, expired or reissued before this redeem spent it (docs/architecture/cells.md, "Owner claims").
+    class OwnerClaimSpent < Error
+      CODE = "OWNER_CLAIM_SPENT"
     end
 
     # `PASSWORD_LOGIN_SSO`: Server code
@@ -1165,7 +1180,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (232 codes); a code not
+    # The Error subclass for each server code (235 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1279,6 +1294,7 @@ module ClickHouse
       "KEY_HOLDS_FACT" => KeyHoldsFact,
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
       "LOCKED" => Locked,
+      "MAIL_UNAVAILABLE" => MailUnavailable,
       "MAPPING_FAILED" => MappingFailed,
       "MISDIRECTED_REQUEST" => MisdirectedRequest,
       "MISSING_IDENTITY_FIELD" => MissingIdentityField,
@@ -1317,10 +1333,12 @@ module ClickHouse
       "ORG_NOT_FOUND" => OrgNotFound,
       "ORG_NOT_PLACED" => OrgNotPlaced,
       "ORG_REGISTRY_UNAVAILABLE" => OrgRegistryUnavailable,
+      "ORG_SIGNUP_DISABLED" => OrgSignupDisabled,
       "ORG_SUSPENDED" => OrgSuspended,
       "ORG_TOO_LONG" => OrgTooLong,
       "OVERLOADED" => Overloaded,
       "OVERRIDE_NOT_STORED" => OverrideNotStored,
+      "OWNER_CLAIM_SPENT" => OwnerClaimSpent,
       "PASSWORD_LOGIN_SSO" => PasswordLoginSso,
       "PAST_TIME_UNSUPPORTED" => PastTimeUnsupported,
       "PERSONAL_NAMESPACE" => PersonalNamespace,

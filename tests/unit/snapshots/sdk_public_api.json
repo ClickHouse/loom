@@ -4066,7 +4066,8 @@
           "kind",
           "since",
           "until",
-          "limit"
+          "limit",
+          "run_namespaces"
         ],
         "scope": [
           "begin_kwargs"

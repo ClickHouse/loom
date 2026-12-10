@@ -36,7 +36,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     seen["due"] = due
     seen["lease_s"] = [60.0]
 
-    async def _claim(limit: int) -> tuple[list[pg_documents.Delivery], float]:
+    async def _claim(limit: int, **_: object) -> tuple[list[pg_documents.Delivery], float]:
         return list(due), time.monotonic() + seen["lease_s"][0]
 
     async def _publish(rows: Any, *, retire_older: Any = frozenset()) -> None:
@@ -105,7 +105,7 @@ def test_two_deletes_of_a_namespace_keep_their_own_retirement_stamps(
     due = [tomb("a", 7, first), tomb("b", 9, second)]
     stamps: list[tuple[dict[str, int], Any]] = []
 
-    async def claim(limit: int) -> tuple[list[pg_documents.Delivery], float]:
+    async def claim(limit: int, **_: object) -> tuple[list[pg_documents.Delivery], float]:
         return due, time.monotonic() + 60
 
     async def retire(org: str, ns: str, before: dict[str, int], **kw: Any) -> None:
@@ -226,5 +226,5 @@ def test_a_claim_is_leased_for_the_delivery_workers_lease(monkeypatch: pytest.Mo
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(settings, "pg_delivery_lease_seconds", 30)
     monkeypatch.setattr(settings, "pg_request_lease_seconds", 5)
-    claims, deadline = asyncio.run(pg_documents.claim_due(10))
+    claims, deadline = asyncio.run(pg_documents.claim_due(10, refused=[]))
     assert claims == [] and leases == [30.0] and deadline > time.monotonic() + 20

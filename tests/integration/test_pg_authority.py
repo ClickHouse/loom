@@ -2299,10 +2299,13 @@ async def test_a_delivery_pass_releases_an_erased_namespaces_claims_and_publishe
         audits = [audit_row_for(row, request_id="", writer="")]
         await pg_memory.commit_versions([row], audits, publisher_lease=False)
     await refusals.lock_postgres(pg_conn, [], erasure=("namespace", org, erased))
-    held_back = await pg_memory.claim_due(10, scope=(org, erased))
-    published = await pg_memory.claim_due(10, scope=(org, kept))
+    held_back = await pg_memory.claim_due(10, scope=(org, erased), refused=[])
+    published = await pg_memory.claim_due(10, scope=(org, kept), refused=[])
     assert (len(held_back), len(published)) == (2, 1)
-    assert await pg_delivery.publish_claims(held_back + published, worker=False) == (1, 0)
+    assert await pg_delivery.publish_claims(held_back + published, worker=False, refused=[]) == (
+        1,
+        0,
+    )
     deliveries = await holding.watcher.fetch(
         "SELECT namespace, settled, held, attempts FROM loom.memory_deliveries "
         "WHERE org = $1 AND namespace = ANY($2::text[]) ORDER BY namespace",
@@ -2887,7 +2890,7 @@ async def test_a_relabel_whose_publication_is_pending_owes_its_facts_until_publi
             org,
             ns,
         )
-        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns)))
+        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns), refused=[]))
         (closed,) = await projection_failures.retry_failures([owed], ch=ch)
         assert closed.resolved
     finally:
@@ -3170,7 +3173,7 @@ async def test_only_a_claim_taken_over_mid_publish_counts_an_attempt(
             org,
             ns,
         )
-        return await pg_memory.claim_due(10, scope=(org, ns))
+        return await pg_memory.claim_due(10, scope=(org, ns), refused=[])
 
     async def _state() -> tuple[int, bool]:
         r = await pg_conn.fetchrow(
@@ -4370,7 +4373,7 @@ async def test_scoped_claims_come_back_in_journal_order(call: Any, pg_conn: Any,
             seq,
         )
     try:
-        claimed = await pg_memory.claim_due(10, scope=(org, ns))
+        claimed = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         assert [c.seq for c in claimed] == sorted(seqs)
     finally:
         await pg_conn.execute(
@@ -4419,9 +4422,11 @@ async def test_a_delivery_past_its_attempts_is_parked_or_gets_its_stub_at_its_cl
             held,
         )
     try:
-        claimed = await pg_memory.claim_due(10, scope=(org, ns))
+        claimed = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         assert sorted(c.targets for c in claimed) == [2, 6]
-        assert await pg_memory.claim_due(10, scope=(org, ns)) == []  # the rest are leased
+        assert (
+            await pg_memory.claim_due(10, scope=(org, ns), refused=[]) == []
+        )  # the rest are leased
     finally:
         await pg.close_pool()
     parked = await pg_conn.fetch(
@@ -4801,7 +4806,7 @@ async def test_a_claim_measures_the_lease_it_replaced_by_its_fence(
         pg_memory.AUDIT_ROW,
     )
     try:
-        (claim,) = await pg_memory.claim_due(10, scope=(org, ns))
+        (claim,) = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
     finally:
         await pg.close_pool()
     assert 15 < claim.replaced_lease_s <= 20
@@ -5175,7 +5180,7 @@ async def test_the_worker_retires_the_old_vectors_a_revision_owes_in_clickhouse(
     ch = get_client()
     await ch.connect()
     try:
-        claims = await pg_memory.claim_due(10, scope=(org, ns))
+        claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         await pg_delivery._publish(claims)
         assert live_vectors() == 0
         retired = ch_client.query(
@@ -5268,7 +5273,7 @@ async def test_a_restores_failed_search_document_is_left_to_the_worker(
             seq,
         )
         assert owed & pg_memory.SEARCH_DOC
-        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns)))
+        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns), refused=[]))
         served = ch_client.query(
             "SELECT version FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
             "AND namespace = {n:String} AND memory_key = 'k' AND tombstoned_at IS NULL",
@@ -5376,7 +5381,7 @@ async def test_the_orphan_scan_leaves_a_late_revision_to_the_delivery_that_owes_
                 [served], [audit_row_for(served, request_id="", writer="")], publisher_lease=False
             )
             owes.append(0)
-        claims = await pg_memory.claim_due(10, scope=(org, ns))
+        claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         assert [c.targets & pg_memory.SEARCH_DOC for c in claims] == owes
         assert await pg_delivery._publish(claims) == len(claims)
     finally:
@@ -5423,7 +5428,7 @@ async def test_the_orphan_scan_queues_a_memory_no_delivery_will_send_a_document_
     try:
         late = await _late_revision(call, pg_conn, org, ns)
         with pytest.raises(RuntimeError, match="provider is unavailable"):
-            await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns)))
+            await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns), refused=[]))
         left = {
             "settled": "targets = 0",
             "parked": "lease_until = 'infinity', fenced_until = now()",
@@ -5530,7 +5535,7 @@ async def test_a_summarys_failed_vector_is_left_to_the_worker(
             seq,
         )
         assert owed & pg_memory.SEARCH_DOC
-        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns)))
+        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns), refused=[]))
         served = ch_client.query(
             "SELECT version, session_id FROM loom.memory_embeddings FINAL "
             "WHERE org = {o:String} AND namespace = {n:String} AND memory_key = 'summary' "
@@ -5593,7 +5598,7 @@ async def test_an_undos_failed_search_rows_are_left_to_the_worker(
             seq,
         )
         assert owed & pg_memory.SEARCH_DOC
-        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns)))
+        await pg_delivery._publish(await pg_memory.claim_due(10, scope=(org, ns), refused=[]))
         served = ch_client.query(
             "SELECT version, status FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
             "AND namespace = {n:String} AND memory_key = 'k' AND tombstoned_at IS NULL "
@@ -6276,7 +6281,7 @@ async def test_a_fenced_holder_is_waited_out_after_its_delivery_moves_on(
     try:
         assert 25 < await _redact() <= 30
         # The fence ended the lease: the next claim takes the delivery at once.
-        (claim,) = await pg_memory.claim_due(10, scope=(org, ns))
+        (claim,) = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         if then == "parked":
             await pg_memory.record_failure([claim], RuntimeError("refused"), park=True)
             # The park keeps the failed claim's lease: its send may still land.
@@ -6332,7 +6337,7 @@ async def test_a_failed_publish_parks_its_delivery_with_the_time_it_failed(
         pg_memory.MEMORY_ROW,
     )
     try:
-        (claim,) = await pg_memory.claim_due(10, scope=(org, ns))  # leased for 30 s
+        (claim,) = await pg_memory.claim_due(10, scope=(org, ns), refused=[])  # leased for 30 s
         if lease == "ran_out":
             await pg_conn.execute(
                 "UPDATE loom.memory_deliveries SET lease_until = now() - interval '10 seconds' "
@@ -8066,7 +8071,7 @@ async def test_a_cleared_head_is_sent_from_its_head_row_and_a_cleared_older_vers
             org,
             ns,
         )
-        (claimed,) = await pg_memory.claim_due(10, scope=(org, ns))
+        (claimed,) = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         head_row = await pg_conn.fetchval(
             "SELECT row FROM loom.memory_current WHERE org = $1 AND namespace = $2", org, ns
         )
@@ -8951,13 +8956,13 @@ async def test_a_parked_delivery_leaves_the_stamp_and_a_stubs_publication_raises
 
     try:
         await owe(seqs[0], pg_memory.MEMORY_ROW)
-        assert await pg_memory.claim_due(10, scope=(org, ns)) == []  # parked
+        assert await pg_memory.claim_due(10, scope=(org, ns), refused=[]) == []  # parked
         assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == old
         await owe(seqs[1], pg_memory.SEARCH_DOC)
-        claims = await pg_memory.claim_due(10, scope=(org, ns))
+        claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         assert [c.seq for c in claims] == [seqs[1]]
         before = await pg_conn.fetchval("SELECT statement_timestamp()")
-        landed, _ = await pg_delivery.publish_claims(claims, worker=False)
+        landed, _ = await pg_delivery.publish_claims(claims, worker=False, refused=[])
         assert landed == 1
     finally:
         await pg.close_pool()

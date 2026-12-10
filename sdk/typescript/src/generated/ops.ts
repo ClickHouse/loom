@@ -6093,6 +6093,8 @@ export interface KnowledgeSourceWorker {
   last_synced_at?: string | null;
   requested_at?: string | null;
   resources?: string[] | null;
+  source_id?: string | null;
+  team_access?: boolean | null;
 }
 
 export type WorkerMode = "live" | "snapshot" | "selected_refresh";
@@ -6745,12 +6747,14 @@ export interface KnowledgeSourceWorkerPreviewInput {
   team_access?: boolean;
   /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
   selection: ResourceIdentity[];
+  /** The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry); every other field must be the source's own, */
+  replaces?: string | null;
 }
 
 export type ReaderPolicy = "owner_only" | "current_team_access";
 
 export interface KnowledgeSourceWorkerPreviewOutput {
-  /** `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overlo */
+  /** `ok` carries the preview; `denied`: the caller cannot register it here, the account cannot read every resource, or `replaces` names no source of the caller's wi */
   status: "ok" | "denied" | "name_taken" | "overloaded" | "timeout" | "unavailable";
   /** Who reads through the source: `owner_only`, the caller alone; `current_team_access`, also each member who links their own account. */
   reader_policy?: ReaderPolicy | null;
@@ -6766,6 +6770,16 @@ export interface KnowledgeSourceWorkerPreviewOutput {
   evidence?: string | null;
   /** Unix seconds when the evidence expires; register before. */
   expires_at?: number | null;
+  /** With `replaces`: resources the new selection adds. */
+  adds?: number | null;
+  /** With `replaces`: resources the new selection drops. */
+  removes?: number | null;
+  /** With `replaces`: resources both selections hold. */
+  keeps?: number | null;
+  /** With `replaces`: whether each member who linked the source must link it again, which a team source's replacement asks. */
+  team_links_end?: boolean | null;
+  /** With `replaces`: stored copies the new selection does not hold, which the source's next turn removes. */
+  retiring?: number | null;
 }
 
 export interface KnowledgeSourceWorkerProfilesInput {
@@ -6830,6 +6844,8 @@ export interface KnowledgeSourceWorkerRegisterInput {
   team_access?: boolean;
   /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
   selection: ResourceIdentity[];
+  /** The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry); every other field must be the source's own, */
+  replaces?: string | null;
   /** The preview's `fingerprint`. */
   fingerprint: string;
   /** The preview's `evidence`. */
@@ -6837,12 +6853,16 @@ export interface KnowledgeSourceWorkerRegisterInput {
 }
 
 export interface KnowledgeSourceWorkerRegisterOutput {
-  /** `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded` */
+  /** `ok` carries the source; `stale`: the preview no longer holds, its evidence expired or the source changed since, so preview again; `name_taken`: a source holds  */
   status: "ok" | "denied" | "name_taken" | "stale" | "overloaded" | "unavailable";
-  /** The new source's ID on `ok`. */
+  /** The source's ID on `ok`: the held one for a replacement. */
   source_id?: string | null;
-  /** The new source's name on `ok`. */
+  /** The source's name on `ok`. */
   name?: string | null;
+  /** With `replaces`, what the change does to the stored copies: `retiring` (the next turn removes `retiring` of them), `kept` or `none` (nothing is stored). */
+  copies?: string | null;
+  /** With `replaces`: stored copies the new selection does not hold. */
+  retiring?: number | null;
 }
 
 export interface KnowledgeSourceWorkerUnlinkInput {
@@ -12017,7 +12037,7 @@ export interface OrgCreateInput {
   display_name?: string;
 }
 
-export interface Org {
+export interface OrgClaimed {
   /** The org's name. */
   name: string;
   /** `active`. A state a later build writes is refused by the org's cell like a suspended org (403 `ORG_SUSPENDED`). */
@@ -12026,9 +12046,9 @@ export interface Org {
   display_name: string;
   /** A name from before the name rule, or a reserved one: it serves, and gets no org host. */
   legacy_name: boolean;
-  /** What made the row: `admin` (org.create), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). */
+  /** What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell */
   origin: string;
-  /** The cell the org is placed on. */
+  /** The cell the org is placed on; empty with no router. */
   cell: string;
   /** The row's version, which org.update names. */
   version: number;
@@ -12036,11 +12056,48 @@ export interface Org {
   created_at: string;
   /** When the row last changed (ISO 8601). */
   updated_at: string;
+  /** How many owner claims were issued for the org; 0 for none. */
+  owner_claim_version: number;
+  /** When the unredeemed owner claim expires (ISO 8601); null when none is live. */
+  owner_claim_expires_at: string | null;
+  /** When the last owner claim was redeemed (ISO 8601); null while unclaimed. */
+  claimed_at: string | null;
+  /** The one-time owner claim its owner posts at `claim_url` to become org admin. A replayed create answers it again while unredeemed and unexpired; else empty. */
+  owner_claim: string;
+  /** Where the owner posts the claim. */
+  claim_url: string;
 }
 
 export interface OrgGetInput {
   /** The org's name. */
   name: string;
+}
+
+export interface OrgGetOutput {
+  /** The org's name. */
+  name: string;
+  /** `active`. A state a later build writes is refused by the org's cell like a suspended org (403 `ORG_SUSPENDED`). */
+  state: string;
+  /** The name shown for the org. */
+  display_name: string;
+  /** A name from before the name rule, or a reserved one: it serves, and gets no org host. */
+  legacy_name: boolean;
+  /** What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell */
+  origin: string;
+  /** The cell the org is placed on; empty with no router. */
+  cell: string;
+  /** The row's version, which org.update names. */
+  version: number;
+  /** When the row was written (ISO 8601). */
+  created_at: string;
+  /** When the row last changed (ISO 8601). */
+  updated_at: string;
+  /** How many owner claims were issued for the org; 0 for none. */
+  owner_claim_version: number;
+  /** When the unredeemed owner claim expires (ISO 8601); null when none is live. */
+  owner_claim_expires_at: string | null;
+  /** When the last owner claim was redeemed (ISO 8601); null while unclaimed. */
+  claimed_at: string | null;
 }
 
 export interface OrgListInput {
@@ -12053,12 +12110,14 @@ export interface OrgListInput {
   /** Only orgs on this cell. */
   cell?: string | null;
   /** Only orgs of this origin. */
-  origin?: "admin" | "backfill" | "config" | null;
+  origin?: "admin" | "backfill" | "config" | "self_service" | null;
+  /** Only orgs a create made whose owner claim expired unredeemed before this time (ISO 8601 with a time zone); empty filters none. */
+  unclaimed_before?: string;
 }
 
 export interface OrgListOutput {
   /** The page, in name order. */
-  orgs: Org[];
+  orgs: OrgGetOutput[];
   /** Pass as `cursor` for the next page; empty at the end. */
   next_cursor: string;
 }
@@ -12089,8 +12148,12 @@ export interface OrgUpdateInput {
   name: string;
   /** The version org.get or org.list answered: a row changed since answers 409 `PRECONDITION_FAILED`. */
   version: number;
-  /** The new display name. */
-  display_name: string;
+  /** The new display name; null leaves it. */
+  display_name?: string | null;
+  /** Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. */
+  reissue_owner_claim?: boolean;
+  /** A subject an owner claim made org admin: revoked, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writ */
+  remove_org_admin?: string;
 }
 
 export interface PolicyCheckInput {
@@ -12793,6 +12856,7 @@ export interface RunRevisionRunsInput {
   since?: string | null;
   until?: string | null;
   limit?: number;
+  run_namespaces?: string[];
 }
 
 export interface RunRevisionRunsRevision {
@@ -12805,9 +12869,34 @@ export interface RunRevisionRunsRevision {
   receipts: number;
   unlabelled_receipts: number;
   runs: number;
+  runs_readable?: number;
+  grades?: Record<string, number>;
+  reported?: number | null;
+  retrieved_only?: number | null;
+  reliance_unknown?: number | null;
+  runs_elsewhere?: number;
+  runs_ambiguous?: number;
+  flags?: RunRevisionRunsFlag[];
+  runs_listed?: RunRevisionRunsListedRun[];
   session_runs: number;
   readers: number;
   statement: string;
+}
+
+export interface RunRevisionRunsFlag {
+  code: string;
+  title: string;
+}
+
+export interface RunRevisionRunsListedRun {
+  namespace: string;
+  run_id: string;
+  status: string;
+  grade: string;
+  grade_source: string;
+  graded_at: string;
+  duration_ms: number;
+  reported?: boolean | null;
 }
 
 export interface RunRevisionRunsOutput {
@@ -15211,12 +15300,12 @@ export interface OpMap {
   "ops.projection_failures.list": { input: OpsProjectionFailuresListInput; output: OpsProjectionFailuresListOutput };
   "ops.projection_failures.resolve": { input: OpsProjectionFailuresResolveInput; output: OpsProjectionFailuresResolveOutput };
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
-  "org.create": { input: OrgCreateInput; output: Org };
-  "org.get": { input: OrgGetInput; output: Org };
+  "org.create": { input: OrgCreateInput; output: OrgClaimed };
+  "org.get": { input: OrgGetInput; output: OrgGetOutput };
   "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
-  "org.update": { input: OrgUpdateInput; output: Org };
+  "org.update": { input: OrgUpdateInput; output: OrgClaimed };
   "policy.check": { input: PolicyCheckInput; output: PolicyCheckOutput };
   "policy.decisions": { input: PolicyDecisionsInput; output: PolicyDecisionsOutput };
   "policy.delete": { input: PolicyDeleteInput; output: PolicyDeleteOutput };
