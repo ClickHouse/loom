@@ -389,15 +389,20 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   and an insert's bound, the margin a write drawn before the point may still commit
   after it) and every Postgres head ClickHouse holds at an older version; then runs the
   erasures, skipping their Postgres steps (they hold, and running them again would
-  delete what the user wrote after the erasure); publishes the held deliveries; then
-  runs again every redaction Postgres records after the point, which scrubs what
-  ClickHouse restored and the cached answers and precedents quoting it;
+  delete what the user wrote after the erasure); publishes the held deliveries, each
+  audit row's window first queued for the audit verifier to verify again, since a
+  republished row keeps the time of its first commit
+  ([verifier](../features/observability/audit.md#the-verifier-worker)); then runs again
+  every redaction Postgres records after the point, which scrubs what ClickHouse
+  restored and the cached answers and precedents quoting it;
 - after a Postgres restore: runs the erasures' Postgres steps and the replay answers'
   on the restored copy, and every redaction ClickHouse records after the point; a
   redacted version that is the copy's live head again (the write that replaced it was
   lost) is scrubbed in place. What was written after the point is lost, as with any
-  point-in-time restore; ClickHouse still holds copies of it, which search does not
-  serve once Postgres has no matching head.
+  point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
+  key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
+  can show the lost rewrite
+  ([storage authority](../architecture/storage-authority.md#erasure)).
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

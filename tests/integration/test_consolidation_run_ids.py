@@ -115,3 +115,42 @@ async def test_consolidations_list_answers_the_ids(
     assert rows["written"]["output_memory_id"] == ids["k1"]
     assert rows["failed"]["source_memory_ids"] == []
     assert rows["failed"]["output_memory_id"] == _ZERO_UUID
+
+
+async def test_a_merge_refused_as_lossy_is_in_the_ledger(
+    monkeypatch: pytest.MonkeyPatch, call: Call, stores: Any, org: str, namespace: str
+) -> None:
+    """The sources carry a quantity the summary leaves out, so the merge guard refuses
+    it. Fails when the run is recorded under a status the ledger's column does not
+    hold: the insert is refused and `consolidations.list` never shows the refusal."""
+    measured = {
+        key: value.replace("a weekly misting", "300 ml of water a week")
+        for key, value in VALUES.items()
+    }
+    assert measured != VALUES
+    ids = await written(call, namespace, measured)
+    out = await consolidated(
+        monkeypatch, stores, org, namespace, rows=3, answer=merge_answer("summary")
+    )
+    assert (out.clusters_found, out.clusters_failed, out.clusters_refused_lossy) == (1, 1, 1)
+    assert out.consolidated == []
+
+    [run] = await run_rows(stores, org, namespace)
+    lost = "merge lost distinguishing values: " + "; ".join(
+        f"source[{i}] quantities: 1" for i in range(3)
+    )
+    assert (run["status"], run["failure_reason"]) == ("failed", lost)
+    assert (run["source_memory_ids"], run["output_memory_id"]) == ([], "")
+    assert run["output_memory_key"] == ""
+
+    listed = await call("consolidations.list", {"namespace": namespace})
+    assert listed.status_code == 200, listed.text
+    [row] = listed.json()["rows"]
+    assert (row["status"], row["failure_reason"]) == ("failed", lost)
+    assert sorted(row["source_memory_keys"]) == sorted(measured)
+    assert (row["cluster_size"], row["source_memory_ids"]) == (3, [])
+    # the sources stay as they were
+    for key, memory_id in ids.items():
+        kept = await call("memory.get", {"namespace": namespace, "agent": AGENT, "memory_key": key})
+        assert kept.status_code == 200, kept.text
+        assert (kept.json()["memory_id"], kept.json()["value"]) == (memory_id, measured[key])

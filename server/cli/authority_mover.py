@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
-from server.core import authority_copy, pg
+from server.core import authority_copy, pg, usage_counters
 from server.core.ch import as_analyst, set_query_tag, statement_timeout
 from server.core.errors import ValidationError
 from server.memory.store import pg_memory
@@ -444,6 +444,24 @@ async def _pages(
         for i, k in enumerate(order):
             params[f"k{i}"] = page[-1][k]
         after = f" AND {_after(order)}"
+
+
+async def _scope_totals(ch: Any, scope: Scope, threads: int) -> dict[str, dict[str, Any]]:
+    """The scope's usage totals by memory_id, read once: a read by the ids of each page
+    of heads would read most of the namespace's totals for every page, as one page's ids
+    spread over all of them. The totals may be read on another server than the pass's:
+    no fingerprint or verification covers the counters."""
+    totals = await ch.query_all(
+        f"{usage_counters.SCOPE_TOTALS} SETTINGS max_threads = {{threads:UInt32}}",
+        params={"org": scope[0], "ns": scope[1], "threads": threads},
+    )
+    return {str(t["memory_id"]): t for t in totals}
+
+
+def _counted(page: list[dict[str, Any]], totals: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A page of heads with their usage counters as a read serves them, raised to the
+    usage totals (`usage_counters`): the usage fold does not write them to `loom.memory`."""
+    return [{**r, **usage_counters.raised(r, totals.get(str(r["memory_id"])))} for r in page]
 
 
 def _after(order: tuple[str, ...]) -> str:
@@ -891,8 +909,9 @@ async def copy_scope(
             )
         for create, _insert in (_STAGE_HEADS, _STAGE_REVISIONS):
             await conn.execute(create)
+        totals = await _scope_totals(ch, scope, threads)
         async for page in _pages(ch, "memory", scope, HEAD_ORDER, threads, pin):
-            batch = [head(_convert(scope, raw)) for raw in page]
+            batch = [head(_convert(scope, raw)) for raw in _counted(page, totals)]
             await _stage(conn, _STAGE_HEADS[1], batch, HEAD_COLUMNS)
         async for page in _pages(ch, "memory_versions", scope, REVISION_ORDER, threads, pin):
             batch = [revision(_convert(scope, raw)) for raw in page]
@@ -1141,7 +1160,8 @@ async def precopy(
     started = time.monotonic()
     # The session lock is held through the whole ClickHouse copy, so it is taken on a
     # connection of its own: closing it frees the lock even if the unlock never runs.
-    async with pg.dedicated() as lock:
+    # A long place, so the pass's own short sessions still open under a cap of 1.
+    async with pg.dedicated(session_class="long") as lock:
         if not await lock.fetchval("SELECT pg_try_advisory_lock($1)", _PASS_LOCK):
             raise Refused(_PASS_HELD)
         try:

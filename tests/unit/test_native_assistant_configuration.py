@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.assistant.app import agent, runtime, service
-from server.core.errors import AssistantUnavailableError
+from server.core.errors import AssistantUnavailableError, classified
 from server.llm import agent as models
 from server.observability import cost_accumulator
 from server.settings import Settings, settings
@@ -290,3 +290,55 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
     )
     assert attrs["gen_ai.usage.cost"] == pytest.approx(expected)
     assert "loom.llm.cost_unknown" not in attrs
+
+
+def _token_state(monkeypatch, *, revocation_age_s: float, keyring_loaded: bool) -> None:
+    from server.auth import keyring, revocation
+
+    monkeypatch.setattr(settings, "jwt_revocation_max_stale_seconds", 600)
+    monkeypatch.setattr(revocation, "loaded", lambda: True)
+    monkeypatch.setattr(revocation, "snapshot_age_seconds", lambda: revocation_age_s)
+    monkeypatch.setattr(keyring, "loaded", lambda: keyring_loaded)
+    monkeypatch.setattr(keyring, "snapshot_age_seconds", lambda: 10.0)
+
+
+@pytest.mark.parametrize(
+    ("revocation_age_s", "keyring_loaded", "reason"),
+    [
+        (10.0, True, ""),
+        (900.0, True, "revocation_list_unready"),
+        (10.0, False, "signing_keyring_unready"),
+    ],
+)
+def test_with_auth_off_the_assistant_reports_the_state_its_answer_tokens_are_checked_against(
+    configured, monkeypatch, revocation_age_s, keyring_loaded, reason
+):
+    from server.auth import keyring, revocation
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _: False)
+    _token_state(monkeypatch, revocation_age_s=revocation_age_s, keyring_loaded=keyring_loaded)
+    assert service.configuration_error() == reason
+    assert service.readiness_check().ok == (not reason)
+    assert service.readiness_check().reason == reason
+    # The required checks stay ready with auth off: only the reported assistant check fails.
+    assert revocation.readiness_check().ok and keyring.readiness_check().ok
+    if reason:
+        spend = AsyncMock(side_effect=AssertionError("the token state must refuse before spend"))
+        monkeypatch.setattr(runtime, "switched_off", spend)
+        with pytest.raises(AssistantUnavailableError) as refused:
+            asyncio.run(runtime._afford("example", "personal"))
+        spend.assert_not_awaited()
+        # The process's next read of the token state clears it: a client may ask again.
+        body = classified(refused.value.to_detail(), refused.value.status_code)
+        assert (body["category"], body["retryable"]) == ("dependency", True)
+        assert refused.value.headers() == {"Retry-After": "5"}
+
+
+def test_with_auth_on_the_assistant_leaves_the_token_state_to_the_required_checks(
+    configured, monkeypatch
+):
+    from server.auth import revocation
+
+    _token_state(monkeypatch, revocation_age_s=900.0, keyring_loaded=False)
+    assert service.configuration_error() == ""
+    assert not revocation.readiness_check().ok

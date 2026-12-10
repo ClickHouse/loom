@@ -1,18 +1,18 @@
 """ops.incidents: what is failing now, for any caller to poll.
 
 A client that gets errors, or answers it cannot trust, asks here whether Loom is in an
-incident. The answer comes from what the server already keeps: its readiness checks,
-the outcome of the provider calls it made (`provider_health`), the failure streaks of
-the workers this deployment runs (`loom.worker_status`) and the org's request failures
+incident. The answer comes from the server's readiness checks, the outcome of the
+provider calls it made (`provider_health`), a `SELECT 1` of its own, the failure streaks
+of the workers this deployment runs (`loom.worker_status`) and the org's request failures
 (`loom_telemetry.sli_minute`). Beside the incidents it names the org's document sources
 whose last sync failed (their sync states), which are the org's to fix and never make
 the answer `degraded`. Nothing names another org: a provider or worker incident carries
 an error's kind, never its text, and the request counts and the sources are those of the
 org the call acts in, read only by a token over every namespace of it (the rollup keeps
 no namespace or user; a source names its namespace). In each process, each of its
-ClickHouse reads runs at most once per `_READ_TTL_S` (the worker streaks, and per org the
-request counts), and the failing sources once per `_SOURCES_TTL_S` (per org and
-collection reach), so clients polling during an outage do not add load. Each read is
+ClickHouse reads runs at most once per `_READ_TTL_S` (the ping, the worker streaks, and
+per org the request counts), and the failing sources once per `_SOURCES_TTL_S` (per org
+and collection reach), so clients polling during an outage do not add load. Each read is
 cut at a readiness check's bound (`readiness_check_timeout_s`) on both sides, and one
 that does not answer within it is named in the answer's `degraded` as long as that
 failure is cached; the others still answer, so the op answers during a
@@ -317,11 +317,23 @@ async def handle_ops_incidents(input: OpsIncidentsInput) -> OpsIncidentsOutput:
     """The current incidents, errors first, and the org's failing sources, which are no
     incident: a source's refused credential is its org's to fix."""
     minutes = settings.ops_incidents_window_minutes
-    ready, (workers, _), (calls, requests, sources) = await asyncio.gather(
+    ready, (workers, _), (calls, requests, sources), (pinged, _) = await asyncio.gather(
         _readiness(),
         _cached("workers", "", _workers, list[OpsIncident]()),
         _org_reads(input.org, minutes),
+        _cached("clickhouse", "", ops_store.ping, False),
     )
+    # The `clickhouse` readiness check only gates startup, so once it passed the ping is
+    # what lists an outage. A gate not yet passed lists it already.
+    if not pinged and not any(i.subject == "clickhouse" for i in ready):
+        ready.append(
+            OpsIncident(
+                kind="readiness",
+                subject="clickhouse",
+                severity="error",
+                detail="SELECT 1 failed; its kind is in degraded as clickhouse_unread",
+            )
+        )
     incidents = [*ready, *_providers(minutes * 60.0), *workers, *calls]
     incidents.sort(key=lambda i: (i.severity != "error", i.kind, i.subject))
     return OpsIncidentsOutput(

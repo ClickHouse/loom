@@ -84,7 +84,16 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("working_memory.tombstone", ((U, "loom.working_memory"),)),
     ("shared_embeddings.tombstone", ((U, "loom.memory_embeddings"),)),
     ("shared.tombstone", ((U, "loom.shared"),)),
-    ("agent_events.scrub", ((U, "loom.agent_events"), (U, "loom.agent_events_private"))),
+    ("shared_versions.delete", ((D, "loom.shared_versions"),)),
+    (
+        "agent_events.scrub",
+        (
+            (U, "loom.agent_events"),
+            (U, "loom.agent_events_private"),
+            ("OTHER", "SYSTEM"),  # wait for the spend rollup's running refresh
+            (D, "loom.agent_spend_hourly"),
+        ),
+    ),
     _usage_events("memory_usage_events.scrub", (U, "loom.memory_usage_events")),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
@@ -135,6 +144,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             # a shared copy promoted since
             (U, "loom.memory_embeddings"),
             (U, "loom.shared"),
+            (D, "loom.shared_versions"),
             (U, "loom.memory"),
             (D, "loom.llm_response_cache"),
             (D, "loom.memory_ask_precedents"),
@@ -234,6 +244,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("memory.tombstone", ((U, "loom.memory"),)),
     ("memory_embeddings.tombstone", ((U, "loom.memory_embeddings"),)),
     ("shared.tombstone", ((U, "loom.shared"),)),
+    ("shared_versions.delete", ((D, "loom.shared_versions"),)),
     ("memory_versions.delete", ((D, "loom.memory_versions"),)),
     ("code_links.delete", _CODE_LINKS),
     ("working_memory.tombstone", ((U, "loom.working_memory"),)),
@@ -402,6 +413,7 @@ NS_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("memory.tombstone", ((D, "loom.memory"),)),
     ("memory_embeddings.tombstone", ((L, "loom.memory_embeddings"),)),
     ("shared.tombstone", ((D, "loom.shared"),)),
+    ("shared_versions.delete", ((D, "loom.shared_versions"),)),
     ("memory_versions.delete", ((D, "loom.memory_versions"),)),
     ("code_links.delete", _CODE_LINKS),
     ("working_memory.tombstone", ((D, "loom.working_memory"),)),
@@ -585,7 +597,16 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("working_memory.tombstone", ((D, "loom.working_memory"),)),
     ("shared_embeddings.tombstone", ((L, "loom.memory_embeddings"),)),
     ("shared.tombstone", ((D, "loom.shared"),)),
-    ("agent_events.scrub", ((U, "loom.agent_events"), (U, "loom.agent_events_private"))),
+    ("shared_versions.delete", ((D, "loom.shared_versions"),)),
+    (
+        "agent_events.scrub",
+        (
+            (U, "loom.agent_events"),
+            (U, "loom.agent_events_private"),
+            ("OTHER", "SYSTEM"),  # wait for the spend rollup's running refresh
+            (D, "loom.agent_spend_hourly"),
+        ),
+    ),
     _usage_events("memory_usage_events.scrub", (U, "loom.memory_usage_events")),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),
@@ -656,6 +677,7 @@ USER_PURGE_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (L, "loom.code_answers"),
             (L, "loom.memory_embeddings"),
             (D, "loom.shared"),
+            (D, "loom.shared_versions"),
             (L, "loom.memory_chunks"),
             (L, "loom.memory_chunks"),
             (L, "loom.entity_vectors"),

@@ -151,27 +151,60 @@ export async function repairOrphanDuplicates(
   return post("/v1/memory.resolve_orphan_duplicates", { org: id.org, namespace: id.namespace, dry_run: dryRun });
 }
 
-/** How many of the agent's newest eligible memories a merge reads, and how old one must be. */
+/** How many of the agent's newest eligible memories a preview reads, and how old one must be. */
 export const CONSOLIDATE_READ = 200;
-// The Merge confirmation says "the last hour": change both together.
+// The preview's note says "the last hour": change both together.
 export const CONSOLIDATE_MIN_AGE_SECONDS = 3600;
+/** The most clusters one `memory.consolidate_apply` takes (the op's own maximum). */
+export const CONSOLIDATE_APPLY_MAX = 50;
 
-/** POST /v1/memory.consolidate: one model call per cluster of near-duplicate memories of
- *  one agent (those of no user), merged into one each. */
-export async function consolidateMemories(
-  id: Scope,
-  agent: string,
-): Promise<{
-  /** One entry per cluster merged. */
-  consolidated: unknown[];
+/** One memory of a previewed cluster (`models_admin.py::ConsolidateMember`). */
+export interface ConsolidationMember {
+  memory_key: string;
+  memory_id: string;
+  content_sha256: string;
+  /** The start of the memory's text; `value_truncated` when the server cut it. */
+  value: string;
+  value_truncated: boolean;
+}
+
+/** One previewed cluster (`models_admin.py::MemoryConsolidateResult`). */
+export interface ConsolidationCluster {
+  /** What `memory.consolidate_apply` takes to write the cluster as previewed. Absent,
+   *  with `members`, from a server a release behind. */
+  cluster_hash?: string;
+  canonical_key: string;
+  canonical_value: string;
+  merged_keys: string[];
+  cluster_size: number;
+  members?: ConsolidationMember[];
+}
+
+/** The fields of `models_admin.py::MemoryConsolidateOutput` the tab reads. */
+export interface ConsolidationPreview {
+  /** One entry per cluster the model merged. */
+  consolidated: ConsolidationCluster[];
   examined: number;
   clusters_found: number;
   clusters_failed: number;
   clusters_refused_lossy: number;
   /** Clusters left alone because a required regression suite covers one of their keys. */
   clusters_checks_required?: number;
-}> {
-  // One model call per cluster runs inside the call: the long bound, so a slow merge is
+}
+
+/** One cluster's answer (`models_admin.py::ConsolidateApplyResult`). */
+export interface ConsolidationApplyResult {
+  cluster_hash: string;
+  status: string;
+  reason: string;
+  canonical_key: string;
+  retired_keys: string[];
+}
+
+/** POST /v1/memory.consolidate as a dry run: one model call per cluster of near-duplicate
+ *  memories of one agent (those of no user); nothing is written. */
+export async function consolidateMemories(id: Scope, agent: string): Promise<ConsolidationPreview> {
+  // One model call per cluster runs inside the call: the long bound, so a slow preview is
   // not reported as failed while it goes on.
   return post(
     "/v1/memory.consolidate",
@@ -181,6 +214,37 @@ export async function consolidateMemories(
       agent,
       limit: CONSOLIDATE_READ,
       min_age_seconds: CONSOLIDATE_MIN_AGE_SECONDS,
+      dry_run: true,
+    },
+    AbortSignal.timeout(LONG_CALL_MS),
+  );
+}
+
+/** POST /v1/memory.consolidate_apply: writes previewed clusters as previewed, with no
+ *  model call. Each goes back with its hash, key, text and members; a member's text stays
+ *  here. */
+export async function consolidateApply(
+  id: Scope,
+  agent: string,
+  clusters: ConsolidationCluster[],
+): Promise<{ clusters: ConsolidationApplyResult[] }> {
+  // The server works on one call for most of a minute, which the default bound cuts close.
+  return post(
+    "/v1/memory.consolidate_apply",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      agent,
+      clusters: clusters.map((c) => ({
+        cluster_hash: c.cluster_hash,
+        canonical_key: c.canonical_key,
+        canonical_value: c.canonical_value,
+        members: (c.members ?? []).map((m) => ({
+          memory_key: m.memory_key,
+          memory_id: m.memory_id,
+          content_sha256: m.content_sha256,
+        })),
+      })),
     },
     AbortSignal.timeout(LONG_CALL_MS),
   );
@@ -269,6 +333,52 @@ export interface MemoryProposal {
   /** `<rule_id>@<revision>` of the copy rule whose run wrote the text; set and empty with
    *  `copied_from`. */
   copy_rule?: string;
+  /** The proposal's citations as the server checked them for this caller on this read.
+   *  Null for a proposal that cites nothing; absent from a server a release behind. */
+  citation_check?: ProposalCitationCheck | null;
+  /** Where the writer said the text came from and whether this caller can read it now;
+   *  absent from a server a release behind. */
+  source?: ProposalSource | null;
+  /** Up to five other keys, in key order, under which a pending proposal this caller can
+   *  read holds the same stored text; absent from a server a release behind. */
+  same_text_keys?: string[];
+  /** How many other keys hold the same text, also past the ones listed; absent from a
+   *  server a release behind. */
+  same_text_total?: number;
+}
+
+/** `server/memory/api/models_proposals.py::ProposalSource`: the source a proposal's writer
+ *  stated, which the server stores and does not verify. `refs` holds ids only for
+ *  `readable`; `unavailable` covers a source that does not exist and one the caller may
+ *  not read; "" is a state the server could not read. */
+export interface ProposalSource {
+  source_class: string;
+  kind: string;
+  refs: string[];
+  state: "readable" | "unavailable" | "none" | "not_recorded" | "";
+}
+
+/** The fields of `server/memory/api/models_proposals.py::ProposalCitationCheck` the tab
+ *  reads. A proposal no check read answers `checked: false` with no count: `reason` is
+ *  `over_budget` for one past the citations a page's check takes. */
+export interface ProposalCitationCheck {
+  checked: boolean;
+  reason?: string;
+  /** The citations by verdict: `found`, `not_in_cited_revision`, `unchecked`. */
+  verdict_counts?: Record<string, number>;
+  /** The citations by each reason that occurred. */
+  reason_counts?: Record<string, number>;
+  /** One entry per cited document the caller can read; any other is counted, not named.
+   *  `verdict` is that of the quotes checked on this read; `missed` counts the quotes not
+   *  found when the proposal was written, which are counted as not in the cited revision. */
+  documents?: {
+    namespace?: string;
+    key: string;
+    revision: number;
+    verdict: string;
+    reason?: string;
+    missed?: number;
+  }[];
 }
 
 /** `server/memory/api/models_proposals.py::ProposalChecks`: the covering suite, its current

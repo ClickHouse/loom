@@ -214,14 +214,6 @@ revision, `doc_version` is 0: not recorded. A document receipt has no hash.
 - **A check of a quote** (`knowledge.citations.check`). It compares the quote with the
   cited document's text and answers a verdict: the answer carries no part of the
   document.
-- **A document read under a read scope that does not resolve.** `knowledge.search` and
-  `knowledge.get` take no `user_id` or `session_id`, so a call cannot complete the scope
-  of an `own_session` token, or of an `own_user` token with no `read_user_id`. The read
-  is served and its answer gets no receipt: each answer that carries an item logs
-  `read receipts of <handler> not recorded`
-  ([checking that receipts are written](#checking-that-receipts-are-written)). Over
-  MCP, a `knowledge.get` under such a scope begins and joins no session run, whatever
-  user or session its arguments name, and its op ledger row names no run.
 - **A read made while receipts are not written**: `read_receipts_enabled` is off, a
   live replica is older than the table's migration or the process has no recent read of
   the replica list (see [rolling upgrades](#rolling-upgrades)), the process's queue is
@@ -260,7 +252,8 @@ agent field: `knowledge.search`, `knowledge.get`, `search.query`, `memory.get_by
 the request names: in its body over HTTP, and in the op's arguments over MCP (under
 `loom_op`, the inner `arguments`; `_span_identity` in `server/transport/mcp_outcome.py`).
 A token pinned to a user is filed as that user, whatever the request names, where its
-read scope resolves ([what gets none](#what-gets-none)). A request with a named consumer
+read scope resolves ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)
+says how a read is filed where it does not). A request with a named consumer
 (the token's `consumer` claim, else the request's `consumer`, which the assistant toolset
 sets to `loom-assistant`) is filed under that consumer as its `agent` on the five ops
 with no agent field, whatever agent it names, and on `search.query` when its input names
@@ -307,6 +300,33 @@ receipts a run is read by and never whose ([invariants](#invariants)).
 
 A reader string that UTF-8 cannot hold (a `run_id`, `agent`, `user_id` or `session_id`
 the caller named with a lone surrogate) is stored with `?` in place of the surrogate.
+
+### A read scope that does not resolve
+
+`knowledge.search` and `knowledge.get` take no `user_id` or `session_id`, so a call
+cannot complete the scope of an `own_session` token, or of an `own_user` token with no
+`read_user_id`. The read is served: documents are the namespace's under any scope. They
+are the only receipted ops such a token reaches with a scope that does not resolve; the
+read scope gate refuses every other one before it reads.
+
+The receipt of such a read names who the token is and no end user:
+
+- `actor` and `token_id` are the token's subject and id.
+- `user_id` and `session_id` are `-`. The user and session the request names, in its
+  body or in its arguments over MCP, are not recorded: nothing checked them against the
+  token.
+- `org`, `operation`, `request_id`, `agent` and `consumer` are those of any receipt.
+- `run_id` is the run the request is filed under: over HTTP the run of the
+  `X-Loom-Run-Id` header, or `-`. Over MCP such a read begins and joins no session run,
+  whatever user or session its arguments name, so its receipt and its op ledger row
+  name no run.
+
+Every end user served through one such token is therefore one reader of a document:
+the token's subject. Only the two refusals of a scope that does not resolve
+(`AuthInsufficientError`, `IdentityIncompleteError`) file a read this way. A scope that
+could not be read for any other reason leaves the answer without a receipt, and the
+loss is counted and logged
+([checking that receipts are written](#checking-that-receipts-are-written)).
 
 ### The consumer
 
@@ -406,7 +426,9 @@ server's own counts take both fragments from `server/memory/store/receipt_reads.
 `READER`, who read as one value (the user the read ran as, else the token's subject, in
 lower case), and `SERVED`, which binds the inspecting consumers from their one list
 (`INSPECTOR_CONSUMERS` in `server/observability/consumer.py`). `run.revision_runs`
-counts with both. `run.reliance` does not filter on the consumer: it lists what was read
+counts with both, and so does the `pin` section of `curator.status`, which counts the
+readers and sessions of each memory key's recall reads of the last 7 days
+([curator status](curator.md#pin)). `run.reliance` does not filter on the consumer: it lists what was read
 under a run's label, whichever client read.
 
 What a run read:
@@ -507,8 +529,9 @@ When writing a statement over the table:
   call's read scope: the run's caller (`Caller.of_call`) and the gate read the same
   keys, those the op's input declares, so a `user_id`, `session_id` or `read_scope`
   named on an op whose input has no such field changes neither. A read the gate
-  serves under a scope it cannot complete joins no run and gets no receipt
-  ([what gets none](#what-gets-none)). For up to a minute after a web process failed
+  serves under a scope it cannot complete joins no run, and its receipt names none
+  ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)). For up to
+  a minute after a web process failed
   to begin the session's run, the session's reads that reach that process are filed
   under `-` too (`run_id_for`). A `run.begin` in that minute still records the
   session's run: the id is the same on every process, and the reads after the minute,
@@ -768,19 +791,21 @@ GROUP BY operation
 
 When reads answer and this returns nothing, the server log says why:
 
-| Log line                                                              | Meaning                                                                                                                                       |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started.                                |
-| `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started. |
-| `read receipts dropped past the queue bound`                          | The store is slower than the reads. The line carries the rows dropped since the process started.                                              |
-| `read-receipt write failed`                                           | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error.                     |
-| `read-receipt note failed`                                            | A note raised. The read answered, and that revision was not noted.                                                                            |
-| `read receipts of <handler> not recorded`                             | Building or queueing one answer's receipts raised; the line names the op's handler function. The read answered, and that answer has none.     |
+| Log line                                                              | Meaning                                                                                                                                                                                                                                             |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read receipts not written: a live replica is older than migration …` | A replica of an older build still serves. The line carries the answers not recorded since the process started.                                                                                                                                      |
+| `read receipts not written: no recent read of the replica list`       | The process's heartbeat has no recent read of the list of live replicas. The line carries the answers not recorded since the process started.                                                                                                       |
+| `read receipts dropped past the queue bound`                          | The store is slower than the reads. The line carries the rows dropped since the process started.                                                                                                                                                    |
+| `read-receipt write failed`                                           | An insert failed. The line carries the inserts failed since the process started, the rows this insert lost and the error.                                                                                                                           |
+| `read-receipt note failed`                                            | A note raised. The read answered, and that revision was not noted.                                                                                                                                                                                  |
+| `read receipts of <handler> not recorded`                             | Building or queueing one answer's receipts raised. The read answered, and that answer has none. The line names the handler function of the answer it is written for, and carries the answers lost this way since the process started and the error. |
 
-While its cause lasts, each of these is written at most once a minute: a `not written`
-line (the two share the minute), the queue-bound line and the failed-insert line. The
-last two lines of the table are written each time. No line says that receipts are
-written again: rows from the statement above are the sign.
+While its cause lasts, each of these is written at most once a minute in each server
+process: a `not written` line (the two share the minute), the queue-bound line, the
+failed-insert line and the `not recorded` line, whose minute every handler shares. Each
+carries its total since the process started, so two lines of one kind subtract to the
+loss between them. The `note failed` line alone is written each time. No line says that
+receipts are written again: rows from the statement above are the sign.
 
 A heartbeat that read load refuses a connection-pool slot stops receipts while reads
 still answer: the heartbeat reads the list of live replicas and waits for a slot as a
@@ -811,6 +836,12 @@ flowchart LR
   directory ties to the user, all compared lower-cased (`RECEIPT_READER` in
   `server/erasure/store/predicates.py`). It fails closed when the directory cannot be
   read.
+- A receipt filed under a token's subject with user `-`
+  ([a read scope that does not resolve](#a-read-scope-that-does-not-resolve)) names no
+  end user and holds none of a user's content, so the erasure of an end user served
+  through that token neither deletes nor counts it. It leaves with the erasure of its
+  namespace, with a user erasure of the token's subject, or when it expires with the
+  table. A receipt that names the user is deleted.
 - The user step deletes every receipt of the reader it finds. The census counts the
   reader's receipts stamped up to the second the erasure was recorded in
   (`RECEIPT_READER_UP_TO`, `recorded_scope` in `server/erasure/store/mutations.py`). A
@@ -944,6 +975,12 @@ process first wrote to it, and those rows read as naming no consumer too. The pr
 reads the table's columns once, so after the migration it still stores no consumer until
 it restarts or a failed insert makes it read them again.
 
+An older build writes no receipt for a document read under a read scope that does not
+resolve, and logs each such answer (rule 159). While both builds serve, such a
+read has a receipt or none by the replica that answered it, and a missing receipt means
+"not recorded". The older build reads and erases the rows this build wrote as any
+receipt, no gate holds the rollout, and a rollback has nothing to undo.
+
 An older build's `run.reliance` reads the run's own id alone (rule 89). While both
 builds serve, the answer for a run that names a session's run holds the session's reads
 when this build serves the call and lacks them when an older replica does, and a
@@ -1001,8 +1038,9 @@ and the rows an older build wrote stay as they are.
 - `server/memory/store/read_receipts.py`
 - `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what
   every count of served reads shares; `revision_pairs`, `revision_counts`: the two
-  statements `run.revision_runs` runs) and `server/memory/app/receipt_reads.py`, which
-  serves them to another plane's handler
+  statements `run.revision_runs` runs; `broad_readers`: the readers of every memory key
+  of a namespace, for the `pin` section of `curator.status`) and
+  `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
 - `server/transport/mcp_runs.py` (`_LABELLED_READS`, `session_label`) and
   `server/tasks/domain/session_runs.py` (`session_run_of`): the run an MCP read is filed

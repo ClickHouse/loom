@@ -36,6 +36,8 @@ _FIELDS = Settings.model_fields
 # own tests (test_identity_mode, test_llm_provider_inference,
 # test_default_namespace*).
 _CROSS_CHECKED = {
+    # 0 or at least 2, so its sweep value 1 is refused (test_pg_connection_budget.py).
+    "workers_child_pg_pool_max_size",
     # Its sweep value would exceed half the pass deadline (test_conflict_resolver.py).
     "memory_conflict_resolver_burst_seconds",
     # Checked against each other (test_model_calls_switch.py).

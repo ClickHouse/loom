@@ -144,7 +144,7 @@ lists the checks that prove a call reached the intended provider.
   `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` (2.5 s) on both of its attempts by default (one
   retry, `LOOM_MEMORY_SEARCH_EMBED_BOUND_RETRIES`). A query whose vector is in the
   embedding cache still answers.
-- **Check:** the server log's `query embed exceeded …s (attempt n/m)` warnings, and
+- **Check:** the server log's `search embed exceeded …s (attempt n/m)` warnings, and
   `loom.agent_events` rows with `error_code = 'EMBED_TIMEOUT'`. A provider that hangs
   sets no health flag; `/v1/health` shows `provider_failing:<name>` only when it also
   answers errors. Also check the provider's status page.
@@ -583,7 +583,12 @@ lists the checks that prove a call reached the intended provider.
   misspelling with 422 `UNKNOWN_ARGUMENT`
   ([unknown and removed fields](../reference/http-api.md#unknown-and-removed-fields)).
 - **429 `RATE_LIMITED`.** See the buckets in
-  [monitoring](./monitoring.md#rate-limits-and-traffic-classes); `Retry-After` says when.
+  [monitoring](./monitoring.md#rate-limits-and-traffic-classes), the per-org cap on requests
+  in flight (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`,
+  [configuration](../reference/configuration.md#ratelimit)) and the one on requests scanning
+  memory vectors ([search cost per
+  tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)); `Retry-After`
+  says when.
 
 ## Filing a bug
 

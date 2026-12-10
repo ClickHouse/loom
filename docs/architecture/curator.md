@@ -21,8 +21,8 @@ The operation needs the admin role on the namespace it addresses. A caller below
 | Field           | Meaning                                                                                                                                                                                                                                                                      |
 | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `sections`      | Which of `proposals`, `flagged`, `stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship` and `drafts` to compute. Empty, the default, computes all of them. A section that was not asked for is `null` and makes no read. Another name is a validation error. |
-| `limit`         | The most findings one section lists, 1 to 50, default 20.                                                                                                                                                                                                                    |
-| `memory_ids`    | At most 100 proposal ids. The `opinions` section then returns the opinion of each of them that has one, whatever `limit` is. Empty, the default, returns the opinions of the `limit` newest proposals.                                                                       |
+| `limit`         | The most findings one section lists, 1 to 50, default 20. The `opinions` section lists that many opinions and that many withheld entries.                                                                                                                                    |
+| `memory_ids`    | At most 100 proposal ids. The `opinions` section then returns the opinion or the withheld entry of each of them that has one, whatever `limit` is. Empty, the default, returns the opinions of the `limit` newest proposals and the `limit` newest withheld entries.         |
 | `candidate_ids` | At most 100 candidate ids. The `drafts` section then lists each of them that is a drafted answer waiting for review. Empty, the default, lists every waiting draft.                                                                                                          |
 
 A server on a build without a section refuses its name. A client that wants every section sends the empty list, which every build accepts, and reads a section missing from the answer as not computed.
@@ -33,20 +33,21 @@ Every statement names one `(org, namespace)`. A fact's `value` is read to hash i
 
 ### `proposals`
 
-| Field           | Read                                                                                                                                                                                                           |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pending`       | The live rows of `loom.memory` with `status = 'proposed'`.                                                                                                                                                     |
-| `oldest_days`   | The age in whole days of the oldest of them, 0 when none is pending.                                                                                                                                           |
-| `filed_7d`      | The facts with a version in `loom.memory_versions` written as a proposal and a `created_at` in the last 7 days. A fact keeps its `created_at` through every version, so a proposal decided since still counts. |
-| `decided_7d`    | The `memory.proposal_accept` and `memory.proposal_reject` rows of `loom.audit_log` in the last 7 days: two ranges of its sort key `(org, namespace, event_type, ts)`.                                          |
-| `over_scan_cap` | True when `pending` is more than `LOOM_MEMORY_PROPOSALS_SCAN_CAP`, the most proposals `memory.proposals` reads for one listing. The count stays exact.                                                         |
-| `with_opinion`  | The pending proposals the [`opinions`](#opinions) section holds an opinion for, before `limit` and `memory_ids` cut its list. 0 where that section is empty or not computed.                                   |
+| Field              | Read                                                                                                                                                                                                           |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pending`          | The live rows of `loom.memory` with `status = 'proposed'`.                                                                                                                                                     |
+| `oldest_days`      | The age in whole days of the oldest of them, 0 when none is pending.                                                                                                                                           |
+| `filed_7d`         | The facts with a version in `loom.memory_versions` written as a proposal and a `created_at` in the last 7 days. A fact keeps its `created_at` through every version, so a proposal decided since still counts. |
+| `decided_7d`       | The `memory.proposal_accept` and `memory.proposal_reject` rows of `loom.audit_log` in the last 7 days: two ranges of its sort key `(org, namespace, event_type, ts)`.                                          |
+| `over_scan_cap`    | True when `pending` is more than `LOOM_MEMORY_PROPOSALS_SCAN_CAP`, the most proposals `memory.proposals` reads for one listing. The count stays exact.                                                         |
+| `with_opinion`     | The verdicts the [`opinions`](#opinions) section serves under `items`, before `limit` and `memory_ids` cut the list. 0 where that section is empty or not computed.                                            |
+| `opinion_withheld` | The entries that section lists under `withheld`, before `limit` and `memory_ids` cut the list. 0 where that section is empty or not computed.                                                                  |
 
 [Proposals](../features/memory/writing.md#proposals) describes the queue and its decisions.
 
 ### `opinions`
 
-What the model answered about the pending proposals of a namespace in `assist` mode, from the rows [the model step](#the-model-step) stored. The section holds `items`, the newest proposal first, and `unavailable`. Of proposals created in the same second, the one written last comes first.
+What the model answered about the pending proposals of a namespace in `assist` mode, from the rows [the model step](#the-model-step) stored. The section holds `items`, the verdicts it serves, `withheld`, the proposals whose stored opinion it does not serve, and `unavailable`. Both lists have the newest proposal first, and of proposals created in the same second, the one written last comes first. An item holds:
 
 | Field                     | Meaning                                                                                                                                                                                                                                                                |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -55,20 +56,39 @@ What the model answered about the pending proposals of a namespace in `assist` m
 | `reason`                  | A code and its title: `in_scope` (The guide covers it), `outside_scope` (The guide does not cover it), `not_durable` (True for a moment, a task or one person only), `sensitive` (A secret or personal data) or `unclear` (The guide or the fact does not say enough). |
 | `guide_revision`          | The revision of the guide the model read.                                                                                                                                                                                                                              |
 | `prompt_version`          | The version of the prompt the pass asked with.                                                                                                                                                                                                                         |
-| `earlier_guide`           | True when the guide has a newer revision than the one the model read.                                                                                                                                                                                                  |
 
-The section reads three things: the ids, keys and content hashes of the pending proposals a model may be sent, at most `LOOM_MEMORY_PROPOSALS_SCAN_CAP` of them; the guide's current revision; and the namespace's last 100 pass rows. It reads no value.
+A verdict is served only for a proposal's content now, at the guide's revision now. The evidence an opinion reads is the guide's revision. For each pending proposal a model may be sent, with `p` the keyed prefix of its content hash now and `g` the guide's revision now, the stored opinions of its id in the namespace's last 100 pass rows decide, the newest pass first:
 
-- An opinion is served only while the proposal's content is the content the model read: the `hash_prefix` stored with the opinion must match the proposal's content hash now. An opinion on a proposal edited since is not served, and the next pass asks again.
-- A proposal with opinions on more than one revision of the guide shows the newest, with `earlier_guide` when it is not on the current one.
+| Stored opinions of the proposal                 | Answer                                                             |
+| ----------------------------------------------- | ------------------------------------------------------------------ |
+| One has prefix `p` and revision `g`             | The newest such is served in `items`.                              |
+| None of those, and one has prefix `p`           | Withheld, `evidence_changed`.                                      |
+| None has prefix `p`, and at least one is stored | Withheld, `proposal_changed`, also when the guide changed as well. |
+| None                                            | Neither: no model was asked about the proposal.                    |
+
+An entry of `withheld` holds:
+
+| Field                     | Meaning                                                                                                                                                                   |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory_id`, `memory_key` | The proposal.                                                                                                                                                             |
+| `reason`                  | `proposal_changed` when the proposal holds other text than the model read, `evidence_changed` when the text is the one the model read and the guide has another revision. |
+| `title`                   | The words for the reason: "Text changed since opinion" or "Guide changed since opinion".                                                                                  |
+
+The section reads three things, in this order: the ids, keys and content hashes of the pending proposals a model may be sent, at most `LOOM_MEMORY_PROPOSALS_SCAN_CAP` of them; the namespace's last 100 pass rows; and the guide's current revision, last and with a sequentially consistent read. A guide saved while the section is computed, or a moment ago on another replica, is therefore the revision the comparison uses. The section reads no value and calls no model: the comparison is a keyed hash check and an integer comparison.
+
+- A withheld opinion serves no verdict and no reason of the model, and is never served again. The next pass asks about the proposal again, and its answer is served. The withheld opinion stays in its pass row, which is erased with the namespace. Once 100 newer passes follow that row the section no longer reads it, and a proposal with no newer stored opinion has no entry.
+- `withheld` lists only proposals that are pending now and that a model may be sent: a decided, deleted or erased proposal, and one marked `high` or moved under a user since, has no entry.
+- `limit` and `memory_ids` cut `withheld` as they cut `items`.
+- An `unanswered` entry of a pass row is not an opinion and withholds nothing.
+- The keyed prefix is made with the deployment's root secret. After that secret is rotated no stored prefix matches, so every stored opinion reads `proposal_changed` until a pass asks again.
 - The section is empty when the namespace's mode is not `assist`, when it has no guide and when no pending proposal may be sent to a model.
-- With more such proposals than the scan cap the section answers `unavailable: "too_large"`: a cut list would read as the whole one.
+- With more such proposals than the scan cap the section answers `unavailable: "too_large"` with both lists empty: a cut list would read as the whole one.
 - A stored opinion of another shape, or with a code outside the two sets, reads as not there.
 
 The **Proposals** tab of the **Review queue** reads the section for a caller with the admin role: one call beside the list's, with `sections: ["opinions"]` and the `memory_ids` of the rows it lists.
 
-- A row with an opinion ends its **Fact** cell with one line: "Model opinion:" and the verdict's title, then "Given under an earlier guide." when `earlier_guide` is set.
-- The review shows the verdict's and the reason's titles as the fact **Model opinion**, after **Advice**, and says there once that an opinion is not evidence.
+- A row with a served verdict ends its **Fact** cell with one line: "Model opinion:" and the verdict's title. A row whose opinion is withheld ends it with "Needs a new opinion:" and the entry's title. A row with neither shows no line.
+- The review shows the verdict's and the reason's titles as the fact **Model opinion**, after **Advice**, and says there once that an opinion is not evidence. For a withheld opinion the fact reads "Needs a new opinion." and the entry's title, with no verdict, no reason of the model and not the sentence on evidence.
 - The line is apart from the advice. The advice's badge and reasons are what `memory.proposals` sent, and an opinion changes none of them.
 - Below the admin role the tab makes no call and shows no line. A call that fails leaves the rows as they are.
 - A proposal opened from an address, and not among the rows listed, shows no opinion.
@@ -128,12 +148,37 @@ The pinned rows are read in two statements. The first lists each pinned row's id
 
 ### `pin`
 
-Served facts, `status` `active` or `conflicted`, that are not pinned.
+Served facts, `status` `active` or `conflicted`, that are not pinned and that either rule lists: served on at least 3 of the last 7 days, or served to at least 3 readers in them. A pin puts a fact in front of every session of the namespace, so how many readers needed it counts beside how many days one reader asked for it.
 
-1. The memory ids of `loom.memory_served_daily` with a row on at least 3 of the last 7 days, today among them, most days first. The table holds one row for a memory, an agent label and a day. A caller chooses its agent label, so the days are counted and the labels are not: a fact that many agents read on one day was served on one day.
-2. Those of the ids that are live rows of the namespace, not pinned, with a served status. A proposal that was not accepted, a rejected fact and a deleted fact are not candidates, however often they were read.
+1. Side by side:
+   - The day rule: the memory ids of `loom.memory_served_daily` with a row on at least 3 of the last 7 days, today among them. The table holds one row for a memory, an agent label and a day. A caller chooses its agent label, so the days are counted and the labels are not: a fact that many agents read on one day was served on one day.
+   - The breadth read: one statement over the namespace's memory receipts of the same seven UTC dates ([read receipts](read-receipts.md)). For each key it counts the distinct readers, the distinct pairs of reader and session among the receipts that name a session, and the UTC dates, and returns the keys with at least 3 readers or at least 3 dates, so it also returns the readers of the day rule's facts.
+2. The live rows with a served status under the keys the breadth read returned. A receipt names a key, not a row, and a key is held once by each agent, user and session that wrote it: a key one row holds counts for that row, and a key several rows hold counts for none of them.
+3. Those of the ids of both rules that are live rows of the namespace, not pinned, with a served status. A proposal that was not accepted, a rejected fact and a deleted fact are not candidates, however often they were read.
+4. The days of the facts listed for their readers alone, read by id from `loom.memory_served_daily`.
 
-The list is cut at `limit`.
+A reader is the user a read named, else the token's subject, compared in lower case. A service account is a reader, and every end user behind a token that names no user is one reader.
+
+The breadth read counts the receipts of the operations that write a served day (`memory.search`, `memory.ask`, `context.pack`, `memory.stack`, `memory.for_file`, `procedure.match`, `search.query`; `RECALL_OPS`) made by no inspecting client. A lookup by key writes a receipt and is not counted. A receipt does not say whether a read was an evaluation's or a script's (a search sent with `auto_touch: false`, an ask with `reinforce: false`, a benchmark label), so such a read counts as a reader and writes no served day.
+
+Each candidate carries three counts and names no reader and no session:
+
+- `count`: the days of the window the served-read log holds for the fact. It is below 3 for a fact listed for its readers alone, and 0 when every read of it was one the log leaves out.
+- `readers` and `sessions`: the counts of the fact's key from the breadth read. `sessions` is 0 when no receipt named a session.
+- Both are null, together, when they were not counted: several live rows hold the fact's key, the breadth read did not return the key (the record holds receipts of it on fewer than 3 days from fewer than 3 readers, which happens for a fact of the day rule where receipts were off or lost for part of the window), or the breadth read was not used. Null never means 0.
+
+The list is ordered by days, most first, then by readers, most first with null as 0, then by memory id, and is cut at `limit`.
+
+The section carries `partial`, `{code: "breadth_unread", title: "Facts read by many readers are not listed: the read record could not be counted"}`, when the breadth read was not used. It then lists the facts of the day rule, each with null `readers` and `sessions`. There are four cases:
+
+- Read receipts are off (`LOOM_READ_RECEIPTS_ENABLED`): no statement is sent and the answer is not degraded.
+- The breadth statement fails: its row bound, its time bound or any other error. The answer says so in `degraded` (`curator.status: breadth_unread`).
+- The statement returns more than 2,000 keys.
+- More than 2,000 live rows sit under the keys it returned.
+
+`partial` is null in every other case, and whenever the section is `unavailable`. More than 2,000 ids from the day rule's read still answers `too_large`.
+
+A build one release behind lists the facts of the day rule and sends no `readers`, `sessions` or `partial`, so two calls can differ by the facts listed for their readers alone while both builds serve.
 
 ### `unpin`
 
@@ -199,17 +244,17 @@ A read of the section that fails answers `unavailable: "unreadable"` with no ite
 
 ## Findings
 
-A finding carries the fact's `memory_id` and `memory_key`, a `code`, the code's `title`, a `count`, a `ref` and the write that applies it in `apply`. The titles are in `server/memory/domain/curator.py` (`FINDING_TITLES`), so every surface prints the same words.
+A finding carries the fact's `memory_id` and `memory_key`, a `code`, the code's `title`, a `count`, a `ref` and the write that applies it in `apply`. A `served_often` finding also carries `readers` and `sessions`, which are null for every other code. The titles are in `server/memory/domain/curator.py` (`FINDING_TITLES`), so every surface prints the same words.
 
-| Code              | Title                                                                                     | Section   | `count`                                    | `ref`                                                                  |
-| ----------------- | ----------------------------------------------------------------------------------------- | --------- | ------------------------------------------ | ---------------------------------------------------------------------- |
-| `harm_reported`   | Reported harmful                                                                          | `flagged` | The harm reports left after retractions.   |                                                                        |
-| `graded_fails`    | Relied on by runs graded fail                                                             | `flagged` | The runs graded `fail` that named the key. |                                                                        |
-| `stale_link`      | Linked code changed                                                                       | `stale`   | 0                                          | The linked file, then `::` and the definition when the link names one. |
-| `source_changed`  | Source document changed                                                                   | `stale`   | 0                                          |                                                                        |
-| `served_often`    | Served on 3 or more of the last 7 days; a pin stamps the fact with the person who pins it | `pin`     | The days of the last 7 it was served on.   |                                                                        |
-| `unused_pin`      | Pinned, with no use labelled in 30 days                                                   | `unpin`   | 0                                          |                                                                        |
-| `over_budget_pin` | Among the least used pins while the pinned facts are over budget                          | `unpin`   | Its `used` labels of the last 30 days.     |                                                                        |
+| Code              | Title                                                                                                                      | Section   | `count`                                    | `ref`                                                                  |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------ | ---------------------------------------------------------------------- |
+| `harm_reported`   | Reported harmful                                                                                                           | `flagged` | The harm reports left after retractions.   |                                                                        |
+| `graded_fails`    | Relied on by runs graded fail                                                                                              | `flagged` | The runs graded `fail` that named the key. |                                                                        |
+| `stale_link`      | Linked code changed                                                                                                        | `stale`   | 0                                          | The linked file, then `::` and the definition when the link names one. |
+| `source_changed`  | Source document changed                                                                                                    | `stale`   | 0                                          |                                                                        |
+| `served_often`    | Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it | `pin`     | The days of the last 7 it was served on.   |                                                                        |
+| `unused_pin`      | Pinned, with no use labelled in 30 days                                                                                    | `unpin`   | 0                                          |                                                                        |
+| `over_budget_pin` | Among the least used pins while the pinned facts are over budget                                                           | `unpin`   | Its `used` labels of the last 30 days.     |                                                                        |
 
 A fact can be listed under more than one code.
 
@@ -229,7 +274,7 @@ The hash is the `content_sha256` that `memory.get` serves for the fact, which is
 
 That read cites no hash for a high-sensitivity fact, for a value larger than `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES` (0 cites none), or for a fact revised while it ran. Such a fact is listed with `apply: null` under a `flagged`, `stale` or `pin` finding: an empty `if_match_sha256` is no precondition, so the write it would name could overwrite a change made since the report. An `unpin` finding compares no hash and always names its write.
 
-A fact that is no longer live when its revision is read is left out, so a list can hold fewer than `limit` findings while a fact is being deleted. Under the [Postgres memory authority](storage-authority.md) a fact is listed only while the ClickHouse row the report read is the live head of its key there.
+A fact that is no longer live when its revision is read is left out, so a list can hold fewer than `limit` findings while a fact is being deleted. Under the [Postgres memory authority](storage-authority.md) a fact is listed only while the ClickHouse row the report read is the live head of its key there. The report's reads start once ClickHouse holds every revision the namespace committed, at the barrier a search waits at: past that wait the call answers 503 `PROJECTION_BEHIND`, and 503 `POSTGRES_UNAVAILABLE` when Postgres does not answer.
 
 ## The dashboard tab
 
@@ -246,7 +291,7 @@ The **Review queue**'s **Curator** tab calls the operation once each time it ope
 | `pin`         | **Worth pinning**       | Its findings.                                                                                                                                                                                       |
 | `unpin`       | **Pins to remove**      | Its findings.                                                                                                                                                                                       |
 
-A finding is one row: the fact's `memory_key`, the `title` the server sent with its `ref`, and its `count`. The key opens the fact in the memory drawer, where a person edits, pins or unpins it. The tab performs no write and shows no `apply`: the write a finding names stays on the API and the command line.
+A finding is one row: the fact's `memory_key`, the `title` the server sent with its `ref`, and its `count`. A row of **Worth pinning** adds a line under the title, "Served on 5 of 7 days to 4 readers in 9 sessions": it leaves the sessions out when `sessions` is 0 and says the days alone when `readers` is null or absent, and the Count column keeps the days. When the section carries `partial`, the card shows its title as a line above the table. The key opens the fact in the memory drawer, where a person edits, pins or unpins it. The tab performs no write and shows no `apply`: the write a finding names stays on the API and the command line.
 
 A key can be held by more than one agent, user or session, and the drawer reads and writes the row of one of them. The tab therefore reads the fact by the finding's `memory_id` (`memory.get_by_id` with `omit_high_value`, so no high-sensitivity value is read) and opens the drawer on the agent, user and session that hold it. The read by id answers no row for a deleted fact, and also for a live one whose id the caller can read in more than one namespace: a namespace restored from a snapshot keeps the memory ids ([storage authority](storage-authority.md)). The tab cannot tell the two apart, so when the id reads no row, or a row of another namespace, the finding's row says "This fact can't be opened from here. It may have been deleted; if not, open it by its key in Memories." and no drawer opens. A read that fails says why on the same row, with the request id and whether to try again.
 
@@ -266,32 +311,35 @@ Under the state the card lists each entry of [`setup`](#what-the-curator-needs) 
 
 ## Bounds
 
-| Read                          | Bound                                                                                                                                                                                                 |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Harm reports, failed-run keys | 2,000 each (`SCAN_CAP` in `server/memory/store/curator.py`). The statement asks for one row more.                                                                                                     |
-| Rows under the failed keys    | 2,000. A key is held once by each agent, user and session that wrote it.                                                                                                                              |
-| Statuses of the harmed ids    | The ids the harm-report read returned.                                                                                                                                                                |
-| Stale links, tagged rows      | `limit` rows each.                                                                                                                                                                                    |
-| Pinned rows                   | 2,000, read once for the `primer` and the `unpin` sections. The statement asks for one row more.                                                                                                      |
-| Lengths of the pinned values  | The pinned rows that read returned, each by its id and version; none when it returned more than 2,000.                                                                                                |
-| The guide                     | Its current revision, one row.                                                                                                                                                                        |
-| Ids served on 3 days or more  | 2,000, from the rows of the last 7 days. The statement asks for one row more.                                                                                                                         |
-| Which of them are not pinned  | The ids the served-days read returned.                                                                                                                                                                |
-| Whether usage is labelled     | One row of `loom.memory_usage_totals`, which holds one row a memory.                                                                                                                                  |
-| `used` labels of the pins     | The pinned ids, and the events of the last 30 days: a range of the table's sort key for each id.                                                                                                      |
-| Revisions and hashed values   | The facts the lists show, `limit` a list, each value at most `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES`.                                                                                                  |
-| Proposals with an opinion     | `LOOM_MEMORY_PROPOSALS_SCAN_CAP` ids, keys and hashes, no value. The statement asks for one row more.                                                                                                 |
-| Stored opinions               | The namespace's last 100 pass rows, each under 6,000 characters of metadata: about 600 KB at the largest, read on an administrator's call.                                                            |
-| The prerequisites             | One read each: the registry row, the classification, the schema versions of the live replicas, the org's model switch, the guide's current revision, and the namespace's cap and 24-hour spend.       |
-| The whole call                | A p99 budget of 1,500 ms (`OP_BUDGETS_P99_MS` in `server/settings/catalog.py`).                                                                                                                       |
-| Drafted answers               | 20 candidates, the questions of their gaps, and one citation check per draft, each inside [the check's own bounds](../features/knowledge.md#checking-a-quote), one after the other on one connection. |
-| Calls at once                 | Two in a process (`CALLS_AT_ONCE`); a call past them waits its turn. One call holds 23 ClickHouse connections at its widest, so two hold 46 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`).       |
+| Read                          | Bound                                                                                                                                                                                                                                                       |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Harm reports, failed-run keys | 2,000 each (`SCAN_CAP` in `server/memory/store/curator.py`). The statement asks for one row more.                                                                                                                                                           |
+| Rows under the failed keys    | 2,000. A key is held once by each agent, user and session that wrote it.                                                                                                                                                                                    |
+| Statuses of the harmed ids    | The ids the harm-report read returned.                                                                                                                                                                                                                      |
+| Stale links, tagged rows      | `limit` rows each.                                                                                                                                                                                                                                          |
+| Pinned rows                   | 2,000, read once for the `primer` and the `unpin` sections. The statement asks for one row more.                                                                                                                                                            |
+| Lengths of the pinned values  | The pinned rows that read returned, each by its id and version; none when it returned more than 2,000.                                                                                                                                                      |
+| The guide                     | Its current revision, one row.                                                                                                                                                                                                                              |
+| Ids served on 3 days or more  | 2,000, from the rows of the last 7 days. The statement asks for one row more.                                                                                                                                                                               |
+| Readers of the served keys    | The namespace's memory receipts in the monthly partitions of the 7-day window, at most two: 4,000,000 rows and 1 second (`BREADTH_MAX_ROWS`, `BREADTH_MAX_SECONDS` in `server/memory/store/receipt_reads.py`). It returns 2,000 keys and asks for one more. |
+| Rows under those keys         | 2,000. The statement asks for one row more.                                                                                                                                                                                                                 |
+| Which of them are not pinned  | The ids the served-days read returned and the rows read by at least 3 readers.                                                                                                                                                                              |
+| Days of the facts read widely | The candidates the served-days read did not return, at most 2,000: a range of the table's sort key for each id.                                                                                                                                             |
+| Whether usage is labelled     | One row of `loom.memory_usage_totals`, which holds one row a memory.                                                                                                                                                                                        |
+| `used` labels of the pins     | The pinned ids, and the events of the last 30 days: a range of the table's sort key for each id.                                                                                                                                                            |
+| Revisions and hashed values   | The facts the lists show, `limit` a list, each value at most `LOOM_NAMESPACE_REPORT_HASH_MAX_BYTES`.                                                                                                                                                        |
+| Proposals with an opinion     | `LOOM_MEMORY_PROPOSALS_SCAN_CAP` ids, keys and hashes, no value. The statement asks for one row more.                                                                                                                                                       |
+| Stored opinions               | The namespace's last 100 pass rows, each under 6,000 characters of metadata: about 600 KB at the largest, read on an administrator's call.                                                                                                                  |
+| The prerequisites             | One read each: the registry row, the classification, the schema versions of the live replicas, the org's model switch, the guide's current revision, and the namespace's cap and 24-hour spend.                                                             |
+| The whole call                | A p99 budget of 1,500 ms (`OP_BUDGETS_P99_MS` in `server/settings/catalog.py`).                                                                                                                                                                             |
+| Drafted answers               | 20 candidates, the questions of their gaps, and one citation check per draft, each inside [the check's own bounds](../features/knowledge.md#checking-a-quote), one after the other on one connection.                                                       |
+| Calls at once                 | Two in a process (`CALLS_AT_ONCE`); a call past them waits its turn. One call holds 24 ClickHouse connections at its widest, so two hold 48 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`).                                                             |
 
-A `flagged`, `pin` or `unpin` section with a read over its bound answers `unavailable: "too_large"` with no items, because a cut list would read as the whole one, and so does the `primer`, whose pinned tokens would be those of a part. The other sections still answer.
+A `flagged`, `pin` or `unpin` section with a read over its bound answers `unavailable: "too_large"` with no items, because a cut list would read as the whole one, and so does the `primer`, whose pinned tokens would be those of a part. The other sections still answer. The breadth read of the `pin` section is the exception: over its bound the section lists the facts of the day rule, which are known, and says in `partial` that the others are missing.
 
 `loom.memory_usage_events` keeps every event and has no TTL. No statement here reads it without the ids and the 30-day bound, and the question whether anybody labels usage is asked of the totals.
 
-A failed statement fails the call, which gives its turn back while the statements read beside the failed one still run: the 46 connections are those of two calls that are computing. A repository whose grant could not be read is left out of the stale links, and the answer says so in `degraded` (`identity: code_links_unverified`).
+A failed statement fails the call, which gives its turn back while the statements read beside the failed one still run: the 48 connections are those of two calls that are computing. A failed breadth read fails neither the call nor a scheduled pass. A repository whose grant could not be read is left out of the stale links, and the answer says so in `degraded` (`identity: code_links_unverified`).
 
 ## Limits
 
@@ -301,12 +349,14 @@ A failed statement fails the call, which gives its turn back while the statement
 - With `limit` or more harm reports, the `flagged` list holds no failed run. Ask again with a larger `limit`, up to 50.
 - A stale link into a repository the caller may not read is not listed.
 - A served day is a UTC date on which an agent's recall (a search, a context pack, an answer) returned the fact. A lookup by key and a read by the dashboard write none.
-- The pin rule counts days, not readers: a fact one agent recalls every day is a candidate, and so is a fact the startup context shows for being recent.
+- A reader is a user id or a token subject as the client sent it: one person under two tokens is two readers, and every end user behind a token that names no user is one. A fact one agent recalls every day is still a candidate, and so is a fact the startup context shows for being recent.
+- Evaluation and script reads count as readers and not as days: a receipt does not tell them from an agent's read.
+- A key that several agents, users or sessions hold is never listed for its readers, and a fact of the day rule under such a key shows no reader count.
 - `pinned_tokens` counts the text of each value. The label the startup context prints before each fact and its escaping of `<` and `>` are not counted.
 - A pin rewritten between the two statements that read the pinned rows can have no row left at the version listed. It is then left out of `pinned`, `pinned_tokens` and the `unpin` list of that call.
 - The `primer` and the pin lists count every identity of the namespace, whichever of them one session's startup context reads. A pinned fact the startup context leaves out, such as a high-sensitivity one, still counts in `pinned` and `pinned_tokens`.
 - A pin with a `used` label older than 30 days and a pin that was never labelled are listed alike.
-- The `unpin` rule reads labels and not the age of a pin. A pin younger than 30 days with no `used` label is listed like an old one, a fact pinned from a `pin` finding included: a `pin` candidate is chosen by its served days, so it can be listed under `unpin` at the next call after it is pinned.
+- The `unpin` rule reads labels and not the age of a pin. A pin younger than 30 days with no `used` label is listed like an old one, a fact pinned from a `pin` finding included: a `pin` candidate is chosen by its served days or its readers, so it can be listed under `unpin` at the next call after it is pinned.
 
 ## The namespace's mode
 
@@ -696,10 +746,10 @@ A row whose metadata is not a JSON object answers with the row's columns, an emp
 
 The state costs two reads, the registry row and the namespace's newest pass row, beside the reads of [`setup`](#what-the-curator-needs), whose `deployment_on` and `fleet_ready` entries decide `deployment_off`. The pass row is read through [the statement every read of a pass uses](#the-pass-row), so a caller's row under a pass-shaped id is never the last pass.
 
-| Surface      | What it shows                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Command line | `loom curator status` prints the state line first, then one line for each unmet entry of `setup` the namespace's mode needs, then the last pass, the model line and the questions line of a pass in `assist` mode and the budget line of a namespace in `assist` mode, then the findings and one line an opinion: the verdict's title, the reason's title and the proposal's key, then the [stewardship](#stewardship) lines: the items that wait by state, the reminder's inbox and the newest reminder. |
-| Dashboard    | The **Scheduled pass** card of the **Curator** tab, above the findings, with the unmet entries under the state ([the dashboard tab](#the-dashboard-tab)).                                                                                                                                                                                                                                                                                                                                                 |
+| Surface      | What it shows                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Command line | `loom curator status` prints the state line first, then one line for each unmet entry of `setup` the namespace's mode needs, then the last pass, the model line and the questions line of a pass in `assist` mode and the budget line of a namespace in `assist` mode, then the findings and one line an opinion: the verdict's title, the reason's title and the proposal's key. When an opinion is withheld it then prints `needs a new opinion:` with the count of `proposals.opinion_withheld`, and how many are listed when the list is shorter, and one line an entry: its title and the proposal's key. Then come the [stewardship](#stewardship) lines: the items that wait by state, the reminder's inbox and the newest reminder. |
+| Dashboard    | The **Scheduled pass** card of the **Curator** tab, above the findings, with the unmet entries under the state ([the dashboard tab](#the-dashboard-tab)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 A server on a build without these fields sends none of them. The command line and the tab then show the findings alone, and an answer without `setup` or `budget` lists no entry and no amount.
 
@@ -837,8 +887,9 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - `server/memory/api/ops_curator.py` (`curator_status`), `server/memory/api/models_curator.py`: the operation and its wire models.
 - `server/memory/app/curator_status.py` (`handle_curator_status`): the sections and the findings.
 - `server/memory/store/curator.py`: the statements of the sections, and `SCAN_CAP`.
+- `server/memory/store/receipt_reads.py` (`broad_readers`, `BREADTH_MAX_ROWS`, `BREADTH_MAX_SECONDS`) and `server/memory/app/receipt_reads.py` (`broad_readers`): the breadth read of the `pin` section, its bounds and its window. `server/memory/app/served_reads.py` (`RECALL_OPS`): the operations it counts.
 - `server/memory/store/reads.py` (`statuses_by_ids`): the current status of each id with a harm report.
-- `server/memory/domain/curator.py`: the section names, the codes and their titles, the thresholds of the pin findings (`PIN_MIN_DAYS`, `PIN_WINDOW_DAYS`, `UNPIN_UNUSED_DAYS`) and the order pins over the budget are lifted in (`over_budget`).
+- `server/memory/domain/curator.py`: the section names, the codes and their titles, the thresholds of the pin findings (`PIN_MIN_DAYS`, `PIN_WINDOW_DAYS`, `PIN_MIN_READERS`, `UNPIN_UNUSED_DAYS`), the code and title of a pin section that counted no readers (`BREADTH_UNREAD`) and the order pins over the budget are lifted in (`over_budget`).
 - `server/memory/domain/context_layout.py`: the startup budgets, the token estimate (`tokens_of`) and the guide's item in the startup context (`guide_item`).
 - `server/identity/app/namespace_guide.py` (`current_guide`): the guide the primer measures.
 - `server/memory/app/code_link_reads.py` (`stale_links`): the stale link read.
@@ -861,13 +912,13 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - `server/tasks/domain/session_runs.py` (`PASS_VERSION_BASE`, `pass_run_id`): the version floor and the id.
 - `server/memory/domain/curator.py` (`PASS_STEPS`, the `OUTCOME_` codes, `PASS_SECONDS`, `PASS_ABANDONED_SECONDS`, `TICK_START_SECONDS`): the steps, the outcomes and the bounds.
 - `server/identity/app/restricted_access.py` (`note_worker_access`): the audit row of a pass over a restricted namespace.
-- `server/memory/app/curator_opinions.py` (`run_step`, `current_opinions`, `hash_prefix`): the model step, the opinions `curator.status` serves and the keyed prefix.
+- `server/memory/app/curator_opinions.py` (`run_step`, `current_opinions`, `hash_prefix`): the model step, the opinions `curator.status` serves or withholds and the keyed prefix.
 - `server/memory/app/curator_questions.py` (`walk`, `draft_key`, `question_hash`): the question walk, the draft key and the hash a pass row names a question with.
 - `server/memory/app/curator_drafts.py` (`run_step`, `material_hash`, `candidate`, `write`): the draft step, the hash a pass row names a question's material with, the candidate and its write. `server/memory/app/definition_queue.py` (`persist`): the write under the org's lease. `server/memory/store/learnings.py` (`open_curator_drafts`): the count of the drafts that wait.
 - `server/knowledge/app/gap_drafts.py` (`eligibility`, `most_asked`): the check a gap draft and the walk share, and the gaps a walk decides.
 - `server/knowledge/app/knowledge_search.py` (`shared_passages`), `server/knowledge/app/search.py` (`shared_only`): the search of the namespace's shared documents.
 - `server/memory/domain/curator.py` (the `QUESTION_` codes, `QUESTION_TITLES`, `QUESTIONS_A_PASS`, `PASSAGES_A_QUESTION`, `DRAFT_KEY_PREFIX`): the codes of the walk with their titles, its bounds, and the key prefix of a drafted answer.
-- `server/memory/domain/curator_prompts.py` (`PROMPT_VERSION`, `OPINION_SYSTEM`, `opinion_user`, `parse_opinion`): the prompt, the two sets of codes with their titles, and the parse of an answer. `DRAFT_PROMPT_VERSION`, `DRAFT_SYSTEM`, `draft_user` and `parse_draft` of the same module: the draft step's prompt and the parse of a drafted answer.
+- `server/memory/domain/curator_prompts.py` (`PROMPT_VERSION`, `OPINION_SYSTEM`, `opinion_user`, `parse_opinion`): the prompt, the two sets of codes with their titles, the titles of a withheld opinion (`WITHHELD_TITLES`), and the parse of an answer. `DRAFT_PROMPT_VERSION`, `DRAFT_SYSTEM`, `draft_user` and `parse_draft` of the same module: the draft step's prompt and the parse of a drafted answer.
 - `server/memory/store/curator.py` (`opinion_rows`, `opinion_texts`): the proposals a model may be sent, and their cut text.
 - `server/memory/domain/definitions.py` (`CURATOR_DRAFT_KIND`, `PRIVATE_CANDIDATE_KINDS`, `CURATOR_DRAFT_MIGRATION`): the kind of a draft, the candidates only an administrator reads, and the number of the migration that adds `evidence`.
 - `server/memory/app/curator_draft_review.py` (`require_acceptance`, `fact`, `written`): who may accept a draft, the fact an acceptance writes, and the repeat that finds it written. `server/memory/app/learnings.py` (`handle_learnings_review`): the review.
@@ -881,7 +932,8 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 
 - The operation writes no row and calls no model.
 - A statement reads one namespace, and no answer holds a value: a value is read only to hash it or to measure its length.
-- A list is whole or absent: a section that could be cut answers `too_large`.
+- A list is whole or absent: a section that could be cut answers `too_large`. The `pin` section whose readers could not be counted says so in `partial` and lists the facts of the day rule, never an answer that reads as no fact read widely.
+- `readers` and `sessions` are counts for every caller: no field, line or log names a reader, a token or a session. An erased reader's receipts leave the record by its erasure step, and the next answer counts without them.
 - A write named in `apply` that changes or re-writes a fact's content carries the content hash a read of the fact served when the report ran, and a fact with no such hash names no such write.
 - The findings name Reinforce (`memory.pin`) and its reversal (`memory.unpin`) for a person to run. The operation performs neither.
 - A pin candidate is a served fact: a proposal that was not accepted is never one.
@@ -889,7 +941,7 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - A chat model is sent only the guide, pending proposals of the shared scope that are not `high`, the questions people keep asking and the passages of shared documents that answer them, each inside a fence, and only while the org's model switch is on, the namespace's mode is `assist` and the curator's share of the cap is unspent. Each of the three is read before every call, and one that cannot be read sends nothing.
 - A pass sends the embedder only the text of each repeated question its walk searches with, which the gap build sent it before, and the text of each answer it drafted. The walk reads the org's model switch and the curator's share of the cap once, before its first question, and the mode before each question: one that cannot be read sends nothing.
 - An opinion is a verdict and a reason from closed sets. It changes no advice, no count and no decision, and no code reads it but `curator.status`.
-- An opinion is served only on the content the model read, and a stored opinion holds no value and no plain content hash.
+- An opinion is served only on the content and the guide revision the model read: one on other text or under another revision is withheld with which of the two changed, and serves no verdict. A stored opinion holds no value and no plain content hash.
 - An opinion is readable by whoever can read the proposal: the pass row that stores it is a run every viewer of the namespace may read, and the Runs page shows its metadata. The **Proposals** tab shows it to administrators because `curator.status` is an ADMIN op.
 - A draft is read by the namespace's administrators only, in every status, and answers as a missing candidate to everyone else.
 - A draft becomes a fact only when a person who administers the namespace accepts the hash of the text they were served. The fact's `actor` is that reviewer, and its `source_class` is `derived`. The curator performs no belief-revision verb: the promotion is the reviewer's Expand.

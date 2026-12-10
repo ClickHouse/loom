@@ -111,6 +111,14 @@ A JSON array: `include "loom.guardedNames" . | fromJsonArray`. */}}
 ["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_JWT_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
 {{- end -}}
 
+{{- /* The compiler-tier switches, as env names: the chart sets them "false" on the web
+pods that can lead the workers (loom.container). Mirrors COMPILER_TIER_SWITCHES in
+server/observability/problems.py; scripts/gates/helm_compiler_tiers.py fails when the
+two differ. A JSON array. */}}
+{{- define "loom.compilerTierNames" -}}
+["LOOM_CODE_SCIP_DELTA_ENABLED", "LOOM_CODE_SCIP_TS_DELTA_ENABLED", "LOOM_CODE_SCIP_PY_DELTA_ENABLED", "LOOM_CODE_SCIP_GO_DELTA_ENABLED", "LOOM_CODE_SCIP_FULL_ENABLED"]
+{{- end -}}
+
 {{- /* Where a setting the chart guards is set instead: the root secret and its previous
 value through secrets.* (or the existingSecret, which then holds them, unchecked by the
 chart), the embedding space through embedding.*. Takes (dict "key" <env or
@@ -146,6 +154,15 @@ restarts mid-rollout keeps its own config instead of booting with the new one. *
 {{- fail (printf "set %s through %s, not secrets.extra" . (include "loom.guardedThrough" (dict "key" . "root" $))) }}
 {{- end }}
 {{- end }}
+{{- /* secrets.extra reaches a pod only through envFrom, which the web pods' "false"
+overrides. Refused rather than skipped, since with existingSecret no Secret carries it
+and a skip would leave the tier on; refused with workers.enabled too, so the values
+file stays valid when it is switched off. */}}
+{{- range include "loom.compilerTierNames" . | fromJsonArray }}
+{{- if hasKey $.Values.secrets.extra . }}
+{{- fail (printf "set %s through env, not secrets.extra" .) }}
+{{- end }}
+{{- end }}
 {{- /* The analytics export's name key reaches the export pod only. */}}
 {{- $nameKey := "LOOM_ANALYTICS_EXPORT_NAME_KEY" }}
 {{- $nameKeyRefused := printf "set %s through analyticsExport.nameKeySecret, which only the export pod reads, not env, extraEnv, secrets.extra or settingsFile" $nameKey }}
@@ -160,7 +177,8 @@ restarts mid-rollout keeps its own config instead of booting with the new one. *
 {{- $pg := include "loom.postgres" . | fromYaml }}
 {{- if $pg.host }}
 {{- /* The names the postgres block renders: set twice, one would silently win. */}}
-{{- $pgNames := list "LOOM_STORAGE_AUTHORITY" "LOOM_PG_DSN" "LOOM_PG_DURABILITY" "LOOM_PG_POOL_MAX_SIZE" "PGPASSWORD" }}
+{{- $pgNames := list "LOOM_STORAGE_AUTHORITY" "LOOM_PG_DSN" "LOOM_PG_DURABILITY" "PGPASSWORD" }}
+{{- $pgNames = concat $pgNames (include "loom.pgSizeNames" . | fromJsonArray) }}
 {{- range $pgNames }}
 {{- if hasKey $.Values.env . }}{{ fail (printf "set %s through postgres.*, not env, beside postgres.host" .) }}{{ end }}
 {{- if hasKey $.Values.secrets.extra . }}{{ fail (printf "set %s through postgres.*, not secrets.extra, beside postgres.host" .) }}{{ end }}
@@ -170,6 +188,22 @@ restarts mid-rollout keeps its own config instead of booting with the new one. *
 {{- end }}
 {{- range $k, $_ := .Values.settingsFile | default dict }}
 {{- if has (printf "LOOM_%s" (upper $k)) $pgNames }}{{ fail (printf "set %s through postgres.*, not settingsFile, beside postgres.host" $k) }}{{ end }}
+{{- end }}
+{{- end }}
+{{- if $pg.connectionBudget }}
+{{- /* What decides how many processes a pod runs: the budget counts the chart's values,
+and an extraEnv entry, appended after the chart's own, would win over them. */}}
+{{- $shape := list "LOOM_WEB_WORKERS" "LOOM_BACKGROUND_WORKERS" "LOOM_WORKERS_PROCESS" }}
+{{- $through := "webWorkers and workers.enabled" }}
+{{- range $shape }}
+{{- if hasKey $.Values.env . }}{{ fail (printf "set %s through %s, not env, while postgres.connectionBudget is set" . $through) }}{{ end }}
+{{- if hasKey $.Values.secrets.extra . }}{{ fail (printf "set %s through %s, not secrets.extra, while postgres.connectionBudget is set" . $through) }}{{ end }}
+{{- end }}
+{{- range .Values.extraEnv }}
+{{- if has .name $shape }}{{ fail (printf "set %s through %s, not extraEnv, while postgres.connectionBudget is set" .name $through) }}{{ end }}
+{{- end }}
+{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- if has (printf "LOOM_%s" (upper $k)) $shape }}{{ fail (printf "set %s through %s, not settingsFile, while postgres.connectionBudget is set" $k $through) }}{{ end }}
 {{- end }}
 {{- end }}
 {{- /* The names the tls block renders (loom.tlsEnv), with the mount and the HTTPS probes
@@ -213,7 +247,15 @@ LOOM_KEEP_ALIVE_S: {{ .Values.keepAliveSeconds | quote }}
 LOOM_STORAGE_AUTHORITY: postgres
 LOOM_PG_DSN: {{ printf "postgres://%s@%s:%v/%s?sslmode=verify-full&sslrootcert=/etc/loom/pg-ca/%s" $pg.user $pg.host (int $pg.port) $pg.database $pg.caSecret.key | quote }}
 LOOM_PG_DURABILITY: {{ $pg.durability | quote }}
-LOOM_PG_POOL_MAX_SIZE: {{ $pg.poolMaxSize | quote }}
+# The connection sizes the budget counts (loom.pgFigures); a workers pod runs the
+# workers.pg* values instead (loom.container).
+{{- $sizes := include "loom.pgSizes" . | fromYaml }}
+LOOM_PG_POOL_MAX_SIZE: {{ $sizes.poolMaxSize | quote }}
+LOOM_PG_DEDICATED_MAX_SESSIONS: {{ $sizes.dedicatedMax | quote }}
+LOOM_PG_DEDICATED_LONG_MAX_SESSIONS: {{ $sizes.dedicatedLongMax | quote }}
+LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE: {{ $sizes.pgPoolMaxSize | quote }}
+LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS: {{ $sizes.pgDedicatedMax | quote }}
+LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS: {{ $sizes.pgDedicatedLongMax | quote }}
 {{- end }}
 {{- $ownUrl := hasKey .Values.env "LOOM_DOCUMENT_EXTRACTOR_URL" }}
 {{- range .Values.extraEnv }}{{ if eq .name "LOOM_DOCUMENT_EXTRACTOR_URL" }}{{ $ownUrl = true }}{{ end }}{{ end }}
@@ -278,6 +320,135 @@ upgraded with --reuse-values from a chart without the block has none. */}}
 {{- if not (and (regexMatch "^[1-9][0-9]{0,4}$" (toString $pg.port)) (le (int $pg.port) 65535)) }}{{ fail "postgres.port must be a port number, 1 to 65535" }}{{ end -}}
 {{- end -}}
 {{- toYaml $pg -}}
+{{- end }}
+
+{{/* The Postgres connection sizes loom.config renders beside postgres.host, as a JSON
+array of env names. */}}
+{{- define "loom.pgSizeNames" -}}
+["LOOM_PG_POOL_MAX_SIZE", "LOOM_PG_DEDICATED_MAX_SESSIONS", "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS", "LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE", "LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS", "LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS"]
+{{- end -}}
+
+{{/* The Postgres connection sizes and the operator reserve, each at values.yaml's
+default when unset: a release upgraded with --reuse-values from a chart without them
+has none. */}}
+{{- define "loom.pgSizes" -}}
+{{- $pg := .Values.postgres | default dict -}}
+{{- $w := .Values.workers | default dict -}}
+poolMaxSize: {{ dig "poolMaxSize" 4 $pg }}
+dedicatedMax: {{ dig "dedicatedMax" 2 $pg }}
+dedicatedLongMax: {{ dig "dedicatedLongMax" 1 $pg }}
+operatorReserve: {{ dig "operatorReserve" 16 $pg }}
+pgPoolMaxSize: {{ dig "pgPoolMaxSize" 8 $w }}
+pgDedicatedMax: {{ dig "pgDedicatedMax" 2 $w }}
+pgDedicatedLongMax: {{ dig "pgDedicatedLongMax" 2 $w }}
+{{- end }}
+
+{{/* The Postgres connections the release's pods can open, from its values
+(docs/operations/postgres.md#connection-budget). One process opens at most its pool, its
+two session caps and one retirement proof session. A web pod runs webWorkers processes
+(8 when the image sizes them itself: web_workers.MAX_WORKERS, which
+scripts/gates/helm_postgres.py pins), and with workers.enabled false one web pod also
+runs the workers child. `web` and `workers` are each Deployment's figure with one
+ReplicaSet running, `webPod` and `workersPod` one pod's, `jobs` the chart's Job pods (a
+hook at a time, and the analytics export), all at the web values. Only the lease holder
+runs the child, so `webPod` leaves it out and `web` counts it once. Beside
+postgres.host the sizes are rendered, so they are refused below the floors boot
+refuses (server/settings/catalog.py), which the figures would otherwise miscount. */}}
+{{- define "loom.pgFigures" -}}
+{{- $s := include "loom.pgSizes" . | fromYaml -}}
+{{- $w := .Values.workers | default dict -}}
+{{- if dig "host" "" (.Values.postgres | default dict) -}}
+{{- range $name, $v := dict "postgres.poolMaxSize" $s.poolMaxSize "workers.pgPoolMaxSize" $s.pgPoolMaxSize }}
+{{- if lt (int $v) 2 }}{{ fail (printf "%s must be at least 2: one request holds two pooled connections at once" $name) }}{{ end }}
+{{- end }}
+{{- range $name, $v := dict "postgres.dedicatedMax" $s.dedicatedMax "postgres.dedicatedLongMax" $s.dedicatedLongMax "workers.pgDedicatedMax" $s.pgDedicatedMax "workers.pgDedicatedLongMax" $s.pgDedicatedLongMax }}
+{{- if lt (int $v) 1 }}{{ fail (printf "%s must be at least 1" $name) }}{{ end }}
+{{- end }}
+{{- end -}}
+{{- $web := add (int $s.poolMaxSize) (int $s.dedicatedMax) (int $s.dedicatedLongMax) 1 -}}
+{{- $worker := add (int $s.pgPoolMaxSize) (int $s.pgDedicatedMax) (int $s.pgDedicatedLongMax) 1 -}}
+{{- $processes := int (.Values.webWorkers | default 8) -}}
+{{- $pods := int (ternary .Values.autoscaling.maxReplicas .Values.replicaCount .Values.autoscaling.enabled) -}}
+{{- $child := ternary 0 $worker $w.enabled -}}
+web: {{ add (mul $pods $processes $web) $child }}
+workers: {{ ternary (mul (int $w.replicaCount) $worker) 0 $w.enabled }}
+webPod: {{ mul $processes $web }}
+workersPod: {{ $worker }}
+jobs: {{ mul (ternary 2 1 .Values.analyticsExport.enabled) $web }}
+{{- end }}
+
+{{/* What the running release's pods can open: the figures its Deployments recorded
+(`old`), plus the pods outside their current ReplicaSet or terminating, which a rollout
+or a scale-down leaves running for a while (`extra`, from each pod's own figure). A pod
+that has ended (evicted, completed) holds no connection and stays listed until the
+cluster collects it, so it is skipped. `bare` names a live object a build before the
+budget made, which records no figure; `seen` is false when `lookup` reads nothing (an
+install, helm template, Argo CD). */}}
+{{- define "loom.pgLive" -}}
+{{- $ns := .Release.Namespace -}}
+{{- $full := include "loom.fullname" . -}}
+{{- $old := 0 -}}
+{{- $extra := 0 -}}
+{{- $bare := "" -}}
+{{- $seen := false -}}
+{{- $current := dict -}}
+{{- $sets := dig "items" (list) (lookup "apps/v1" "ReplicaSet" $ns "" | default dict) -}}
+{{- range $component, $name := dict "web" $full "workers" (printf "%s-workers" $full) }}
+{{- $live := lookup "apps/v1" "Deployment" $ns $name | default dict }}
+{{- if $live }}
+{{- $seen = true }}
+{{- $figure := dig "metadata" "annotations" "loom.clickhouse.com/pg-connections" "" $live }}
+{{- if $figure }}{{ $old = add $old (int $figure) }}{{ else }}{{ $bare = printf "Deployment %s" $name }}{{ end }}
+{{- $revision := dig "metadata" "annotations" "deployment.kubernetes.io/revision" "" $live }}
+{{- range $sets }}
+{{- $owner := first (dig "metadata" "ownerReferences" (list dict) .) }}
+{{- if and (eq (dig "name" "" $owner) $name) (eq (dig "metadata" "annotations" "deployment.kubernetes.io/revision" "-" .) $revision) }}
+{{- $_ := set $current $component (dig "metadata" "labels" "pod-template-hash" "" .) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range dig "items" (list) (lookup "v1" "Pod" $ns "" | default dict) }}
+{{- $labels := dig "metadata" "labels" dict . }}
+{{- $component := dig "app.kubernetes.io/component" "" $labels }}
+{{- $ended := has (dig "status" "phase" "" .) (list "Succeeded" "Failed") }}
+{{- if and (not $ended) (eq (dig "app.kubernetes.io/instance" "" $labels) $.Release.Name) (has $component (list "web" "workers")) }}
+{{- if or (dig "metadata" "deletionTimestamp" "" .) (ne (dig "pod-template-hash" "" $labels) (get $current $component | default "-")) }}
+{{- $figure := dig "metadata" "annotations" "loom.clickhouse.com/pg-connections" "" . }}
+{{- if $figure }}{{ $extra = add $extra (int $figure) }}{{ else }}{{ $bare = printf "Pod %s" .metadata.name }}{{ end }}
+{{- end }}
+{{- end }}
+{{- end }}
+old: {{ $old }}
+extra: {{ $extra }}
+bare: {{ $bare | quote }}
+seen: {{ $seen }}
+{{- end }}
+
+{{/* With postgres.connectionBudget set, refuse values the cell's Postgres cannot hold:
+the steady state and the next rollout from it (twice the new figure: Kubernetes keeps
+the old pods until they terminate, beside the surge), and this rollout, the old pods
+beside the new. Each total adds the Job pods and the operator reserve. */}}
+{{- define "loom.pgBudget" -}}
+{{- $pg := .Values.postgres | default dict -}}
+{{- with $pg.connectionBudget -}}
+{{- $budget := int . -}}
+{{- if not $pg.host }}{{ fail "postgres.connectionBudget needs postgres.host: without it the chart renders none of the sizes it counts" }}{{ end -}}
+{{- if not $.Values.webWorkers }}{{ fail "postgres.connectionBudget needs webWorkers set: the image otherwise sizes each pod's processes itself" }}{{ end -}}
+{{- $f := include "loom.pgFigures" $ | fromYaml -}}
+{{- $new := add (int $f.web) (int $f.workers) -}}
+{{- $reserve := int (include "loom.pgSizes" $ | fromYaml).operatorReserve -}}
+{{- $fixed := add (int $f.jobs) $reserve -}}
+{{- $pods := printf "(web %d + workers %d)" (int $f.web) (int $f.workers) -}}
+{{- $rest := printf "jobs %d + operator %d" (int $f.jobs) $reserve -}}
+{{- $steady := add (mul 2 $new) $fixed -}}
+{{- if gt $steady $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d: 2 x %s + %s: docs/operations/postgres.md#connection-budget" $budget $steady $pods $rest) }}{{ end -}}
+{{- $live := include "loom.pgLive" $ | fromYaml -}}
+{{- if $live.bare }}{{ fail (printf "%s records no Postgres connection figure: upgrade once with postgres.connectionBudget unset, then set it (docs/operations/postgres.md#connection-budget)" $live.bare) }}{{ end -}}
+{{- $old := ternary (add (int $live.old) (int $live.extra)) (int ($pg.previousConnections | default $new)) $live.seen -}}
+{{- $mixed := add $old $new $fixed -}}
+{{- if gt $mixed $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d during this rollout: the running pods' %d + %s + %s: docs/operations/postgres.md#connection-budget" $budget $mixed $old $pods $rest) }}{{ end -}}
+{{- end -}}
 {{- end }}
 
 {{/* PGPASSWORD for a pod that connects to Postgres. */}}
@@ -592,8 +763,11 @@ the scheduler places the pod where they fit. Sizes in Gi only. */}}
     {{- toYaml . | nindent 4 }}
     {{- end }}
   env:
+    {{- $s := include "loom.pgSizes" $ | fromYaml }}
+    {{- $workerSizes := dict "LOOM_PG_POOL_MAX_SIZE" $s.pgPoolMaxSize "LOOM_PG_DEDICATED_MAX_SESSIONS" $s.pgDedicatedMax "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS" $s.pgDedicatedLongMax }}
     {{- range $k, $v := fromYaml (include "loom.config" $) }}
     {{- if or $serves (ne $k "LOOM_WEB_WORKERS") }}
+    {{- if and (not $serves) (hasKey $workerSizes $k) }}{{ $v = get $workerSizes $k }}{{ end }}
     - name: {{ $k }}
       value: {{ $v | toString | quote }}
     {{- end }}
@@ -610,6 +784,11 @@ the scheduler places the pod where they fit. Sizes in Gi only. */}}
     {{- if .serves }}
     - name: LOOM_BACKGROUND_WORKERS
       value: {{ ternary "off" "auto" $.Values.workers.enabled | quote }}
+    {{- if (($.Values.postgres | default dict).connectionBudget) }}
+    # The budget counts the leading web pod's workers as one child process.
+    - name: LOOM_WORKERS_PROCESS
+      value: child
+    {{- end }}
     {{- else }}
     - name: LOOM_SERVES_TRAFFIC
       value: "false"
@@ -619,6 +798,21 @@ the scheduler places the pod where they fit. Sizes in Gi only. */}}
       value: auto
     - name: LOOM_WORKERS_PROCESS
       value: inline
+    {{- end }}
+    {{- if and $serves (not $.Values.workers.enabled) }}
+    {{- /* No compiler tier on a web pod that can lead the workers, unless the operator
+    turns one on: the env wins over the settings file, so a name settingsFile sets gets
+    no entry here. With workers.enabled the web pods run no workers, and a "false" would
+    only make them report the workers pods' tiers as off. */}}
+    {{- $settingsFile := $.Values.settingsFile | default dict }}
+    {{- range $name := include "loom.compilerTierNames" $ | fromJsonArray }}
+    {{- $own := or (hasKey $.Values.env $name) (hasKey $settingsFile (trimPrefix "LOOM_" $name | lower)) }}
+    {{- range $.Values.extraEnv }}{{ if eq .name $name }}{{ $own = true }}{{ end }}{{ end }}
+    {{- if not $own }}
+    - name: {{ $name }}
+      value: "false"
+    {{- end }}
+    {{- end }}
     {{- end }}
     {{- if not (hasKey $.Values.env "LOOM_CODE_SCIP_CLANG_JOBS") }}
     # A web pod that leads the workers runs one scip-clang job inside its limits.

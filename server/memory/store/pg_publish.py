@@ -25,6 +25,7 @@ from server.core.ch_writes import batched_insert_settings
 from server.core.error_summary import error_summary
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.store import pg_memory
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
@@ -37,6 +38,7 @@ from server.memory.store.records import tombstone_decision_records
 from server.memory.store.rows import identity_key, next_version
 from server.memory.store.sql import _SEQUENTIAL
 from server.observability import pg_pipeline
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -292,16 +294,45 @@ async def insert_audit_rows(
         )
         stored = {hash_text(h["row_hash"]) for h in have}
         rows = [r for r in rows if r["row_hash"] not in stored]
-    if rows and start_by is not None and time.monotonic() > start_by:
-        raise ClaimExpired
     if not rows:
         return
+    if start_by is not None and time.monotonic() > start_by:
+        raise ClaimExpired
+    await _queue_late_windows(rows, ch)
+    if start_by is not None and time.monotonic() > start_by:
+        raise ClaimExpired
     # Durable in Postgres already: ClickHouse's copy shares a flush with other writes,
     # except one sent under a lease or a claim, which starts and ends within it.
     claim = rmt_carry.under_lease(start_by) if start_by is not None else contextlib.nullcontext()
     with claim:
         await ch.insert("loom.audit_log", rows, settings=batched_insert_settings())
         pg_pipeline.record_insert("audit_log", len(rows))
+
+
+async def _queue_late_windows(rows: Sequence[Mapping[str, Any]], ch: _CHClient) -> None:
+    """Queue the windows of rows that land after the audit verifier may have verified
+    them (a parked row retried by hand, a restore's row published again with the ts of
+    its first commit) for it to verify again. Written before the rows: until they land,
+    Postgres owes them, which keeps the verifier off their windows."""
+    from server.observability.audit import emit_strict
+
+    window = int(settings.audit_checkpoint_window_seconds)
+    closed_by = time.time() - settings.audit_checkpoint_grace_seconds
+    starts = set()
+    for r in rows:
+        ts = r["ts"] if r["ts"].tzinfo else r["ts"].replace(tzinfo=UTC)
+        start = int(ts.timestamp()) // window * window
+        if start + window <= closed_by:
+            starts.add(start)
+    if starts:
+        await emit_strict(
+            REQUEUE_EVENT,
+            org="-",
+            namespace="-",
+            actor="pg-publish",
+            subject={"starts": sorted(starts)},
+            ch=ch,
+        )
 
 
 def document_id(row: Mapping[str, Any]) -> tuple[Any, ...]:

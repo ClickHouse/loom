@@ -37,7 +37,14 @@ from server.memory.api.models_bulk import (
     MemoryBulkSetOutput,
     _BulkSetEntry,
 )
-from server.memory.app import after_write, blacklist_guard, pg_admission, suite_holds, webhooks
+from server.memory.app import (
+    after_write,
+    blacklist_guard,
+    pg_admission,
+    scan_ceiling,
+    suite_holds,
+    webhooks,
+)
 from server.memory.app import standing as row_standing
 from server.memory.app.bulk_rows import (
     _BULK_CARRIED_COLS,
@@ -1436,6 +1443,28 @@ async def handle_memory_bulk_set(
     reinforce: bool = True,
     strict_append: bool = False,
 ) -> MemoryBulkSetOutput:
+    """`_write_batch`, then the namespace's scan-ceiling flag when the batch stored a row,
+    as memory.set flags its write."""
+    out = await _write_batch(
+        input,
+        dry_run=dry_run,
+        conflict_check_cap=conflict_check_cap,
+        reinforce=reinforce,
+        strict_append=strict_append,
+    )
+    if not dry_run and any(r.memory_id for r in out.written):
+        scan_ceiling.flag_write(input.org, input.namespace)
+    return out
+
+
+async def _write_batch(
+    input: MemoryBulkSetInput,
+    *,
+    dry_run: bool,
+    conflict_check_cap: int | None,
+    reinforce: bool,
+    strict_append: bool,
+) -> MemoryBulkSetOutput:
     """One CH insert for all rows; one more for embeddings. Versions are
     each unique (nanosecond) to preserve LWW semantics.
 
@@ -1689,41 +1718,6 @@ async def _type_floor(
         return None
 
 
-async def _batched_peers(
-    input: Any,
-    entry_metas: list[tuple[Any, ...]],
-    pairs: list[tuple[tuple[Any, ...], list[float]]],
-    floors: dict[str, tuple[float, float]],
-) -> dict[int, list[dict[str, Any]]]:
-    """Under `LOOM_MEMORY_BULK_PEER_READ=batched`, the facts' peers read a batch at a time
-    (`conflicts.candidate_rows_many`), keyed by the fact's place in `pairs`; a fact with no
-    entry reads its own. Under `per_fact`, nothing: each fact reads its peers codes-first
-    (`conflicts.nearest_peer_rows`), as memory.set does."""
-    from server.memory.app import conflicts
-    from server.settings import settings
-
-    batch = int(settings.memory_write_candidate_batch)
-    if settings.memory_bulk_peer_read == "per_fact" or batch <= 0 or len(pairs) < 2:
-        return {}
-    items: list[tuple[str, str, list[float], float]] = []
-    for (idx, _t, _x, _k), vec in pairs:
-        entry = entry_metas[idx][0]
-        mt = str(entry.memory_type)
-        reach = floors[mt][1] if mt in floors else 0.0
-        items.append((mt, str(entry.memory_key), vec if mt in floors else [], reach))
-    try:
-        return await conflicts.candidate_rows_many(
-            org=input.org,
-            namespace=input.namespace,
-            items=items,
-            batch=batch,
-            user_id=input.user_id,
-        )
-    except Exception as e:  # noqa: BLE001 — each fact reads its own peers
-        log.warning("bulk_set: batched candidate lookup failed: %s", e)
-        return {}
-
-
 async def _bulk_conflict_verdicts(
     input: Any,
     memory_rows: list[dict[str, Any]],
@@ -1769,10 +1763,10 @@ async def _bulk_conflict_verdicts(
     if not pairs:
         return out
     # The policy and duplicate threshold come from the call's namespace row and each type's
-    # floor is read once; a value not read here is read by each fact's check.
+    # floor is read once; a value not read here is read by each fact's check. Each fact
+    # reads its own peers, as memory.set does.
     policy = _row_policy(ns_row)
     dup_threshold = None
-    prefetched: dict[int, list[dict[str, Any]]] = {}
     # Under append_only no fact reads peers (`check_on_commit` answers clear first), and
     # the Postgres gap check reads its own reach.
     if policy != APPEND_ONLY_POLICY:
@@ -1784,15 +1778,13 @@ async def _bulk_conflict_verdicts(
                 floor := await _type_floor(input.org, input.namespace, mt, ns_row=ns_row)
             ):
                 floors[mt] = floor
-        prefetched = await _batched_peers(input, entry_metas, pairs, floors)
 
-    async def _one(idx: int, vec: list[float], candidate_rows: list[dict[str, Any]] | None) -> None:
+    async def _one(idx: int, vec: list[float]) -> None:
         entry, serialized, _t, _e, _x = entry_metas[idx]
         floor = floors.get(str(entry.memory_type))
         async with sem:
             try:
                 out[idx] = await check_on_commit(
-                    candidate_rows=candidate_rows,
                     resolved_policy=policy,
                     resolved_threshold=floor[0] if floor else None,
                     resolved_duplicate_threshold=dup_threshold,
@@ -1815,8 +1807,7 @@ async def _bulk_conflict_verdicts(
                 degradations.partial("memory", "conflict_unchecked", e)
                 log.warning("bulk_set: conflict check failed for %r: %s", entry.memory_key, e)
 
-    jobs = [_one(idx, vec, prefetched.get(j)) for j, ((idx, *_), vec) in enumerate(pairs)]
-    await asyncio.gather(*jobs)
+    await asyncio.gather(*(_one(idx, vec) for (idx, *_), vec in pairs))
     return out
 
 

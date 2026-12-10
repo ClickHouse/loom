@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
 import { curatorStatus, type CuratorOpinion } from "../../api/curator";
 import { toast, toastError } from "../../components/Toast";
-import type { MemoryById, MemoryProposal, SuiteChecks } from "../../api";
+import type { MemoryById, MemoryProposal, ProposalCitationCheck, SuiteChecks } from "../../api";
+import { FOUND_NOTE } from "../../lib/citationReasons";
 import { useStore } from "../../lib/state";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { axeViolations } from "../../test/axe";
@@ -29,8 +30,12 @@ vi.mock("../../api/suiteResults", () => ({
   getSuiteAt: vi.fn(),
 }));
 
-// The read of the model's opinions, which the panel makes for a role that reaches it.
-vi.mock("../../api/curator", () => ({ curatorStatus: vi.fn() }));
+// The read of the model's opinions, which the panel makes for a role that reaches it. How
+// the answer is read by proposal stays the module's own.
+vi.mock("../../api/curator", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/curator")>()),
+  curatorStatus: vi.fn(),
+}));
 
 const P: MemoryProposal = {
   content_sha256: "a".repeat(64),
@@ -527,7 +532,6 @@ describe("ProposalsPanel", () => {
     // Titles no client could hold: the words on screen are the server's.
     verdict: { code: "does_not_fit", title: "Does not fit, the server says" },
     reason: { code: "not_durable", title: "True for one task only" },
-    earlier_guide: false,
     ...over,
   });
   const opinionLine = (key: string) =>
@@ -568,7 +572,7 @@ describe("ProposalsPanel", () => {
     const said = fact(dialog, "Model opinion");
     expect(said).toHaveTextContent("Does not fit, the server says. True for one task only.");
     expect(said).toHaveTextContent("An opinion is not evidence.");
-    expect(said).not.toHaveTextContent("earlier guide");
+    expect(said).not.toHaveTextContent("Needs a new opinion");
     const dialogAdvice = fact(dialog, "Advice");
     expect(dialogAdvice).not.toHaveTextContent("Does not fit");
     expect(dialogAdvice.compareDocumentPosition(said) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -586,16 +590,42 @@ describe("ProposalsPanel", () => {
     expect(within(dialog).queryByText("Model opinion")).toBeNull();
   });
 
-  it("says when the opinion was given under an earlier guide", async () => {
+  it("a withheld opinion shows the reason and no verdict", async () => {
+    // Fails when a proposal whose opinion stopped applying looks like one no model was
+    // asked about, or when the row or the review still shows what the model said.
+    const plain: MemoryProposal = { ...P, memory_id: "m2", memory_key: "standup_time" };
+    // Words no client could hold: the reason on screen is the server's.
+    const withheld = [{ memory_id: "m1", reason: "proposal_changed", title: "Text changed, the server says" }];
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [], withheld } });
+    await show([P, plain]);
+    await waitFor(() =>
+      expect(opinionLine("deploy_window")).toHaveTextContent(/^Needs a new opinion: Text changed, the server says$/),
+    );
+    // A proposal with neither a verdict nor an entry shows nothing.
+    expect(opinionLine("standup_time")).toBeNull();
+    const dialog = await open();
+    const said = fact(dialog, "Model opinion");
+    expect(said).toHaveTextContent(/Needs a new opinion\. Text changed, the server says\.$/);
+    expect(said).not.toHaveTextContent("Does not fit");
+    expect(within(dialog).queryByText(/not evidence/)).toBeNull();
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it("an older replica's earlier-guide item reads as withheld", async () => {
+    // A server one release behind serves the opinion in `items`, marked `earlier_guide`,
+    // and sends no `withheld` list. Fails when its verdict is shown: it answers a guide the
+    // namespace no longer has.
     vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [opinion("m1", { earlier_guide: true })] } });
     await show([P]);
     await waitFor(() =>
-      expect(opinionLine("deploy_window")).toHaveTextContent(
-        /^Model opinion: Does not fit, the server says\. Given under an earlier guide\.$/,
-      ),
+      expect(opinionLine("deploy_window")).toHaveTextContent(/^Needs a new opinion: Guide changed since opinion$/),
     );
-    const said = fact(await open(), "Model opinion");
-    expect(said).toHaveTextContent("Given under an earlier guide. An opinion is not evidence.");
+    const dialog = await open();
+    const said = fact(dialog, "Model opinion");
+    expect(said).toHaveTextContent(/Needs a new opinion\. Guide changed since opinion\.$/);
+    expect(said).not.toHaveTextContent("Does not fit");
+    expect(said).not.toHaveTextContent("True for one task only");
+    expect(within(dialog).queryByText(/not evidence/)).toBeNull();
   });
 
   it("leaves the rows as they are when the opinions cannot be read", async () => {
@@ -762,6 +792,59 @@ describe("ProposalsPanel", () => {
     for (const stored of [...names, "copied_from", "copy_rule", "shared@3"]) {
       expect(line.textContent).not.toContain(stored);
     }
+  });
+
+  // Fails when the Source row is missing from the review, stands anywhere but after the
+  // copy origin, or the reason the server gave for an unreadable source is not a chip.
+  it("the review shows the source after the copy origin", async () => {
+    const state = "unavailable" as const;
+    const gone = { source_class: "extracted", kind: "conversation", refs: [], state };
+    const reasons = [
+      { code: "untested", title: "No graded run relied on it" },
+      { code: "source_unavailable", title: "Source cannot be read" },
+    ];
+    const copy = { copied_from: "field-notes", copy_rule: "shared@3" };
+    await show([{ ...P, ...copy, source: gone, advice: "", advice_reasons: reasons }]);
+    // The reason is a chip of the list row, in the server's words.
+    expect(screen.getByRole("table")).toHaveTextContent("Source cannot be read");
+    const dialog = await open();
+    expect(fact(dialog, "Copied from").nextElementSibling).toHaveTextContent(/^Source$/);
+    expect(fact(dialog, "Source")).toHaveTextContent(
+      "A conversation. Cannot be read: it no longer exists, or you may not read it.",
+    );
+    expect(fact(dialog, "Source").nextElementSibling).toHaveTextContent(/^Proposed by$/);
+    expect(fact(dialog, "Advice")).toHaveTextContent("Source cannot be read");
+  });
+
+  // Fails when the reason the server gave for text another key also holds is not a chip
+  // of the row and of the review, when the Same text row is missing or stands anywhere
+  // but after the source, or when its link does not open the other key's review.
+  it("the row shows the reason chip the server sent", async () => {
+    const reasons = [
+      { code: "untested", title: "No graded run relied on it" },
+      { code: "same_text_pending", title: "Same text also proposed" },
+    ];
+    const none = { source_class: "", kind: "manual", refs: [], state: "not_recorded" as const };
+    const first = { ...P, source: none, advice: "" as const, advice_reasons: reasons };
+    const other = { ...first, memory_id: "m2", memory_key: "deploy_day", same_text_keys: [P.memory_key] };
+    await show([{ ...first, same_text_keys: ["deploy_day"], same_text_total: 1 }]);
+    expect(screen.getByRole("table")).toHaveTextContent("Same text also proposed");
+    const dialog = await open();
+    expect(fact(dialog, "Advice")).toHaveTextContent("Same text also proposed");
+    expect(fact(dialog, "Source").nextElementSibling).toHaveTextContent(/^Same text$/);
+    expect(fact(dialog, "Same text")).toHaveTextContent("Also proposed under deploy_day");
+    // The link names the other key in the address, and the read by key opens its review.
+    listed = [first, { ...other, same_text_total: 1 }];
+    vi.mocked(api.listProposals).mockResolvedValue({ proposals: [listed[1]], total: 1 });
+    await userEvent.click(within(dialog).getByRole("button", { name: "deploy_day" }));
+    await waitFor(() =>
+      expect(fact(screen.getByRole("dialog", { name: "Review proposal" }), "Key")).toHaveTextContent("deploy_day"),
+    );
+    expect(api.listProposals).toHaveBeenLastCalledWith(SCOPE, expect.objectContaining({ keys: ["deploy_day"] }));
+    expect(address()).toBe(`${HOME}&key=deploy_day`);
+    expect(fact(screen.getByRole("dialog", { name: "Review proposal" }), "Same text")).toHaveTextContent(
+      `Also proposed under ${P.memory_key}`,
+    );
   });
 
   it("omits the line when the server names no rule's run", async () => {
@@ -2085,5 +2168,234 @@ describe("the Suite checks column", () => {
     cleanup();
     await show([row("lesson_deploy", null)], 1, ["memory.proposals: usage_unread (RuntimeError)"]);
     expect(screen.queryByRole("columnheader", { name: "Suite checks" })).toBeNull();
+  });
+});
+
+describe("a proposal's citations", () => {
+  /** A proposal's own check: two quotes found and one whose document changed since. */
+  const OWN: ProposalCitationCheck = {
+    checked: true,
+    verdict_counts: { found: 2, not_in_cited_revision: 0, unchecked: 1 },
+    reason_counts: { superseded: 1 },
+    documents: [
+      { key: "handbook/returns.md", revision: 3, verdict: "found", reason: "" },
+      { key: "handbook/<b>refunds</b>.md", revision: 2, verdict: "unchecked", reason: "superseded" },
+    ],
+  };
+  /** What a page's check answers for a proposal it did not reach. */
+  const UNREACHED: ProposalCitationCheck = { checked: false, reason: "over_budget" };
+  /** `P` as a list row whose citations the page's check did not reach. */
+  const CITING: MemoryProposal = { ...P, citation_check: UNREACHED };
+  const OWN_LINE = "2 found, 1 unchecked (the document changed since)";
+
+  /** Renders the panel over `rows`; a read by key answers what `keyed` returns for it. */
+  async function showCiting(rows: MemoryProposal[], keyed: (key: string) => Promise<Listed>) {
+    listed = rows;
+    vi.mocked(api.listProposals).mockImplementation((_id, opts) =>
+      opts?.keys ? keyed(opts.keys[0]) : Promise.resolve({ proposals: rows, total: rows.length }),
+    );
+    render(<ProposalsPanel />);
+    await screen.findAllByText(rows[0].memory_key);
+  }
+
+  /** The reads by key the panel sent, each as the keys it named. */
+  const keyReads = () =>
+    vi
+      .mocked(api.listProposals)
+      .mock.calls.map(([, opts]) => opts?.keys)
+      .filter((keys) => keys !== undefined);
+
+  it("the review dialog reads the proposal by key and shows its own counts", async () => {
+    // Fails when the dialog shows the list row's state, or sends no read by key.
+    const row = { ...CITING, advice: "accept" as const, advice_reasons: [READY] };
+    await showCiting([row], async () => ({ proposals: [{ ...row, citation_check: OWN }], total: 1 }));
+    // The row says what the page's check did, under the advice it leaves as it is.
+    const line = screen.getByTestId("proposal-citations");
+    expect(line).toHaveTextContent(/^Citations: not checked on this page$/);
+    expect(screen.getByText("Ready to accept").compareDocumentPosition(line)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.getByRole("checkbox", { name: "Select deploy_window" })).toBeInTheDocument();
+    expect(keyReads()).toEqual([]);
+    const dialog = await open();
+    expect(keyReads()).toEqual([["deploy_window"]]);
+    const citations = fact(dialog, "Citations");
+    await within(citations).findByText(OWN_LINE);
+    expect(citations).not.toHaveTextContent("not checked");
+    expect(within(citations).getByText(FOUND_NOTE)).toBeInTheDocument();
+    // After the advice, as in the row.
+    expect(fact(dialog, "Advice").compareDocumentPosition(citations)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    // Each cited document the reader can read: its key as text, its revision and how it reads.
+    const [found, changed] = within(citations).getAllByRole("listitem");
+    expect(found).toHaveTextContent(/^handbook\/returns\.mdrevision 3found$/);
+    expect(changed).toHaveTextContent("handbook/<b>refunds</b>.mdrevision 2unchecked (the document changed since)");
+    expect(changed.querySelector("b")).toBeNull();
+    expect(within(citations).queryByText("A document you cannot read is counted and not named.")).toBeNull();
+    expect(await axeViolations(dialog)).toEqual([]);
+  });
+
+  it("a review opened from the address sends no second read", async () => {
+    // Fails when the review asks again for what the read that found the proposal answered.
+    const own = { ...P, citation_check: OWN };
+    showLinked("deploy_window", [CITING], { proposals: [own], total: 1 });
+    const dialog = await screen.findByRole("dialog", { name: "Review proposal" });
+    await within(dialog).findByText("The complete proposal text");
+    expect(fact(dialog, "Citations")).toHaveTextContent(OWN_LINE);
+    expect(keyReads()).toEqual([["deploy_window"]]);
+  });
+
+  it("a failed citation read says so and leaves Accept available", async () => {
+    // Fails when a read that failed shows a count or a zero, or holds the decision.
+    await showCiting([CITING], async () => {
+      throw new Error("unreachable");
+    });
+    const dialog = await open();
+    const citations = fact(dialog, "Citations");
+    await within(citations).findByText("could not be read. Close and open the review again.");
+    expect(citations.textContent).not.toMatch(/\d/);
+    expect(within(dialog).getByRole("button", { name: "Accept reviewed fact" })).toBeEnabled();
+    expect(within(dialog).getByRole("button", { name: "Reject" })).toBeEnabled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Accept reviewed fact" }));
+    await waitFor(() => expect(api.decideProposals).toHaveBeenCalledTimes(1));
+  });
+
+  it("a proposal with too many citations to check alone says so and shows no count", async () => {
+    // Fails when the review of a proposal no check can take shows the row's words for a
+    // page, a count or a zero.
+    await showCiting([CITING], async () => ({ proposals: [CITING], total: 1 }));
+    const dialog = await open();
+    const citations = fact(dialog, "Citations");
+    await within(citations).findByText("not checked. Too many citations to check at once.");
+    expect(citations.textContent).not.toMatch(/\d/);
+    expect(within(citations).queryByText(FOUND_NOTE)).toBeNull();
+  });
+
+  it.each<[string, Listed]>([
+    ["ran no check", { proposals: [{ ...P, citation_check: { checked: false, reason: "unavailable" } }], total: 1 }],
+    ["lists the proposal no more", { proposals: [], total: 0 }],
+  ])("a read by key that %s says the citations could not be read", async (_how, answer) => {
+    // Fails when a check the server could not run is worded as too many citations, or a
+    // proposal decided meanwhile keeps the row's state.
+    await showCiting([CITING], async () => answer);
+    const dialog = await open();
+    await within(fact(dialog, "Citations")).findByText("could not be read. Close and open the review again.");
+  });
+
+  it("a document's line counts its quotes not found at the write and names another namespace", async () => {
+    // Fails when a document one of whose quotes was not found reads as found alone, or a
+    // document of another namespace is listed by a bare key.
+    const partly: ProposalCitationCheck = {
+      checked: true,
+      verdict_counts: { found: 2, not_in_cited_revision: 1, unchecked: 0 },
+      reason_counts: {},
+      documents: [
+        { namespace: "team", key: "runbooks/deploys.md", revision: 4, verdict: "found", reason: "", missed: 1 },
+        { namespace: "handbook", key: "returns.md", revision: 3, verdict: "found", reason: "", missed: 0 },
+      ],
+    };
+    await showCiting([CITING], async () => ({ proposals: [{ ...P, citation_check: partly }], total: 1 }));
+    const citations = fact(await open(), "Citations");
+    await within(citations).findByText("2 found, 1 not in the cited revision");
+    const [own, other] = within(citations).getAllByRole("listitem");
+    expect(own).toHaveTextContent(/^runbooks\/deploys\.mdrevision 4found, 1 not in the cited revision$/);
+    expect(other).toHaveTextContent(/^returns\.mdin namespace handbookrevision 3found$/);
+  });
+
+  it("a document the reader cannot read is counted and not named", async () => {
+    // Fails when the count of an unreadable document is dropped, or the review does not
+    // say why the documents listed are fewer than the citations counted.
+    const hidden: ProposalCitationCheck = {
+      checked: true,
+      verdict_counts: { found: 1, not_in_cited_revision: 0, unchecked: 1 },
+      reason_counts: { unreadable: 1 },
+      documents: [{ key: "handbook/returns.md", revision: 3, verdict: "found", reason: "" }],
+    };
+    await showCiting([CITING], async () => ({ proposals: [{ ...P, citation_check: hidden }], total: 1 }));
+    const citations = fact(await open(), "Citations");
+    await within(citations).findByText("1 found, 1 unchecked (you cannot read the document)");
+    expect(within(citations).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(citations).getByText("A document you cannot read is counted and not named.")).toBeInTheDocument();
+  });
+
+  it("a row without citations sends no by-key read", async () => {
+    // Fails when a namespace whose proposals cite nothing makes a request it did not make,
+    // or draws a Citations line or row.
+    const older = { ...SECOND };
+    await showCiting([{ ...P, citation_check: null }, older], async () => ({ proposals: [], total: 0 }));
+    expect(screen.queryByTestId("proposal-citations")).toBeNull();
+    for (const key of [P.memory_key, SECOND.memory_key]) {
+      const dialog = await open(key);
+      expect(within(dialog).queryByText("Citations", { selector: "dt" })).toBeNull();
+      await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
+    expect(keyReads()).toEqual([]);
+  });
+
+  it("an answer for a review that was closed is dropped", async () => {
+    // Fails when the counts of a review closed before its read answered are drawn in the
+    // review opened after it.
+    const second: MemoryProposal = { ...SECOND, citation_check: UNREACHED };
+    const reads = new Map<string, (answer: Listed) => void>();
+    await showCiting([CITING, second], (key) => new Promise<Listed>((resolve) => void reads.set(key, resolve)));
+    const first = await open();
+    // While the read is out the row says so, in a live region, and shows no count.
+    expect(within(fact(first, "Citations")).getByRole("status")).toHaveTextContent(/^reading…$/);
+    await userEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const dialog = await open(second.memory_key);
+    await act(async () => reads.get(P.memory_key)?.({ proposals: [{ ...P, citation_check: OWN }], total: 1 }));
+    expect(fact(dialog, "Key")).toHaveTextContent(second.memory_key);
+    expect(fact(dialog, "Citations")).toHaveTextContent(/^reading…$/);
+    const own: ProposalCitationCheck = { checked: true, verdict_counts: { found: 4 } };
+    await act(async () =>
+      reads.get(second.memory_key)?.({ proposals: [{ ...second, citation_check: own }], total: 1 }),
+    );
+    expect(within(fact(dialog, "Citations")).getByRole("status")).toHaveTextContent(/^4 found$/);
+    // The text read beside the citations is still on screen.
+    expect(within(dialog).getByText("The complete proposal text")).toBeInTheDocument();
+  });
+
+  it.each<[string, Listed | Error]>([
+    ["a failure", new Error("unreachable")],
+    ["older counts", { proposals: [{ ...P, citation_check: OWN }], total: 1 }],
+  ])("%s that answers late for an earlier opening of the same row is dropped", async (_what, late) => {
+    // Fails when a row opened, closed and opened again shows what its first opening read,
+    // which answers after the second's: the list keeps one object for the row.
+    const reads: { resolve: (answer: Listed) => void; reject: (e: Error) => void }[] = [];
+    await showCiting([CITING], () => new Promise<Listed>((resolve, reject) => void reads.push({ resolve, reject })));
+    const first = await open();
+    await userEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const dialog = await open();
+    expect(reads).toHaveLength(2);
+    const own: ProposalCitationCheck = { checked: true, verdict_counts: { found: 4 } };
+    await act(async () => reads[1].resolve({ proposals: [{ ...P, citation_check: own }], total: 1 }));
+    const line = within(fact(dialog, "Citations")).getByRole("status");
+    expect(line).toHaveTextContent(/^4 found$/);
+    await act(async () => (late instanceof Error ? reads[0].reject(late) : reads[0].resolve(late)));
+    expect(line).toHaveTextContent(/^4 found$/);
+    expect(within(fact(dialog, "Citations")).queryAllByRole("listitem")).toHaveLength(0);
+  });
+
+  it("a text read that fails late for an earlier opening of the same row is dropped", async () => {
+    // Fails when the failure of the first opening's read replaces the text the second
+    // opening read, and holds both decisions.
+    const reads: { resolve: (row: MemoryById) => void; reject: (e: Error) => void }[] = [];
+    vi.mocked(api.getMemoryById).mockImplementation(
+      () => new Promise<MemoryById>((resolve, reject) => void reads.push({ resolve, reject })),
+    );
+    await show([P]);
+    await userEvent.click(screen.getByRole("button", { name: P.memory_key }));
+    const first = await screen.findByRole("dialog", { name: "Review proposal" });
+    await userEvent.click(within(first).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: P.memory_key }));
+    const dialog = await screen.findByRole("dialog", { name: "Review proposal" });
+    expect(reads).toHaveLength(2);
+    await act(async () => reads[1].resolve(whole(P)));
+    expect(within(dialog).getByText("The complete proposal text")).toBeInTheDocument();
+    await act(async () => reads[0].reject(new Error("unreachable")));
+    expect(within(dialog).getByText("The complete proposal text")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Accept reviewed fact" })).toBeEnabled();
   });
 });

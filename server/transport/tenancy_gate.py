@@ -38,7 +38,8 @@ log = logging.getLogger(__name__)
 
 # The routes that act in the caller's org (the route census's `token`): the token's, or
 # on two of them the sign-up org (`acting_org`).
-_TOKEN_ORG_ROUTES = frozenset({"/v1/assistant/chat/completions"})
+ASSISTANT_PATH = "/v1/assistant/chat/completions"
+_TOKEN_ORG_ROUTES = frozenset({ASSISTANT_PATH})
 _TOKEN_ORG_PREFIXES = ("/scim/v2/Groups", "/v1/me/")
 
 
@@ -91,7 +92,9 @@ class TenancyMiddleware:
             # gets the error's kind; the text is logged.
             from server.observability.metrics import record_auth_refusal
 
-            record_auth_refusal(e, transport="http")
+            # The assistant's answers count as assistant.ask's requests; the rest are other.
+            surface = "op" if path == ASSISTANT_PATH else "other"
+            record_auth_refusal(e, transport="http", surface=surface)
             kind = shown_unauthenticated(log, "tenancy middleware", e)
             message = f"this server cannot judge the token yet ({kind}); retry shortly"
             await _refuse(

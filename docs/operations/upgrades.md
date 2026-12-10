@@ -35,9 +35,22 @@ The journal, numbering, runner directives and the rules for writing a migration 
 - **Mutations.** A file is recorded only once its mutations are done. A failed mutation,
   or one running past `LOOM_MIGRATE_MUTATION_WAIT_S` (default 600), fails the file and
   stops the boot with the file named in the log.
-- **Key changes.** A migration that changes a sort or partition key rebuilds an empty
-  table itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py`
-  for that table before the deploy; the strict dry run catches it.
+- **Key changes.** A migration that changes a sort or partition key rebuilds an empty table
+  itself and fails the boot on one with rows. Run `scripts/ops/table_rebuild.py` for that
+  table before the deploy; the strict dry run catches it. Loom Lite copies the rows at boot
+  instead: the boot takes time in proportion to the table and needs free disk about its
+  size ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
+- **Postgres files under a running vacuum.** Under the Postgres authority each file of
+  `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
+  five times, about 35 s in all. A file that changes a table's storage parameters
+  (`023` to `026`, the vacuum settings of the swept tables) waits for a lock an
+  anti-wraparound vacuum of that table holds and does not yield. A process that boots
+  during such a vacuum fails its Postgres migrate after about 35 s, naming the table, and
+  exits; it restarts and fails the same way until the vacuum ends
+  (`pg_stat_progress_vacuum` shows it). The files before it stay applied, so the next
+  boot resumes at the one that failed. During a rolling upgrade the new pods do not
+  become ready and the old build keeps serving. Nothing has to be undone: wait for the
+  vacuum, or retry the boot.
 - **Fresh install.** A fresh install and an upgrade are one path: the server replays
   whatever the ledger lacks. On an empty database that is the whole journal and takes a
   few minutes.
@@ -101,6 +114,19 @@ upgrade does not make older writers participate in those fences
    A rollback to writers without fences loses this guarantee; remove settings those
    builds do not accept before starting them.
 
+## The org registry
+
+On a [cell](../architecture/cells.md#the-org-directory) of a router, the router migrates
+first (`loom router migrate`), then the cells. Until every router replica runs the new build
+the org ops answer 503, and a name that is another spelling of a placed org can still be
+placed. Setting `LOOM_ORG_REGISTRY_REQUIRED=true` makes the registry required once every
+live process of the cell runs its gate and the `org_backfill` worker has registered the orgs
+placed there; `loom doctor`'s `org_registry_switch` line says when `backfilled_at` is set.
+Between the switch and that line's `required and backfilled`, run no org-writing CLI
+command: a CLI connected before `required_at` is not covered by the closing pass's wait.
+Once required, the registry stays required, and a build below the gate's migration (166)
+must not start again on the cell: `loom doctor` names such a process.
+
 ## Upgrade procedure
 
 1. Read the release's [GitHub Release](https://github.com/ClickHouse/loom/releases) notes
@@ -150,10 +176,13 @@ upgrade does not make older writers participate in those fences
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 14). The command
-   deletes two things in each erasure's scope: orphan row links (rows of
+   deletes three things in each erasure's scope: orphan row links (rows of
    `entity_triple_rows` and `entity_edge_rows` whose memory has no live row and no row
-   written since the erasure's census) and read receipts that landed after that census
-   ([read receipts](../architecture/read-receipts.md#erasure)). Without `--resume` it
+   written since the erasure's census), read receipts that landed after that census
+   ([read receipts](../architecture/read-receipts.md#erasure)), and the rows of the
+   history of shared copies stamped before that census, which an old replica's erasure
+   left ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158). Without
+   `--resume` it
    counts them and exits 1 if any are left. Data written after the erasure stays. A run
    that stops on a store error has not checked the erasures after it
    ([maintenance](./maintenance.md#erasure)).
@@ -344,9 +373,10 @@ upgrade does not make older writers participate in those fences
     - with `LOOM_CELL` unset, `USAGE` on schema `loom`, `SELECT` on `loom.cell_first`,
       `loom.tenancy_mode` and `loom.authority`, `SELECT (updated_at)` on `loom.cell_self`
       and `SELECT (since)` on `loom.tenancy` (the column grants keep the fingerprints and
-      the orgs out of its reach), and a `CONNECTION LIMIT` at least `LOOM_PG_POOL_MAX_SIZE`
-      times the number of such commands that run at once, since each opens its own pool for
-      its writes (the state read retries a full limit briefly, then refuses);
+      the orgs out of its reach), and a `CONNECTION LIMIT` at least what one process can
+      open ([connection budget](postgres.md#connection-budget)) times the number of such
+      commands that run at once, since each opens its own pool and sessions for its writes
+      (the state read retries a full limit briefly, then refuses);
     - with `LOOM_CELL` set, the same with `SELECT` on `loom.cell_self` and `loom.tenancy`
       in full, and, to record a new org while the first cell is `recording`, `INSERT` on
       `loom.tenancy` and `UPDATE (since)` on `loom.tenancy_mode`; revoke both with

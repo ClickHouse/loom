@@ -3,8 +3,10 @@
 The companion runs outside the Loom service. It executes approved reads through
 remote Streamable HTTP MCP servers. It accepts anonymous connections and
 preissued bearer tokens bound to an approved resource audience and origin. It
-does not run local server commands, acquire OAuth grants, refresh tokens or
-infer read operations from tool descriptions. Resources and operator-approved
+does not run local server commands or infer read operations from tool
+descriptions, and it acquires and refreshes a token only through
+[a profile's reviewed authorization block](#a-persons-own-authorization).
+Resources and operator-approved
 tool mappings use the same size, request, schema and deadline bounds.
 
 The worker package contains no Loom server, database client or indexing code.
@@ -578,9 +580,45 @@ it ends the authorizations in flight and no stored connection.
 A read and an enrollment of an `oauth` record load its token record after the
 binding record, and use the stored access token with the record's audience. The
 profile must carry an authorization block and have that audience, else the
-answer is `denied`; a token record that is missing, deleted, destroyed or past
-its `expires_at` answers `reconnect`. The recheck before each upstream request
-reads the binding record alone.
+answer is `denied`; a token record that is missing, deleted or destroyed
+answers `reconnect`, and so does one past its `expires_at` that holds no
+`refresh_token`. The recheck before each upstream request reads the binding
+record alone.
+
+**The refresh.** A read, an access check and an enrollment refresh a token
+record they load when it holds a `refresh_token` and has 60 seconds or less to
+its `expires_at`, or is past it. The worker sends one `POST` to the block's
+`token_endpoint` with the form fields `grant_type=refresh_token`,
+`refresh_token` and `resource`, no `scope`, and the client authentication,
+address rule and reply check of the finish, within 10 seconds. A grant that
+names another organization or profile than the binding record is `denied`
+before the token record is loaded, a read and an enrollment alike, so no other
+profile's endpoint is sent the refresh token. A refresh rewrites the token
+record alone, over the version the load read, and never the binding record, so
+the connection's generation, the Loom account and its sources stay as they are.
+There are three outcomes:
+
+- A reply that passes the check is stored, and the read goes on with the new
+  token: the reply's `access_token` and expiry, and its `refresh_token` and
+  `scope` where it names them, else the stored ones.
+- A `400` whose JSON body has `error` equal to `invalid_grant` ends the grant.
+  The worker rewrites the token record expired and without its refresh token,
+  so this load and every later one answer `reconnect` without calling the
+  endpoint, and the person authorizes again.
+- Any other reply, a redirect, a connection failure and a slow endpoint write
+  nothing: a token that has not expired is used, and an expired one answers
+  `unavailable`.
+
+A write the mount refuses because another replica wrote first is dropped: the
+load uses the record that is stored, and answers `reconnect` when that record
+has expired or is gone. A process runs one refresh a connection at a time, and
+loads that arrive meanwhile wait for it. The refresh runs apart from the read
+that started it, so a token the endpoint rotated is stored even when that read
+has timed out. Two replicas that refresh one token in the same instant present
+the same refresh token: against an authorization server that revokes a refresh
+token presented twice, that can cost the person one reconnect. A record without
+a refresh token is used until its `expires_at` and answers `reconnect` after
+it.
 
 **The mount policy.** Give the token of a worker with a block `create`, `update`
 and `read` on `<mount>/data/<worker id>/*`, and `delete` on

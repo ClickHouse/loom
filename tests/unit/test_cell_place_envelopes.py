@@ -227,7 +227,7 @@ async def route_response(monkeypatch, name, attempt, body, operator):
         assert actual_name == name
         return "inert-cell-credential"
 
-    monkeypatch.setattr(router, "_authenticated", authenticated)
+    monkeypatch.setattr(router, "authenticated", authenticated)
     monkeypatch.setattr(router, "placements", SimpleNamespace(admit=lambda name: True))
     raw = httpx.Request("POST", "http://inert.test", json=body).content
     scope = {

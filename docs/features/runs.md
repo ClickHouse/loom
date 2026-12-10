@@ -271,6 +271,14 @@ curl -sX POST "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $LO
   -d '{"org":"acme","namespace":"support","query":"refund policy for annual plans"}'
 ```
 
+A document read under a token narrowed to a user or a session whose read scope does not
+resolve is listed under the run its request carries, like any read: `knowledge.search`
+and `knowledge.get` take no user and no session, so the read is served and its receipt
+names the token's subject and no end user
+([a read scope that does not resolve](../architecture/read-receipts.md#a-read-scope-that-does-not-resolve)).
+Every end user served through that token is one reader of the document. Over MCP such
+a read joins no session run and is listed under none.
+
 ### A run opened in an MCP session
 
 A run opened with `run.begin` in an MCP session names the session's run in
@@ -507,11 +515,13 @@ A retraction reaches only labels that carry a principal, never the server's own 
 events (recalls, an answer's citations); a label with no principal stamped on it is out of
 reach. It leaves:
 
-- the `evidence_count` and `recall_count` kept on the memory row, which only ever grow and
-  which the list score reads. `memory.get` shows the usage totals' evidence count instead
-  while it is above zero, so it drops as labels are retracted, and shows the row's count
-  again (the most it reached, plus one for the write) once a retraction brings the
-  totals to zero;
+- the `evidence_count` and `recall_count` kept on the memory row, the counts of its last
+  write. A read serves the greater of the row's evidence count and one more than the usage
+  totals', so the evidence count that `memory.get` serves drops as labels are retracted,
+  and the list score's at the usage fold's next pass, down to the row's. A row written
+  with folded counts keeps them as that floor: a row an older server's usage fold raised,
+  and under the Postgres authority each revision built from a head, which carries the
+  head's folded counts into its row;
 - a quarantine that negative outcomes triggered;
 - the run row's `memories_used`, and the procedure runs `run.complete` recorded from it;
 - a label still in another server process's write buffer, which lands within a second, and

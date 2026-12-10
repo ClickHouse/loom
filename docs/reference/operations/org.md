@@ -8,6 +8,66 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 <!-- prettier-ignore-start -->
 
+## `org.create`
+
+Create an active org on the first cell.
+
+`POST /v1/org.create` · not served over MCP · role `platform_admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `name` | `str` | required | The new org's name: a DNS label, 1 to 63 of a-z, 0-9 and '-', starting and ending with a letter or digit, not starting with 'xn--'. |
+| `display_name` | `str` | `''` | The name shown for the org; empty shows `name`. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The org's name. |
+| `state` | `str` | `active`. |
+| `display_name` | `str` | The name shown for the org. |
+| `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
+| `origin` | `str` | What made the row: `admin` (org.create), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
+| `cell` | `str` | The cell the org is placed on. |
+| `version` | `int` | The row's version, which org.update names. |
+| `created_at` | `str` | When the row was written (ISO 8601). |
+| `updated_at` | `str` | When the row last changed (ISO 8601). |
+
+## `org.get`
+
+`POST /v1/org.get` · not served over MCP · role `platform_admin` · idempotent
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `name` | `str` | required | The org's name. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The org's name. |
+| `state` | `str` | `active`. |
+| `display_name` | `str` | The name shown for the org. |
+| `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
+| `origin` | `str` | What made the row: `admin` (org.create), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
+| `cell` | `str` | The cell the org is placed on. |
+| `version` | `int` | The row's version, which org.update names. |
+| `created_at` | `str` | When the row was written (ISO 8601). |
+| `updated_at` | `str` | When the row last changed (ISO 8601). |
+
+## `org.list`
+
+`POST /v1/org.list` · not served over MCP · role `platform_admin` · idempotent
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `cursor` | `str` | `''` | `next_cursor` of the previous page. |
+| `limit` | `int` | `100` | Rows per page. |
+| `state` | `str \| None` | `None` | Only orgs in this state. |
+| `cell` | `str \| None` | `None` | Only orgs on this cell. |
+| `origin` | `Literal['admin', 'backfill', 'config'] \| None` | `None` | Only orgs of this origin. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `orgs` | `list[Org]` | The page, in name order. |
+| `next_cursor` | `str` | Pass as `cursor` for the next page; empty at the end. |
+
 ## `org.model_calls`
 
 The org's current setting; enabled and unlocked when it was never set.
@@ -50,5 +110,29 @@ Switch the org's model calls off or on.
 | `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set; while off, when it was switched off, whatever else changed since. |
 | `locked` | `bool` | Whether a platform admin locked the setting: its admins cannot switch it on. |
 | `locked_by` | `str` | The platform admin who set the lock; "" when unlocked. |
+
+## `org.update`
+
+Rename an org's display name, at its version.
+
+`POST /v1/org.update` · not served over MCP · role `platform_admin` · idempotent · audited
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `name` | `str` | required | The org's name. |
+| `version` | `int` | required | The version org.get or org.list answered: a row changed since answers 409 `PRECONDITION_FAILED`. |
+| `display_name` | `str` | required | The new display name. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The org's name. |
+| `state` | `str` | `active`. |
+| `display_name` | `str` | The name shown for the org. |
+| `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
+| `origin` | `str` | What made the row: `admin` (org.create), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
+| `cell` | `str` | The cell the org is placed on. |
+| `version` | `int` | The row's version, which org.update names. |
+| `created_at` | `str` | When the row was written (ISO 8601). |
+| `updated_at` | `str` | When the row last changed (ISO 8601). |
 
 <!-- prettier-ignore-end -->

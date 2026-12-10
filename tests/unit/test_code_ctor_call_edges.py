@@ -29,7 +29,6 @@ import pytest
 pytest.importorskip("tree_sitter_cpp")
 
 from server.code.app.symbol import dispatch, verify
-from server.code.app.ttl_cache import clear_all
 from server.code.domain.extract.edges_treesitter import (
     _arity_ok,
     collect_call_names,
@@ -39,6 +38,7 @@ from server.code.domain.extract.edges_treesitter import (
 )
 from server.code.domain.extract.treesitter import parse_cpp, symbol_id
 from server.code.domain.index import epistemic as ep
+from server.core.ttl_cache import clear_all
 from server.settings import settings
 
 # ---- name shape -------------------------------------------------------------

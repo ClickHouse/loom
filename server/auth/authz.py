@@ -43,9 +43,11 @@ from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name
 from server.core.principals import USER, principal_id
+from server.core.ttl_cache import TtlCache
 
 # Re-export from operations.base so there's one canonical Role definition.
 from server.operations.base import GRANT_ROLES, Role, grant_rank, rank_role
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo, AuthorizationClaims
@@ -277,47 +279,71 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
         raise ActedForRefused(_ACTED_FOR_NO_BOT)
 
 
-# (kind, key) -> (read at, ended), kept grant_cache_ttl_seconds: a SCIM deactivation, or
-# a bot created or disabled, by another process reaches this one within that, and one
-# written here drops its entry (`forget_ended`); emptied past _ENDED_MAX.
-_ENDED: dict[tuple[Hashable, ...], tuple[float, bool]] = {}
-_forgets = 0  # forgets so far: a read that one overtook is not kept
-_ENDED_MAX = 10_000  # not a setting: a memory bound on a memo the TTL already ages
+# (kind, key) -> ended, kept grant_cache_ttl_seconds from its read's start: a SCIM
+# deactivation, or a bot created or disabled, by another process reaches this one within
+# that, and one written here drops its entry (`forget_ended`).
+_ENDED: TtlCache[tuple[Hashable, ...], bool] = TtlCache(
+    lambda: settings.grant_cache_ttl_seconds, name="auth.ended", maxsize=10_000
+)
+# Forgets so far, so a read one overtook is not kept: per org for the org's person
+# decisions (an org's identity write), and `_epoch` for those that reach every org. A
+# count is never dropped: a lower one could equal what a read in flight began with.
+_forgets: dict[str, int] = {}
+_epoch = 0
 # key -> (the read in flight, the forgets when it began), which a check of the key joins
 # until a forget: checks side by side send one read. A key has one read function, so a
 # check that joins gets the answer or the error its own read would.
 _READING: dict[tuple[Hashable, ...], tuple[asyncio.Task[bool], int | None]] = {}
 
 
+def _person_decision(key: tuple[Hashable, ...]) -> bool:
+    return key[0] == "scim_people"
+
+
+def _forgets_of(key: tuple[Hashable, ...]) -> int:
+    """The forgets that reach `key`: a person decision's org (key[3]) has its own."""
+    if _person_decision(key):
+        return _epoch + _forgets.get(str(key[3]), 0)
+    return _epoch
+
+
 def forget_ended(kind: str, key: str) -> None:
     """Drop the memo of a SCIM user ("scim", email) or bot ("bot", name) this process
-    just wrote, so its own write takes effect here at once."""
-    global _forgets
-    _ENDED.pop((kind, key.lower()), None)
-    for decision in tuple(_ENDED):
-        if decision[0] == "scim_people":
-            _ENDED.pop(decision, None)
-    _forgets += 1
+    just wrote, so its own write takes effect here at once. Every org's person decisions
+    go too: a deactivated email or a disabled bot can refuse a person in any org."""
+    global _epoch
+    _ENDED.pop((kind, key.lower()))
+    _ENDED.pop_where(lambda k, _: _person_decision(k))
+    _epoch += 1
+
+
+def _forget_orgs(orgs: tuple[str, ...]) -> None:
+    if not orgs:
+        forget_ended("identity", "")
+        return
+    _ENDED.pop_where(lambda k, _: _person_decision(k) and k[3] in orgs)
+    for org in orgs:
+        _forgets[org] = _forgets.get(org, 0) + 1
 
 
 @contextmanager
-def identity_write() -> Iterator[None]:
-    """Do not memoize person checks started before or during an identity write."""
-    forget_ended("identity", "")
+def identity_write(*orgs: str) -> Iterator[None]:
+    """Do not memoize person checks started before or during an identity write of
+    `orgs` (every org's when none is named)."""
+    _forget_orgs(orgs)
     try:
         yield
     finally:
-        forget_ended("identity", "")
+        _forget_orgs(orgs)
 
 
 async def _remembered(key: tuple[Hashable, ...], read: Callable[[str], Awaitable[bool]]) -> bool:
     from server.core.grant_cache import shared_load
-    from server.settings import settings
 
     hit = _ENDED.get(key)
-    if hit is not None and time.monotonic() - hit[0] < settings.grant_cache_ttl_seconds:
-        return hit[1]
-    forgets = _forgets
+    if hit is not None:
+        return hit
+    forgets = _forgets_of(key)
     ended: bool = await shared_load(
         _READING, key, forgets, lambda: _read_and_keep(key, read, forgets)
     )
@@ -327,13 +353,13 @@ async def _remembered(key: tuple[Hashable, ...], read: Callable[[str], Awaitable
 async def _read_and_keep(
     key: tuple[Hashable, ...], read: Callable[[str], Awaitable[bool]], forgets: int
 ) -> bool:
-    now = time.monotonic()
+    started = time.monotonic()
     ended = await read(str(key[-1]))
-    if _forgets != forgets:
+    if _forgets_of(key) != forgets:
         return ended  # a write here overtook the read: the next check reads afresh
-    if len(_ENDED) >= _ENDED_MAX:
-        _ENDED.clear()
-    _ENDED[key] = (now, ended)
+    left = settings.grant_cache_ttl_seconds - (time.monotonic() - started)
+    if left > 0:
+        _ENDED.put(key, ended, ttl_s=left)
     return ended
 
 
@@ -1227,8 +1253,6 @@ async def _check_restricted(
     keeps ingesting, nobody reads). `grants`: the subject's cached grant map,
     when the caller already holds it, in place of a read of its own.
     """
-    from server.settings import settings
-
     # A token whose claim does not cover the namespace has not learned the name, and is
     # refused as a name that does not exist is (`_unnamed_message`). One it covers is never
     # refused on a name that does not exist, so those words would only misstate its cause.

@@ -47,12 +47,15 @@ Audit-shaped roll-up of the org's erasures the caller may see: the org-wide view
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `limit` | `int` | `50` | At most this many sagas, newest first; the server caps it at 500. |
+| `limit` | `int` | `50` | Sagas per page, newest first; 1 to 500. |
 | `status` | `Literal['in_progress', 'completed', 'failed'] \| None` | `None` | filter to one status if needed |
+| `cursor` | `str \| None` | `None` | Resume after the previous page with the same status; unset for the first page. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `rows` | `list[ErasureListRow]` | Recent sagas, newest first: org-wide for an org admin, otherwise only `namespace` sagas on namespaces the caller belongs to. |
+| `next_cursor` | `str \| None` | Pass as `cursor` for the next page; None when this page is the last. |
+| `truncated` | `bool` | True when more sagas follow this page (`next_cursor` is set). |
 
 ## `erasure.request`
 
@@ -113,5 +116,7 @@ Check the status of an in-flight erasure request (queued, running, completed, fa
 | `verified_at` | `datetime \| None` | Census completion time (UTC), or `None` when incomplete, never run or withheld; a flat platform admin retains marked evidence. |
 | `census` | `dict[str, int] \| None` | Complete census counts including zeros, or `None` when unavailable or withheld. |
 | `purge` | `bool` | The scope's delete-or-tombstone mode (a single namespace's is tombstone whatever was asked); a scope that holds a mirror is deleted whatever this says. |
+| `sources_without_reader` | `list[SourceWithoutReader] \| None` | For a `user_id` erasure, the org's active sources (at most 100) in collections no person, group, agent or everyone grant reads now; `[]` for none or another scope, `None` when it could not be read. |
+| `sources_without_reader_truncated` | `bool` | True when the list is not whole: the org's collections hold more than the 1000 sources examined, or more than 100 of those have no reader. |
 
 <!-- prettier-ignore-end -->

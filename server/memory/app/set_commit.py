@@ -875,6 +875,7 @@ async def _set_merge(
         fresh=True,
         strong=True,  # the conflict check just saw it; read the latest head
         scope=WHOLE_NAMESPACE,
+        include_usage_totals=True,  # earlier merges' evidence events count
     )
     # A row outside the caller's read scope (or one a bounded read could not
     # check) still absorbs the write, but the answer names no id, hash or key of it.
@@ -886,9 +887,8 @@ async def _set_merge(
         if existing is not None and existing.value is not None
         else new_sha
     )
-    # A merge the store has seen before: the row was already reinforced — by a same-key
-    # restatement or by the usage fold carrying an earlier merge's evidence event onto it.
-    # The fold runs on its own cadence, so this can lag one pass.
+    # A merge the store has seen before: the row was already reinforced, by a same-key
+    # restatement or by an earlier merge's evidence event.
     repeated_merge = bool(
         existing is not None
         and (

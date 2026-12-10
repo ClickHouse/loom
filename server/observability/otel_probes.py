@@ -15,7 +15,10 @@ from collections.abc import Callable
 from datetime import UTC
 from typing import Any
 
+from server.core.event_source import ALL_EVENTS
 from server.core.naming import not_reserved_sql
+from server.core.usage_counters import LAST_RECALLED_AT, RECALL_COUNT, usage_join
+from server.observability.budget import SPEND_MARK_SQL
 from server.observability.otel_probe_client import _probe_client
 from server.observability.state_inputs import state_inputs
 from server.settings import settings
@@ -55,6 +58,15 @@ def _probe_state() -> dict[str, Any]:
             (SELECT if(count() = 0, 0,
                        greatest(dateDiff('hour', max(window_end), now()), 0))
              FROM loom.audit_checkpoints) AS audit_checkpoint_lag_windows,
+            -- The start (epoch seconds) of the oldest audit window the verifier has yet
+            -- to verify, from its newest progress row: the least of its watermark, its
+            -- first pending window and its span in progress. 0 with no progress row.
+            (SELECT arrayMin(arrayFilter(x -> x > 0, [JSONExtractInt(subject, 'through'),
+                                                     JSONExtractInt(subject, 'pending', 1),
+                                                     JSONExtractInt(subject, 'span', 1)]))
+             FROM (SELECT subject FROM loom.audit_log
+                   WHERE org = '-' AND namespace = '-' AND event_type = 'audit.verify_progress'
+                   ORDER BY ts DESC LIMIT 1)) AS audit_verify_open_since,
             -- The HNSW index, as seen by usearch on THIS replica.
             -- `system.events` is per server, so the two counters are
             -- one replica's cumulative totals; a flat searches line beside a
@@ -88,6 +100,7 @@ def _probe_state() -> dict[str, Any]:
         vectors_total,
         memory_embeddings_patch_parts,
         audit_checkpoint_lag_windows,
+        audit_verify_open_since,
         usearch_searches_total,
         usearch_adds_total,
         vector_reads_indexed_ratio,
@@ -96,6 +109,7 @@ def _probe_state() -> dict[str, Any]:
         "vectors_total": int(vectors_total),
         "memory_embeddings_patch_parts": int(memory_embeddings_patch_parts or 0),
         "audit_checkpoint_lag_windows": int(audit_checkpoint_lag_windows or 0),
+        "audit_verify_open_since": int(audit_verify_open_since or 0),
         "usearch_searches_total": int(usearch_searches_total or 0),
         "usearch_adds_total": int(usearch_adds_total or 0),
         "vector_reads_indexed_ratio": float(vector_reads_indexed_ratio or 0.0),
@@ -420,8 +434,10 @@ _CODE_COUNTS_CACHE: dict[str, Any] = {"at": 0.0, "rows": []}
 
 
 # Retention census: what the store holds that nobody asks
-# for, per org, on the slow clock. One FINAL pass over loom.memory with the
-# narrow columns the census needs plus `value` for the length. The stale
+# for, per org, on the slow clock. One FINAL pass over each org's loom.memory with
+# the narrow columns the census needs plus `value` for the length, its recall
+# counters raised to the org's usage totals (`usage_counters`): a statement per org
+# holds one org's totals at a time, not the deployment's. The stale
 # predicate is the age from when the fact entered the store (mentioned_at, else created_at),
 # never from valid_at — kept as a count of old, unpinned, non-durable rows
 # nobody recalled. Nothing retires them. Hourly (`otel_retention_census_s`)
@@ -430,7 +446,7 @@ _RETENTION_SQL = f"""
         SELECT org,
                count() AS active,
                countIf(created_at < now() - INTERVAL 7 DAY) AS older_7d,
-               countIf(recall_count = 0 AND created_at < now() - INTERVAL 7 DAY)
+               countIf({RECALL_COUNT} = 0 AND created_at < now() - INTERVAL 7 DAY)
                    AS never_recalled_7d,
                -- `value.size` is length(value) read from the size stream; FINAL skips
                -- that rewrite and would read every value's bytes.
@@ -440,16 +456,19 @@ _RETENTION_SQL = f"""
                        AND memory_type NOT IN ('preference', 'procedural')
                        AND coalesce(mentioned_at, created_at)
                            < now() - INTERVAL {{stale:UInt32}} DAY
-                       AND (last_recalled_at IS NULL
-                            OR last_recalled_at < now() - INTERVAL {{stale:UInt32}} DAY))
+                       AND ({LAST_RECALLED_AT} IS NULL
+                            OR {LAST_RECALLED_AT} < now() - INTERVAL {{stale:UInt32}} DAY))
                    AS stale_candidates
         FROM loom.memory FINAL
-        WHERE tombstoned_at IS NULL AND status = 'active'
+        {usage_join("org")}
+        WHERE org = {{org:String}} AND tombstoned_at IS NULL AND status = 'active'
         GROUP BY org
         SETTINGS {_FINAL_SINGLE_PASS}
 """
 
 RETENTION_STALE_DAYS = 45  # the stale window of the retention census
+# The orgs the census runs `_RETENTION_SQL` for: the first column of loom.memory's key.
+_RETENTION_ORGS_SQL = "SELECT DISTINCT org FROM loom.memory"
 
 
 def _retention_series_from_rows(rows: list[Any]) -> dict[str, list[tuple[float, dict[str, str]]]]:
@@ -648,6 +667,66 @@ _SLI_MISSED_SQL = f"""
 """
 
 
+# Ledger rows the cost rollup will never count: rows of the last two days
+# (UTC) that ClickHouse took before their month's mark but the rollup did not
+# fold (an insert whose part committed after the mark had passed its rows), plus
+# rows taken in the last day whose `ts` falls before the two months the rollup
+# folds. The marks are read before `rolled`, so a refresh that commits between
+# the two only adds to `rolled`: never a false miss. Both sides count every row
+# of the day, whichever query folded it.
+_COST_SENTINEL = "org = '' AND namespace = '' AND agent = '' AND operation = ''"
+_COST_MISSED_SQL = f"""
+        WITH toStartOfMonth(now('UTC')) AS this_month,
+             this_month - toIntervalMonth(1) AS last_month,
+             (SELECT max(ingested_hwm) FROM loom.agent_cost_rollup_daily
+              WHERE {_COST_SENTINEL} AND day = last_month) AS last_mark,
+             (SELECT max(ingested_hwm) FROM loom.agent_cost_rollup_daily
+              WHERE {_COST_SENTINEL} AND day = this_month) AS this_mark,
+             toDate(now('UTC')) - 1 AS from_day
+        SELECT
+            (SELECT sum(greatest(toInt64(ledger.n) - toInt64(rolled.n), 0))
+             FROM (
+                 SELECT toDate(ts, 'UTC') AS day, count() AS n
+                 FROM {ALL_EVENTS}
+                 WHERE org != '' AND ts >= toDateTime64(from_day, 3, 'UTC')
+                   AND ingested_at <= if(ts >= toDateTime64(this_month, 3, 'UTC'),
+                                         this_mark, last_mark)
+                 GROUP BY day
+             ) AS ledger
+             LEFT JOIN (
+                 SELECT day, countMerge(ops_state) + countMerge(marked_ops_state) AS n
+                 FROM loom.agent_cost_rollup_daily
+                 WHERE org != '' AND day >= from_day
+                 GROUP BY day
+             ) AS rolled USING (day))
+          + (SELECT count() FROM {ALL_EVENTS}
+             WHERE org != '' AND ts < toDateTime64(last_month, 3, 'UTC')
+               AND ingested_at > now64(3) - toIntervalDay(1))
+"""
+
+
+# Paid ledger spend (USD) of the three hours before the spend rollup's mark that
+# neither the rollup nor the cap reads' tail counts (docs/architecture/cost-budgets.md).
+_SPEND_MISSED_SQL = f"""
+        WITH ({SPEND_MARK_SQL}) AS mark,
+             toStartOfHour(mark - toIntervalHour(3)) AS since
+        SELECT sum(greatest(ledger.usd - rolled.usd, 0))
+        FROM (
+            SELECT toStartOfHour(ts) AS hour, sum(upstream_cost_usd) AS usd
+            FROM {ALL_EVENTS}
+            WHERE upstream_cost_usd > 0 AND ts >= since
+              AND ingested_at > mark - toIntervalHour(3) AND ingested_at <= mark
+            GROUP BY hour
+        ) AS ledger
+        LEFT JOIN (
+            SELECT hour, sum(cost_usd) AS usd
+            FROM loom.agent_spend_hourly
+            WHERE scope = 'n' AND hour >= since
+            GROUP BY hour
+        ) AS rolled USING (hour)
+"""
+
+
 def _storage_series_from_rows(
     parts_rows: list[Any], refresh_rows: list[Any], *, now: Any
 ) -> dict[str, list[tuple[float, dict[str, str]]]]:
@@ -705,6 +784,18 @@ def _probe_storage() -> dict[str, list[tuple[float, dict[str, str]]]]:
             log.debug("sli rollup missed-rows probe failed: %s", e)
         else:
             series["sli_rollup_missed_rows"] = [(float(missed[0][0] or 0), {})]
+    try:
+        cost_missed = client.query(_COST_MISSED_SQL).result_rows
+    except Exception as e:  # noqa: BLE001 — one reading must not cost the others
+        log.debug("cost rollup missed-rows probe failed: %s", e)
+    else:
+        series["cost_rollup_missed_rows"] = [(float(cost_missed[0][0] or 0), {})]
+    try:
+        spend_missed = client.query(_SPEND_MISSED_SQL).result_rows
+    except Exception as e:  # noqa: BLE001 — a login without SELECT on the ledger
+        log.debug("spend rollup missed-usd probe failed: %s", e)
+    else:
+        series["budget_rollup_missed_usd"] = [(float(spend_missed[0][0] or 0), {})]
     return series
 
 
@@ -768,8 +859,11 @@ def _state_gauge_probes() -> dict[str, Any]:
 def _probe_retention() -> dict[str, list[tuple[float, dict[str, str]]]]:
     """Per-org retention census; the caller caches it on the slow clock."""
     client = _probe_client()
-    rows = client.query(_RETENTION_SQL, parameters={"stale": RETENTION_STALE_DAYS}).result_rows
-    return _retention_series_from_rows(list(rows))
+    rows: list[Any] = []
+    for (org,) in client.query(_RETENTION_ORGS_SQL).result_rows:
+        params = {"org": org, "stale": RETENTION_STALE_DAYS}
+        rows += client.query(_RETENTION_SQL, parameters=params).result_rows
+    return _retention_series_from_rows(rows)
 
 
 def _probe_code_state() -> dict[str, list[tuple[float, dict[str, str]]]]:

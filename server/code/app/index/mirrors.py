@@ -30,7 +30,7 @@ from collections import Counter
 from collections.abc import AsyncIterator
 from typing import Any
 
-from server.code.app.index import gitrepo, pass_fetch, repo_registry
+from server.code.app.index import gitrepo, pass_fetch, repo_registry, sandbox
 from server.code.app.index.bootstrap import (
     clone_and_pin,
     history_enabled,
@@ -472,9 +472,10 @@ async def gc_if_due(git_dir: str) -> None:
 
 
 async def _low_priority_git(git_dir: str, *args: str) -> int:
-    """A housekeeping git command at the lowest CPU priority, bounded by
-    `code_mirror_gc_timeout_s`; its exit code, -1 when it timed out."""
-    argv = ["nice", "-n", "19", "git", "--git-dir", git_dir, *args]
+    """A housekeeping git command at the lowest CPU priority and, like a repository
+    job, OOM score 1000, bounded by `code_mirror_gc_timeout_s`; its exit code, -1 when
+    it timed out."""
+    argv = [*sandbox.oom_argv(), "nice", "-n", "19", "git", "--git-dir", git_dir, *args]
     proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.DEVNULL)
     rc = -1
     try:

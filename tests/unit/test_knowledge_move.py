@@ -14,6 +14,7 @@ import pytest
 from server.core.errors import ValidationError
 from server.core.leases import ClaimExpired
 from server.core.object_store import ObjectStoreError
+from server.identity.app import retention_stamp
 from server.knowledge.api.models_knowledge import KnowledgeMoveInput
 from server.knowledge.app import move
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
@@ -578,7 +579,11 @@ def real_copy(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[st
     async def models(*args: Any) -> list[str]:
         return ["m"]
 
+    async def stamps(keys: set[tuple[str, str]], *, ch: Any = None) -> dict[Any, Any]:
+        return {key: retention_stamp.Stamp() for key in keys}
+
     monkeypatch.setattr(move, "_copy", _REAL_COPY)
+    monkeypatch.setattr(retention_stamp, "stamps", stamps)
     monkeypatch.setattr(move, "_remove_copy", take_back)
     monkeypatch.setattr(move.chunks_repo, "copy_revision", copy_revision)
     monkeypatch.setattr(move.chunks_repo, "embedding_models", models)

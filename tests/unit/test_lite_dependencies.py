@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from server.core import paths
+from tests.unit.workflow_expressions import expression_value
 
 LITE = paths.REPO_ROOT / "lite"
 
@@ -109,13 +110,23 @@ def test_the_lite_workflow_waits_on_the_engine_and_runs_for_all_the_wheel_ships(
     # then no smoke.
     (engine,) = [s for s in jobs["engine"]["steps"] if s.get("id") == "engine"]
     assert engine["run"] == 'python3 scripts/gates/lite_engine.py "$MODE"'
+
     # A warning everywhere but a manual run of lite.yml itself, whose integration job
     # needs the engine: a release before it is published publishes no Lite instead,
     # and fails only when PyPI does not answer.
-    assert engine["env"]["MODE"] == (
-        "${{ inputs.release && '--release' "
-        "|| github.event_name != 'workflow_dispatch' && '--report' || '' }}"
-    )
+    def mode(event: str, **inputs: bool) -> object:
+        known = {"github.event_name": event, **{f"inputs.{k}": v for k, v in inputs.items()}}
+        # An input the run does not set reads as null, as on GitHub.
+        context = {"N": None, "C": lambda name: known.get(name)}
+        return expression_value(engine["env"]["MODE"], context)
+
+    for event in ("pull_request", "push", "schedule"):
+        assert mode(event) == "--report", event
+    assert mode("workflow_dispatch") == ""
+    # release.yml calls lite.yml from its tag push and from its manual dispatch.
+    for event in ("push", "workflow_dispatch"):
+        for dry_run in (True, False):
+            assert mode(event, release=True, dry_run=dry_run) == "--release", (event, dry_run)
     assert jobs["integration"]["needs"] == "engine"
     assert jobs["smoke"]["if"] == "${{ needs.engine.outputs.published == 'true' }}"
     assert "engine" in jobs["smoke"]["needs"]

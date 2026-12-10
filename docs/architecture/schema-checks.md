@@ -3,8 +3,8 @@
 A schema check records which databases, tables, columns and types of a registered
 ClickHouse source a shared memory or a document depends on. A namespace admin writes the
 list; no model reads or extends it. A run compares the list with the source and stores
-what it saw. The group has four experimental operations; the dashboard calls `get` and
-`run` ([in the dashboard](#in-the-dashboard)):
+what it saw. The group has four experimental operations, and the dashboard calls each
+([in the dashboard](#in-the-dashboard)):
 
 | Operation                      | Role   | What it does                                                    |
 | ------------------------------ | ------ | --------------------------------------------------------------- |
@@ -292,7 +292,72 @@ caller below writer sees it unavailable with the role it needs, and a check in s
 `out_of_date` offers no run, because the server refuses one until a namespace admin
 attaches the check to the current content. After a 503 the section shows the server's
 words and counts down the seconds the answer names before the button is available
-again. The section offers no write to the content and attaches no check.
+again. The section offers no write to the content.
+
+A namespace admin attaches, changes, keeps and detaches the check from the same section,
+through `knowledge.schema_checks.set`. Each control stays in view for every role: a
+caller below admin sees it unavailable with the role it needs.
+
+- **Attach check**, on a target with no check, and **Change check**, on one with a check,
+  open a dialog. It reads the namespace's registrations once
+  (`knowledge.query_history.list`) and offers them by name, with one that serves checks
+  only marked as such. Each row declares one column: a database picked from the chosen
+  registration's allowlist, a table, a column and an optional type. A namespace with no
+  registration gets a line that points to the Library's Query history panel and no form,
+  and a stored source that is no longer registered is said, with none selected. The
+  dialog checks only that a source is chosen and that every row names its database, table
+  and column: the name pattern, the limits and the allowlist are the server's.
+- The save carries the hash of the content on screen as `if_match_sha256`, never one read
+  for the purpose, so a check binds only content its admin looked at. A 409 says that the
+  content changed and to reload the item; a 422 that names a row (`objects[<n>]`) is
+  shown beside that row and any other over the rows; a 404 says that the item takes no
+  check. Every refusal keeps the rows as typed, and closing the dialog drops them.
+  Content served without a hash takes no check, so the three controls that bind content
+  are unavailable for it.
+- **Keep these objects for the current content** is offered in state `out_of_date`. One
+  click sends the stored source and the stored objects with the hash on screen, which
+  attaches the same declaration to the content as it is now; the state is then
+  `never_run`.
+- **Detach** asks first, then sends an empty `objects` with no hash and no source. Results
+  already recorded are kept. A check in state `missing` offers Detach alone.
+
+The source's name is shown to every reader of the item, which the dialog says above its
+buttons. The dialog shows a registration's name and databases and sends its name: the
+host, the account and the password stay on the server.
+
+### The Schema checks tab
+
+The Review queue's **Schema checks** tab, at `/admin/review_queue?tab=schema_checks`,
+lists every check attached in the namespace, so a check that drifted, could not run or
+was left on earlier content is seen without opening its item. Every role that reads the
+namespace sees the tab. Nothing is read until it opens; it then calls
+`knowledge.schema_checks.list` for the page's namespace with the caller's role, and
+again when the filter changes and after a detach.
+
+- Above the list, the number of attached checks (`counts.total`) and one chip for each
+  state with its number from `counts.by_state`, in the order `drift`, `unable`,
+  `out_of_date`, `missing`, `never_run`, `passed`. The numbers cover the whole
+  namespace whatever the filter, as the operation answers them.
+- A chip filters the list to its state, and several may be chosen. The choice is sent as
+  the operation's `state` list and kept in the address as `check_state`, the states
+  joined by commas (`?tab=schema_checks&check_state=drift,unable`); a value that is no
+  state is dropped. Opening another tab or switching namespace removes it.
+- A row shows the target's key (a **Document** badge for a document, the agent for a
+  memory that has one), the registration's name, the state in the section's words with
+  the reason for `unable`, and when the newest result was checked, marked when it is of
+  earlier content or of an earlier definition.
+- A row opens its document's preview or its memory's drawer with the Schema check
+  section open, where the check is run, changed or detached.
+- A check in state `missing` has nothing to open, so its row offers **Detach**. It stays
+  in view for every role, unavailable below admin with the role it needs. It asks first,
+  sends an empty `objects` through `knowledge.schema_checks.set` and reads the list
+  again; a refusal is said and the row stays. Results already recorded are kept.
+
+The list is whole, at most 500 rows, and the tab draws 50 at a time. A namespace with no
+check says where one is attached, a filter that matches none offers to clear it, a failed
+read shows the failure with **Retry**, and a server that does not serve the operation
+gets its own line. The tab counts and derives nothing, and it adds nothing to the Review
+queue's count in the rail.
 
 ## From a failed check to a report
 
@@ -335,6 +400,10 @@ that moment, and it costs the list's one statement on the table and its head rea
 for each namespace the pass derives. The task holds the number alone. The key is left
 out while a live replica is older than the table, and a count that cannot be read ends
 the namespace's turn in that pass with nothing posted.
+
+Without opening its item, a failing check is seen in two places: this count in the week's
+task, and [the Schema checks tab](#the-schema-checks-tab) of the Review queue, which names
+each check and its state.
 
 ## Bounds
 

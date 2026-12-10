@@ -181,6 +181,9 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.auth.keyring import weak_keys
 
     boot.require_identity_settings()
+    from server.core import ttl_cache
+
+    ttl_cache.warn_unknown_names()
     boot.require_safe_bind(
         bind_host=settings.bind_host,
         public_base_url=settings.public_base_url,
@@ -325,6 +328,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         settings.boot_warmup_timeout_s,
         ("tracker_registry", "runtime_overrides", "frontend_assets"),
     )
+    # Each process evaluates its own ClickHouse and migrations gates before its first probe.
+    await _readiness.run_startup_gates()
     if lease.held:
         supervisor.start_all()
     else:

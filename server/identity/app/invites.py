@@ -43,6 +43,7 @@ from server.auth.revocation import is_revoked
 from server.auth.self_signup import valid_signup_email
 from server.auth.sharing import is_collection
 from server.core.ch import own_write_reads
+from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import (
     BackendUnavailableError,
     GrantWouldDowngradeError,
@@ -84,8 +85,6 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# The open invitations a namespace lists.
-_LISTED = 200
 # Invitation, notice and join-request emails, so that the server's mail is no relay for a
 # namespace admin or a requester (whom any sign-up can make): per org, which more sign-ups
 # do not multiply, per sender, and per mailbox. Past any of them the invitation is still
@@ -401,14 +400,21 @@ async def _may_mail(org: str, maker: str, email: str) -> bool:
 
 
 async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsListInvitesOutput:
-    read = await invites_repo.open_on(input.org, input.namespace, int(time.time()), _LISTED + 1)
-    rows = read[:_LISTED]
+    scope = ("grants.list_invites", input.org, input.namespace)
+    after = decode_bound_cursor(input.cursor, scope) if input.cursor else None
+    read = await invites_repo.open_on(
+        input.org, input.namespace, int(time.time()), input.limit + 1, after=after
+    )
+    rows = read[: input.limit]
     # A link whose maker does not stand now admits nobody, and admits again once they
     # stand again (unless a cutoff of their tokens after it was made ended it), so it is
     # listed, marked, for an admin to cancel.
     admin = {
         m: await _maker_admin(input.org, input.namespace, m) for m in {r.created_by for r in rows}
     }
+    next_cursor = None
+    if len(read) > input.limit:
+        next_cursor = encode_bound_cursor(scope, rows[-1].created_at, rows[-1].invite_id)
     return GrantsListInvitesOutput(
         rows=[
             _InviteEntry(
@@ -424,7 +430,8 @@ async def handle_grants_list_invites(input: GrantsListInvitesInput) -> GrantsLis
             for r in rows
             if (role := _role(r.role)) is not None
         ],
-        truncated=len(read) > _LISTED,
+        next_cursor=next_cursor,
+        truncated=next_cursor is not None,
     )
 
 

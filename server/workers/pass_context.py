@@ -57,6 +57,9 @@ class PassContext:
     # an `idle_interval_seconds` is next run after that instead of its
     # interval: it asks less often while the last answer was "nothing".
     idle: bool = False
+    # The pass left work it could not finish: a worker whose spec names a
+    # `behind_interval_seconds` is next run after that instead of its interval.
+    behind: bool = False
     # `code_git_fetch_timeout_s` as the supervisor read it at admission, the value
     # the pass deadline was computed from. A checkout move runs its git steps under
     # it, so an operator raising the setting mid-pass cannot outlast that deadline.
@@ -200,6 +203,20 @@ def mark_idle() -> None:
             log.debug("pass_context.mark_idle outside a supervised pass")
             return
         ctx.idle = True
+    except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
+        pass
+
+
+def mark_behind() -> None:
+    """Say this pass left work for the next one: the supervisor sleeps the spec's
+    `behind_interval_seconds` (when set) instead of its interval. Never raises; a call
+    outside a supervised pass is a debug line."""
+    try:
+        ctx = _current.get()
+        if ctx is None:
+            log.debug("pass_context.mark_behind outside a supervised pass")
+            return
+        ctx.behind = True
     except Exception:  # noqa: BLE001 — a pass hook never raises into the pass
         pass
 

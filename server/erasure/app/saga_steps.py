@@ -22,6 +22,13 @@ from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
 from server.core.repo_base import _CHClient
+from server.core.vectors.index import state as index_state
+from server.core.vectors.index.domain import (
+    DROP_DONE,
+    DROP_PENDING,
+    RESET_ERASURE,
+    SEARCH_HOLD_SECONDS,
+)
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import steps_chunk_vectors as chunk_vector_steps
@@ -32,14 +39,8 @@ from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store.mutations import current_saga, namespaces_of, purge_scope, recorded
 from server.knowledge.app import mirrors as knowledge_mirrors
-from server.knowledge.app import vector_index_state
 from server.knowledge.app.sources import retire_sources_of
-from server.knowledge.domain.vector_index import (
-    DROP_DONE,
-    DROP_PENDING,
-    RESET_ERASURE,
-    SEARCH_HOLD_SECONDS,
-)
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import run_feedback
 from server.memory.app.code_links import queue_lease
 from server.workers.registry import DEADLINE_CAP_SECONDS
@@ -265,7 +266,7 @@ async def _step_retire_personal_collection_by_user(org: str, user_id: str) -> in
     from server.auth.authz import identity_write
 
     async with account_change(org, personal_name(org, "user:" + user_id)):
-        with identity_write():
+        with identity_write(org):
             return await principal_steps.retire_personal_collection_by_user(org, user_id)
 
 
@@ -320,7 +321,7 @@ async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
             await held.enter_async_context(account_change(org, namespace))
         await held.enter_async_context(collections_change(org))
         # The tree cache holds parents; the person memo also reads these owners.
-        with identity_write():
+        with identity_write(org):
             return await principal_steps.forget_collection_owner_by_user(org, user_id)
 
 
@@ -351,7 +352,7 @@ async def _wait_out_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sle
     or of every namespace of the org for None: one that read a chunk before
     `chunks.supersede` ended would write its vector back after the drop. Nothing,
     unless a build filled inside the statement's time limit."""
-    wait_s = await vector_index_state.fill_wait_seconds(org, namespaces)
+    wait_s = await index_state.fill_wait_seconds(DOCUMENT_INDEX, org, namespaces)
     if wait_s > 0:
         await sleep(wait_s)
 
@@ -378,18 +379,18 @@ async def _step_drop_chunk_vectors_by_user(
     namespaces = sorted(
         {
             *await chunk_vector_steps.namespaces_of_user(org, user_id),
-            *await vector_index_state.pending_drops(org),
+            *await index_state.pending_drops(DOCUMENT_INDEX, org),
         }
     )
     if not namespaces:
         return 0
-    await vector_index_state.request_reset(
-        org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
+    await index_state.request_reset(
+        DOCUMENT_INDEX, org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_PENDING
     )
     await sleep(SEARCH_HOLD_SECONDS)
     dropped = await chunk_vector_steps.drop_partitions_by_namespace(org, namespaces)
-    await vector_index_state.request_reset(
-        org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
+    await index_state.request_reset(
+        DOCUMENT_INDEX, org, namespaces, RESET_ERASURE, actor=_INDEX_RESET_ACTOR, drop=DROP_DONE
     )
     return dropped
 
@@ -551,6 +552,8 @@ USER_STEPS: tuple[UserStep, ...] = (
     # The search rows first: they are found through the shared rows, which a purge deletes.
     ("shared_embeddings.tombstone", memory_steps.tombstone_shared_embeddings_by_user),
     ("shared.tombstone", memory_steps.tombstone_shared_by_user),
+    # The history a read at a past record time serves a shared copy from.
+    ("shared_versions.delete", memory_steps.delete_shared_versions_by_user),
     ("agent_events.scrub", memory_steps.scrub_events_by_user),
     ("memory_usage_events.scrub", _step_scrub_usage_labels_by_user),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_user),
@@ -623,6 +626,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("memory.tombstone", memory_steps.tombstone_memory_by_namespace),
     ("memory_embeddings.tombstone", memory_steps.tombstone_embeddings_by_namespace),
     ("shared.tombstone", memory_steps.tombstone_shared_by_namespace),
+    ("shared_versions.delete", memory_steps.delete_shared_versions_by_namespace),
     ("memory_versions.delete", memory_steps.delete_memory_versions_by_namespace),
     ("code_links.delete", _step_delete_code_links_by_ns),
     ("working_memory.tombstone", memory_steps.tombstone_working_memory_by_namespace),

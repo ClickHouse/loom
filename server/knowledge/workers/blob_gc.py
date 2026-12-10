@@ -28,7 +28,7 @@ delete, and, for each original no row holds, one listing of its prefix (four
 at a time) and a delete of its upload records, all bounded by the page.
 
 Erasure does not wait for this: its own step deletes every original of the
-scope.
+scope, but for another user's write that a user erasure keeps.
 """
 
 from __future__ import annotations

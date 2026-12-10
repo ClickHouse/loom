@@ -55,6 +55,11 @@ def _stale(proposal: Mapping[str, Any], _: Mapping[str, Any], now: datetime) -> 
     return waited and proposal["used_count"] == 0
 
 
+def _source_unavailable(proposal: Mapping[str, Any], _: Mapping[str, Any], __: datetime) -> bool:
+    source = proposal.get("source")
+    return bool(source) and source["state"] == "unavailable"
+
+
 RULES: dict[str, Rule] = {
     "policy_ready": _policy_ready,
     "policy_reject": _policy_reject,
@@ -66,6 +71,8 @@ RULES: dict[str, Rule] = {
     "policy_unmet": lambda proposal, _, __: _graded(proposal) > 0 and proposal["ready"] == "",
     "untested": lambda proposal, _, __: _graded(proposal) == 0,
     "stale": _stale,
+    "source_unavailable": _source_unavailable,
+    "same_text_pending": lambda proposal, _, __: int(proposal.get("same_text_total") or 0) > 0,
 }
 
 

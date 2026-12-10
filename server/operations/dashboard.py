@@ -191,6 +191,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         CLIENT_CALL,
     ),
+    # ---- a platform's own administration
+    dict.fromkeys(
+        ("org.create", "org.get", "org.list", "org.update"),
+        "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
+        "router; a self-hosted dashboard has no org directory to show",
+    ),
     # ---- a chat client's own feature
     dict.fromkeys(
         (
@@ -237,6 +243,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "an agent's one-call orientation on a namespace; the Assistant page's overview reads "
             "namespace.inventory"
         ),
+        "namespace.tune_apply": (
+            "the tune card applies a draft through the draft's own op "
+            "(namespace.register_category, namespace.guide_set)"
+        ),
         "procedure.list": (
             "memory.list under the procedure_ key prefix; the Memories page lists the same rows"
         ),
@@ -259,13 +269,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "run.revision_runs": (
             "read through the API, the command line and the SDKs; no dashboard page calls "
             "it until the Served revisions section"
-        ),
-        "knowledge.schema_checks.list": (
-            "Experimental schema checks; the dashboard has no schema check list yet"
-        ),
-        "knowledge.schema_checks.set": (
-            "an admin attaches a check through the API or the CLI; the dashboard has no "
-            "attach dialog yet"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"

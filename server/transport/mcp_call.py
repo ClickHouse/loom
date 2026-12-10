@@ -23,6 +23,7 @@ from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
 from server.core import llm_free
 from server.core.errors import (
+    ORG_REFUSED,
     BackendUnavailableError,
     LoomServerError,
     SessionProtectionRequiredError,
@@ -237,8 +238,8 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     would say there is nothing to search instead of where the org is. A check or a
     fan-out that fails is ledgered and raised, as there is no default to fall back to:
     a refused subject answers the gate's refusal, a server fault answers as raised, any
-    error that is not Loom's a 503, and the caller's own (an org another cell holds, a
-    name past the limit) a tool error, as the gate's."""
+    error that is not Loom's a 503, and the caller's own (an org another cell holds, one
+    its registry refuses, a name past the limit) a tool error, as the gate's."""
     from server.auth import tenancy
     from server.auth.fanout import resolve_fanout
 
@@ -398,7 +399,12 @@ async def _call_tool(
     explicit_identity = not filled_identity_keys(op).isdisjoint(arguments)
     try:
         request_id, defaults = await _bind_caller_identity(op, arguments, auth, client_name)
-    except (WrongCellError, LoomValidationError, PermissionError) as e:
+    except (
+        WrongCellError,
+        *ORG_REFUSED,
+        LoomValidationError,
+        PermissionError,
+    ) as e:
         # Ledgered where raised (`_address_away`, or the defaults read): a refused subject
         # answers as the gate's refusal, the rest as the caller's tool error.
         return _ok(
@@ -513,7 +519,7 @@ async def _call_tool(
             op, arguments, elapsed_ms, request_id, result, mcp_session_id, namer
         )
 
-        _record_success_telemetry(call, result, elapsed_ms)
+        _record_success_telemetry(call, result)
 
         return await _success_response(
             call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint, toolset=toolset
@@ -761,7 +767,7 @@ async def _another_cells_org(
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
         ns = present(arguments.get("namespace"))
         return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
-    except (WrongCellError, LoomValidationError) as e:
+    except (WrongCellError, *ORG_REFUSED, LoomValidationError) as e:
         # The caller's to fix. The identity is not bound yet: the row names the org, which
         # the ledger blanks with the rest of the tuple (`events.for_this_cell`).
         emit_token_refusal(op.name, auth, error_code=e.code, org=org)
@@ -1087,8 +1093,8 @@ async def _authorize_call(
     (server/transport/gates.py) — role / namespace check, restricted-access
     audit, first-write registration. Returns the target, or the refusal
     response: AUTH_INSUFFICIENT (a code/tracker index says how to get in),
-    IDENTITY_INCOMPLETE or WRONG_CELL. Any other error propagates, a LoomServerError
-    ledgered first."""
+    IDENTITY_INCOMPLETE, WRONG_CELL, ORG_SUSPENDED or ORG_NOT_FOUND. Any other error
+    propagates, a LoomServerError ledgered first."""
     from server.core.errors import IdentityIncompleteError
 
     try:
@@ -1104,9 +1110,10 @@ async def _authorize_call(
             op.name, arguments, error_code=gates.ROLE_REFUSAL_CODE, request_id=request_id, error=e
         )
         return _ok(req_id, await forbidden_result(op, e, auth, target.org, target.namespace))
-    except (IdentityIncompleteError, WrongCellError) as e:
-        # HTTP's 400 IDENTITY_INCOMPLETE or 409 WRONG_CELL, as a tool result: escaping,
-        # it would become a bare HTTP error with no JSON-RPC frame and lose the batch.
+    except (IdentityIncompleteError, WrongCellError, *ORG_REFUSED) as e:
+        # HTTP's 400 IDENTITY_INCOMPLETE, 409 WRONG_CELL, 403 ORG_SUSPENDED or 404
+        # ORG_NOT_FOUND, as a tool result: escaping, it would become a bare HTTP error with
+        # no JSON-RPC frame and lose the batch.
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
         return _ok(req_id, refusal_result(e))
     except LoomServerError as e:

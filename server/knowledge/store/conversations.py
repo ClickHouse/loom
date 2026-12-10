@@ -1337,6 +1337,31 @@ async def thread_titles(
     return {str(t["thread_id"]): str(t.get("title") or "") for t in rows}
 
 
+async def live_threads(
+    org: str,
+    namespace: str,
+    thread_ids: list[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Those of `thread_ids` that hold a live message in the namespace. A deleted or
+    erased thread's tombstoned messages count for nothing. The caller binds a list that
+    fits one parameter."""
+    if not thread_ids:
+        return set()
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        """
+        SELECT DISTINCT thread_id FROM loom.conversations
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND thread_id IN {tids:Array(String)} AND tombstoned_at IS NULL
+        LIMIT {n:UInt32}
+        """,
+        params={"org": org, "ns": namespace, "tids": thread_ids, "n": len(thread_ids)},
+    )
+    return {str(r["thread_id"]) for r in rows}
+
+
 async def live_messages(
     org: str,
     namespace: str,

@@ -39,11 +39,13 @@ from server.code.app.index.mirrors import history_dir, present_dir
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
 from server.code.app.symbol.dispatch import PROBE_ERROR_TTL_S
 from server.code.app.symbol.impact import STAGE_READ_TTL_S, placement_held
-from server.code.app.ttl_cache import TtlCache
 from server.code.domain.index.blame_range import sha_text
 from server.code.domain.index.epistemic import CAUSE_PLACEMENT_PENDING
+from server.code.domain.time_window import iso_z
 from server.code.store.index import CodeRepo
+from server.core.datetimes import to_naive_utc
 from server.core.errors import ValidationError
+from server.core.ttl_cache import TtlCache
 from server.memory.app.recall_credit import is_measurement_label
 from server.observability import degradations
 from server.settings import settings
@@ -95,13 +97,11 @@ async def handle_code_review_brief(input: Any) -> Any:
     pr_number = int(input.pr_number or 0)
     merge_sha = str(input.merge_sha or "").strip().lower()
     is_open = bool(getattr(input, "open", False))
-    if is_open and not pr_number:
-        raise ValidationError("pr_number is required with open: true")
-    if not pr_number and not merge_sha:
-        raise ValidationError("pr_number or merge_sha is required")
+    history_at_merge = bool(input.history_at_merge)
+    _check_input(pr_number, merge_sha, is_open, history_at_merge)
     # The store is the caller's, and a measurement label (`eval-*` and the bench sentinels)
     # never fills the cache it measures.
-    store = bool(input.store) and not is_measurement_label(input.consumer)
+    store = bool(input.store) and not history_at_merge and not is_measurement_label(input.consumer)
 
     # An open PR is keyed by its head — the point read asks for (pr_number, head); a head
     # the mirror lacks is `missing` with a note.
@@ -129,6 +129,7 @@ async def handle_code_review_brief(input: Any) -> Any:
         is_open=is_open,
         head_sha=head_sha,
         store=store,
+        history_at_merge=history_at_merge,
     )
     provenance = dict((payload or {}).get("provenance") or {})
 
@@ -226,9 +227,23 @@ async def handle_code_review_brief(input: Any) -> Any:
             and store
             and payload.get("stored", True)
         ),
+        # the brief its build would keep, and nothing in `degraded`
+        complete=payload is not None
+        and not payload.get(rb.HELD_BACK)
+        and not degradations.current(),
         trace_run_id=trace_run_id,
         **overlay_fields,
     )
+
+
+def _check_input(pr_number: int, merge_sha: str, is_open: bool, history_at_merge: bool) -> None:
+    """The input rules the model does not state, checked after the namespace gate."""
+    if is_open and not pr_number:
+        raise ValidationError("pr_number is required with open: true")
+    if not pr_number and not merge_sha:
+        raise ValidationError("pr_number or merge_sha is required")
+    if is_open and history_at_merge:
+        raise ValidationError("history_at_merge is for a merged PR, not with open: true")
 
 
 def _ledger_of(source: Source, provenance: dict[str, Any]) -> Ledger:
@@ -256,12 +271,15 @@ async def _payload_for(
     is_open: bool,
     head_sha: str,
     store: bool,
+    history_at_merge: bool,
 ) -> _Served:
     """The point read — keyed (pr_number, merge_sha), or (pr_number, head) for an open PR —
-    then the build on a miss or of a stored brief that is `_outdated`."""
+    then the build on a miss or of a stored brief that is `_outdated`. With
+    `history_at_merge`, the build alone: a stored brief's history is not bounded at the
+    merge."""
     with code_span("review_brief.point_read") as sp:
         try:
-            if is_open and not head_sha:
+            if (is_open and not head_sha) or history_at_merge:
                 row = None
             else:
                 row = await repo.review_brief(
@@ -301,17 +319,34 @@ async def _payload_for(
             pr_number=pr_number,
             sha=head_sha if is_open else merge_sha,
             store=store,
+            history_at_merge=history_at_merge,
         )
         span_attrs(sp, results=int(built.payload is not None))
     return built
 
 
 async def _build_at(
-    repo: CodeRepo, org: str, ns: str, *, is_open: bool, pr_number: int, sha: str, store: bool
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    *,
+    is_open: bool,
+    pr_number: int,
+    sha: str,
+    store: bool,
+    history_at_merge: bool,
 ) -> _Served:
     """The brief built afresh at `sha` (an open PR's head, or the merge commit)."""
     if not is_open:
-        return await _build_on_miss(repo, org, ns, pr_number=pr_number, merge_sha=sha, store=store)
+        return await _build_on_miss(
+            repo,
+            org,
+            ns,
+            pr_number=pr_number,
+            merge_sha=sha,
+            store=store,
+            history_at_merge=history_at_merge,
+        )
     if not sha:
         return _Served(None, "missing")
     return await _build_open(repo, org, ns, pr_number=pr_number, head_sha=sha, store=store)
@@ -346,7 +381,7 @@ class _Hold(NamedTuple):
 # the stored brief with the kept cause and notes. By default a hold lasts `code.impact`'s
 # STAGE_READ_TTL_S, which outlasts any build; a failed build's hold is shorter (`_rebuild`).
 _HELD_REBUILDS: TtlCache[tuple[str, str, int, str, int], _Hold] = TtlCache(
-    STAGE_READ_TTL_S, maxsize=4096
+    STAGE_READ_TTL_S, name="code.held_rebuilds", maxsize=4096
 )
 
 
@@ -420,6 +455,7 @@ async def _rebuild_under_hold(
                 pr_number=pr_number,
                 sha=sha,
                 store=True,
+                history_at_merge=False,  # a stored brief is rebuilt as it was stored
             )
         except Exception as e:  # noqa: BLE001 — a rebuild that raises serves the stored brief
             logger.warning("code.review_brief: rebuild at %s raised: %s", sha[:12], e)
@@ -594,14 +630,14 @@ async def _pr_diff(
     """(diff, cut) of the briefed PR, cut at MAX_DIFF_CHARS: the diff the caller posted,
     else the diff of the open head against its merge-base or of the merge commit against
     its first parent, from a mirror already on this host (a read here never starts a
-    clone); (None, False) when it cannot be read here."""
+    clone); (None, False), noted as `diff_unread`, when there is none to read."""
     from server.code.app.index import gitrepo
-    from server.code.app.index.mirrors import present_dir
     from server.code.domain.index.repos import repo_for_namespace
 
     img = po.posted(pr_number) if is_open else None
     if img is not None:
         if not img.diff:
+            degradations.partial("code.review_brief", "diff_unread", rb.NO_DIFF_POSTED)
             return None, False
         return img.diff[: rb.MAX_DIFF_CHARS], len(img.diff) > rb.MAX_DIFF_CHARS
     if payload.get("overlay"):
@@ -610,8 +646,9 @@ async def _pr_diff(
         head = str(payload.get("merge_sha") or "")
         base = f"{head}^1" if head else ""
     try:
-        git_dir = await present_dir(repo_for_namespace(org, ns))
+        git_dir, gap = await history_dir(repo_for_namespace(org, ns), clone=False)
         if not (git_dir and base and head):
+            degradations.partial("git_mirror", "diff_unread", gap or "no revision to diff")
             return None, False
         return await gitrepo.run_bounded(
             git_dir, "diff", "--no-renames", base, head, max_bytes=rb.MAX_DIFF_CHARS, check=True
@@ -646,7 +683,7 @@ async def _open_head(repo: CodeRepo, org: str, ns: str, pr_number: int) -> tuple
     except Exception as e:  # noqa: BLE001 — a head the mirror or the store cannot place is missing
         logger.warning("code.review_brief: head of open PR %s not placed: %s", pr_number, e)
         degradations.partial("git_mirror", "open_head_unread", e)
-        head = ""
+        return "", po.LOAD_FAILED
     return head, ("" if head else po.HEAD_NOT_IN_MIRROR)
 
 
@@ -676,9 +713,18 @@ async def _build_open(
     if img is not None:
         base, files, diff = img.base_sha, po.diff_paths(img.diff) or list(img.files), img.diff
     else:
-        branch = f"refs/heads/{cfg.git_branch}"
-        base = await gitrepo.merge_base(git_dir, head_sha, branch) if git_dir else ""
-        # a failed git call or unrelated histories: noted, so a rebuild is held, not marked
+        # every miss below is noted, so a rebuild is held, not marked
+        try:
+            tip = await gitrepo.branch_tip(git_dir, cfg.git_branch) if git_dir else ""
+        except gitrepo.GitError as e:
+            degradations.partial("git_mirror", "branch_tip_unread", e)
+            return _Served(None, "missing", po.LOAD_FAILED)
+        try:
+            # a mirror without the branch has no base to read, which is no failed read
+            base = await gitrepo.merge_base(git_dir, head_sha, tip) if tip else ""
+        except gitrepo.GitError as e:
+            degradations.partial("git_mirror", "merge_base_unread", e)
+            return _Served(None, "missing", po.LOAD_FAILED)
         if not base:
             degradations.partial("git_mirror", "brief_missing", po.NO_MERGE_BASE)
             return _Served(None, "missing", po.NO_MERGE_BASE)
@@ -729,6 +775,7 @@ async def _build_on_miss(
     pr_number: int,
     merge_sha: str,
     store: bool,
+    history_at_merge: bool,
 ) -> _Served:
     """The brief for a PR the ingest never briefed (older than the feature,
     or merged while it was off): the ledger's title / file list / merge
@@ -739,7 +786,8 @@ async def _build_on_miss(
     tracker record. A PR the ledger names is briefed on a host without the mirror too,
     from the ledger's facts with no git read: that brief names why and is not stored.
     A miss (source `missing`) when neither names the PR inside the indexed head, or the
-    namespace has no mirror."""
+    namespace has no mirror. `history_at_merge` bounds the history at the ledger's merge
+    time, so a PR the ledger does not hold inside the indexed head is refused."""
     from server.code.domain.index.repos import repo_for_namespace
 
     cfg = repo_for_namespace(org, ns)
@@ -749,6 +797,14 @@ async def _build_on_miss(
     facts = await repo.pr_merge_facts(org, ns, pr_number=pr_number, merge_sha=merge_sha)
     source: Source = "built"
     provenance: dict[str, Any] | None = None
+    history_before = ""
+    if history_at_merge:
+        if facts is None:
+            raise ValidationError(
+                "history_at_merge needs the PR in the PR ledger inside the indexed head",
+                code="NOT_IN_LEDGER",
+            )
+        history_before = iso_z(to_naive_utc(facts["merged_at"]))
     if not facts or not sha_text(facts.get("merge_sha")):
         facts = await _mirror_facts(repo, org, ns, cfg, pr_number=pr_number, merge_sha=merge_sha)
         if not facts:
@@ -772,6 +828,7 @@ async def _build_on_miss(
             store=store,
             provenance=provenance,
             author=str(facts.get("author") or ""),
+            history_before=history_before,
         )
     except Exception as e:  # noqa: BLE001 — a miss that cannot build is a miss
         logger.warning("code.review_brief: on-demand build failed for PR %s: %s", pr_number, e)

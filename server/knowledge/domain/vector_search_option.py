@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Final, Literal, NamedTuple
 
-from server.knowledge.domain import vector_index as vi
+from server.core.vectors.index import domain as vi
 
 Method = Literal["brute_force", "hnsw"]
 State = Literal["off", "building", "ready", "failed"]

@@ -13,21 +13,21 @@ a laptop, and `values-clickhouse-cloud.yaml`, over the EKS one, adds ClickHouse 
 Postgres as the memory authority ([ClickHouse Cloud and Managed
 Postgres](./clickhouse-cloud.md)).
 
-| Object                                | What it does                                                                                                                                                  |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Deployment `<release>`                | The web pods. Rolls one pod at a time and takes none down before its replacement is ready.                                                                    |
-| Service, optional Ingress             | Routes to ready pods only. The readiness probe is `/v1/health/ready`.                                                                                         |
-| Secret                                | The keys the Loom pods share (the extractor's read only its token). Bring your own with `secrets.existingSecret`. The rest of the env is in the pod template. |
-| ConfigMap `<release>-settings`        | The settings file (`settingsFile`), mounted at `/app/config/loom.yaml` on every pod; each hook Job carries its own copy.                                      |
-| PodDisruptionBudget                   | One pod at a time on node drains and upgrades.                                                                                                                |
-| Optional HPA                          | CPU-based. Rate-limit shares resize as pods come and go.                                                                                                      |
-| Optional `<release>-workers`          | Background workers in their own pods (`workers.enabled`). Off by default: one web pod holds the lease and runs them.                                          |
-| Optional `<release>-publish`          | A pre-upgrade Job for a change that cannot roll ([below](#changing-what-cannot-roll)).                                                                        |
-| Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                           |
-| Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                           |
-| NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.      |
-| Optional `<release>-code-tiers`       | A PrometheusRule on the failing code-index tiers (`alerts.prometheusRule.enabled`, [below](#alert-rules)).                                                    |
-| Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                     |
+| Object                                | What it does                                                                                                                                                                                    |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deployment `<release>`                | The web pods. Rolls one pod at a time and takes none down before its replacement is ready.                                                                                                      |
+| Service, optional Ingress             | Routes to ready pods only. The readiness probe is `/v1/health/ready`.                                                                                                                           |
+| Secret                                | The keys the Loom pods share (the extractor's read only its token). Bring your own with `secrets.existingSecret`. The rest of the env is in the pod template.                                   |
+| ConfigMap `<release>-settings`        | The settings file (`settingsFile`), mounted at `/app/config/loom.yaml` on every pod; each hook Job carries its own copy.                                                                        |
+| PodDisruptionBudget                   | One pod at a time on node drains and upgrades.                                                                                                                                                  |
+| Optional HPA                          | CPU-based. Rate-limit shares resize as pods come and go.                                                                                                                                        |
+| Optional `<release>-workers`          | Background workers in their own pods (`workers.enabled`), the only pods that run the [compiler tiers](#compiler-tiers). Off by default: one web pod holds the lease and runs the other workers. |
+| Optional `<release>-publish`          | A pre-upgrade Job for a change that cannot roll ([below](#changing-what-cannot-roll)).                                                                                                          |
+| Optional `<release>-analytics-export` | A daily CronJob and its own ServiceAccount (`analyticsExport.enabled`, [below](#analytics-export)).                                                                                             |
+| Optional `<release>-extractor`        | The document extractor's Deployment, Service and NetworkPolicy (`extractor.enabled`, [below](#document-extractor)).                                                                             |
+| NetworkPolicy `<release>`             | Full policy with `networkPolicy.enabled`; else all egress but [`egressExcept`](#instance-metadata-service), unless it is `[]` or `guardMetadata: false`.                                        |
+| Optional `<release>-code-tiers`       | A PrometheusRule on the failing code-index tiers (`alerts.prometheusRule.enabled`, [below](#alert-rules)).                                                                                      |
+| Optional dev ClickHouse               | `devClickhouse.enabled`: one ClickHouse pod with embedded Keeper. For test clusters only.                                                                                                       |
 
 ## Before you install
 
@@ -65,8 +65,10 @@ contents the chart cannot check. The chart refuses all of them in `env`, `extraE
 `settingsFile` and `secrets.extra`, and an `envFrom` source must not carry them either. The
 deployment probe port goes through `cellProbe.port` below. Every other
 setting goes in `env` (plain values) or `secrets.extra` (keys), named as in
-the [configuration reference](../reference/configuration.md). `settingsFile` takes the same
-settings as the YAML settings file holds them, lowercase and typed:
+the [configuration reference](../reference/configuration.md), except the
+[compiler-tier switches](#compiler-tiers), which go in `env`, `extraEnv` or
+`settingsFile`. `settingsFile` takes the same settings as the YAML settings file holds
+them, lowercase and typed:
 
 ```yaml
 settingsFile:
@@ -155,7 +157,11 @@ helm install loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml
   kubectl label namespace loom elbv2.k8s.aws/pod-readiness-gate-inject=enabled
   ```
 
-  The target group checks `/v1/health/ready` every 5 s. A stopping pod keeps serving
+  The target group checks `/v1/health/ready` every 5 s. A pod that passed its startup
+  checks stays registered through a ClickHouse outage, with auth required until the
+  revocation snapshot or the signing keyring is older than
+  `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`. When one pod alone answers
+  `BACKEND_UNAVAILABLE`, cordon its node or delete it. A stopping pod keeps serving
   for 20 s (`shutdown.readyDelaySeconds`) while the controller deregisters it, and the
   deregistration delay (50 s, `readyDelaySeconds` + `gracefulSeconds`) lets it finish
   what it holds. The 300 s idle timeout covers long calls, and Loom keeps idle
@@ -365,19 +371,36 @@ reaches it.
 
 ## Compiler tiers
 
-Every compiler tier runs in the workers process: the per-merge deltas, the weekly C++
-full re-index (`code_scip_full`, which also seeds a new entry), the SQL ↔ C++ crossref
-and the checkout repacks. The image carries every indexer; scip-clang is in the amd64
-image only, because upstream builds no arm64 Linux binary, so the chart schedules on
-`kubernetes.io/arch: amd64` nodes by default. On arm64 set `nodeSelector` to
-`{kubernetes.io/arch: null}` and mount your own scip-clang
-(`env.LOOM_CODE_SCIP_CLANG_PATH`), or the C++ tier skips with `scip-clang missing`.
+The compiler tiers run only in the workers pods (`workers.enabled`): the per-merge
+deltas and the weekly C++ full re-index (`code_scip_full`, which also seeds a new
+entry), each with its checkout repacks. With `workers.enabled` off (the default), the
+web pod that holds the lease runs the other workers, and the chart sets the tiers'
+switches (`LOOM_CODE_SCIP_DELTA_ENABLED`, `LOOM_CODE_SCIP_TS_DELTA_ENABLED`,
+`LOOM_CODE_SCIP_PY_DELTA_ENABLED`, `LOOM_CODE_SCIP_GO_DELTA_ENABLED` and
+`LOOM_CODE_SCIP_FULL_ENABLED`) to `false` on the web pods, because a build there shares
+the memory limit of the processes serving traffic. The code plane then serves the fast
+tier: a fresh entry answers from tree-sitter alone, and an upgraded one keeps its
+compiler rows, flagged stale as files change. The SQL ↔ C++ crossref runs no compiler
+and stays wherever the workers run, the web pod that holds the lease included.
+
+To run a tier on the web pods anyway, set its switch in `env`, `extraEnv` or
+`settingsFile`. scip-clang runs one job there unless `env` sets
+`LOOM_CODE_SCIP_CLANG_JOBS`. An `envFrom` source or `secrets.existingSecret` cannot
+turn one back on for the web pods: the chart's `false` overrides them. The chart refuses
+the switches in `secrets.extra`, so a values file that sets one there is refused on
+upgrade. Move it to `env`, which reaches the web pods too, or drop it: the workers pods
+run every tier by default.
+
+The image carries every indexer; scip-clang is in the amd64 image only, because
+upstream builds no arm64 Linux binary, so the chart schedules on `kubernetes.io/arch:
+amd64` nodes by default. On arm64 set `nodeSelector` to `{kubernetes.io/arch: null}`
+and mount your own scip-clang (`env.LOOM_CODE_SCIP_CLANG_PATH`), or the C++ tier skips
+with `scip-clang missing`.
 
 A C++ full index is the workers pod's peak. scip-clang runs `workers.scipClangJobs` (4)
 translation units at once at a few GB each, and the default `workers.resources` (32 GiB
-limit) is sized for that. Without the workers Deployment the web pod that holds the
-lease runs them with one job inside its own limits. The index and its delta are written
-under `/app/var/scip-work` on the cache volume (`LOOM_CODE_SCIP_WORK_DIR`), not `/tmp`:
+limit) is sized for that. The index and its delta are written under
+`/app/var/scip-work` on the cache volume (`LOOM_CODE_SCIP_WORK_DIR`), not `/tmp`:
 several GB for a full run of a large tree.
 
 ## Repository-job sandbox
@@ -492,8 +515,9 @@ certificate.
 
 `workers.enabled: true` moves the background workers to their own Deployment
 (`workers.replicaCount`, `workers.resources`). Its pods take no traffic and elect one
-leader among themselves. The web pods run no workers. Use it when the workers need
-more memory than a web pod, or to scale them apart from it. With `replicaCount: 2`
+leader among themselves. The web pods run no workers. Use it to run the
+[compiler tiers](#compiler-tiers) at all, when the workers need more memory than a web
+pod, or to scale them apart from it. With `replicaCount: 2`
 the second pod is a standby with warm mirrors, and a PodDisruptionBudget keeps one of
 the two through a drain.
 
@@ -556,6 +580,8 @@ OTLP into Prometheus: `LoomCodeTierFailing` for a code-index tier the `code_tier
 health problem reports, and `LoomCodeTierFailingFarBehind` for a tier the problem
 grades `error`. Their thresholds are the `LOOM_CODE_TIER_FAILING_*` settings
 ([when a tier fails](./code-index-operations.md#when-a-tier-fails)).
+`LoomAuditVerifyBehind` fires when audit rows older than four hours are not verified yet
+([audit verifier behind](./monitoring.md#audit-verifier-behind)).
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 
 ## Checks

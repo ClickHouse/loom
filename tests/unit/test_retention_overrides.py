@@ -370,14 +370,10 @@ class _DiffCH(StubCH):
         self.fail_lookup = fail_lookup
         self.lookups = 0
 
-    pending: dict[str, int] = {}
-
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
         params = params or {}
         if "formatQuerySingleLine" in sql:
-            return {"f": params["q"]}
-        if "system.mutations" in sql:
-            return {"n": self.pending.get(params["name"], 0)}
+            return {"f": "".join(params[f"q{i}"] for i in range(len(params)))}
         if "system.tables" in sql:
             self.lookups += 1
             if self.fail_lookup:
@@ -451,13 +447,67 @@ async def test_a_table_ttl_is_not_removed_when_its_lookup_fails() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_ttl_removal_waits_for_unfinished_mutations() -> None:
+async def test_a_ttl_change_is_sent_whatever_mutations_are_pending() -> None:
+    """A metadata-only MODIFY TTL or REMOVE TTL creates no mutation and is never held
+    behind recalculations or erasure: a lengthened window takes effect at the next pass."""
+
+    class _Busy(_DiffCH):
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+            assert "system.mutations" not in sql
+            return await super().query_one(sql, params)
+
     left = "created_at + toIntervalDay(30) DELETE"
-    ch = _DiffCH({"memory": left, "audit_log": left})
-    ch.pending = {"memory": 2}
+    ch = _Busy({"memory": left, "audit_log": left})
     n = await retention_overrides.apply(_FakeSettings(), ch=ch, namespace_overrides=[], leader=True)
-    assert n == 1
-    assert ch.execute_calls == ["ALTER TABLE loom.audit_log REMOVE TTL"]
+    assert n == 2
+    assert ch.execute_calls == [
+        "ALTER TABLE loom.audit_log REMOVE TTL",
+        "ALTER TABLE loom.memory REMOVE TTL",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_alter_clickhouse_cannot_assign_yet_waits_for_the_next_pass(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class _NotAssigned(_DiffCH):
+        async def execute(self, sql: str, params: Any = None) -> None:
+            raise RuntimeError("Code: 517. DB::Exception: Metadata on replica is not up to date")
+
+    ch = _NotAssigned({})
+    with caplog.at_level(logging.INFO, logger="server.storage.retention_overrides"):
+        n = await retention_overrides.apply(
+            _FakeSettings(retention_audit_log_days=365), ch=ch, namespace_overrides=[], leader=True
+        )
+    assert n == 0
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+@pytest.mark.asyncio
+async def test_a_clause_longer_than_one_form_field_is_compared_in_pieces() -> None:
+    overrides = [
+        {"org": "o" * 2000, "namespace": f"ns{i}", "retention_days": 30, "warm_days": 0}
+        for i in range(70)
+    ]
+    planned = dict(
+        (t.table, sql)
+        for t, sql, _ in retention_overrides.compute_alters(
+            _FakeSettings(), namespace_overrides=overrides
+        )
+    )["loom.agent_events"]
+    assert len(planned) > 128 * 1024
+    ch = _DiffCH({"agent_events": planned.split(" MODIFY TTL ", 1)[1]})
+    seen: list[dict[str, Any]] = []
+    real = ch.query_one
+
+    async def query_one(sql: str, params: Any = None) -> dict[str, Any] | None:
+        if "formatQuerySingleLine" in sql:
+            seen.append(dict(params))
+        return await real(sql, params)
+
+    ch.query_one = query_one  # type: ignore[method-assign]
+    assert await retention_overrides.current_ttl_matches(ch, "loom.agent_events", planned)
+    assert all(len(v.encode()) <= 64 * 1024 for p in seen for v in p.values())
 
 
 @pytest.mark.asyncio
@@ -626,38 +676,6 @@ def test_reconcile_worker_is_registered_by_default(monkeypatch: pytest.MonkeyPat
 
     names = [w.name for w in registry.enabled_workers()]
     assert "retention_reconcile" in names
-
-
-@pytest.mark.asyncio
-async def test_alter_is_deferred_while_the_table_has_unfinished_mutations() -> None:
-    """A table with mutations still running is left alone this pass (the
-    ALTER would queue behind them and, deep enough, be refused with
-    Code: 517); a table with an empty queue is altered."""
-    ch = _DiffCH({})
-    ch.pending = {"audit_log": 2}
-    n = await retention_overrides.apply(
-        _FakeSettings(retention_audit_log_days=365, retention_memory_days=30),
-        ch=ch,
-        namespace_overrides=[],
-        leader=True,
-    )
-    assert n == 2
-    assert not [c for c in ch.execute_calls if "loom.audit_log " in c], ch.execute_calls
-
-
-@pytest.mark.asyncio
-async def test_mutation_queue_read_failure_is_fail_open() -> None:
-    class _NoMutationsView(_DiffCH):
-        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
-            if "system.mutations" in sql:
-                raise RuntimeError("Code: 497. DB::Exception: not enough privileges")
-            return await super().query_one(sql, params)
-
-    ch = _NoMutationsView({})
-    n = await retention_overrides.apply(
-        _FakeSettings(retention_audit_log_days=365), ch=ch, namespace_overrides=[], leader=True
-    )
-    assert n == 1
 
 
 def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> None:

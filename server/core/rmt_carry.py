@@ -33,14 +33,15 @@ from collections.abc import AsyncIterator, Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from server.core import retention_stamps
+from server.core.ch_errors import error_code
 from server.core.ch_names import database, logical, split_table
 from server.core.ch_writes import async_insert_settings
 from server.core.errors import BackendUnavailableError, LoomServerError
 
 log = logging.getLogger(__name__)
 
-# How often the schema is checked: a migration's new column is carried at most
-# this long after its ALTER lands.
+# The watcher's tick: a held write is settled at this pace.
 _POLL_S = 2.0
 _LOOKUP_CHUNK = 500
 ACK_TABLE = "loom.carry_acks"
@@ -49,7 +50,9 @@ _ACK_LIVE_S = 30
 # A carried write is admitted only while the last published acknowledgement is
 # younger than this: a boot still counts the process when the write lands.
 _ADMIT_S = _ACK_LIVE_S / 2
-# The watcher re-publishes this often, so a write rarely finds it stale.
+# The watcher re-publishes this often, so a write rarely finds it stale. It checks
+# the schema at the same pace: a migration's new column is carried at most about
+# this long after its ALTER lands.
 _ACK_REFRESH_S = _ADMIT_S / 2
 # How long a booting process waits for every live process to acknowledge.
 ACK_WAIT_S = 120.0
@@ -135,6 +138,8 @@ _SKEW_REFRESH_S = 60.0
 _watch_ch: Any = None
 # A server without the cluster answers for itself.
 _CLUSTER_DOESNT_EXIST = 701
+# A statement names a column its table does not have.
+_UNKNOWN_IDENTIFIER = 47
 
 
 def process_id() -> str:
@@ -176,8 +181,9 @@ def fingerprint(columns: Iterable[str]) -> str:
 
 def register(table: str, *, key: Iterable[str], columns: Iterable[str]) -> None:
     """`table` is a ReplacingMergeTree(version) ordered by `key` whose
-    builder writes `columns`."""
-    _TABLES[table] = _Table(tuple(key), frozenset(columns))
+    builder writes `columns`; `ch.insert` adds the retention stamps of a stamped table."""
+    stamps = retention_stamps.STAMP_COLUMNS if retention_stamps.stamped(table) else ()
+    _TABLES[table] = _Table(tuple(key), frozenset(columns) | frozenset(stamps))
 
 
 def carries(table: str) -> bool:
@@ -233,12 +239,7 @@ async def _publish(ch: Any, *, force: bool = False) -> bool:
     global _published
     value = json.dumps(acknowledged(), sort_keys=True)
     now = time.monotonic()  # taken before the send: freshness never overstated
-    if (
-        not force
-        and _published
-        and _published[0] == value
-        and (now - _published[1] < _ACK_REFRESH_S)
-    ):
+    if not force and _published and _published[0] == value and not _renewal_due():
         return True
     try:
         await ch.insert(
@@ -252,6 +253,10 @@ async def _publish(ch: Any, *, force: bool = False) -> bool:
         return False
     _published = (value, now)
     return True
+
+
+def _renewal_due() -> bool:
+    return _published is None or time.monotonic() - _published[1] >= _ACK_REFRESH_S
 
 
 def _fresh() -> bool:
@@ -486,7 +491,6 @@ def _processes_sql(source: str) -> str:
 
 async def _still_running(ch: Any, ids: list[str]) -> int | None:
     """How many of `ids` run on any replica; None when that cannot be read."""
-    from server.core.ch_errors import error_code
     from server.settings import settings
 
     cluster = settings.ch_cluster
@@ -512,7 +516,6 @@ _WRITERS_SQL = (
 async def _running_writers(ch: Any) -> set[str] | None:
     """The processes with a carried insert running on any replica; None when
     that cannot be read."""
-    from server.core.ch_errors import error_code
     from server.settings import settings
 
     cluster = settings.ch_cluster
@@ -737,10 +740,13 @@ async def _watch(ch: Any) -> None:
     seen: tuple[Any, ...] | None = None
     while True:
         await asyncio.sleep(_POLL_S)
-        stamp = await _schema_stamp(ch)
-        if stamp is not None and (stamp != seen or not _read_ok):
-            if await _read_columns(ch):
-                seen = stamp
+        # Read the stamp with the renewal published below, or every tick while the last
+        # column read failed.
+        if not _read_ok or _renewal_due():
+            stamp = await _schema_stamp(ch)
+            if stamp is not None and (stamp != seen or not _read_ok):
+                if await _read_columns(ch):
+                    seen = stamp
         await _refresh_skew(ch)
         if _pinned:
             await _settle(ch)
@@ -772,8 +778,8 @@ async def unknown_columns(ch: Any, table: str) -> list[str]:
 
 
 def invalidate(table: str) -> None:
-    """The server refused a write to `table` for lists it no longer matches: the
-    next write reads them again (and re-acknowledges) before it sends."""
+    """The server refused a write to `table`, or its version lookup, for lists it no
+    longer matches: the next write reads them again (and re-acknowledges) before it sends."""
     t = _TABLES.get(table)
     if t is not None:
         t.stored = None
@@ -843,15 +849,26 @@ async def _newest_versions(
     for i in range(0, len(keys), _LOOKUP_CHUNK):
         # Sequentially consistent: another replica may have just written the row.
         with own_write_reads():
-            found = await ch.query_all(
-                f"""
-                SELECT {key_sql}, {", ".join(cols)} FROM {table}
-                WHERE ({key_sql}) IN {{keys:Array(Tuple({key_type}))}}
-                ORDER BY version DESC
-                LIMIT 1 BY {key_sql}
-                """,
-                {"keys": keys[i : i + _LOOKUP_CHUNK]},
-            )
+            try:
+                found = await ch.query_all(
+                    f"""
+                    SELECT {key_sql}, {", ".join(cols)} FROM {table}
+                    WHERE ({key_sql}) IN {{keys:Array(Tuple({key_type}))}}
+                    ORDER BY version DESC
+                    LIMIT 1 BY {key_sql}
+                    """,
+                    {"keys": keys[i : i + _LOOKUP_CHUNK]},
+                )
+            except Exception as e:
+                if error_code(e) != _UNKNOWN_IDENTIFIER:
+                    raise
+                # A carried column was dropped since the lists were read: the retry
+                # reads them again and carries what the table has now.
+                log.warning("rmt carry: %s lacks a column its lookup names (%s)", table, e)
+                invalidate(table)
+                raise BackendUnavailableError(
+                    f"rmt carry: {table} changed under this write; retry"
+                ) from None
         for r in found:
             out[t.key_of(r)] = r
     return out

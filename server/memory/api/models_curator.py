@@ -37,11 +37,13 @@ class CuratorStatusInput(BaseModel):
     # `opinions`, `budget`, `stewardship`, `drafts`; empty (the default) computes all of
     # them.
     sections: list[StatusSection] = Field(default_factory=list)
-    # Findings returned per section, 1 to 50 (default 20).
+    # Findings returned per section, 1 to 50 (default 20); the `opinions` section
+    # returns that many opinions and that many withheld entries.
     limit: int = Field(default=20, ge=1, le=50)
     # The proposals whose opinions the `opinions` section returns, at most 100: every one
-    # of them that has an opinion, whatever `limit` is. Empty (the default) returns the
-    # opinions on the newest proposals, `limit` of them.
+    # of them that has an opinion or a withheld one, whatever `limit` is. Empty (the
+    # default) returns the opinions on the newest proposals and the newest withheld
+    # entries, `limit` of each.
     memory_ids: list[str] = Field(default_factory=list, max_length=100)
     # The review candidates the `drafts` section lists, at most 100: those of them that
     # are drafted answers waiting for review. Empty (the default) lists every one.
@@ -63,9 +65,13 @@ class CuratorProposals(BaseModel):
     # listing (`memory_proposals_scan_cap`): the listing shows the newest of them, or the
     # oldest with `order="oldest"`.
     over_scan_cap: bool = False
-    # Pending proposals with a model opinion on their current content: what the
-    # `opinions` section lists when it is asked for without `memory_ids` and `limit`.
+    # Pending proposals with a model opinion on their current content at the guide's
+    # current revision: what the `opinions` section lists under `items` when it is
+    # asked for without `memory_ids` and `limit`.
     with_opinion: int = 0
+    # Pending proposals whose stored opinion is not served: what the `opinions` section
+    # lists under `withheld` when it is asked for without `memory_ids` and `limit`.
+    opinion_withheld: int = 0
     # Why the section could not be computed, or "".
     unavailable: str = ""
 
@@ -106,10 +112,21 @@ class CuratorFinding(BaseModel):
     code: str
     # The code in words, the same on every surface.
     title: str
-    # How many reports or failed runs the fact has, the days it was served on
-    # (`served_often`) or its `used` labels of the last 30 days (`over_budget_pin`); 0
-    # for a code that counts nothing.
+    # How many reports or failed runs the fact has, the days of the last 7 the
+    # served-read log holds for it (`served_often`: below 3 for a fact listed for its
+    # readers alone, and 0 when every read of it was one the log leaves out) or its
+    # `used` labels of the last 30 days (`over_budget_pin`); 0 for a code that counts
+    # nothing.
     count: int = 0
+    # For `served_often`, from the read record of the last 7 days: the distinct readers
+    # the fact's key was served to, a reader being the user a read named, else the
+    # token's subject. Null when they were not counted: the section carries `partial`,
+    # several live rows hold the key, or the record holds too few reads of it. Null for
+    # every other code.
+    readers: int | None = None
+    # For `served_often`: the distinct pairs of reader and session among those reads
+    # that named a session; 0 when none did. Null whenever `readers` is.
+    sessions: int | None = None
     # What the finding points at: for `stale_link` the linked file and definition.
     ref: str = ""
     # The write that applies the finding. For a flagged or stale fact and for a pin
@@ -118,6 +135,13 @@ class CuratorFinding(BaseModel):
     # high-sensitivity fact, or a value over `namespace_report_hash_max_bytes`. An unpin
     # carries no hash and is complete.
     apply: TuneApply | None = None
+
+
+class CuratorCode(BaseModel):
+    """A code of a closed set and the words for it, the same on every surface."""
+
+    code: str
+    title: str
 
 
 class CuratorFindings(BaseModel):
@@ -129,13 +153,11 @@ class CuratorFindings(BaseModel):
     # section of a namespace where no fact has a `used` label: a pin without one is not
     # known to be unused there. "" when the section was computed.
     unavailable: str = ""
-
-
-class CuratorCode(BaseModel):
-    """A code of a closed set and the words for it, the same on every surface."""
-
-    code: str
-    title: str
+    # What a listed section leaves out, on `pin` alone: `breadth_unread` when the read
+    # record could not be counted, so `items` holds the facts served on 3 of the last 7
+    # days, each with null `readers`, and none listed for its readers alone. Null when
+    # nothing is left out, and whenever `unavailable` is set.
+    partial: CuratorCode | None = None
 
 
 class CuratorOpinion(BaseModel):
@@ -155,21 +177,37 @@ class CuratorOpinion(BaseModel):
     guide_revision: int
     # The version of the prompt the model was asked with.
     prompt_version: int
-    # True when the guide has a later revision than the one the model read; the next
-    # pass asks again.
-    earlier_guide: bool = False
+
+
+class CuratorWithheldOpinion(BaseModel):
+    """A pending proposal whose stored opinion is not served: the model read other text
+    or another revision of the guide. It carries no verdict; the next pass asks again."""
+
+    # The proposal's stable id, the one `memory.proposals` lists it under.
+    memory_id: str
+    # The proposal's key.
+    memory_key: str
+    # `proposal_changed` when the proposal holds other text than the model read, also
+    # when the guide changed as well; `evidence_changed` when the text is the one the
+    # model read and the guide has another revision.
+    reason: str
+    # The words for `reason`, the same on every surface.
+    title: str
 
 
 class CuratorOpinions(BaseModel):
     """The opinions on the namespace's pending proposals, the newest proposal first."""
 
-    # One for each pending proposal whose content is what the model read. A proposal
-    # edited since has none until the next pass, and neither has one marked `high` or
-    # filed under a user or a session.
+    # One for each pending proposal whose content is what the model read, at the
+    # revision the guide has now. A proposal marked `high` or filed under a user or a
+    # session has none.
     items: list[CuratorOpinion] = Field(default_factory=list)
+    # One for each pending proposal with a stored opinion and none on its content now at
+    # the guide's revision now, in the order of `items`.
+    withheld: list[CuratorWithheldOpinion] = Field(default_factory=list)
     # `too_large` when more proposals are pending than one listing reads
-    # (`memory_proposals_scan_cap`): `items` is empty because a cut list would read as
-    # complete. "" when the section was computed.
+    # (`memory_proposals_scan_cap`): both lists are empty because a cut list would read
+    # as complete. "" when the section was computed.
     unavailable: str = ""
 
 
@@ -196,15 +234,15 @@ class CuratorSetup(BaseModel):
 class CuratorBudget(BaseModel):
     """The namespace's daily cost cap and the curator's share of it, in USD."""
 
-    # The cap on the namespace's model and embedding spend over 24 hours: its own, else
-    # the deployment's default; 0 for a namespace with no cap.
+    # The cap on the namespace's model and embedding spend over the current hour and the
+    # 24 before it: its own, else the deployment's default; 0 for a namespace with no cap.
     cap_usd: float = 0.0
-    # What the namespace spent in the last 24 hours.
+    # What the namespace spent over the current hour and the 24 before it.
     spent_24h_usd: float = 0.0
     # The most the curator's model calls may spend of the cap: `cap_usd` times the
     # deployment's curator share; 0 for a namespace with no cap.
     curator_cap_usd: float = 0.0
-    # What the curator's model calls spent in the last 24 hours.
+    # What the curator's model calls spent over the current hour and the 24 before it.
     curator_spent_24h_usd: float = 0.0
     # `unreadable` when the cap or the spend could not be read: every figure is then 0,
     # not computed. "" when the section was computed.
@@ -411,7 +449,9 @@ class CuratorStatusOutput(BaseModel):
     # The tokens the guide and the pinned facts spend of the startup context's budgets.
     primer: CuratorPrimer | None = None
     # Served facts that are not pinned and were served on at least 3 of the last 7 days,
-    # most days first.
+    # or to at least 3 readers in them: most days first, then most readers. Each carries
+    # its days as `count` and its `readers` and `sessions`; `partial` says when the
+    # readers could not be counted.
     pin: CuratorFindings | None = None
     # Pinned facts with no `used` label in 30 days, then, while the other pins are over
     # the budget, the least used of them first.
@@ -420,8 +460,8 @@ class CuratorStatusOutput(BaseModel):
     # of a namespace in `assist` mode; empty in any other mode, without a guide and
     # with no pending proposal.
     opinions: CuratorOpinions | None = None
-    # The namespace's daily cost cap and its spend of the last 24 hours, with the
-    # curator's share of each.
+    # The namespace's daily cost cap and its spend over the current hour and the 24 before
+    # it, with the curator's share of each.
     budget: CuratorBudget | None = None
     # The items under stewardship by state, the inbox of the namespace's weekly reminder
     # and the newest reminder posted there.

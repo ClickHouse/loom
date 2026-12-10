@@ -147,7 +147,7 @@ class NamespaceRegisterInput(BaseModel):
     consolidation_enabled: bool | None = None  # background memory.consolidate
     # 0.0 inherits the global cap.
     daily_cost_cap_usd: float | None = Field(default=None, ge=0.0)
-    # Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default.
+    # Separate daily cap for each named user_id, USD; 0 inherits the server default.
     daily_user_cost_cap_usd: float | None = Field(default=None, ge=0.0)
     # Existing task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = Field(default=None, max_length=128)
@@ -252,8 +252,10 @@ class NamespaceListInput(BaseModel):
     # True lists active namespaces only; false includes soft-deleted ones.
     active_only: bool = True
     tags: list[str] = Field(default_factory=list)  # ANY-match filter
-    # At most this many rows, in namespace-name order; 1 to 2,000.
+    # Rows per page, in namespace-name order; 1 to 2,000.
     limit: int = Field(default=200, ge=1, le=2000)
+    # Resume after the previous page with the same filters; unset for the first page.
+    cursor: str | None = None
 
 
 class _NamespaceEntry(BaseModel):
@@ -283,6 +285,10 @@ class _NamespaceEntry(BaseModel):
 class NamespaceListOutput(BaseModel):
     # The org's registry rows matching the filters, in namespace-name order.
     rows: list[_NamespaceEntry]
+    # Pass as `cursor` for the next page; None when this page is the last.
+    next_cursor: str | None = None
+    # True when more rows follow this page (`next_cursor` is set).
+    truncated: bool = False
 
 
 class NamespaceGetInput(BaseModel):
@@ -312,9 +318,10 @@ class NamespaceGetOutput(BaseModel):
     coverage_sweep: bool | None = None
     # True when background `memory.consolidate` runs on this namespace.
     consolidation_enabled: bool | None = None
-    # Upstream spend cap per rolling 24 hours, in USD; 0 inherits the global cap.
+    # Upstream spend cap over the current hour and the 24 before it, in USD; 0 inherits
+    # the global cap.
     daily_cost_cap_usd: float | None = None
-    # Separate rolling-24h cap for each named user_id, USD; 0 inherits the server default.
+    # Separate daily cap for each named user_id, USD; 0 inherits the server default.
     daily_user_cost_cap_usd: float | None = None
     # Task inbox owned by this namespace for budget warnings; empty disables them.
     budget_alert_inbox: str | None = None

@@ -1,6 +1,7 @@
 {{- if .Values.alerts.prometheusRule.enabled }}
-# Alerts on the failing code-index tiers, for a deployment that exports Loom's
-# metrics over OTLP into Prometheus (the Prometheus Operator's PrometheusRule).
+# Alerts on the failing code-index tiers and on an audit verifier that falls behind,
+# for a deployment that exports Loom's metrics over OTLP into Prometheus (the
+# Prometheus Operator's PrometheusRule).
 # The gauge reports exactly the tiers the `code_tier_failing` health problem reports,
 # with each tier's severity as the problem grades it, so its thresholds are the
 # LOOM_CODE_TIER_FAILING_* settings; the fix is in /v1/health and code.repos.
@@ -35,4 +36,16 @@ spec:
           annotations:
             summary: {{ "{{ $labels.loom_org }}/{{ $labels.loom_namespace }}: the failing {{ $labels.tier }} tier is far behind" | quote }}
             description: {{ "The tier is failing and at least LOOM_CODE_TIER_FAILING_ERROR_LAG_COMMITS behind, so what the tier answers is far from the branch (loom_code_tier_lag_commits has the count). The fix is in /v1/health (code_tier_failing) and in code.repos tier_health." | quote }}
+    # Every process reports the lag from the verifier's durable progress row, so the
+    # series grows when the process running the verifier wedges or none runs it.
+    - name: loom-audit
+      rules:
+        - alert: LoomAuditVerifyBehind
+          expr: max(loom_audit_verify_lag_seconds) > 14400
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ "Audit rows older than four hours are not verified yet" | quote }}
+            description: {{ "The audit verifier has not verified the audit windows of the last {{ $value | humanizeDuration }}. The runbook is in docs/operations/monitoring.md (Audit verifier behind)." | quote }}
 {{- end }}

@@ -62,6 +62,7 @@ export function Users() {
   const [pageSize, setPageSize] = usePageSize("users");
   // A refresh keeps the list on screen, marked busy, until it answers.
   const [refreshing, setRefreshing] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
 
   // admin.users requires ORG_ADMIN: without it the page says so and reads nothing.
   const operator = hasOrgAdminClaim(whoami);
@@ -75,7 +76,7 @@ export function Users() {
       {
         org: identity.org,
         include_service_accounts: includeServiceAccounts,
-        // admin.users has no offset: one read of up to 1,000 accounts, paged here.
+        // Up to 1,000 accounts a read, paged here; "Load more accounts" reads the next ones.
         limit: 1000,
       },
       { signal },
@@ -93,6 +94,22 @@ export function Users() {
       });
   };
   useAbortableEffect(load, [identity?.org, includeServiceAccounts, reads, operator]);
+
+  // The next accounts after those loaded. They are added only to the read their cursor
+  // came from: a refresh or a toggle in the meantime replaced it.
+  const loadMore = () => {
+    const sent = data?.next_cursor;
+    if (!identity || !sent) return;
+    setLoadingMore(true);
+    adminListUsers({ org: identity.org, include_service_accounts: includeServiceAccounts, limit: 1000, cursor: sent })
+      .then((d) => {
+        // A server a release behind answers the first accounts again: none are added.
+        if (d.ignored_args?.includes("cursor")) throw new Error("This server does not page accounts yet.");
+        setData((cur) => (cur && cur.next_cursor === sent ? { ...d, users: [...cur.users, ...d.users] } : cur));
+      })
+      .catch((e) => toastError("Loading more accounts failed", e, { read: true }))
+      .finally(() => setLoadingMore(false));
+  };
 
   const rows = useMemo(() => filtered(data, filter), [data, filter]);
 
@@ -114,7 +131,7 @@ export function Users() {
   // toggle's read answers, its counts and rows are not drawn.
   const dataCurrent = dataWithServiceAccounts === includeServiceAccounts;
   const pageRows = rows.slice(page * pageSize, (page + 1) * pageSize);
-  // One read holds at most 1,000 accounts: past that the list says it holds the first ones.
+  // Until every page is loaded, the list says it holds the first accounts.
   const cut = data !== null && data.total > data.users.length;
   const count =
     !error && data && dataCurrent && rows.length > 0
@@ -127,7 +144,7 @@ export function Users() {
   const options = data
     ? [
         // Each counts the accounts loaded, as its filter lists them (the toolbar says when
-        // they are the first 1,000 of more).
+        // they are the first of more).
         { value: "all", label: "All", count: data.users.length },
         {
           value: "pending",
@@ -254,6 +271,11 @@ export function Users() {
             }}
             topId="users-list"
           />
+          {data.next_cursor && (
+            <BusyButton type="secondary" htmlType="button" onClick={loadMore} busy={loadingMore}>
+              Load more accounts
+            </BusyButton>
+          )}
 
           <div className="mt-3 text-xs text-text-muted">
             To make someone a platform admin, an operator adds their login handle, or the email they sign in with over
@@ -272,7 +294,7 @@ export function Users() {
 
 const SEVEN_DAYS_MS = 7 * 24 * 3600 * 1000;
 
-/** The accounts the filter keeps (admin.users has no offset, so the pages are cut here). */
+/** The loaded accounts the filter keeps; the pages are cut here. */
 function filtered(data: AdminUsersResult | null, filter: Filter): AdminUserRow[] {
   if (!data) return [];
   if (filter === "pending") return data.users.filter((u) => u.grants.some((g) => g.pending_role));

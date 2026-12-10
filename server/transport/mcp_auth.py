@@ -16,6 +16,7 @@ from server.auth.authz import ActedForRefused, may_act_in_org
 from server.auth.fanout import knowledge_search_reads_collections
 from server.code.domain.scope import set_code_scope
 from server.core.errors import (
+    ORG_REFUSED,
     LoomServerError,
     UnknownBranchError,
     WrongCellError,
@@ -425,9 +426,7 @@ def _reject_unauthenticated(
     on whether this deployment runs an authorization server.
     """
     if invalid_token_reason is None:  # a refused token was counted by _token_refused
-        from server.observability.metrics import record_auth_refusal
-
-        record_auth_refusal(None, transport="mcp")
+        _record_refusal(None, payload)
     response.status_code = 401
     response.headers["WWW-Authenticate"] = _bearer_challenge(
         request, invalid_token_reason=invalid_token_reason
@@ -435,11 +434,23 @@ def _reject_unauthenticated(
     return _err(_echo_request_id(payload), INVALID_REQUEST, message)
 
 
-def _not_on_mcp(response: Response, payload: Any, error: PermissionError) -> dict[str, Any]:
-    """The 403 for a valid token MCP does not serve (an end-user token)."""
+def _record_refusal(error: BaseException | None, payload: Any) -> None:
+    """One `loom.auth.refusals` tick per tools/call the refused POST carried (`op`: each
+    would have written a counted ledger row), or one `other` tick for a POST with none
+    (initialize, tools/list, ping, a notification, a session's DELETE)."""
     from server.observability.metrics import record_auth_refusal
 
-    record_auth_refusal(error, transport="mcp")
+    messages = payload if isinstance(payload, list) else [payload]
+    calls = sum(1 for m in messages if isinstance(m, dict) and m.get("method") == "tools/call")
+    if calls:
+        record_auth_refusal(error, transport="mcp", surface="op", n=calls)
+    else:
+        record_auth_refusal(error, transport="mcp")
+
+
+def _not_on_mcp(response: Response, payload: Any, error: PermissionError) -> dict[str, Any]:
+    """The 403 for a valid token MCP does not serve (an end-user token)."""
+    _record_refusal(error, payload)
     response.status_code = 403
     return _err(
         _echo_request_id(payload),
@@ -474,9 +485,8 @@ def _token_refused(
     not loaded yet is a 503 + Retry-After: the token may be good, and a 401 would
     make the client discard it and re-authenticate."""
     from server.auth.jwt import AuthUnavailable
-    from server.observability.metrics import record_auth_refusal
 
-    record_auth_refusal(error, transport="mcp")
+    _record_refusal(error, payload)
     if isinstance(error, AuthUnavailable):
         response.status_code = 503
         response.headers["Retry-After"] = "5"
@@ -570,9 +580,10 @@ async def _screen_tool_call(
             tool_name, auth, error_code=ROLE_REFUSAL_CODE, org=target_org, consumer=consumer
         )
         return _ok(req.get("id"), await forbidden_result(op, e, auth, target_org, req_ns))
-    except WrongCellError as e:
-        # Another cell's org, as a tool result: escaping, it would answer a bare HTTP
-        # 409 with no JSON-RPC frame and lose the batch's other answers.
+    except (WrongCellError, *ORG_REFUSED) as e:
+        # Another cell's org, or one the org registry refuses, as a tool result: escaping,
+        # it would answer a bare HTTP error with no JSON-RPC frame and lose the batch's
+        # other answers.
         from server.transport.mcp_refusals import refusal_result
 
         _ledger_refusal(tool_name, auth, error_code=e.code, org=target_org, consumer=consumer)

@@ -404,20 +404,19 @@ Every copy a rule proposed carries the origin `copy_rule:<rule_id>@<revision>` i
 `memory.set` stores its caller's trace in its place, and `memory.update` drops it when it
 stores other text. Such a copy, and a row restored from a snapshot, are the destination's
 own and carry no origin. To remove the copies one revision made, an administrator previews
-a delete by that origin and then applies the previewed rows. The command previews by
-default; with `--apply` it sends the preview and then deletes the rows the preview listed,
-each at the version it showed:
+a delete by that origin and then applies the previewed rows. The first command is a dry
+run that saves the rows it lists as a plan file; the second deletes the rows of that file,
+each at the version the preview showed
+([the plan file](../guides/without-the-dashboard.md#preview-to-a-plan-file-and-apply-it)):
 
 ```console
 $ loom memory apply --namespace team-support --agent - --action delete \
     --reason "remove what revision 1 of the runbooks rule copied" \
-    --source-trace copy_rule:runbooks@1
-$ loom memory apply --namespace team-support --agent - --action delete \
-    --reason "remove what revision 1 of the runbooks rule copied" \
-    --source-trace copy_rule:runbooks@1 --apply
+    --source-trace copy_rule:runbooks@1 --out copies.jsonl
+$ loom memory apply --namespace team-support --from copies.jsonl --apply
 ```
 
-A copy a member changed between the two calls is refused, not deleted.
+A copy a member changed between the two commands is refused, not deleted.
 
 Removing a copy does not undo what an agent read while it was served. An erasure of the
 source namespace deletes the rule and leaves the copies: a copy is the destination's
@@ -605,21 +604,43 @@ member's own namespace starts with the team's standing rules without asking for 
   guide, or the reader takes up another namespace, so it sits in the pack's stable prefix.
 - **A served row is recorded under its own namespace** in the served counters and the
   read receipts. A guide is no memory row and has neither.
+- **What a search adds when asked.** A `memory.search` with `namespace_scope: "taken_up"`
+  also answers up to three accepted rows of the taken-up namespaces that match its
+  query, pinned or not, in `taken_up_results`, apart from the addressed namespace's own
+  results, which stay as they are
+  ([filters and scope](memory/search-and-ask.md#filters-and-scope)). A proposal nobody
+  accepted is never answered there, whatever the request's `include_proposed`.
+- **What a pack adds when asked.** A `context.pack` with a `query` and
+  `namespace_scope: "taken_up"` prints those hits in a `taken_up_memories` section after
+  `memories`, one line each: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
+  The namespaces are the first three the caller took up, in the search's order, whether
+  or not they have a guide or a pinned row, so they can differ from the three
+  `other_namespaces` serves; the ones after the third are named in
+  `section_meta.taken_up_memories.namespaces_skipped`. Never printed: a proposal nobody
+  accepted, a duplicate or superseded row, a high-sensitivity row, a transcript row, a
+  row whose current revision is not the one the search read, a copy of a row the pack's
+  own namespace already answered, and a row of a namespace whose own search would
+  abstain. A token narrowed to one user or session gets no section. The section is at
+  most 300 tokens on top of `token_budget` and is never in the stable prefix
+  ([`context.pack`](unified-search.md#contextpack)). A printed row is recorded under its
+  own namespace in the served counters and the read receipts. When the read of what the
+  caller took up fails, the pack's own memories are served and `degraded` names
+  `taken_up_memories_dropped`.
 
 ## Reading a namespace's health
 
-| Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                       |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, open reports, stale verifications, reviews, proposals, then skill drafts), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                    |
-| [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                         |
-| `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                            |
-| `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                               |
-| `namespace.audit`                                                                              | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
-| `memory.inspect`                                                                               | One user, agent or session: its own rows apart from the rest of the namespace, its calls in a window, and the guide, categories and extraction policy that create its memories ([below](#inspecting-one-user-agent-or-session)).                                                                                                                                                                                                                                           |
-| `namespace.tune`                                                                               | Drafts of changes to the extraction rules, categories and guide that create the namespace's memories and to the chunking and extractor settings for its documents, each with its evidence and the write that would apply it; nothing is applied ([below](#drafting-changes-to-how-memories-are-made)).                                                                                                                                                                     |
-| `namespace.taxonomy`                                                                           | The live vocabulary: top tags, entities, memory types and communities.                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `agents.connected`                                                                             | The agents active in a window (default 24 hours): last and first seen, ops, namespaces touched and cost per agent. Answers "is my client actually talking to Loom?"                                                                                                                                                                                                                                                                                                        |
+| Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                                                               |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, open reports, stale verifications, reviews, proposals, then skill drafts), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                            |
+| [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
+| `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                                                                       |
+| `namespace.audit`                                                                              | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn, more vector rows than the scan ceiling. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
+| `memory.inspect`                                                                               | One user, agent or session: its own rows apart from the rest of the namespace, its calls in a window, and the guide, categories and extraction policy that create its memories ([below](#inspecting-one-user-agent-or-session)).                                                                                                                                                                                                                                                                                   |
+| `namespace.tune`                                                                               | Drafts of changes to the extraction rules, categories and guide that create the namespace's memories and to the chunking and extractor settings for its documents, each with its evidence and the write that would apply it; nothing is applied ([below](#drafting-changes-to-how-memories-are-made)).                                                                                                                                                                                                             |
+| `namespace.taxonomy`                                                                           | The live vocabulary: top tags, entities, memory types and communities.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `agents.connected`                                                                             | The agents active in a window (default 24 hours): last and first seen, ops, namespaces touched and cost per agent. Answers "is my client actually talking to Loom?"                                                                                                                                                                                                                                                                                                                                                |
 
 `namespace.inventory` keeps each population apart. `members` counts the grant holders: the
 people holding an active grant, not a pending request, a group, an agent or a service
@@ -1093,6 +1114,54 @@ which says where a row came from, not what it is about. A check the audit could 
 listed in `skipped` as `audit.<check>`. A token narrowed below the namespace
 (`read_scope`) cannot call it.
 
+A guide draft's text lists at most 12 key prefixes, the most used of those it adds, and
+for a namespace with no guide at most 12 tags picked the same way, each by name and with
+no row count; the counts are the last clause of its `rationale`. The draft's `id` therefore stays the same while the namespace
+is written to, and changes when a prefix or tag enters or leaves the listed set or the
+guide changes. A namespace with no guide whose tags could not be read drafts no guide,
+and `skipped` names the read.
+
+### Applying the drafts a person selected
+
+`namespace.tune_apply` (writer) applies guide and category drafts by id. A call names 1
+to 20 `proposals`, each the `target`, `id` and `current_revision` of a draft as
+`namespace.tune` answered it, and the `min_rows` and `max_category_proposals` the drafts
+were read with. A proposal has no field for a value or an argument: the server computes
+the drafts again, once per call and before the first write, and writes only a draft it
+still proposes, through the draft's own op (`namespace.guide_set`,
+`namespace.register_category`) with the arguments and the guard it computed. `results`
+holds one entry per proposal, in the order sent:
+
+| `status`         | Meaning                                                                                                                                                                                                           |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`        | The draft's write ran. A guide draft answers the new `revision` and its `undo`.                                                                                                                                   |
+| `noop`           | The namespace already holds what the draft sets.                                                                                                                                                                  |
+| `refused`        | `code` is `PRECONDITION_FAILED`: the guide is at another revision than the draft was read at, or a category of that name was registered after the drafts were read. Read the drafts again.                        |
+| `not_proposed`   | No draft of this target has this id now: the guide, the tags or the key layout changed, or the draft is applied already.                                                                                          |
+| `not_applicable` | The target is not applied here, and no read is made for it: extraction instructions go with each writer's own requests, and the two deployment settings keep their own route. `detail` says where it is applied.  |
+| `failed`         | A read the target's drafts depend on failed (`detail` names it as `skipped` does), or the write raised (`code` and `detail` carry its error code and message, or the error's kind and the request id to look up). |
+
+One proposal's status never stops the next, nothing is rolled back, and the answer counts
+each status. `revision` is the guide's revision after the proposal whenever the guide's
+write ran, so a refused caller knows what to read. Under the Postgres memory authority a
+call made while the namespace's projection is behind, or Postgres is down, fails with
+that 503 before any write. The answer and the audit row hold ids, statuses and revisions,
+never the guide's text, a category's description or a drafted value. A token narrowed
+below the namespace (`read_scope`) cannot call it, and no MCP toolset lists it: an agent
+reaches it by name, after a person approved the drafts.
+
+An applied guide draft answers `undo`: the `op` (`namespace.guide_set`),
+`restore_revision` (the revision the guide was at) and `expected_revision` (the revision
+the draft wrote). To undo, read the earlier text with `namespace.guide_get` and that
+`revision`, and send it to `namespace.guide_set` with that `expected_revision`; a
+`restore_revision` of 0 means there was no guide, and the undo sends an empty `content`.
+A category has no undo: registering it again corrects its description, and it is not
+removed.
+
+A repeat under the same `Idempotency-Key` answers the stored answer and writes nothing. A
+repeat without one finds each applied draft no longer proposed, or refused by its guard,
+and writes nothing either.
+
 ### Document drafts
 
 The settings that cut and extract documents are the deployment's, the only place they
@@ -1221,8 +1290,9 @@ erasure deletes every revision of its guide.
 
 `mentor.brief` returns advice for one agent with the evidence behind it: its calls over a window (default 7 days),
 the planes the namespace offers, and each hint with the counts that fired it. The calls and the exact-key read counts
-leave out a coding-agent plugin's reads of a repository's test cost row (key `repo:<id>/test-cost/pytest`) and
-command conventions row (key `repo:<id>/command-flags/shell`), which its prompt hook sends under the session's agent;
+leave out a coding-agent plugin's reads of a repository's test cost row (key `repo:<id>/test-cost/pytest`),
+command conventions row (key `repo:<id>/command-flags/shell`) and command cost row (key
+`repo:<id>/command-cost/shell`), which its prompt hook sends under the session's agent;
 the ladder below counts them, as rows the ledger records under the agent.
 `context.pack` renders up to three hints at session start, and a successful response carries at most one (`hint` on
 MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.

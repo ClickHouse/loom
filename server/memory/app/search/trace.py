@@ -6,7 +6,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from typing import Any
 
-from server.core import pg
+from server.core import pg, tenant_slots
 from server.core.ch import get_client, sequential_reads
 from server.core.errors import PastTimeUnsupportedError, VectorInputTooLargeError
 from server.core.naming import named
@@ -21,12 +21,14 @@ from server.memory.api.models_search import (
     _SearchTraceHit,
     _SearchTraceLogRow,
 )
+from server.memory.app import scan_ceiling
 from server.memory.app.search import pg_validation
-from server.memory.app.search.embed import _bounded_query_embed
+from server.memory.app.search.embed import _bounded_embed
 from server.memory.app.search.filters import read_filters
 from server.memory.app.search.query_spelling import embed_query
 from server.memory.app.search.shared_definitions import without_withheld_definitions
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
+from server.memory.domain.search_sql import reads_whole_namespace
 
 
 async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
@@ -54,10 +56,14 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
         raise VectorInputTooLargeError("entity_filter accepts at most 64 raw names")
     input, _ = pin_read_filters(input, current_auth())
     input = input.model_copy(update={"run_id": named(input.run_id)})
+    if reads_whole_namespace(input):
+        scan_ceiling.refuse_search(input.org, input.namespace)
+    # The org's scan share is checked before the query embedding.
+    tenant_slots.check_vector_scan(input.org)
     embedder = get_embedder()
     with traced("embed.compute.query", model=embedder.model_name):
         query_vec, spellings = await embed_query(
-            lambda text: _bounded_query_embed(embedder, text),
+            lambda text: _bounded_embed(embedder, text),
             input.query,
             input,
             embedder.model_name,
@@ -65,7 +71,8 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
 
     entity_filter_lower = [t.lower() for t in (input.entity_filter or [])]
 
-    # At the barrier a search waits at, read sequentially after a wait, as a search does.
+    # At the barrier a search waits at, read sequentially when the barrier says so, as a
+    # search does.
     sequential = await pg_validation.admit(input.org, [input.namespace])
     with (
         traced("ch.query.memory_embeddings", op="search_trace"),

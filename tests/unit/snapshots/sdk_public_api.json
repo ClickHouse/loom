@@ -1335,6 +1335,10 @@
               "body",
               "options"
             ],
+            "consolidate_apply": [
+              "body",
+              "options"
+            ],
             "copy_rule_delete": [
               "body",
               "options"
@@ -1774,6 +1778,10 @@
               "body",
               "options"
             ],
+            "tune_apply": [
+              "body",
+              "options"
+            ],
             "validate": [
               "body",
               "options"
@@ -1829,11 +1837,27 @@
         "org": {
           "class": "OrgOps",
           "methods": {
+            "create": [
+              "body",
+              "options"
+            ],
+            "get": [
+              "body",
+              "options"
+            ],
+            "list": [
+              "body",
+              "options"
+            ],
             "model_calls": [
               "body",
               "options"
             ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "update": [
               "body",
               "options"
             ]
@@ -2626,6 +2650,7 @@
           "block_order",
           "only_sections",
           "include_decisions",
+          "namespace_scope",
           "user_id",
           "session_id",
           "run_id",
@@ -3719,6 +3744,7 @@
               "filters",
               "predicates",
               "as_of",
+              "known_as_of",
               "limit",
               "namespace"
             ],
@@ -3768,7 +3794,8 @@
         "list": [
           "active_only",
           "tags",
-          "limit"
+          "limit",
+          "cursor"
         ],
         "list_categories": [
           "namespace"

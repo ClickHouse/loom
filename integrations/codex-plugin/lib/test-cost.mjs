@@ -50,13 +50,13 @@ import { newReport, runCost, seenReport, testReportOn } from "./test-report.mjs"
 import { readSessionState, removeFile, sessionStatePath, writeSessionState } from "./tmp-state.mjs";
 
 // A whole run shorter than this is not worth a line in a prompt.
-const MIN_WHOLE_SECONDS = 60;
+export const MIN_WHOLE_SECONDS = 60;
 // A file of one case has no -k selection smaller than itself.
 const MIN_WHOLE_TESTS = 2;
 // The default timeout of one shell call under Claude Code, and the longest a
 // call can ask for by default.
-const CALL_TIMEOUT_SECONDS = 120;
-const MAX_CALL_TIMEOUT_SECONDS = 600;
+export const CALL_TIMEOUT_SECONDS = 120;
+export const MAX_CALL_TIMEOUT_SECONDS = 600;
 // The timeout a whole run needs is its measured seconds times this, rounded
 // up to a multiple of ten seconds: pytest's clock leaves out the
 // interpreter's start, and a busy machine runs slower.
@@ -96,7 +96,7 @@ function sendable(file) {
 
 /** Two measures of one thing, in whole seconds, differ by more than a
  *  quarter of the stored one, and by more than their rounding. */
-const apart = (seen, stored) => Math.abs(seen - stored) > Math.max(stored / 4, 2);
+export const apart = (seen, stored) => Math.abs(seen - stored) > Math.max(stored / 4, 2);
 
 /** `run` (`fileRun`) with `file`, the absolute path of the file it names, or
  *  null where the command names none that is there. The payload's `cwd` is
@@ -307,7 +307,7 @@ export function parseClaim(repo, value) {
 
 /** The timeout, in seconds, of a shell call that runs a file whole whose run
  *  was measured at `seconds`. */
-const neededSeconds = (seconds) => Math.ceil((seconds * TIMEOUT_FACTOR) / 10) * 10;
+export const neededSeconds = (seconds) => Math.ceil((seconds * TIMEOUT_FACTOR) / 10) * 10;
 
 /**
  * The timeout, in ms, to give the shell call of `input` (a Bash tool's input)

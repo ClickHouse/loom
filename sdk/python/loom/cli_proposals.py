@@ -11,20 +11,29 @@ reject proposals by the hash of the text that was read.
 
 `list` prints one line per pending proposal, as `memory.proposals` lists them: its key,
 who proposed it, how long ago, the graded runs that relied on it, the advice on it
-(`accept`, `reject`, or `-` for neither), the state of the checks of the regression suite
-that covers its key (`-` when the answer lists none) and its content hash. The listing
-serves no hash for a row marked `high`, so that row's line ends without one.
+(`accept`, `reject`, or `-` for neither), its citations by verdict as the server checked
+them for the caller (`-` for a proposal that cites nothing, `not checked` for one the
+page's check did not read), the state of the checks of the regression suite that covers
+its key (`-` when the answer lists none), `unavailable` when the source its writer stated
+cannot be read (`-` otherwise) and its content hash. The listing serves no hash for a row
+marked `high`, so that row's line ends without one.
 
 `show` prints each pending proposal under one key whole, as `memory.get_by_id` reads it,
 with the `content_sha256` the server answers for that read. An acceptance sends that
-hash. The command computes no hash. Above the hash it prints the advice with one line
-for each reason, the rows the proposal contradicted while on trial (how many, the first
-five ids and the command that reads one) and the checks: the suite, its revision, the
-state, the cases passed, failed and unavailable, and `required` when an acceptance needs
-them satisfied.
+hash. The command computes no hash. Under the time it was proposed it prints the source
+its writer stated: the kind, the ids the caller can read, the state (`not checked` when
+the server could not read it, `not recorded` for a proposal with no source) and the class
+the server stamped on the row. Above the hash it prints the advice with one line
+for each reason, the citations (the count per verdict, the count per reason, one line for
+each cited document the caller can read, with its quotes that were not found when the
+proposal was written and its namespace when that is not the proposal's, and the server's
+note on what `found` means),
+the rows the proposal contradicted while on trial (how many, the first five ids and the
+command that reads one) and the checks: the suite, its revision, the state, the cases
+passed, failed and unavailable, and `required` when an acceptance needs them satisfied.
 
-The advice is the server's and decides nothing: the command derives none from the
-counts, and `accept` and `reject` send only the keys and hashes given.
+The advice and the citation counts are the server's and decide nothing: the command
+derives neither, and `accept` and `reject` send only the keys and hashes given.
 
 `accept` and `reject` send `memory.proposal_decide` for one key with `--sha256`, or for
 each line of `--from FILE` (`-` reads standard input): JSON lines, each an object with
@@ -150,21 +159,115 @@ def _graded(row: Mapping[str, Any]) -> str:
     return f"{row.get('graded_passes', 0)} pass, {row.get('graded_fails', 0)} fail"
 
 
+def _mapping(value: object) -> Mapping[str, Any]:
+    """`value` when the answer holds an object there, else an empty one."""
+    return value if isinstance(value, Mapping) else {}
+
+
 def _checks(row: Mapping[str, Any]) -> Mapping[str, Any]:
     """The row's `checks`, the suite that covers its key; empty when the answer lists none."""
-    checks = row.get("checks")
-    return checks if isinstance(checks, Mapping) else {}
+    return _mapping(row.get("checks"))
+
+
+def _source(row: Mapping[str, Any]) -> list[str]:
+    """The line for the source the proposal's writer stated, as the server answers it:
+    the kind, the ids when the caller can read them, the state and the row's class. No
+    line for an answer with no `source`."""
+    source = _mapping(row.get("source"))
+    if not source:
+        return []
+    stamped = f"; class {_line(source['source_class'])}" if source.get("source_class") else ""
+    state = source.get("state") or ""
+    if state == "not_recorded":
+        return [f"  source          not recorded{stamped}"]
+    refs = ", ".join(_line(ref) for ref in source.get("refs") or [])
+    named = f"{_line(source.get('kind'))} {refs}".rstrip()
+    return [f"  source          {named} ({_line(state) if state else 'not checked'}){stamped}"]
+
+
+def _same_text(row: Mapping[str, Any]) -> list[str]:
+    """The line for the other keys whose pending proposal holds the same text, with
+    their total when the server counted more than it listed. No line for a row with
+    none, and for an answer without the field."""
+    total = row.get("same_text_total") or 0
+    if not isinstance(total, int) or total <= 0:
+        return []
+    keys = [_line(key) for key in row.get("same_text_keys") or []]
+    more = f" ({total} keys)" if total > len(keys) else ""
+    return [f"  same text       also proposed under {', '.join(keys)}{more}"]
+
+
+def _source_mark(row: Mapping[str, Any]) -> str:
+    """`unavailable` for a proposal whose stated source cannot be read, else `-`."""
+    return "unavailable" if _mapping(row.get("source")).get("state") == "unavailable" else "-"
 
 
 # How many of the rows a proposal contradicted `show` names; the rest are counted.
 _CONTRADICTED_SHOWN = 5
 
 
-def _evidence(row: Mapping[str, Any]) -> list[str]:
+# The verdicts of a citation check, in the order they are printed.
+_VERDICTS = ("found", "not_in_cited_revision", "unchecked")
+
+
+def _citation_counts(row: Mapping[str, Any]) -> str:
+    """The row's citations by verdict, a verdict at 0 left out: `-` for a row whose
+    answer carries no `citation_check`, and `not checked` for a proposal no check read,
+    which holds no count, and for a check that counted nothing."""
+    check = row.get("citation_check")
+    if not isinstance(check, Mapping):
+        return "-"
+    counts = _mapping(check.get("verdict_counts")) if check.get("checked") else {}
+    held = [f"{_line(counts[verdict])} {verdict}" for verdict in _VERDICTS if counts.get(verdict)]
+    return ", ".join(held) or "not checked"
+
+
+def _cited(document: Mapping[str, Any], namespace: object) -> str:
+    """The line of one cited document: its key and revision, its namespace when that is
+    not `namespace`, the verdict of the quotes checked with its reason, and how many of
+    its quotes were not found when the proposal was written. The server counts those
+    under `not_in_cited_revision` and leaves them out of the document's verdict."""
+    held = document.get("namespace")
+    where = f" in namespace {_line(held)}" if held and held != namespace else ""
+    reason = f" ({_line(document['reason'])})" if document.get("reason") else ""
+    missed = (
+        f", {_line(document['missed'])} not_in_cited_revision" if document.get("missed") else ""
+    )
+    return (
+        f"    {_line(document.get('key'))} @{_line(document.get('revision'))}{where}"
+        f"  {_line(document.get('verdict'))}{reason}{missed}"
+    )
+
+
+def _citations(row: Mapping[str, Any], namespace: object) -> list[str]:
+    """The lines of `show` for the row's `citation_check`: the counts with each reason
+    that occurred, one line per cited document the server named, and the server's note.
+    `namespace` is the one that holds the proposal. No line for a row whose answer
+    carries no check."""
+    check = row.get("citation_check")
+    if not isinstance(check, Mapping):
+        return []
+    why = [f"{_line(code)} {_line(n)}" for code, n in _mapping(check.get("reason_counts")).items()]
+    # A proposal no check read holds no reason counts: the check's own reason says why.
+    if not check.get("checked") and check.get("reason"):
+        why = [_line(check["reason"])]
+    lines = [f"  citations       {_citation_counts(row)}" + (f" ({', '.join(why)})" if why else "")]
+    lines += [
+        _cited(document, namespace) for document in map(_mapping, check.get("documents") or [])
+    ]
+    if check.get("note"):
+        lines.append(f"  note            {_line(check['note'])}")
+    return lines
+
+
+def _evidence(row: Mapping[str, Any], namespace: object) -> list[str]:
     """The lines of `show` for what the server answered beside the counts: its advice
-    with each reason, the rows the proposal contradicted on trial, and the checks."""
+    with each reason, the proposal's citations as the server checked them for this
+    caller, the rows the proposal contradicted on trial, and the checks. `namespace` is
+    the one that holds the proposal."""
     lines = [f"  advice          {_line(row.get('advice') or '-')}"]
     lines += [f"    {_titled(reason)}" for reason in row.get("advice_reasons") or []]
+    lines += _citations(row, namespace)
     ids = [_line(memory_id) for memory_id in row.get("conflict_with") or []]
     if ids:
         count = "1 row" if len(ids) == 1 else f"{len(ids)} rows"
@@ -191,7 +294,8 @@ def _evidence(row: Mapping[str, Any]) -> list[str]:
 
 def render_list(answer: Mapping[str, Any]) -> str:
     """The listing as lines: key, proposer, age, graded runs, the server's advice, the
-    state of the suite's checks and the listed hash, then how many are pending."""
+    citations by verdict, the state of the suite's checks, whether the stated source
+    cannot be read and the listed hash, then how many are pending."""
     rows = [r for r in answer.get("proposals") or [] if isinstance(r, Mapping)]
     if not rows:
         return "No pending proposals."
@@ -202,12 +306,14 @@ def render_list(answer: Mapping[str, Any]) -> str:
             _age(r.get("created_at")),
             _graded(r),
             _line(r.get("advice") or "-"),
+            _citation_counts(r),
             _line(_checks(r).get("state") or "-"),
+            _source_mark(r),
             _line(r.get("content_sha256") or ""),
         )
         for r in rows
     ]
-    widths = [max(len(row[column]) for row in cells) for column in range(7)]
+    widths = [max(len(row[column]) for row in cells) for column in range(9)]
     lines = [
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
         for row in cells
@@ -218,7 +324,8 @@ def render_list(answer: Mapping[str, Any]) -> str:
 
 
 def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
-    """One proposal: who proposed it and when, its graded runs, the server's advice,
+    """One proposal: who proposed it and when, the source its writer stated, the other
+    keys that hold its text, its graded runs, the server's advice, citation check,
     contradictions and checks, and the hash of this read, then the value whole. A value
     that is not text is printed as JSON."""
     value = read.get("value")
@@ -227,8 +334,10 @@ def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
         _line(row.get("memory_key")),
         f"  proposer        {_line(row.get('actor') or '-')}",
         f"  proposed        {_line(row.get('created_at'))} ({_age(row.get('created_at'))} ago)",
+        *_source(row),
+        *_same_text(row),
         f"  graded runs     {_graded(row)}",
-        *_evidence(row),
+        *_evidence(row, read.get("namespace")),
         f"  content_sha256  {_line(read.get('content_sha256') or '-')}",
         "",
     ]

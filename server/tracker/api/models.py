@@ -19,6 +19,7 @@ from pydantic import (
     model_serializer,
 )
 
+from server.core.past_time import Coverage
 from server.operations.base import MCP_HIDDEN
 
 # One frame, symbol, trace line or path: a deep template frame runs to a few thousand
@@ -571,6 +572,10 @@ class TrackerDuplicateCheckOutput(BaseModel):
     # On none / related, PRs that may already address the
     # draft (code.pr_check) — [{number, title, state, relation, score, merged_at}]
     related_prs: list[dict[str, Any]] = Field(default_factory=list)
+    # Set when `as_of` was sent: which items existed and whether each was closed are as
+    # of that instant (level `identified`); their titles, texts, vectors and the
+    # thresholds are today's, so the block is never complete.
+    coverage: Coverage | None = None
 
 
 class TrackerSourceListInput(BaseModel):

@@ -1290,10 +1290,9 @@ settings above cannot see such a relay, and these are the cases:
 
 The frontend's dev server (`npm run dev`, `frontend/vite.config.ts`) adds the header, so
 a caller that reaches `vite --host` from another host is that host to the server while
-`LOOM_TRUSTED_PROXIES` includes `127.0.0.1`, its default; with no proxy trusted the
-header is ignored and that caller is the user. An
-operator who runs a single-user server does not forward its port, and runs no container
-on the machine that should not act as the user.
+`LOOM_TRUSTED_PROXIES` includes `127.0.0.1`, its default; otherwise uvicorn ignores the
+header and that caller is the user. An operator who runs a single-user server does not
+forward its port, and runs no container on the machine that should not act as the user.
 
 On any other server (sign-in on, a bind, listen or public address others can reach, a
 trusted proxy beyond loopback, a call on a local address other than loopback, a call with
@@ -1301,8 +1300,9 @@ a token) none of this applies and these ops refuse a call without a person. That
 includes the container stack (`compose.yaml`, the image), which publishes the port on
 loopback but listens on `LOOM_LISTEN_HOST=0.0.0.0` inside the container, where every
 peer on its network reaches it: it runs as plain auth off, and the person's decisions
-need a server listening on loopback (`loom serve`, `make server`). The dashboard offers the decisions only on a page this machine loaded
-from a single-user server it alone reaches (`window.__LOOM_SINGLE_USER`).
+need a server listening on loopback (`loom serve`, `make server`). The dashboard offers
+the decisions only on a page this machine loaded from a single-user server it alone
+reaches (`window.__LOOM_SINGLE_USER`).
 
 ### What a new name may claim
 
@@ -1507,6 +1507,27 @@ revision of the document, and it becomes a fact only when a person who administe
 namespace accepts the hash of the text they were served. The quote check does not prove
 that the answer follows from the quotes: a document written to mislead can get a false
 statement drafted beside true quotes, and the review is the control for that.
+
+`namespace.tune` drafts changes to a namespace's guide and categories from fixed
+templates, and
+[`namespace.tune_apply`](../features/namespaces-and-sharing.md#applying-the-drafts-a-person-selected)
+applies the drafts a person selected. What the apply can reach is fixed:
+
+- **No value from the caller.** A proposal names a draft by its target, its id and the
+  revision it was read at, and has no field for a value or an argument; an unknown key is
+  a 422. The server applies only a draft it computes itself, so a caller, or a model
+  acting for one, cannot send a plan wider than the one a person reviewed.
+- **Two writes.** `namespace.guide_set` and `namespace.register_category`, run as the
+  caller on the one namespace the call is authorized on, at the writer role both need,
+  each with its own guard (the guide's expected revision, the category's `absent`
+  precondition). No stored memory or document changes.
+- **No deployment setting.** Extraction instructions, the chunking settings and the
+  extractor routes keep their own route and are answered `not_applicable` without a read.
+
+It fails closed: an id that is no longer proposed, a guide at another revision, a section
+that could not be read and, under the Postgres memory authority, a projection that is
+behind write nothing. The op is on no MCP toolset and no assistant roster, and a token
+narrowed to one user or session is refused at admission.
 
 ### Extraction policy
 
@@ -2000,7 +2021,8 @@ leave one per successful call. An op whose input carries a credential (a tracker
 password, a repository's access token) declares an `audit_subject` that leaves it out, since
 the audit log outlives the source, the repository and every erasure.
 
-The `audit_verifier` worker recomputes row hashes and seals closed windows into
+The `audit_verifier` worker recomputes the hash of every row once its window has
+closed, oldest window first under a durable watermark, and seals closed windows into
 `loom.audit_checkpoints`, chained by `prev_checkpoint_hash`, so a deleted row shows as a
 short recount. The chain is over windows because per-row chains fork under concurrent
 writers. An audit insert that fails is logged and fails only the two ops that depend on

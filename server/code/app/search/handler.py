@@ -162,6 +162,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         rerank=rerank,
         token_budget=token_budget,
         recent_dirs=recent_dirs,
+        thresholds=(abstain_threshold, noise_floor, confident_similarity),
     )
     # a seen-set shapes the result but is not in the memo key: skip the memo
     memo_on = memo.enabled(input) and not input.exclude_unit_ids

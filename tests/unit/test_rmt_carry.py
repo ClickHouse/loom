@@ -43,6 +43,8 @@ class _FakeCH:
         self.ack_ages: dict[str, int] = {}
         # Processes with a carried insert running (system.processes); None: unreadable.
         self.running: set[str] | None = set()
+        # What the version lookup raises in place of its rows.
+        self.lookup_error: Exception | None = None
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
         if "AS ms" in sql:  # the server clock: this host's
@@ -74,6 +76,11 @@ class _FakeCH:
             if ("loom", "memory") not in keys:
                 return []
             return [{"database": "loom", "table": "memory", "name": c} for c in self.live]
+        if self.lookup_error is not None:
+            raise self.lookup_error
+        for name in re.findall(r"\w+", sql.split("FROM")[0])[1:]:
+            if name not in self.live:  # as the server answers a column the table lacks
+                raise server_error(f"Unknown expression identifier `{name}` in scope SELECT", 47)
         keys = {tuple(k) for k in (params or {})["keys"]}
         return [r for r in self.stored if TABLE_STATE.key_of(r) in keys]
 
@@ -149,10 +156,42 @@ def test_a_known_column_a_row_omits_is_not_carried() -> None:
     assert "evidence" not in _carry(ch, [row])[0][0]
 
 
+def test_a_lookup_naming_a_dropped_column_rereads_the_lists_and_the_retry_lands() -> None:
+    """A later release dropped a column this build still carries. The lookup that names
+    it is answered as a retry, not as an internal error on every write until the next
+    poll, and the retry reads the lists again and writes without the column."""
+    from server.core.errors import BackendUnavailableError
+
+    ch = _FakeCH(_live("retired"), [_row("k1", retired="kept")])
+    assert _carry(ch, [_row("k1")])[0][0]["retired"] == "kept"
+    del ch.live["retired"]  # ALTER TABLE … DROP COLUMN
+    ch.stored = [_row("k1")]
+    with pytest.raises(BackendUnavailableError, match="changed under this write"):
+        _carry(ch, [_row("k1")])
+    assert TABLE_STATE.stored is None
+    rows = [_row("k1")]
+    assert _carry(ch, rows) == [rows]
+    assert _column_reads(ch) == 2 and TABLE_STATE.stored == frozenset(ch.live)
+
+
+def test_a_lookup_that_fails_for_another_reason_is_raised_as_it_is() -> None:
+    """Only a column the table lacks means the lists are behind: any other server
+    error reaches the caller unchanged and the lists stay."""
+    ch = _FakeCH(_live("new_col"), [_row("k1", new_col="from-N")])
+    _carry(ch, [_row("k1")])
+    before = TABLE_STATE.stored
+    ch.lookup_error = server_error("Memory limit (for query) exceeded", 241)
+    with pytest.raises(type(ch.lookup_error)) as caught:
+        _carry(ch, [_row("k1")])
+    assert caught.value is ch.lookup_error
+    assert TABLE_STATE.stored is before and before is not None
+
+
 async def test_a_migration_rereads_the_column_lists_in_the_background(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.01)
     ch = _FakeCH(_live(), [_row("k1", new_col="from-N")])
     assert len(await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])) == 1
     ch.live = _live("new_col")
@@ -173,6 +212,7 @@ async def test_an_alter_rereads_the_column_lists_before_its_ledger_row_lands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.01)
     ch = _FakeCH(_live(), [_row("k1", new_col="from-N")])
     await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
     await asyncio.sleep(0.05)
@@ -182,6 +222,47 @@ async def test_an_alter_rereads_the_column_lists_before_its_ledger_row_lands(
     assert _column_reads(ch) == 3
     (carried,) = await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
     assert carried[0]["new_col"] == "from-N"
+
+
+async def test_an_idle_watcher_reads_the_schema_once_per_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every process runs the watcher: idle, a round is one schema stamp and one
+    acknowledgement renewal, not a stamp every tick."""
+    monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.05)
+
+    class _Counting(_FakeCH):
+        renewals = 0
+
+        async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+            self.renewals += 1
+            await super().insert(table, rows, **kw)
+
+    ch = _Counting(_live(), [])
+    await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
+    ch.renewals = 0  # the write's own publishes are not the watcher's
+    ch.sql.clear()
+    await asyncio.sleep(0.4)
+    stamps = sum("loom._migrations" in sql for sql in ch.sql)
+    assert stamps >= 2
+    assert stamps == ch.renewals
+
+
+async def test_a_held_write_is_settled_between_acknowledgements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cut-off write is settled at the watcher's short pace, not at the
+    acknowledgement's: it is released soon after it can no longer land."""
+    monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 5.0)
+    monkeypatch.setattr(rmt_carry, "_RELEASE_MARGIN_S", 0.0)
+    ch = _FakeCH(_live(), [])
+    await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
+    await _cut_off_write(deadline=time.time() + 0.1, max_s=0.0)
+    assert rmt_carry.unsettled() == 1
+    await asyncio.sleep(0.6)
+    assert rmt_carry.unsettled() == 0
 
 
 def test_ch_insert_writes_each_batch_the_carry_returns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -261,6 +342,7 @@ async def test_a_write_in_flight_holds_back_the_newer_lists_acknowledgement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.01)
     ch = _FakeCH(_live(), [])
     await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
     await asyncio.sleep(0.03)  # the watcher has its first stamp
@@ -312,6 +394,7 @@ async def test_an_alter_between_the_first_read_and_the_watchers_start_is_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(rmt_carry, "_POLL_S", 0.01)
+    monkeypatch.setattr(rmt_carry, "_ACK_REFRESH_S", 0.01)
     ch = _FakeCH(_live(), [_row("k1", new_col="from-N")])
     await rmt_carry.carry_unknown_columns(ch, TABLE, [_row("k1")])
     ch.live = _live("new_col")  # before the watcher's first stamp, which then never moves
@@ -529,6 +612,37 @@ def test_an_insert_under_a_lease_starts_by_its_end_carried_or_not(
         assert settings["async_insert"] == 0 and settings["max_execution_time"] == 60
     assert "system.columns" in sent[TABLE][0]
     assert "system.columns" not in sent["loom.audit_log"][0]
+
+
+def test_an_insert_carries_the_dedup_switch_of_the_mode_it_is_sent_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A token drops a repeated attempt through the switch of the mode its statement
+    runs in. An insert given asynchronous settings into a carried table, or under a
+    lease, is sent synchronously, so it carries `insert_deduplicate` as a synchronous
+    caller's does: with `async_insert_deduplicate` alone, a server where the two
+    switches decide lands a retried attempt twice."""
+    client, driver = _fenced_client(monkeypatch, lambda: None)
+    monkeypatch.setattr(rmt_carry, "_skew_at", rmt_carry.time.monotonic())
+    queued = {"async_insert": 1, "wait_for_async_insert": 1}
+
+    async def _sends() -> None:
+        await client.insert("loom.plain", [{"a": "1"}])
+        await client.insert("loom.queued", [{"a": "1"}], settings=dict(queued))
+        await client.insert(TABLE, [_row("k1")], settings=dict(queued))
+        with rmt_carry.under_lease(rmt_carry.time.monotonic() + 60):
+            await client.insert("loom.leased", [{"a": "1"}], settings=dict(queued))
+
+    asyncio.run(_sends())
+    sent = dict(driver.sent)
+    switches = ("async_insert", "insert_deduplicate", "async_insert_deduplicate")
+    assert {table: tuple(s.get(k) for k in switches) for table, s in sent.items()} == {
+        "loom.plain": (None, 1, None),
+        "loom.queued": (1, None, 1),
+        TABLE: (0, 1, None),
+        "loom.leased": (0, 1, None),
+    }
+    assert all(s["insert_deduplication_token"] for s in sent.values())
 
 
 def test_the_acknowledgement_itself_is_not_fenced(monkeypatch: pytest.MonkeyPatch) -> None:

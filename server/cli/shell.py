@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import sys
+import unicodedata
 import urllib.error
 from collections.abc import Callable
 from pathlib import Path
@@ -61,6 +62,8 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
         "top_k": int(args.top_k),
         "search_mode": args.search_mode,
     }
+    if args.namespace_scope:
+        body["namespace_scope"] = args.namespace_scope
 
     async def _go() -> int:
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -91,29 +94,26 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
                 )
                 return 1
             results = [h for h in data.get("results") or [] if isinstance(h, dict)]
+            taken_up = [h for h in data.get("taken_up_results") or [] if isinstance(h, dict)]
             if args.json_agent:
                 envelope = {
                     "command": "search",
                     "query": args.query,
                     "namespace": args.namespace,
-                    "results": [
-                        {
-                            "memory_key": h.get("memory_key"),
-                            "content": h.get("content_excerpt"),
-                            "similarity": h.get("similarity"),
-                            "source": h.get("source", "fact"),
-                            "temporal_anchor": h.get("temporal_anchor", ""),
-                            "namespace": h.get("namespace", ""),
-                        }
-                        for h in results
+                    "results": [_agent_hit(h) for h in results],
+                    "taken_up_results": [
+                        {**_agent_hit(h), "author": h.get("author", "")} for h in taken_up
                     ],
                 }
                 print(_json.dumps(envelope, indent=2))
                 return 0
-            if not results:
+            if not results and not taken_up:
                 print("  (no hits)")
                 return 0
-            print(f"  {len(results)} hit(s) for {args.query!r}:")
+            if results:
+                print(f"  {len(results)} hit(s) for {args.query!r}:")
+            else:
+                print(f"  (no hits in {_one_line(args.namespace)})")
             for i, h in enumerate(results, 1):
                 src = h.get("source", "fact")
                 src_tag = "" if src == "fact" else f"[{src}] "
@@ -122,9 +122,44 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
                 sim = h.get("similarity", 0.0)
                 print(f"  {i:2d}. {src_tag}{key}  (sim={sim:.3f})")
                 print(f"      {excerpt}")
+            _print_taken_up(taken_up)
             return 0
 
     return asyncio.run(_go())
+
+
+def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:
+    """One hit of the `--json-agent` envelope."""
+    return {
+        "memory_key": h.get("memory_key"),
+        "content": h.get("content_excerpt"),
+        "similarity": h.get("similarity"),
+        "source": h.get("source", "fact"),
+        "temporal_anchor": h.get("temporal_anchor", ""),
+        "namespace": h.get("namespace", ""),
+    }
+
+
+def _one_line(text: object) -> str:
+    """`text` on one terminal line: each control character becomes a space, so a stored
+    value cannot start a line of its own or move the cursor."""
+    return "".join(" " if unicodedata.category(c) == "Cc" else c for c in str(text or ""))
+
+
+def _print_taken_up(hits: list[dict[str, Any]]) -> None:
+    """The taken-up hits of a search, in the order answered, each namespace's under one
+    heading line."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for h in hits:
+        groups.setdefault(str(h.get("namespace") or ""), []).append(h)
+    for namespace, group in groups.items():
+        print(f"  From {_one_line(namespace)} (taken up):")
+        for i, h in enumerate(group, 1):
+            author = _one_line(h.get("author"))
+            by = f"  by {author}" if author else ""
+            sim = float(h.get("similarity") or 0.0)
+            print(f"  {i:2d}. {_one_line(h.get('memory_key'))}  (sim={sim:.3f}){by}")
+            print(f"      {_one_line(h.get('content_excerpt'))[:160]}")
 
 
 def _default_thread_id(src: Path) -> str:
@@ -1072,9 +1107,17 @@ def _add_shell_client_parsers(sub: Any) -> None:
         "(default bm25_hybrid).",
     )
     p_msearch.add_argument(
+        "--namespace-scope",
+        choices=["this", "all_mine", "taken_up"],
+        default=None,
+        help="Namespaces to read: this (the addressed one), all_mine (also your own "
+        "namespaces) or taken_up (the addressed one, and up to three hits from the "
+        "namespaces you took up, printed after it). Default: the deployment's.",
+    )
+    p_msearch.add_argument(
         "--json-agent",
         action="store_true",
-        help="Emit `{command, query, results}` JSON envelope on stdout "
+        help="Emit `{command, query, results, taken_up_results}` JSON envelope on stdout "
         "for agent pipelines (Aider, Continue, OpenCode, etc.).",
     )
     p_msearch.set_defaults(func=_cmd_memory_search)

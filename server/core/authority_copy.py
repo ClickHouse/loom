@@ -32,6 +32,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "memory_revisions": "copied, scope unit",
     "memory_deliveries": "empty by design",
     "memory_usage_counters": "empty by design",
+    "namespace_write_stamps": "empty by design",
     "idempotency": "copied in the window",
     "idempotency_fences": "empty by design",
     "erased_memories": "empty by design",
@@ -48,6 +49,10 @@ TABLE_CLASSES: Mapping[str, str] = {
     "tenancy": "empty by design",
     "cell_self": "empty by design",
     "cell_probe": "empty by design",
+    "orgs": "empty by design",
+    "org_registry_state": "empty by design",
+    "org_sync_state": "empty by design",
+    "cell_readers": "empty by design",
     "mcp_worker_enrollment_challenges": "empty by design",
     "mcp_worker_accounts": "empty by design",
     "mcp_worker_approvals": "empty by design",
@@ -170,10 +175,13 @@ async def _copy(copy: Marker, org: str) -> AsyncIterator[Any]:
             "a `loom authority migrate` pre-copy exists: set LOOM_PG_DSN to its Postgres "
             "so this erasure or redaction removes what it erases from the copy too"
         )
-    async with pg.dedicated() as conn, conn.transaction():
-        await _bound(conn, copy)
-        await lock_org(conn, org)
-        yield conn
+    # Work on the copy with no statement timeout: a long place. Its callers have
+    # committed their own writes, so a request waits for it as background work does.
+    with pg.background_waits():
+        async with pg.dedicated(session_class="long") as conn, conn.transaction():
+            await _bound(conn, copy)
+            await lock_org(conn, org)
+            yield conn
 
 
 async def _forget(conn: Any, org: str, names: list[str]) -> int:

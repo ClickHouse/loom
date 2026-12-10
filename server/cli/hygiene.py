@@ -13,6 +13,7 @@ from typing import Any
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, dry_run_orgs, reads, run_connected, writes
 from server.core.error_summary import error_summary
+from server.core.usage_counters import RECALL_COUNT, usage_join
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
 
 
@@ -158,9 +159,10 @@ async def _gc_candidates(
     rows: list[dict[str, Any]] = await ch.query_all(
         f"""
         SELECT namespace, count() AS rows, max(created_at) AS last_write,
-               countIf(recall_count > 0) AS recalled_rows,
+               countIf({RECALL_COUNT} > 0) AS recalled_rows,
                countIf(tombstoned_at IS NULL) AS live_rows
         FROM loom.memory FINAL
+        {usage_join("org")}
         WHERE org = {{org:String}} {live_pred} AND ({name_pred})
           {registered_pred} {exclude_pred}
         GROUP BY namespace
@@ -371,7 +373,7 @@ async def _adopt_run(ch: Any, args: argparse.Namespace) -> int:
     for row in batch:
         row["updated_at"] = AUTO_ROW_VERSION  # an explicit row always wins
     for i in range(0, len(batch), 500):
-        with identity_write():
+        with identity_write(args.org):
             await ch.insert("loom.namespaces", batch[i : i + 500])
     print(f"adopted {len(batch)} namespace(s); retention_days=0 on every row, no TTL altered")
     return 0
@@ -476,9 +478,10 @@ async def _gc_run(
 
 def _cmd_erasure_re_verify(args: argparse.Namespace) -> int:
     """Re-verify the sagas the ledger holds as `failed`, or with `--completed-since`
-    instead the `completed` ones verified since then: the orphan row links a rollout left
-    (rule 14 of docs/architecture/rolling-upgrades.md) and the read receipts that landed
-    after their census (docs/architecture/read-receipts.md).
+    instead the `completed` ones verified since then: the orphan row links and the rows
+    of the history of shared copies a rollout left (rules 14 and 158 of
+    docs/architecture/rolling-upgrades.md) and the read receipts that landed after their
+    census (docs/architecture/read-receipts.md).
 
     Read-only by default: for every such saga, print the last step-named
     reason and a fresh residue census over its scope. `--resume` re-runs each
@@ -583,10 +586,12 @@ async def _spellings_or_none(
 
 async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool) -> int:
     """A completed saga gets no second run: everything in its scope may have been written
-    after it finished. Two things are counted (and with `resume`, deleted): the row links
+    after it finished. Three things are counted (and with `resume`, deleted): the row links
     an older build's erasure did not know, whose memory has no live row and no row written
-    since the census, and the read receipts that landed after the census. 1 while any are
-    left or a user saga's directory cannot be read, else 0."""
+    since the census, the read receipts that landed after the census, and the rows of the
+    history of shared copies stamped before the census, which an older build's erasure
+    did not know either. 1 while any are left or a user saga's directory cannot be read,
+    else 0."""
     from server.erasure.app.saga_steps import erased_scope
     from server.erasure.store import mutations as erasure_mutations
 
@@ -611,7 +616,53 @@ async def _re_verify_completed(ch: Any, row: Mapping[str, Any], *, resume: bool)
             receipts = await _late_read_receipts_left(
                 ch, row, scope_type, scope, spellings, cut, resume=resume
             )
-    return 1 if links or receipts else 0
+            history = await _shared_versions_left(ch, row, scope_type, scope, cut, resume=resume)
+    return 1 if links or receipts or history else 0
+
+
+async def _shared_versions_left(
+    ch: Any,
+    row: Mapping[str, Any],
+    scope_type: str,
+    scope: str | Sequence[str],
+    cut: datetime,
+    *,
+    resume: bool,
+) -> int:
+    """The rows of the history of shared copies in the saga's scope stamped before its
+    census, which an erasure run by a build with no step for the table leaves: counted,
+    and with `resume` deleted by the saga's own `shared_versions.delete` step, bounded
+    to those versions. How many are left."""
+    from server.erasure.store import mutations as erasure_mutations
+    from server.erasure.store import steps_memory
+
+    org = str(row["org"])
+
+    async def count() -> int:
+        return await steps_memory.count_shared_versions_before(
+            org, scope_type, scope, verified_at=cut, ch=ch
+        )
+
+    if not resume:
+        found = await count()
+        print(f"    shared_versions before the census: {found}")
+        return found
+    with (
+        erasure_mutations.saga_scope(str(row["id"])),
+        erasure_mutations.step_scope("shared_versions.delete"),
+    ):
+        if scope_type == "namespace":
+            deleted = await steps_memory.delete_shared_versions_by_namespace(
+                org, scope, before=cut, ch=ch
+            )
+        else:
+            deleted = await steps_memory.delete_shared_versions_by_user(
+                org, str(scope), before=cut, ch=ch
+            )
+    # The recount decides what is left, as for the receipts.
+    left = await count() if deleted else 0
+    print(f"    shared_versions before the census: deleted {deleted}; left {left}")
+    return left
 
 
 async def _orphan_row_links_left(
@@ -949,11 +1000,12 @@ def _add_namespace_hygiene_parsers(sub: Any) -> None:
         help="Re-verify the completed sagas whose census ran at or after this time, not "
         "the failed ones (UTC unless it names an offset): after a rollout, the erasures "
         "the previous build ran, and any erasure whose census a read receipt landed after. "
-        "Two things are counted: their orphan row links (entity_triple_rows and "
+        "Three things are counted: their orphan row links (entity_triple_rows and "
         "entity_edge_rows rows whose memory has no live row and no row written since the "
-        "census) and the read receipts that landed after the census (a namespace's stamped "
+        "census), the read receipts that landed after the census (a namespace's stamped "
         "before the second the census finished in, a user's stamped up to the second the "
-        "erasure was recorded in); --resume deletes them",
+        "erasure was recorded in) and the shared_versions rows of the scope stamped before "
+        "that second, which a build without the table left; --resume deletes them",
     )
     p_erv.add_argument(
         "--orphan-graph",

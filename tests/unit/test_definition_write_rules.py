@@ -11,6 +11,7 @@ import pytest
 
 from server.memory.app import consolidate
 from server.memory.domain.conflicts import intra_batch_supersessions
+from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 from server.memory.domain.memory_types import DEFINITION, is_namespace_definition
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
@@ -63,7 +64,10 @@ def test_consolidation_reads_no_definition() -> None:
         "limit": 10,
         "model": "m",
         "definition": DEFINITION,
+        "sent": sorted(SENTINEL_ENTITIES),
         "age_cutoff": datetime.now(UTC).replace(tzinfo=None),
+        "ids": [],  # a preview's read: no id and no key named
+        "keys": [],
     }
     rows = run(setup, consolidate._CONSOLIDATION_CANDIDATES_SQL, params)
     assert [r["memory_key"] for r in rows] == ["arr_note"]

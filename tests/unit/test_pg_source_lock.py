@@ -53,13 +53,6 @@ async def test_a_busy_source_lock_is_overloaded_not_a_statement_timeout(monkeypa
             pytest.fail("the lock was not held")
     (timeouts, timeout_args), (lock, lock_args) = conn.statements
     assert "lock_timeout" in timeouts and "statement_timeout" in timeouts
-    # Keepalives let Postgres drop the lock of a vanished host within about a minute.
-    for call in (
-        "set_config('tcp_keepalives_idle', '30', false)",
-        "set_config('tcp_keepalives_interval', '10', false)",
-        "set_config('tcp_keepalives_count', '3', false)",
-    ):
-        assert call in timeouts
     # The statement timeout outlasts the lock wait, so lock_timeout decides.
     assert timeout_args == ("2500ms", "3500ms")
     assert "pg_advisory_lock(" in lock and lock_args == ("org", "docs")
@@ -203,16 +196,32 @@ async def test_plain_worker_authority_reads_answer_an_outage_with_503(monkeypatc
 
 @pytest.mark.asyncio
 async def test_a_lock_connection_that_never_opens_is_a_postgres_outage(monkeypatch):
-    @asynccontextmanager
-    async def dedicated(**kwargs):
+    async def connect(*args: Any, **kwargs: Any) -> Any:
         await asyncio.Event().wait()
-        yield _Conn(busy=False)
 
-    monkeypatch.setattr(pg_source_lock.pg, "dedicated", dedicated)
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    monkeypatch.setattr(pg.settings, "pg_dsn", "postgres://u@h/d")
     monkeypatch.setattr(pg_source_lock.settings, "pg_statement_timeout_ms", 50)
     with pytest.raises(pg.PostgresUnavailableError):
-        async with pg_source_lock.exclusive("org", "docs", wait_s=0.05):
+        async with asyncio.timeout(5), pg_source_lock.exclusive("org", "docs", wait_s=0.05):
             pytest.fail("a lock was held without a connection")
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_busy_session_class_is_overloaded_not_an_outage(monkeypatch, pg_clock):
+    # Every short place of the process taken: the lock waits for one within the task's
+    # bound, then answers OVERLOADED, never POSTGRES_UNAVAILABLE.
+    monkeypatch.setattr(pg.settings, "pg_dedicated_max_sessions", 1)
+    monkeypatch.setattr(pg.settings, "pg_statement_timeout_ms", 100)
+    monkeypatch.setattr(pg, "_class_places_by_loop", type(pg._class_places_by_loop)())
+    monkeypatch.setattr(pg, "_overloaded", dict.fromkeys(("pool", "short", "long", "proof"), 0))
+    assert await pg._class_places("short").enter(0)
+    started = pg_clock()
+    with pytest.raises(pg.PgSessionBusyError):
+        async with pg_source_lock.exclusive("org", "docs", wait_s=0.05):
+            pytest.fail("a lock was held without a session place")
+    assert pg_clock() - started == pytest.approx(0.1)
+    assert pg.pool_reading()["overloaded_total"]["short"] == 1
 
 
 @pytest.mark.asyncio

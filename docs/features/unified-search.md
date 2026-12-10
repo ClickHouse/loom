@@ -250,18 +250,19 @@ plugins' session primer and per-prompt recall call it.
 | ------------------------------------------------------------------------------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `query`                                                                        | `""`        | Selects memories, decisions, knowledge and conversations.                                                                                                                                                                                                                                |
 | `situation`                                                                    | `""`        | Matches procedures.                                                                                                                                                                                                                                                                      |
-| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `skills` and `other_namespaces` sections are served on top of it: `rendered` is longer by them, at most 200 and 400 tokens and their tags.                                                                                     |
+| `token_budget`                                                                 | `2000`      | 200–12,000; outside that range is a 422, not a clamp. The `skills`, `other_namespaces` and `taken_up_memories` sections are served on top of it: `rendered` is longer by them, at most 200, 400 and 300 tokens and their tags.                                                           |
 | `mode`                                                                         | `task`      | `startup`, `task`, `debug` or `handoff`: shifts each section's share of the budget.                                                                                                                                                                                                      |
 | `include_knowledge`, `include_conversations`, `include_runs`, `include_chunks` | off         | Opt-in sections; `runs_limit` (12) sizes the runs manifest. The knowledge section leaves out rules promoted for another agent (tagged `agent:<other>`; see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself)) and [noise sections](./knowledge.md#searching). |
 | `include_decisions`                                                            | on          | Decision-typed hits get their own `<decisions>` section.                                                                                                                                                                                                                                 |
 | `only_sections`                                                                | all         | Restrict the pack, e.g. `memories`, `decisions`, `procedures` for a per-prompt call.                                                                                                                                                                                                     |
 | `read_scope`                                                                   | `namespace` | `own_user` or `own_session`, capped by the token's claim.                                                                                                                                                                                                                                |
+| `namespace_scope`                                                              | unset       | `taken_up` adds a `taken_up_memories` section: the accepted memories that match `query` in the first three namespaces the caller took up. Any other value is a 422. Unset, the pack's memory search reads the deployment's default scope.                                                |
 | `deadline_ms`                                                                  | `0`         | The caller's wait in ms, up to 60,000; 0 is no deadline. A section still running after three quarters of it is left out (`partial`, `partial_reason`).                                                                                                                                   |
 
 Section order: `skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`, `namespace_guide`,
-`mentor`, `memory_stack`, `memories`, `procedures`, `decisions`, `knowledge`, `conversations`, `runs`. The query-independent
-sections lead, so the start of `rendered` is the same bytes for every question until working memory, profile, pins
-or a guide change.
+`mentor`, `memory_stack`, `memories`, `taken_up_memories`, `procedures`, `decisions`, `knowledge`, `conversations`,
+`runs`. The query-independent sections lead, so the start of `rendered` is the same bytes for every question until
+working memory, profile, pins or a guide change.
 
 - `skills` lists the published skills of the pack's namespace and of the other namespaces the caller has taken
   up, one line a skill: its namespace, its name and the first 96 characters of its description
@@ -278,6 +279,30 @@ or a guide change.
   `section_token_budgets` can raise the section, and what it holds past 400 tokens is spent from `token_budget`. A
   `block_order` that puts a home section ahead of `skills` or `other_namespaces` gives the guarantee up: the
   pack's cut can then fall inside the section.
+- `taken_up_memories` is printed for a pack that sends `namespace_scope: "taken_up"` with a `query`: the hits its
+  memory search answers in `taken_up_results`
+  ([filters and scope](./memory/search-and-ask.md#filters-and-scope)), at most three accepted rows of the first
+  three namespaces the caller took up, pinned or not, in the search's order. A line is
+  `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`: it names the namespace that holds the row and
+  its writer, the caller's own row included; a row with no recorded writer reads `by=unknown`. The section's
+  budget is shared between the hits: a line shorter than its share leaves the rest to the longer ones, and a line
+  longer than its share is cut and ends with `[cut here: memory.get(...) reads the whole record]`, the call that
+  reads that row, or with `[cut here]` where that call leaves the share no text. A hit whose label fills its share
+  is left out, and `section_meta.taken_up_memories.evidence_truncated` is true; when every hit is left out, no
+  section is printed. The section is printed whatever the pack's own namespace found, also when its
+  search abstains or has no hit; a decision-typed row stays a line here, and `decisions` holds the pack's own
+  namespace's. `only_sections` has no value for it: it is printed whenever `memories` is wanted.
+  `section_meta.taken_up_memories` names the `namespaces` of its lines and `namespaces_skipped`, the taken-up
+  namespaces after the third. The pack resolves the taken-up namespaces once for this section, `other_namespaces`
+  and `skills`. No section is printed for a token narrowed to one user or session, for a caller who took no
+  namespace up, or where the deployment's default scope is `all_mine`: the search then reads every namespace of
+  the caller and its hits are in `memories`.
+- `taken_up_memories` is served on top of `token_budget` too, by at most its default budget of 300 tokens in every
+  mode and its tags (`section_meta.taken_up_memories.added_chars`); `section_token_budgets` can raise it, and what
+  it holds past 300 tokens is spent from `token_budget`. It follows `memories`, so every section before it is the
+  same bytes with and without it, and no section is shorter with it than without. When the sections fit
+  `token_budget`, each is the same bytes. When the pack's cut falls after the section, the sections after it are
+  cut where they are without it. When the cut falls before the section's end, the text before it keeps more.
 
 - `stable_sections`, `stable_prefix_chars` and `stable_hash` describe that prefix. Put a prompt-cache breakpoint at
   `stable_prefix_chars`; compare the hash to see whether the prefix moved. The Python SDK splits it as
@@ -285,15 +310,17 @@ or a guide change.
 - A pack makes no LLM call in any mode; it costs embeddings and ClickHouse reads. Its memory search keeps the mode's
   recipe (`balanced` for `task` and `handoff`, `quality` for `debug`, `fast` for `startup`) for its planes and pool
   width, but runs none of the recipe's LLM steps (HyDE, graph triples, the retry judge, an LLM count intent or verb
-  synonyms, a `builtin:openai` reranker). A caller that wants those steps calls `memory.search` with the recipe.
+  synonyms, a `builtin:openai` reranker) and none of the set-expansion legs (an extra vector leg for each
+  instance phrase of a collective noun in the query). A caller that wants those steps calls `memory.search` with
+  the recipe.
 - Its memory search serves a `kind:summary` row by its head, the rest one `memory.get` away
   ([kinds](./memory/search-and-ask.md#kinds)), so a long summary does not take the budget from the rows after it, and
   the block charges and judges that summary by its head. Its line ends with
   `[cut here: <call> reads the whole record]`, naming the `memory.get` in its `next`, which names the row's namespace,
   key and agent, and its user and session where they are not `-`.
 - `tokens_estimate` and `fill_ratio` report budget pressure. `tokens_estimate` counts all of `rendered`;
-  `fill_ratio` is the tokens without the `skills` and `other_namespaces` sections over `token_budget`, so it is
-  the same figure with and without them.
+  `fill_ratio` is the tokens without the `skills`, `other_namespaces` and `taken_up_memories` sections over
+  `token_budget`, so it is the same figure with and without them.
 - `session_id` names the session that reads. The working-memory and stack sections read the rows filed under it. The
   memories, decisions and procedures sections read every session's rows, so a new session is served what earlier ones
   wrote; `read_scope: own_session` keeps them to the request's session.
@@ -311,7 +338,11 @@ or a guide change.
   and the answer holds the sections that finished, with `partial: true` and a `partial_reason` such as
   `deadline 3000 ms: procedures not finished`. The caller has the answer inside its deadline when the round trip and
   the pack's assembly fit in the remaining quarter; nothing bounds those two. A `decisions` section is written from
-  the memories section's hits and is left out with it. The checks a `knowledge` or `memory_stack` section runs after
+  the memories section's hits and is left out with it, and so is a `taken_up_memories` section, which
+  `partial_reason` then names. The memory search of a `taken_up` pack holds its answer for the taken-up hits for
+  the smaller of 300 ms and a quarter of the deadline, and for no more than half of the time the sections have left
+  when its home answer is built; a namespace with no answer by then is left out and `degraded` names it. The checks
+  a `knowledge` or `memory_stack` section runs after
   the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the deadline; without
   one the pack waits for every section.
 - `mentor` and `namespace_health` render only when they have something to say
@@ -327,7 +358,13 @@ Section contents and limits: [working memory and profiles](./memory/working-memo
 ```python
 pack = await agent.context.pack("fix the flaky export test", mode="task", include_knowledge=True)
 system_prompt = pack.stable_prefix + pack.volatile_suffix
+team = await agent.context.pack("can I deploy on Friday", namespace_scope="taken_up")
+print(team.sections.get("taken_up_memories", ""))
 ```
+
+From the command line the same pack is `loom call context.pack query="can I deploy on Friday" namespace_scope=taken_up`.
+Over MCP the pack tool's listing leaves the field out, as it does `deadline_ms`; a call that sends it, to the tool or
+through `loom_op` with the operation's name, gets the section in `rendered`.
 
 ## `context.offload` and `context.fetch`
 

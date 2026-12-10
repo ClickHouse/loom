@@ -1,6 +1,7 @@
 """`memory.proposals` locates the pending rows with no value and reads a preview only for
 the rows it returns: the fetch names the page, a `high` row is never fetched, the graded
-counts bind their keys in slices, and the answer is the one-statement listing's."""
+counts bind their keys in slices, and the answer is the one-statement listing's. Each
+returned row names the other keys whose pending proposal holds the same stored hash."""
 
 from __future__ import annotations
 
@@ -32,6 +33,8 @@ _DEPLOY, _SECRET, _TEA, _LONG, _MINE, _THEIRS, _GONE, _ELSEWHERE, _REJECTED, _AC
     f"00000000-0000-0000-0000-0000000000{i:02d}" for i in range(1, 11)
 )
 _HASH = "ab" * 32
+# What only the locate statement holds, and what only the same-text statement holds.
+_LOCATE, _SAME_TEXT = "LIMIT {cap:UInt32}", "groupArraySorted"
 _OWN_USER = ReadFilters(scope="own_user", user_id="u", session_id=None)
 _OWN_SESSION = ReadFilters(scope="own_session", user_id="u", session_id="s1")
 _POLICY = ProposalPolicy(mode="auto", min_passes=2, max_fails=0, reject_after_fails=2)
@@ -39,6 +42,11 @@ _POLICY = ProposalPolicy(mode="auto", min_passes=2, max_fails=0, reject_after_fa
 _NOW = datetime(2026, 2, 1)
 # 600 bytes of two-byte characters, then enough to pass the stored preview's 2,048 bytes.
 _LONG_VALUE = "é" * 300 + "x" * 2000
+
+
+def _sha(mid: str) -> str:
+    """The stored hash of a fixture row: one a memory id, as each holds its own text."""
+    return mid[-2:] * 32
 
 
 def _memory_row(
@@ -59,11 +67,12 @@ def _memory_row(
     created: str = "2026-01-01 00:00:00",
     version: int = 1,
     tombstoned: bool = False,
+    sha: str = "",
 ) -> str:
     gone = f"'{created}'" if tombstoned else "NULL"
     return (
         f"('o', '{ns}', '{agent}', '{user}', '{session}', '{mid}', '{key}', '{kind}', "
-        f"'{value}', '{status}', '{sensitivity}', '{actor}', '{_HASH}', {list(tags)}, "
+        f"'{value}', '{status}', '{sensitivity}', '{actor}', '{sha or _sha(mid)}', {list(tags)}, "
         f"{list(conflict_with)}, '{created}', {version}, {gone})"
     )
 
@@ -176,7 +185,7 @@ _ONE_STATEMENT = """
     SELECT memory_key, toString(memory_id) AS mid, content_sha256, agent, actor, memory_type,
            if(sensitivity = 'high', '', substring(value, 1, 400)) AS preview, sensitivity,
            tags, toString(created_at) AS created, conflict_with,
-           cross_promoted_from_namespace AS copied_from, source_trace
+           cross_promoted_from_namespace AS copied_from, source_trace, source_class
     FROM loom.memory FINAL
     WHERE org = {org:String} AND namespace = {ns:String}
       AND tombstoned_at IS NULL AND status = 'proposed'
@@ -206,7 +215,7 @@ def _answer(
     return {
         "memory_key": key,
         "memory_id": mid,
-        "content_sha256": _HASH,
+        "content_sha256": _sha(mid),
         "agent": "a",
         "actor": "human:alice",
         "memory_type": "lesson",
@@ -228,6 +237,11 @@ def _answer(
         "copy_rule": "",
         # No row of the fixture cites a document.
         "citation_check": None,
+        # No row of the fixture carries a trace or a stamped class.
+        "source": {"source_class": "", "kind": "manual", "refs": [], "state": "not_recorded"},
+        # No two rows of the fixture hold one text.
+        "same_text_keys": [],
+        "same_text_total": 0,
     } | fields
 
 
@@ -344,7 +358,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
         monkeypatch.setattr(proposals_ops, "request_scope", lambda: scope)
         return await proposals_ops.handle_memory_proposals(
-            MemoryProposalsInput(org="o", namespace="n", **asked)
+            MemoryProposalsInput(**{"org": "o", "namespace": "n"} | asked)
         )
 
     return read
@@ -374,10 +388,11 @@ def _text_of(mid: str, version: int) -> str:
 def _pending(*rows: dict[str, Any]) -> RecordingCH:
     """A client whose locate answers `rows` and whose fetch answers a text for every
     pair it is asked for, so a pair bound by mistake would be served. The namespace
-    holds no regression suite."""
+    holds no regression suite, and no two of its keys hold one text."""
     return (
         RecordingCH()
         .on("FROM loom.knowledge_suites ", [])
+        .on(_SAME_TEXT, [])
         .on("FROM loom.memory FINAL", list(rows))
         .on(
             _PAIRS,
@@ -440,7 +455,7 @@ async def test_a_high_row_is_located_and_never_fetched(listing: Any) -> None:
     """Fails when the locate reads a value, or the fetch names a `high` row."""
     ch = _pending(_located(_DEPLOY, "plain", 7), _located(_SECRET, "secret", 8, sensitivity="high"))
     out = await listing(ch, graded={})
-    [locate] = ch.statements("FROM loom.memory FINAL")
+    [locate] = ch.statements(_LOCATE)
     assert "value" not in locate.sql
     [fetch] = ch.statements(_PAIRS)
     assert fetch.params["pairs"] == [(_DEPLOY, 7)]
@@ -465,6 +480,7 @@ async def test_a_located_row_the_fetch_does_not_answer_reads_unavailable(listing
     ch = (
         RecordingCH()
         .on("FROM loom.knowledge_suites ", [])
+        .on(_SAME_TEXT, [])
         .on("FROM loom.memory FINAL", [read, unread, secret])
         # The version located for `unread` is not among the rows the fetch reads.
         .on(_PAIRS, [{"mid": _DEPLOY, "version": 7, "preview": _text_of(_DEPLOY, 7)}])
@@ -491,12 +507,14 @@ async def test_a_located_row_the_fetch_does_not_answer_reads_unavailable(listing
 
 
 async def test_both_statements_stay_inside_the_callers_scope(listing: Any) -> None:
-    """Fails when the locate or the fetch drops the org, the namespace or the read scope."""
+    """Fails when the locate, the fetch or the same-text read drops the org, the namespace
+    or the read scope."""
     ch = _pending(*_FIVE[:1])
     await listing(ch, _OWN_SESSION, graded={})
-    [locate] = ch.statements("FROM loom.memory FINAL")
+    [locate] = ch.statements(_LOCATE)
     [fetch] = ch.statements(_PAIRS)
-    for statement in (locate, fetch):
+    [same] = ch.statements(_SAME_TEXT)
+    for statement in (locate, fetch, same):
         for predicate in (
             "org = {org:String}",
             "namespace = {ns:String}",
@@ -612,6 +630,69 @@ async def test_proposals_of_one_second_are_ordered_by_version_then_id() -> None:
     assert await keys(oldest_first=False) == ["e", "d", "c", "a", "b"]
 
 
+async def test_count_only_reads_no_source(listing: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a count locates a row, reads a source or answers a `source`."""
+    ch = RecordingCH().on("SELECT count() AS n", [{"n": 1}])
+    elsewhere = RecordingCH().install(monkeypatch)
+    out = await listing(ch, count_only=True)
+    assert out.total == 1 and out.proposals == []
+    [count] = ch.calls
+    assert "source_trace" not in count.sql and elsewhere.calls == []
+
+
+async def test_a_listed_row_carries_the_source_its_trace_states(
+    listing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a listed row has no `source`, serves a class other than the one its
+    row holds, a reference for a source the caller cannot read, or no
+    `source_unavailable` reason for it; and when a page with no trace reads a source."""
+    rows = [
+        _located(_DEPLOY, "kept", 11)
+        | {"source_trace": "conversation:t-kept", "source_class": "extracted"},
+        _located(_TEA, "gone", 12)
+        | {"source_trace": "conversation:t-gone", "source_class": "extracted"},
+        _located(_SECRET, "secret", 13, sensitivity="high")
+        | {"source_trace": "copy_rule:r1@3", "source_class": "imported"},
+        _located(_LONG, "typed", 14) | {"source_class": "asserted"},
+    ]
+    ch = _pending(*rows)
+    threads = RecordingCH().on("FROM loom.conversations", [{"thread_id": "t-kept"}])
+    threads.install(monkeypatch)
+    out = await listing(ch, graded={})
+    assert {p.memory_key: p.source.model_dump() for p in out.proposals if p.source} == {
+        "kept": {
+            "source_class": "extracted",
+            "kind": "conversation",
+            "refs": ["t-kept"],
+            "state": "readable",
+        },
+        "gone": {
+            "source_class": "extracted",
+            "kind": "conversation",
+            "refs": [],
+            "state": "unavailable",
+        },
+        # A copy rule's marker is no source Loom can look up; a `high` row lists it too.
+        "secret": {"source_class": "imported", "kind": "other", "refs": [], "state": "none"},
+        "typed": {
+            "source_class": "asserted",
+            "kind": "manual",
+            "refs": [],
+            "state": "not_recorded",
+        },
+    }
+    [read] = threads.calls
+    assert read.params["tids"] == ["t-kept", "t-gone"]
+    reasons = {p.memory_key: [r.code for r in p.advice_reasons] for p in out.proposals}
+    assert [key for key, codes in reasons.items() if "source_unavailable" in codes] == ["gone"]
+
+    # A page whose rows carry no trace reads no source.
+    idle = RecordingCH().install(monkeypatch)
+    out = await listing(_pending(*_FIVE), graded={})
+    assert {p.source.state for p in out.proposals if p.source} == {"not_recorded"}
+    assert idle.calls == []
+
+
 async def test_count_only_ignores_order(listing: Any) -> None:
     """Fails when a count sent with an `order` is refused, locates a row, or counts with
     another statement than the same count without one."""
@@ -659,3 +740,181 @@ async def test_the_locate_and_the_fetch_return_the_single_statements_rows() -> N
     draft = await store.fetch_previews(ch, "o", "n", [(_DEPLOY, 2)], WHOLE_NAMESPACE)
     # With the text come the two columns that hold a citing proposal's references.
     assert draft == {(_DEPLOY, 2): store.Preview("an earlier draft", "", "")}
+
+
+def _same(n: int, key: str, ns: str, sha: str = _HASH, **row: Any) -> str:
+    """A pending row of the namespace `ns` that holds the hash `sha` under `key`."""
+    mid = f"00000000-0000-0000-0000-0000000002{n:02d}"
+    return _memory_row(mid, key, "one text", ns=ns, sha=sha, **row)
+
+
+async def _marks(
+    listing: Any, ns: str, rows: list[str], scope: ReadFilters = WHOLE_NAMESPACE, **asked: Any
+) -> dict[str, tuple[list[str], int, bool]]:
+    """What a listing of the namespace `ns`, which holds `rows`, says of each returned
+    row, by its key and agent: the other keys it names, their total, and whether it
+    carries the reason."""
+    ch = LocalCH(*_SETUP, _INSERT_MEMORY + ", ".join(rows))
+    out = await listing(ch, scope, namespace=ns, **asked)
+    return {
+        f"{p.memory_key}@{p.agent}": (
+            p.same_text_keys,
+            p.same_text_total,
+            "same_text_pending" in [r.code for r in p.advice_reasons],
+        )
+        for p in out.proposals
+    }
+
+
+_UNMARKED: tuple[list[str], int, bool] = ([], 0, False)
+
+
+@needs_clickhouse
+async def test_two_keys_with_one_hash_name_each_other(listing: Any) -> None:
+    """Fails when either row of a pair lacks the other's key, a total of 1 or the reason,
+    or when a key with another hash is marked."""
+    rows = [_same(1, "a", "pair"), _same(2, "b", "pair"), _same(3, "c", "pair", sha="cd" * 32)]
+    assert await _marks(listing, "pair", rows) == {
+        "a@a": (["b"], 1, True),
+        "b@a": (["a"], 1, True),
+        "c@a": _UNMARKED,
+    }
+    # The mark is the same when the listing is narrowed to one key of the pair, and
+    # when the page holds one row of it.
+    assert await _marks(listing, "pair", rows, memory_keys=["a"]) == {"a@a": (["b"], 1, True)}
+    assert await _marks(listing, "pair", rows, prefix="b") == {"b@a": (["a"], 1, True)}
+    [mark] = (await _marks(listing, "pair", rows, limit=1)).values()
+    assert mark[1:] == (1, True)
+
+
+@needs_clickhouse
+async def test_a_high_row_is_never_marked_or_named(listing: Any) -> None:
+    """Fails when a `high` row that shares a hash with a plain row carries a key or a
+    total, or the plain row names it or counts it."""
+    rows = [_same(1, "plain", "high"), _same(2, "secret", "high", sensitivity="high")]
+    assert await _marks(listing, "high", rows) == {"plain@a": _UNMARKED, "secret@a": _UNMARKED}
+
+
+@needs_clickhouse
+async def test_a_row_outside_the_scope_is_not_named(listing: Any) -> None:
+    """Fails when a caller bound to one user is named, or counted, a row of another user
+    that holds the same hash. A reader of the whole namespace is named both."""
+    rows = [_same(1, "mine", "scoped", user="u"), _same(2, "theirs", "scoped", user="v")]
+    assert await _marks(listing, "scoped", rows, _OWN_USER) == {"mine@a": _UNMARKED}
+    assert await _marks(listing, "scoped", rows) == {
+        "mine@a": (["theirs"], 1, True),
+        "theirs@a": (["mine"], 1, True),
+    }
+
+
+@needs_clickhouse
+async def test_two_rows_under_one_key_with_one_hash_are_not_marked(listing: Any) -> None:
+    """Fails when two writers' pending rows of one key, which hold one hash, are counted
+    as two keys."""
+    rows = [_same(1, "k", "twice"), _same(2, "k", "twice", agent="b")]
+    assert await _marks(listing, "twice", rows) == {"k@a": _UNMARKED, "k@b": _UNMARKED}
+
+
+@needs_clickhouse
+async def test_seven_keys_list_five_others_in_key_order_and_count_six(listing: Any) -> None:
+    """Fails when a row lists more than five keys, its own key, an unsorted sample, or
+    a total that stops at the keys listed."""
+    stored = ["k4", "k1", "k7", "k3", "k6", "k2", "k5"]
+    rows = [_same(n, key, "seven") for n, key in enumerate(stored, start=1)]
+    marks = await _marks(listing, "seven", rows)
+    assert marks == {
+        f"{key}@a": ([k for k in sorted(stored) if k != key][:5], 6, True) for key in stored
+    }
+    # The last key in key order is not among the six read, and is still counted out.
+    assert marks["k7@a"][0] == ["k1", "k2", "k3", "k4", "k5"]
+
+
+@needs_clickhouse
+async def test_an_unset_hash_is_never_compared(listing: Any) -> None:
+    """Fails when two rows with the column default for a hash name each other, or a page
+    with no set hash sends the comparison."""
+    rows = [_same(1, "a", "unset", sha="0"), _same(2, "b", "unset", sha="0")]
+    assert await _marks(listing, "unset", rows) == {"a@a": _UNMARKED, "b@a": _UNMARKED}
+
+    def _every_hash(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"hash": h, "n": 2, "first_keys": ["a", "b"]} for h in params["hashes"]]
+
+    located = [
+        _located(_DEPLOY, "a", 1) | {"content_sha256": "0"},
+        _located(_TEA, "b", 1) | {"content_sha256": ""},
+        _located(_SECRET, "c", 1, sensitivity="high"),
+    ]
+    ch = (
+        RecordingCH()
+        .on("FROM loom.knowledge_suites ", [])
+        .on(_SAME_TEXT, _every_hash)
+        .on("FROM loom.memory FINAL", located)
+        .on(_PAIRS, [])
+    )
+    out = await listing(ch, graded={})
+    assert ch.statements(_SAME_TEXT) == []
+    assert [(p.same_text_keys, p.same_text_total) for p in out.proposals] == [([], 0)] * 3
+
+
+def _one_group(*keys: str) -> RecordingCH:
+    """A client whose locate answers the first of `keys` and whose same-text read answers
+    that every one of `keys` holds its hash."""
+    group = [{"hash": _HASH, "n": len(keys), "first_keys": list(keys)}]
+    return (
+        RecordingCH()
+        .on("FROM loom.knowledge_suites ", [])
+        .on(_SAME_TEXT, group)
+        .on("FROM loom.memory FINAL", [_located(_DEPLOY, keys[0], 11)])
+        .on(_PAIRS, [])
+    )
+
+
+async def test_the_reason_blocks_no_advice(listing: Any) -> None:
+    """Fails when a row ready to accept loses `accept` to the mark, or lists
+    `same_text_pending` anywhere but last."""
+    ch = _one_group("one", "two")
+    [p] = (await listing(ch, graded={"one": proposals.GradedCounts(passes=2)})).proposals
+    [same] = ch.statements(_SAME_TEXT)
+    assert same.params["hashes"] == [_HASH] and "value" not in same.sql
+    assert (p.ready, p.advice) == ("accept", "accept")
+    assert (p.same_text_keys, p.same_text_total) == (["two"], 1)
+    assert [r.code for r in p.advice_reasons] == ["policy_ready", "stale", "same_text_pending"]
+    assert p.advice_reasons[-1].title == "Same text also proposed"
+
+
+async def test_an_unread_comparison_is_degraded_and_marks_nothing(listing: Any) -> None:
+    """Fails when a comparison that raises fails the listing, marks a row, gives the
+    reason, or leaves `degraded` without `same_text_unread`."""
+
+    def _down(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise RuntimeError("the comparison did not answer")
+
+    ch = (
+        RecordingCH()
+        .on("FROM loom.knowledge_suites ", [])
+        .on(_SAME_TEXT, _down)
+        .on("FROM loom.memory FINAL", _FIVE)
+        .on(_PAIRS, [])
+    )
+    degradations.begin()
+    out = await listing(ch, graded={})
+    assert len(out.proposals) == 5 and len(ch.statements(_SAME_TEXT)) == 1
+    for p in out.proposals:
+        assert (p.same_text_keys, p.same_text_total) == ([], 0)
+        assert "same_text_pending" not in [r.code for r in p.advice_reasons]
+    assert [note for note in degradations.current() if "same_text_unread" in note] == [
+        "memory.proposals: same_text_unread (RuntimeError)"
+    ]
+
+    # A comparison that answers leaves no such note.
+    degradations.begin()
+    await listing(_one_group("one", "two"), graded={})
+    assert not any("same_text_unread" in note for note in degradations.current())
+
+
+async def test_count_only_makes_no_same_text_read(listing: Any) -> None:
+    """Fails when a count compares a hash."""
+    ch = RecordingCH().on("SELECT count() AS n", [{"n": 3}]).on(_SAME_TEXT, [])
+    out = await listing(ch, count_only=True)
+    assert out.total == 3 and out.proposals == []
+    assert ch.statements(_SAME_TEXT) == [] and len(ch.calls) == 1
