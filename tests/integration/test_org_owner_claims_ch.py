@@ -1,5 +1,5 @@
 """Owner claims with no router, against a real ClickHouse (LOOM_CELL unset, the ClickHouse
-authority, ClickHouse migration 173): org.create writes the org's `loom.org_directory` row,
+authority, ClickHouse migration 175): org.create writes the org's `loom.org_directory` row,
 a redeem spends its claim once under the org's lease and makes the owner's account and
 `loom.org_admins` row, sign-in reads that row, a reissue makes the claimed org claimable
 again, a sign-up refuses a name already in use (a table the first attach scans holds it),
