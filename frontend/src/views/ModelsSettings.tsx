@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
+  discardModelConfiguration,
   getModelStatus,
   resetModelConfiguration,
   retryModelConfiguration,
@@ -22,6 +23,8 @@ const PHASES: Record<string, string> = {
   activate: "Turning on the new model",
 };
 const ORDER = Object.keys(PHASES);
+// By these steps every live table holds the new vectors: only a retry can finish.
+const switched = (phase: unknown) => phase === "cleanup" || phase === "activate";
 
 function RebuildProgress({ pending }: { pending: NonNullable<ModelStatus["pending"]> }) {
   const { phase, rows_done: rows, table_index: index, table_count: tables } = pending.progress;
@@ -42,6 +45,9 @@ function RebuildProgress({ pending }: { pending: NonNullable<ModelStatus["pendin
         <p>
           The rebuild stopped{step >= 0 ? ` at “${PHASES[phase as string].toLowerCase()}”` : ""}. Agent requests stay
           paused and stored data is kept. Retry resumes from the last checkpoint.
+          {switched(phase)
+            ? " Stored vectors already use the new model, so only a retry can finish this change."
+            : " Discard keeps the models in force and resumes agent requests."}
         </p>
       )}
       <details className="mt-2 text-sm text-text-muted">
@@ -64,6 +70,8 @@ export function ModelsSettings() {
   const [resetting, setResetting] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
   // Outlives the form, which remounts on the new version.
   const [saved, setSaved] = useState(false);
   useEffect(() => {
@@ -160,28 +168,72 @@ export function ModelsSettings() {
                 The new embedding model is not active until its rebuild completes. Existing source data is retained.
               </p>
               <RebuildProgress pending={status.pending} />
-              {status.pending.state === "failed" && (
-                <Button
-                  type="primary"
-                  htmlType="button"
-                  loading={retrying}
-                  className="mt-3"
-                  onClick={async () => {
-                    if (!status.pending || retrying) return;
-                    setRetrying(true);
-                    try {
-                      await retryModelConfiguration(status.pending.config_id);
-                      setReload((value) => value + 1);
-                    } catch (e) {
-                      setError(`Couldn't retry the rebuild: ${errorLine(e)}`);
-                    } finally {
-                      setRetrying(false);
-                    }
-                  }}
-                >
-                  Retry rebuild
-                </Button>
-              )}
+              {status.pending.state === "failed" &&
+                (confirmDiscard ? (
+                  <div className="mt-3">
+                    <p>
+                      Loom keeps the models in force, removes this rebuild's temporary tables and resumes agent
+                      requests. Keys entered with this change are not kept.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Button
+                        type="secondary"
+                        htmlType="button"
+                        disabled={discarding}
+                        onClick={() => setConfirmDiscard(false)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="danger"
+                        htmlType="button"
+                        loading={discarding}
+                        onClick={async () => {
+                          if (!status.pending || discarding) return;
+                          setDiscarding(true);
+                          try {
+                            await discardModelConfiguration(status.pending.config_id);
+                            setConfirmDiscard(false);
+                            setReload((value) => value + 1);
+                          } catch (e) {
+                            setError(`Couldn't discard the change: ${errorLine(e)}`);
+                          } finally {
+                            setDiscarding(false);
+                          }
+                        }}
+                      >
+                        Confirm discard
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Button
+                      type="primary"
+                      htmlType="button"
+                      loading={retrying}
+                      onClick={async () => {
+                        if (!status.pending || retrying) return;
+                        setRetrying(true);
+                        try {
+                          await retryModelConfiguration(status.pending.config_id);
+                          setReload((value) => value + 1);
+                        } catch (e) {
+                          setError(`Couldn't retry the rebuild: ${errorLine(e)}`);
+                        } finally {
+                          setRetrying(false);
+                        }
+                      }}
+                    >
+                      Retry rebuild
+                    </Button>
+                    {!switched(status.pending.progress.phase) && (
+                      <Button type="secondary" htmlType="button" onClick={() => setConfirmDiscard(true)}>
+                        Discard change
+                      </Button>
+                    )}
+                  </div>
+                ))}
             </>
           }
         />

@@ -3416,6 +3416,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      account through its creator), which an N-1 replica refuses as taken. Nothing is
      written differently and a rollback needs no step. `tests/unit/test_namespace_claimable.py` checks N's side,
      and the mixed-version gate does not check this rule.
+183. **Discarding a failed model change** (no migration): N rewrites a failed
+     transition's own `provider_configuration` row as `active` or `environment`, values
+     every build reads, with its parent's settings. An N-1 process holding admission for
+     that transition reopens through its own matching-commit check at its next refresh,
+     with no restart, and its coordinator never runs a failed row. The route
+     (`POST /v1/admin/models/discard`) is not found on an N-1 replica: discard from an N
+     replica. N's boot fence lets an upgrade's migrations run past a transition that
+     failed before publication; N-1's still refuses them while any transition is failed.
+     `tests/unit/test_provider_runtime.py` and `tests/unit/test_provider_discard.py`
+     check N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

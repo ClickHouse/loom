@@ -20,7 +20,8 @@ The journal, numbering, runner directives and the rules for writing a migration 
 - **Provider rebuilds.** A boot with files pending first enrolls as a provider
   participant, then checks under the provider configuration lock (one Keeper key, held for
   that check only) that no provider rebuild is unfinished, and refuses to migrate if one
-  is: `Finish the provider rebuild before applying schema migrations`. The files then
+  is: `Finish the provider rebuild before applying schema migrations`. A rebuild that
+  failed before it switched any table to the new vectors does not count. The files then
   apply under the migration lock alone. A reconfiguration started meanwhile waits until
   the booting process acknowledges it, so a rebuild never runs beside a migration.
 - **A container killed while it migrates or reconfigures** blocks the others only for a
@@ -795,8 +796,9 @@ index takes the same step before a rollback to a build without it: set
 cannot read a local embedder saved in Admin › Models, reset the model settings to the
 environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
 progress has finished: a queued, validating, rebuilding or failed change refuses the
-reset, and a failed one is retried (Retry rebuild in Admin › Models, or
-`POST /v1/admin/models/retry`) until it commits. The reset compares the saved model with
+reset. A failed one is retried (Retry rebuild in Admin › Models, or
+`POST /v1/admin/models/retry`) until it commits, or discarded when it never switched
+stored vectors (Discard change, or `POST /v1/admin/models/discard`). The reset compares the saved model with
 the environment each process started with, not an edited `.env` file. Where that
 environment already names the saved local model and its width (the standalone stack's
 `LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild

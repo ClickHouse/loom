@@ -459,7 +459,8 @@ async def _fenced_boot_migrations(
 
     The first install predates provider configuration and needs no provider
     fence. An unfinished transition permits same-schema restarts, not applying
-    an upgrade's migrations to tables being replaced underneath it.
+    an upgrade's migrations to tables being replaced underneath it; a transition
+    that failed before publish replaces none.
     """
     if not enabled:
         return run_boot_migrations_if_enabled(migrate, enabled=False, pending=pending)
@@ -477,7 +478,7 @@ async def _fenced_boot_migrations(
     if exists["n"] == 0:
         return run_boot_migrations_if_enabled(migrate, enabled=True, pending=pending)
     from server.insights.app.provider_barrier import enroll_before_migrations
-    from server.insights.domain.provider_setup import pending_configuration
+    from server.insights.domain.provider_setup import migrations_blocked
     from server.insights.store.provider_configuration import configurations
     from server.insights.store.provider_lock import configuration_lock
 
@@ -487,7 +488,7 @@ async def _fenced_boot_migrations(
     # start stops the whole server (uvicorn).
     await enroll_before_migrations(ch)
     async with configuration_lock(wait_s=settings.boot_migrate_lease_wait_s):
-        if pending_configuration(await configurations(ch=ch)) is not None:
+        if migrations_blocked(await configurations(ch=ch)):
             raise RuntimeError("Finish the provider rebuild before applying schema migrations")
     return run_boot_migrations_if_enabled(migrate, enabled=True, pending=pending)
 

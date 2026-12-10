@@ -6,16 +6,12 @@ any copy remains; they never claim deletion while a snapshot could resurrect it.
 No copy is modified here: doing so would invalidate the frozen rebuild recipe.
 """
 
-import re
 from collections.abc import Sequence
 from typing import Any
 
-from server.core.ch_names import PROVIDER_COPY_PREFIX
+from server.core.ch_names import PROVIDER_COPY_NAME, PROVIDER_COPY_PREFIX
 from server.core.repo_base import _CHClient
 
-_COPY = re.compile(
-    rf"^{PROVIDER_COPY_PREFIX}[0-9a-f]{{32}}_[a-z_]+_(source|target|publish|backup)$"
-)
 # The census key of every copy: copies are named per rebuild, so a receipt sums them under
 # one key that does not change from one rebuild to the next.
 REBUILD_COPIES = "provider_rebuild_copies"
@@ -42,7 +38,7 @@ async def copy_residue(
     residue = {}
     for copy in copies:
         name = str(copy["table"])
-        if not _COPY.fullmatch(name):
+        if not PROVIDER_COPY_NAME.fullmatch(name):
             raise ValueError("Unknown rebuild copy prevents verified erasure")
         columns = set(copy["columns"])
         params: dict[str, Any] = {}

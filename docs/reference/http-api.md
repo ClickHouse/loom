@@ -131,6 +131,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read. |
 | `GET /v1/admin/models` | `platform_admin` | The LLM and embedding settings in force and any change pending, without the saved credentials. |
 | `POST /v1/admin/models` | `platform_admin` | Save the LLM and embedding setup as the next configuration; an embedding change queues a rebuild of the vector tables. |
+| `POST /v1/admin/models/discard` | `platform_admin` | Give up a failed model transition that never replaced a live table, keeping the settings in force. |
 | `POST /v1/admin/models/reset` | `platform_admin` | Go back to the model settings the environment gives. |
 | `POST /v1/admin/models/retry` | `platform_admin` | Run a failed model transition again. |
 | `POST /v1/admin/models/validate` | `platform_admin` | Check a model setup against the providers before saving it. |
