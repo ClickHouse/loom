@@ -32,6 +32,10 @@ _WORKER_FAILURES: dict[str, EnrollmentFailure] = {
 }
 
 
+# not a setting: the worker refuses a grant of this family that lives longer
+_AUTHORIZATION_GRANT_SECONDS = 30
+
+
 class EnrollmentRefused(ValueError):
     def __init__(self, reason: EnrollmentFailure = "denied") -> None:
         super().__init__("source connection enrollment unavailable")
@@ -95,6 +99,66 @@ def issue_enrollment_grant(
                     "exp": min(challenge.expires_at, now + 30),
                     "operation": "enroll",
                     "binding": binding.model_dump(mode="json", exclude_none=True),
+                },
+                key,
+                algorithm="EdDSA",
+            )
+        except (ValidationError, jwt.PyJWTError):
+            raise EnrollmentRefused() from None
+
+
+@dataclass(frozen=True, repr=False)
+class AuthorizationBinding:
+    """The new connection a person authorizes, resolved from Loom's authenticated caller
+    and the collection's current approval; its generation is 1."""
+
+    org: str
+    requester: str
+    worker_id: UUID
+    profile_digest: str
+    nonce: UUID
+    connection_id: UUID
+
+
+def issue_authorization_grant(
+    binding: AuthorizationBinding,
+    operation: Literal["authorize_start", "authorize_finish"],
+    *,
+    issuer: str,
+    key: Ed25519PrivateKey,
+    state: str = "",
+    code: str = "",
+    key_id: str = "",
+) -> str:
+    """A grant that starts a person's authorization with Loom's `state`, or finishes it
+    with the `code` the browser returned and the `key_id` the start answered. The caller
+    holds current approval for the binding's authenticated owner."""
+    now = int(time.time())
+    own: dict[str, str] = (
+        {"state": state} if operation == "authorize_start" else {"code": code, "key_id": key_id}
+    )
+    with private_work():
+        if not all(own.values()):
+            raise EnrollmentRefused()
+        try:
+            claims = _Binding(
+                org=binding.org,
+                requester=binding.requester,
+                worker_id=binding.worker_id,
+                profile_digest=binding.profile_digest,
+                nonce=binding.nonce,
+                connection_id=binding.connection_id,
+                generation=1,
+            )
+            return jwt.encode(
+                {
+                    "iss": issuer,
+                    "aud": f"urn:loom:source-worker:{binding.worker_id}:enrollment",
+                    "iat": now,
+                    "exp": now + _AUTHORIZATION_GRANT_SECONDS,
+                    "operation": operation,
+                    "binding": claims.model_dump(mode="json", exclude_none=True),
+                    **own,
                 },
                 key,
                 algorithm="EdDSA",

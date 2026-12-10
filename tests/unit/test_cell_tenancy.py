@@ -1301,6 +1301,8 @@ ROUTES: dict[str, str] = {
     "/v1/auth/self-signup POST": "named",
     "/v1/connect/{kind}/start POST": "token",
     "/v1/connect/{kind}/callback GET": "named",
+    "/v1/worker-connect/start POST": "token",
+    "/v1/worker-connect/finish POST": "token",
     "/v1/health GET": "health probe; selected capacity scope is explicitly authorized",
     "/v1/health/live GET": "health probe",
     "/v1/health/ready GET": "health probe",

@@ -35603,6 +35603,15 @@ pub enum WorkerAccountsOutputWorkerMode {
     SelectedRefresh,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum WorkerAccountChoiceAuthorization {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "operator")]
+    Operator,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct WorkerAccountChoice {
@@ -35611,6 +35620,9 @@ pub struct WorkerAccountChoice {
     pub approved_modes: Vec<WorkerAccountsOutputWorkerMode>,
     pub approved_team_access: bool,
     pub enrollment_configured: bool,
+    pub authorization: WorkerAccountChoiceAuthorization,
+    #[serde(default = "default_worker_account_choice_connect_url")]
+    pub connect_url: Option<String>,
     pub account_linked: bool,
     #[serde(default = "default_worker_account_choice_connection_id")]
     pub connection_id: Option<String>,
@@ -81060,6 +81072,9 @@ fn default_knowledge_source_worker_stored_output_items() -> Vec<KnowledgeSourceW
 }
 fn default_knowledge_source_worker_stored_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worker_account_choice_connect_url() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_worker_account_choice_connection_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

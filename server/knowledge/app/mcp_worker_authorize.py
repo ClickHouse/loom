@@ -1,0 +1,330 @@
+"""A person connects their own account on a worker profile from a browser.
+
+A start asks the worker for the authorization address and keeps a pending entry of ids,
+a key id, a generation and a digest. A finish hands the code the browser returned to the
+worker and links the account the worker stored, for the signed-in caller who started it,
+in the collection whose approval allowed it. Loom sees the address and the code, never
+the token, the verifier or the client secret; standing is read from each request's own
+token, never from the cookie."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+import secrets
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal, Self
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, ConfigDict, StringConstraints, ValidationError, model_validator
+
+from server.auth.jwt import AuthInfo
+from server.auth.oauth_store import PENDING_TTL, token_id
+from server.core.diagnostics import private_work
+from server.core.errors import AuthInsufficientError
+from server.core.errors import ValidationError as RequestRefused
+from server.knowledge.app import connected_accounts as accounts
+from server.knowledge.app.mcp_worker_approval import (
+    WorkerSetupRefused,
+    require_worker_member,
+    write_origin,
+)
+from server.knowledge.app.mcp_worker_enrollment import (
+    AuthorizationBinding,
+    EnrollmentRefused,
+    issue_authorization_grant,
+)
+from server.knowledge.app.mcp_worker_enrollment_flow import (
+    CHALLENGE_SECONDS,
+    EnrollmentAuthority,
+    link_worker_account,
+)
+from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+from server.knowledge.app.mcp_worker_runtime import current_routes
+from server.knowledge.app.mcp_worker_setup_enroll import enrollment_authority
+from server.knowledge.store import pg_mcp_worker_approvals as approvals
+from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
+from server.observability import audit
+
+log = logging.getLogger(__name__)
+
+_PENDING = "connect-worker:"
+# A call that answers `overloaded` (Loom's enrollment slots or the worker's) is made
+# again inside these bounds, counted from the request's arrival: a spent entry cannot be
+# tried again by the person.
+_START_SECONDS = 10.0  # not a setting: bounds the retries of one start
+_FINISH_SECONDS = 30.0  # not a setting: bounds the retries of one finish
+_RETRY_WAIT_SECONDS = (0.1, 0.3)  # not a setting: the random wait before a retry
+
+_Name = Annotated[str, StringConstraints(min_length=1, max_length=255)]
+_Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+_KeyId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
+_Code = Annotated[str, StringConstraints(min_length=1, max_length=2048, pattern=r"^[ -~]+$")]
+
+type FinishStatus = Literal["connected", "declined", "expired", "unavailable"]
+
+
+class StartBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    org: _Name
+    namespace: _Name
+    worker_id: UUID
+    profile_digest: _Digest
+
+
+class FinishBody(BaseModel):
+    """What the browser brought back: the state with the code, or with the error of a
+    declined consent."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    state: Annotated[str, StringConstraints(min_length=1, max_length=256)]
+    code: _Code | None = None
+    error: Annotated[str, StringConstraints(max_length=256)] | None = None
+
+    @model_validator(mode="after")
+    def _one_outcome(self) -> Self:
+        if (self.code is None) == (self.error is None):
+            raise ValueError("exactly one of code and error")
+        return self
+
+
+class _StartAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    authorization_url: Annotated[str, StringConstraints(min_length=1, max_length=8192)]
+    key_id: _KeyId
+
+
+class _FinishAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    status: Literal["ok"]
+    generation: Literal[1]
+
+
+@dataclass(frozen=True, repr=False)
+class Started:
+    authorization_url: str
+    state: str
+    # The browser's cookie value; the pending entry holds its digest.
+    cookie: str
+
+
+@dataclass(frozen=True)
+class Finished:
+    status: FinishStatus
+    # Answered only to the subject who started the flow in it.
+    namespace: str | None = None
+
+
+async def _authority(auth: AuthInfo, key: approvals.ApprovalKey) -> EnrollmentAuthority | None:
+    """The caller's enrollment authority on a profile a person may authorize. None for a
+    caller outside the collection, an unapproved profile and an unprovisioned one alike."""
+    try:
+        owner = await require_worker_member(auth, key.org, key.namespace)
+    except WorkerSetupRefused:
+        return None
+    authority = await enrollment_authority(key, auth, owner)
+    routes = current_routes()
+    profile = None if routes is None else routes.profile(key.worker_id, key.org, key.profile_digest)
+    if authority is None or profile is None or not profile.person_authorization:
+        return None
+    return authority
+
+
+async def _admitted[T](call: Callable[[], Awaitable[T]], until: float) -> T:
+    """`call`'s answer, asked again after a random wait while it answers `overloaded` and
+    the wait ends before `until`. The worker refuses `overloaded` before it writes."""
+    loop = asyncio.get_running_loop()
+    while True:
+        try:
+            return await call()
+        except (WorkerReadRefused, EnrollmentRefused) as refusal:
+            wait = random.uniform(*_RETRY_WAIT_SECONDS)
+            if refusal.reason != "overloaded" or loop.time() + wait >= until:
+                raise
+        await asyncio.sleep(wait)
+
+
+def _carries_state(address: str, state: str) -> bool:
+    """Whether the worker's address is an `https` one of visible ASCII whose `state`
+    parameter is the one Loom sent."""
+    if not all(33 <= ord(char) <= 126 for char in address):
+        return False
+    try:
+        url = urlsplit(address)
+        sent = parse_qs(url.query, keep_blank_values=True).get("state")
+    except ValueError:
+        return False
+    return url.scheme == "https" and bool(url.hostname) and sent == [state]
+
+
+async def start(auth: AuthInfo, body: StartBody, *, arrived: float) -> Started | None:
+    """Start the caller's authorization on the profile, or None, which says nothing of
+    why and stores nothing. `arrived` is the loop time the request came in."""
+    with private_work():
+        try:
+            return await _start(auth, body, arrived)
+        except (EnrollmentRefused, WorkerReadRefused, ValidationError):
+            return None
+        except Exception as e:  # noqa: BLE001 — a store failure answers the one word a refusal does
+            log.warning("source worker authorization not started: %s", type(e).__name__)
+            return None
+
+
+async def _start(auth: AuthInfo, body: StartBody, arrived: float) -> Started | None:
+    key = approvals.ApprovalKey(body.org, body.namespace, body.worker_id, body.profile_digest)
+    authority = await _authority(auth, key)
+    if authority is None:
+        return None
+    route = authority.route
+    binding = AuthorizationBinding(
+        key.org, authority.owner, key.worker_id, key.profile_digest, uuid4(), uuid4()
+    )
+    state, cookie = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+
+    async def ask() -> bytearray:
+        grant = issue_authorization_grant(
+            binding, "authorize_start", issuer=route.issuer, key=route.grant_key, state=state
+        )
+        return await route.channel.request_authorization(key.worker_id, "authorize_start", grant)
+
+    answer = _StartAnswer.model_validate_json(await _admitted(ask, arrived + _START_SECONDS))
+    if not _carries_state(answer.authorization_url, state):
+        return None
+    # The worker's reply may outlast a revocation.
+    if not await authority.is_current(None):
+        return None
+    await accounts.pending_store.save_pending(
+        _PENDING + token_id(state),
+        {
+            "kind": "worker_account",
+            "org": key.org,
+            "subject": authority.owner,
+            "namespace": key.namespace,
+            "worker_id": str(key.worker_id),
+            "profile_digest": key.profile_digest,
+            "connection_id": str(binding.connection_id),
+            "nonce": str(binding.nonce),
+            "key_id": answer.key_id,
+            "approval_generation": route.approval_generation,
+            "binding": token_id(cookie),
+        },
+        ttl=PENDING_TTL,
+    )
+    return Started(answer.authorization_url, state, cookie)
+
+
+def _own_entry(entry: dict[str, Any] | None, org: str, subject: str, cookie: str) -> bool:
+    return (
+        entry is not None
+        and entry.get("kind") == "worker_account"
+        and entry.get("org") == org
+        and entry.get("subject") == subject
+        and bool(cookie)
+        and secrets.compare_digest(str(entry.get("binding") or ""), token_id(cookie))
+    )
+
+
+async def finish(
+    auth: AuthInfo, state: str, cookie: str, *, code: str | None, arrived: float
+) -> Finished:
+    """Finish the authorization `state` names for the caller who started it. `code` is
+    None for a declined consent. The entry is read, checked and only then spent, so a
+    request without the cookie leaves it for its owner; it is spent before the worker is
+    asked."""
+    with private_work():
+        try:
+            org, subject = await accounts.own_subject(auth)
+        except (AuthInsufficientError, RequestRefused):
+            return Finished("expired")
+        key = _PENDING + token_id(state)
+        entry = await accounts.pending_store.pending(key)
+        if entry is None or not _own_entry(entry, org, subject, cookie):
+            return Finished("expired")
+        if await accounts.pending_store.take_pending(key) is None:
+            return Finished("expired")  # another request spent it first
+        namespace = str(entry["namespace"])
+        if code is None:
+            return Finished("declined", namespace)
+        try:
+            linked = await _link(auth, entry, subject, code, arrived)
+        except (EnrollmentRefused, WorkerReadRefused, ValidationError):
+            linked = False
+        except Exception as e:  # noqa: BLE001 — failure text must not carry the code
+            log.warning("source worker authorization not finished: %s", type(e).__name__)
+            linked = False
+        if not linked:
+            return Finished("unavailable", namespace)
+        await audit.emit(
+            "worker_account.connected",
+            org=org,
+            namespace=namespace,
+            actor=write_origin(auth).actor,
+            subject={
+                "worker_id": entry["worker_id"],
+                "profile_digest": entry["profile_digest"],
+                "connection_id": entry["connection_id"],
+            },
+        )
+        return Finished("connected", namespace)
+
+
+async def _link(
+    auth: AuthInfo, entry: dict[str, Any], subject: str, code: str, arrived: float
+) -> bool:
+    """Hand the code to the worker and link the account it stored. False, before any
+    call to the worker, when the caller's standing or the approval changed since the
+    start."""
+    key = approvals.ApprovalKey(
+        entry["org"], entry["namespace"], UUID(entry["worker_id"]), entry["profile_digest"]
+    )
+    connection_id = UUID(entry["connection_id"])
+    authority = await _authority(auth, key)
+    if (
+        authority is None
+        or authority.owner != subject
+        or authority.route.approval_generation != entry["approval_generation"]
+    ):
+        return False
+    account = enrollment.AccountKey(
+        key.org, key.namespace, subject, key.worker_id, key.profile_digest, connection_id
+    )
+    # The erasure ledger and the approval row, read in one transaction of the account
+    # store: the check outside it does not see an erasure that has started.
+    async with enrollment.owner_transaction(account) as conn:
+        if not await authority.is_current(conn):
+            return False
+    route = authority.route
+    binding = AuthorizationBinding(
+        key.org, subject, key.worker_id, key.profile_digest, UUID(entry["nonce"]), connection_id
+    )
+    until = arrived + _FINISH_SECONDS
+
+    async def hand_over() -> bytearray:
+        grant = issue_authorization_grant(
+            binding,
+            "authorize_finish",
+            issuer=route.issuer,
+            key=route.grant_key,
+            code=code,
+            key_id=entry["key_id"],
+        )
+        return await route.channel.request_authorization(key.worker_id, "authorize_finish", grant)
+
+    async def link() -> None:
+        # Each attempt keeps the enrollment's own deadline, which ends before its
+        # challenge can expire.
+        deadline = asyncio.get_running_loop().time() + CHALLENGE_SECONDS - 1
+        await link_worker_account(
+            authority, connection_id=connection_id, generation=1, deadline=deadline
+        )
+
+    _FinishAnswer.model_validate_json(await _admitted(hand_over, until))
+    await _admitted(link, until)
+    return True
