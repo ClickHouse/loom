@@ -133,15 +133,16 @@ describe("The Evidence section", () => {
   });
 
   // Fails if the link opens the drawer by the id (the drawer reads by key), on another
-  // identity than the row's, or reads a high-sensitivity value to name the row.
+  // identity than the row's, reads a high-sensitivity value to name the row, or hands the
+  // read a signal of its own: the client bounds a request only when its caller gives none,
+  // so a read that stalls would then never say why the drawer did not open.
   it("opens the memory drawer on the row the id names", async () => {
     const user = userEvent.setup();
     render(<EvidencePanel detail={detail()} />);
     await user.click(screen.getByRole("button", { name: `Open memory ${MEMORY_ID}` }));
     await waitFor(() => expect(useStore.getState().inspectedMemoryKey).toBe("deploy/rollback-steps"));
     expect(vi.mocked(getMemoryById)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(getMemoryById).mock.calls[0].slice(0, 2)).toEqual(["dev", MEMORY_ID]);
-    expect(vi.mocked(getMemoryById).mock.calls[0][2]).toMatchObject({ omit_high_value: true });
+    expect(vi.mocked(getMemoryById).mock.calls[0]).toEqual(["dev", MEMORY_ID, { omit_high_value: true }]);
     expect(useStore.getState().inspectedAgent).toBe("deploy-bot");
     expect(useStore.getState().inspectedOwner).toEqual({ user_id: "u-7", session_id: "s-9" });
     expect(screen.queryByRole("status")).toBeNull();

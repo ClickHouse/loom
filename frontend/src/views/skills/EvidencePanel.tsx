@@ -48,17 +48,19 @@ export function EvidencePanel({ detail }: { detail: SkillDetail }) {
   const navigate = useStore((s) => s.navigate);
   const inspect = useStore((s) => s.inspect);
   // The memory link pressed last, until its read answered. A later press replaces it: the
-  // read of the one before is dropped, so the drawer opens on the memory pressed last.
+  // answer of the one before is dropped, so the drawer opens on the memory pressed last.
   const [asked, setAsked] = useState<{ entry: SkillEvidenceEntry } | null>(null);
   const [unopened, setUnopened] = useState<Unopened | null>(null);
 
   useAbortableEffect(
-    (signal, live) => {
+    (_signal, live) => {
       if (!asked) return;
       const { entry } = asked;
       const say = (text: string) => live() && setUnopened({ entry, text });
-      // The row is only named here, so a high-sensitivity value is not read.
-      getMemoryById(identity.org, entry.id, { signal, omit_high_value: true })
+      // The row is only named here, so a high-sensitivity value is not read. The read takes
+      // no signal: the client then bounds it, so a read that stalls ends as a failure the
+      // line says, and `live` drops the answer of a press that a later one replaced.
+      getMemoryById(identity.org, entry.id, { omit_high_value: true })
         .then((row) => {
           if (!live()) return;
           // The drawer reads by key in the header's namespace: a row the read does not find
