@@ -41,7 +41,9 @@ StatusSection = Literal[
 ]
 STATUS_SECTIONS: tuple[StatusSection, ...] = get_args(StatusSection)
 
-# flagged: an accepted fact reported harmful, or relied on by runs graded fail
+# flagged: an accepted fact with an open report that it is incorrect or outdated, one
+# reported harmful, or one relied on by runs graded fail
+PROBLEM_REPORTED = "problem_reported"
 HARM_REPORTED = "harm_reported"
 GRADED_FAILS = "graded_fails"
 # stale: a fact whose linked code changed, whose source document changed, or whose
@@ -71,6 +73,7 @@ GUIDE_BUDGET_TOKENS = _DEFAULT_SECTION_TOKENS["startup"]["namespace_guide"]
 PINNED_BUDGET_TOKENS = _DEFAULT_SECTION_TOKENS["startup"]["memories"]
 
 FINDING_TITLES: dict[str, str] = {
+    PROBLEM_REPORTED: "Reported incorrect or outdated",
     HARM_REPORTED: "Reported harmful",
     GRADED_FAILS: "Relied on by runs graded fail",
     STALE_LINK: "Linked code changed",
@@ -87,8 +90,9 @@ FINDING_TITLES: dict[str, str] = {
 
 # A section whose read reached its scan cap: its list would be cut, so it lists nothing.
 TOO_LARGE = "too_large"
-# The budget of a namespace whose cap or spend could not be read: no figure is shown,
-# since a spend of 0 would read as nothing spent.
+# The budget of a namespace whose cap or spend could not be read, and the open reports
+# of one whose report reads failed: no figure is shown, since a spend of 0 would read
+# as nothing spent and a count of 0 as no open report.
 UNREADABLE = "unreadable"
 # The unpin section of a namespace where no fact has a `used` event: nobody labels usage
 # there, so a pin without one is not known to be unused.
@@ -200,6 +204,13 @@ def stored_mode(raw: object) -> str:
 # The modes a pass runs in. A stored mode this build does not know runs as `findings`.
 MODE_FINDINGS = "findings"
 MODE_ASSIST = "assist"
+
+# What a pass stores of the namespace's open problem reports beside the `flagged` count:
+# the reported facts that count holds, and the open reports of each kind.
+REPORTS_MISSING = "reports_missing"
+REPORTS_INCORRECT = "reports_incorrect"
+REPORTS_OUTDATED = "reports_outdated"
+PASS_REPORT_COUNTS = (PROBLEM_REPORTED, REPORTS_MISSING, REPORTS_INCORRECT, REPORTS_OUTDATED)
 
 # The reads of a `findings` pass, one after the other: each step is the sections it
 # counts together. `primer` and `unpin` share one read of the pinned facts.

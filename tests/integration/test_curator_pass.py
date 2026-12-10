@@ -236,10 +236,11 @@ async def test_an_opted_in_namespace_gets_one_pass_per_cadence(org: _Org) -> Non
     assert (row["agent"], row["user_id"], row["session_id"]) == (PASS_AGENT, "-", "-")
     assert (row["environment"], row["goal"], row["status"]) == ("worker", PASS_GOAL, "completed")
     assert (row["memories_used"], row["memories_written"]) == ([], [])
-    # A namespace with nothing to find: every section counted, each at zero.
+    # A namespace with nothing to find: every section counted, each at zero, and with
+    # `flagged` the reported facts and the open reports of each kind.
     meta = row["metadata"]
     assert (meta["mode"], meta["outcome"], meta["unavailable"]) == ("findings", "ok", {})
-    assert meta["counts"] == dict.fromkeys(codes.SECTIONS, 0)
+    assert meta["counts"] == dict.fromkeys((*codes.SECTIONS, *codes.PASS_REPORT_COUNTS), 0)
     got = await org.call("run.get", namespace=team, run_id=row["run_id"])
     assert got["run"]["status"] == "completed"
 
@@ -331,7 +332,7 @@ async def test_status_follows_a_pass(org: _Org, monkeypatch: pytest.MonkeyPatch)
         "outcome": "ok",
         "duration_ms": row["duration_ms"],
         "mode": "findings",
-        "counts": dict.fromkeys(codes.SECTIONS, 0),
+        "counts": dict.fromkeys((*codes.SECTIONS, *codes.PASS_REPORT_COUNTS), 0),
         **NO_MODEL_WORK,
     }
     due = _at(int(row["run_id"].removeprefix("cur-")) + int(settings.curator_cadence_seconds))

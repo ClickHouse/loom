@@ -14,6 +14,7 @@ import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceAuditInput,
     NamespaceValidateInput,
 )
+from server.memory.api.models_curator import CuratorReportedDocument, CuratorReports
 from server.memory.app import curator_gates as gates
 from server.memory.app import curator_opinions, curator_status, finding_counts
 from server.memory.domain import curator as codes
@@ -70,6 +72,8 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 # The run ledger's own statements, which the `world` fixture replaces with a list.
 _INSERT_RUNS, _PASS_ROWS = runs_store.insert_runs, runs_store.pass_rows
 _REQUEST_ROWS = runs_store.request_rows
+# What a pass stores of its sections, which the `world` fixture answers from COUNTS.
+COUNT_SECTIONS = curator_status.count_sections
 
 ORG = "o"
 NOW = 1_800_000_000
@@ -614,9 +618,23 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
         )
         return (over if primer else None), (curator_status._Section(listed) if unpin else None)
 
+    async def flagged(org: str, ns: str, limit: int) -> curator_status._Section:
+        # Every fact it lists is a reported one, and the open reports are at their most.
+        reported = tuple(replace(f, code=codes.PROBLEM_REPORTED) for f in listed)
+        document = CuratorReportedDocument(source_uri=f"kb://{secret}", count=2**32, ref=secret)
+        reports = CuratorReports(
+            missing=2**32,
+            incorrect=2**32,
+            outdated=2**32,
+            oldest_at="2026-01-05T09:30:00.123Z",
+            documents=[document] * limit,
+            not_listed=2**32,
+        )
+        return curator_status._Section(reported, reports=reports)
+
     monkeypatch.setattr(curator_status, "_proposals", proposals)
-    for name in ("_flagged", "_pin"):
-        monkeypatch.setattr(curator_status, name, section)
+    monkeypatch.setattr(curator_status, "_flagged", flagged)
+    monkeypatch.setattr(curator_status, "_pin", section)
     monkeypatch.setattr(curator_status, "_stale", too_large)
     monkeypatch.setattr(curator_status, "_pinned", pinned)
 
@@ -626,6 +644,11 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
     assert counted == {
         "proposals": (2**32, ""),
         "flagged": (limit, ""),
+        # The reported facts the count holds, and the open reports of each kind.
+        "problem_reported": (limit, ""),
+        "reports_missing": (2**32, ""),
+        "reports_incorrect": (2**32, ""),
+        "reports_outdated": (2**32, ""),
         # A section that cannot be computed answers its code, which the pass stores.
         "stale": (0, codes.TOO_LARGE),
         "pin": (limit, ""),
@@ -635,8 +658,8 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
     # The largest row: every count at its most, and every section unavailable under
     # the longest code a section answers.
     counts = {name: count for name, (count, _) in counted.items()} | {"stale": limit}
-    longest = max((codes.TOO_LARGE, codes.NO_USAGE_LABELS), key=len)
-    unavailable = dict.fromkeys(codes.SECTIONS, longest)
+    longest = max((codes.TOO_LARGE, codes.NO_USAGE_LABELS, codes.UNREADABLE), key=len)
+    unavailable = dict.fromkeys((*codes.SECTIONS, *codes.PASS_REPORT_COUNTS), longest)
     for outcome in (
         codes.OUTCOME_OK,
         codes.OUTCOME_TIME_BOUND,
@@ -656,7 +679,77 @@ async def test_the_pass_row_holds_no_content(monkeypatch: pytest.MonkeyPatch) ->
             "duration_ms",
             "findings_stored",
         }
-    assert set(counts) == set(codes.SECTIONS) == {s for step in codes.PASS_STEPS for s in step}
+    assert set(codes.SECTIONS) == {s for step in codes.PASS_STEPS for s in step}
+    assert set(counts) == {*codes.SECTIONS, *codes.PASS_REPORT_COUNTS}
+
+
+def _flagged_with(monkeypatch: pytest.MonkeyPatch, section: Any) -> None:
+    async def flagged(org: str, ns: str, limit: int) -> Any:
+        return section
+
+    monkeypatch.setattr(curator_status, "_flagged", flagged)
+
+
+@pytest.mark.asyncio
+async def test_the_pass_row_counts_open_reports_in_numbers(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pass does not store the reported facts and the open reports of each
+    kind beside the `flagged` count; when reports that were not read store a count,
+    which would read as no open report; or when a `flagged` section that lists nothing
+    stores a count of reported facts in place of its code."""
+    listed = (
+        curator_status._Listed("id-1", codes.PROBLEM_REPORTED, 2, "r-9"),
+        curator_status._Listed("id-2", codes.PROBLEM_REPORTED, 1, "r-4"),
+        curator_status._Listed("id-3", codes.HARM_REPORTED, 4),
+    )
+    read = CuratorReports(missing=4, incorrect=2, outdated=1)
+    _flagged_with(monkeypatch, curator_status._Section(listed, reports=read))
+    assert await COUNT_SECTIONS(ORG, "team", ("flagged",), 20) == {
+        "flagged": (3, ""),
+        "problem_reported": (2, ""),
+        "reports_missing": (4, ""),
+        "reports_incorrect": (2, ""),
+        "reports_outdated": (1, ""),
+    }
+    # More reported targets than the section reads: no reported fact, and the counts.
+    many = read.model_copy(update={"unavailable": codes.TOO_LARGE})
+    _flagged_with(monkeypatch, curator_status._Section(listed[2:], reports=many))
+    assert await COUNT_SECTIONS(ORG, "team", ("flagged",), 20) == {
+        "flagged": (1, ""),
+        "problem_reported": (0, codes.TOO_LARGE),
+        "reports_missing": (4, ""),
+        "reports_incorrect": (2, ""),
+        "reports_outdated": (1, ""),
+    }
+    # The section over its own cap lists nothing, and the counts were still read.
+    over = curator_status._Section(unavailable=codes.TOO_LARGE, reports=read)
+    _flagged_with(monkeypatch, over)
+    assert (await COUNT_SECTIONS(ORG, "team", ("flagged",), 20))["problem_reported"] == (
+        0,
+        codes.TOO_LARGE,
+    )
+    # Reports that were not read: the code, and no entry for a kind.
+    unread = CuratorReports(unavailable=codes.UNREADABLE)
+    _flagged_with(monkeypatch, curator_status._Section(listed[2:], reports=unread))
+    counted = await COUNT_SECTIONS(ORG, "team", ("flagged",), 20)
+    assert counted == {"flagged": (1, ""), "problem_reported": (0, codes.UNREADABLE)}
+
+    # The worker stores what it is given: the count under `counts`, the code under
+    # `unavailable`, and nothing for a kind that was not read.
+    async def count_sections(
+        org: str, namespace: str, sections: tuple[str, ...], limit: int
+    ) -> dict[str, tuple[int, str]]:
+        return counted if "flagged" in sections else {s: (0, "") for s in sections}
+
+    monkeypatch.setattr(curator_status, "count_sections", count_sections)
+    world.modes = {"team": "findings"}
+    await worker.run_pass()
+    (row,) = world.ledger.passes("team")
+    assert row["metadata"]["counts"] == dict.fromkeys(codes.SECTIONS, 0) | {"flagged": 1}
+    assert row["metadata"]["unavailable"] == {"problem_reported": codes.UNREADABLE}
+    served = codes.pass_facts(row["metadata"])[2]
+    assert not any(name.startswith("reports_") for name in served)
 
 
 @pytest.mark.asyncio

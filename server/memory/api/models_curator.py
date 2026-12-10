@@ -107,12 +107,14 @@ class CuratorFinding(BaseModel):
     memory_id: str
     # The fact's key.
     memory_key: str
-    # Why the fact is listed: `harm_reported`, `graded_fails`, `stale_link`,
-    # `source_changed`, `source_gone`, `served_often`, `unused_pin` or `over_budget_pin`.
+    # Why the fact is listed: `problem_reported`, `harm_reported`, `graded_fails`,
+    # `stale_link`, `source_changed`, `source_gone`, `served_often`, `unused_pin` or
+    # `over_budget_pin`.
     code: str
     # The code in words, the same on every surface.
     title: str
-    # How many reports or failed runs the fact has, the days of the last 7 the
+    # How many open `incorrect` or `outdated` reports the fact has (`problem_reported`),
+    # how many harm reports or failed runs, the days of the last 7 the
     # served-read log holds for it (`served_often`: below 3 for a fact listed for its
     # readers alone, and 0 when every read of it was one the log leaves out) or its
     # `used` labels of the last 30 days (`over_budget_pin`); 0 for a code that counts
@@ -127,9 +129,10 @@ class CuratorFinding(BaseModel):
     # For `served_often`: the distinct pairs of reader and session among those reads
     # that named a session; 0 when none did. Null whenever `readers` is.
     sessions: int | None = None
-    # What the finding points at: for `stale_link` the linked file and definition; for
-    # a fact whose cited document changed (`source_changed`) or has no live head
-    # (`source_gone`), `document:` and the document's address.
+    # What the finding points at: for `problem_reported` the id of the fact's newest
+    # open report, the one `knowledge.reports.get` reads; for `stale_link` the linked
+    # file and definition; for a fact whose cited document changed (`source_changed`)
+    # or has no live head (`source_gone`), `document:` and the document's address.
     ref: str = ""
     # The write that applies the finding. For a flagged or stale fact and for a pin
     # candidate it carries the content hash memory.get serves for the fact, and leaves
@@ -165,6 +168,52 @@ class CuratorFindings(BaseModel):
     # documents could not be read. `items` then holds the other stale facts. "" when
     # those facts were judged.
     citing_unavailable: str = ""
+
+
+class CuratorReportedDocument(BaseModel):
+    """A document of the namespace with an open `incorrect` or `outdated` report."""
+
+    # The document's address, the one `knowledge.get` reads.
+    source_uri: str
+    # The open `incorrect` and `outdated` reports on the document.
+    count: int
+    # The id of the newest of them, the one `knowledge.reports.get` reads.
+    ref: str
+
+
+class CuratorReports(BaseModel):
+    """The namespace's open problem reports in counts, and the documents they are about.
+    A report is open until it is resolved or dismissed. No word of a report is served."""
+
+    # The open reports of each kind. A `missing` report flags no fact and no document.
+    missing: int = 0
+    incorrect: int = 0
+    outdated: int = 0
+    # When the oldest open report of any kind was filed, in UTC to the millisecond; null
+    # when none is open.
+    oldest_at: str | None = None
+    # The namespace's own documents with an open `incorrect` or `outdated` report, most
+    # reports first, at most `limit`; a deleted document the namespace still holds is
+    # listed.
+    documents: list[CuratorReportedDocument] = Field(default_factory=list)
+    # Reported facts and documents the answer cannot list: a fact that was deleted, is a
+    # proposal or is in a conflict, a document read in a mirrored copy, and an address
+    # the namespace holds no document at. Those `limit` cut are not counted here.
+    not_listed: int = 0
+    # `too_large` when more facts and documents are reported than the section reads: no
+    # `problem_reported` item and no document is listed, `not_listed` is 0, and the
+    # counts by kind and `oldest_at` are served. `unreadable` when a report read failed:
+    # no `problem_reported` item is listed and every figure is 0, not computed. "" when
+    # the reports were read.
+    unavailable: str = ""
+
+
+class CuratorFlagged(CuratorFindings):
+    """The `flagged` section: its findings, and the namespace's open problem reports."""
+
+    # The open reports, served whatever the section's own `unavailable` says; null from
+    # a build that does not state them, which is not a namespace with no report.
+    reports: CuratorReports | None = None
 
 
 class CuratorOpinion(BaseModel):
@@ -429,7 +478,10 @@ class CuratorLastPass(BaseModel):
     duration_ms: int
     # The mode the pass ran in; '' for a row whose metadata cannot be read.
     mode: str
-    # What the pass counted, by section; a section it did not count has no entry.
+    # What the pass counted, by section; a section it did not count has no entry. With
+    # `flagged` it also holds `problem_reported`, the reported facts that count holds,
+    # and `reports_missing`, `reports_incorrect` and `reports_outdated`, the open reports
+    # of each kind; one the pass did not read has no entry.
     counts: dict[str, int] = Field(default_factory=dict)
     # How the model work of the pass ended: `ok`; `not_called` for a pass that made no
     # call, and for every pass outside `assist` mode; `no_provider` when the deployment
@@ -477,10 +529,12 @@ class CuratorStatusOutput(BaseModel):
     # The proposal queue in counts: how many wait, how long the oldest has waited, and how
     # many were filed and decided in the last 7 days.
     proposals: CuratorProposals | None = None
-    # Accepted facts with a harm report, most reports first, then those that runs graded
-    # `fail` relied on, most failed runs first. A conflicted fact is left to the
-    # conflicts list.
-    flagged: CuratorFindings | None = None
+    # Accepted facts with an open `incorrect` or `outdated` report, most open reports
+    # first, then those with a harm report, most reports first, then those that runs
+    # graded `fail` relied on, most failed runs first. A conflicted fact is left to the
+    # conflicts list. `reports` counts the namespace's open reports by kind and lists
+    # the reported documents.
+    flagged: CuratorFlagged | None = None
     # Served facts with a stale code link, newest check first, then those tagged
     # `source-changed`, newest write first, then those whose cited document changed or
     # is gone, newest write first.

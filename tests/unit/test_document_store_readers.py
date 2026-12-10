@@ -233,6 +233,7 @@ APPLIES = frozenset(
         "knowledge.app.past_time._get_revision",
         "knowledge.app.past_time._kept",
         "knowledge.app.query._live_versions",
+        "knowledge.app.report_counts._held",
         "knowledge.app.report_refs.revisions_now",
         "knowledge.app.search._where",
         "knowledge.app.source_corpus.load",

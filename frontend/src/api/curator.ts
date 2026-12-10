@@ -40,7 +40,8 @@ export interface CuratorFinding {
    *  were not counted, and absent from a server one release behind. */
   readers?: number | null;
   sessions?: number | null;
-  /** What the finding points at: a stale link's file and definition, or "". */
+  /** What the finding points at: a stale link's file and definition, the id of a reported
+   *  fact's newest open report, or "". */
   ref?: string;
 }
 
@@ -54,6 +55,35 @@ export interface CuratorFindings {
   /** On the stale section, why no fact is listed for its cited document: `too_large`,
    *  `unavailable`, or "" when those facts were judged. */
   citing_unavailable?: string;
+}
+
+/** A document of the namespace with an open incorrect or outdated report: how many, and
+ *  the id of the newest. */
+export interface CuratorReportedDocument {
+  source_uri: string;
+  count: number;
+  ref: string;
+}
+
+/** The namespace's open problem reports in counts, and the documents they are about. */
+export interface CuratorReports {
+  missing: number;
+  incorrect: number;
+  outdated: number;
+  /** When the oldest open report was filed, in UTC; null when none is open. */
+  oldest_at?: string | null;
+  documents: CuratorReportedDocument[];
+  /** Reported facts and documents the answer cannot list. */
+  not_listed: number;
+  /** `too_large` when nothing is listed and the counts are served, `unreadable` when the
+   *  reports were not read and no figure is computed, or "". */
+  unavailable: string;
+}
+
+/** The flagged section. `reports` is absent from a server one release behind, which is not
+ *  a namespace with no open report. */
+export interface CuratorFlagged extends CuratorFindings {
+  reports?: CuratorReports | null;
 }
 
 /** The namespace's newest scheduled pass, from its row of the run ledger. */
@@ -220,7 +250,7 @@ export interface CuratorStatus {
   /** What the curator needs, each with whether it is met. */
   setup?: CuratorSetup[];
   proposals?: CuratorProposals | null;
-  flagged?: CuratorFindings | null;
+  flagged?: CuratorFlagged | null;
   stale?: CuratorFindings | null;
   primer?: CuratorPrimer | null;
   pin?: CuratorFindings | null;
