@@ -21,7 +21,9 @@ the member's own name arrives as argv text, which Python decodes with
 `surrogateescape`, and a document's raw bytes decode to the same spelling
 under `surrogateescape`, so a member whose directory is not UTF-8 owns its
 documents and two directories that differ by one undecodable byte stay two
-owners. A document python-protobuf would refuse (a string field
+owners. The paths it returns as kept are those raw bytes, and `owned_by` compares a
+candidate by its raw bytes, so a path no part indexed stays failed even when another
+path decodes to the same replacement text. A document python-protobuf would refuse (a string field
 that is not UTF-8) reaches the converter, which decides what to do with it. A
 record, fixed-width value, varint, tag or group that the protobuf parser would
 refuse is corrupt: the merge stops and names the part, as the whole-index parse
@@ -53,6 +55,7 @@ def _load_harness_module(name: str) -> Any:
 _ts_projects = _load_harness_module("scip_ts_projects")
 project_owns = _ts_projects.project_owns
 project_scope = _ts_projects.project_scope
+posix_path = _ts_projects.posix_path
 scope_specificity = _ts_projects.scope_specificity
 _converter = _load_harness_module("scip_to_delta")
 _read_index = _converter._read_index
@@ -62,16 +65,54 @@ _document_path_bytes = _converter._document_path_bytes
 _METADATA, _DOCUMENT, _EXTERNAL_SYMBOL = 1, 2, 3
 
 
-def _preferred_owner(projects: list[str], relpath: str) -> str | None:
+def _preferred_owners(projects: list[str], relpath: str) -> list[str]:
+    """The owners of `relpath` with the longest scope: one member, or sibling
+    explicit tsconfigs that share a directory."""
     owners = [project for project in projects if project_owns(project, relpath)]
     if not owners:
-        return None
+        return []
     best_scope = max(scope_specificity(project) for project in owners)
-    tied = [project for project in owners if scope_specificity(project) == best_scope]
+    return [project for project in owners if scope_specificity(project) == best_scope]
+
+
+def _preferred_owner(projects: list[str], relpath: str) -> str | None:
+    tied = _preferred_owners(projects, relpath)
     # Sibling explicit tsconfigs share a directory scope. Returning one of
     # them still lets each sibling keep its documents (scopes match) while
     # a shorter ancestor, such as a root tsconfig, is dropped.
-    return tied[0]
+    return tied[0] if tied else None
+
+
+def _member_id(project: str) -> str:
+    """A member as --known-project names it: the harness indexes a directory
+    without a tsconfig through a generated dir/tsconfig.scip.json."""
+    path = posix_path(project).rstrip("/")
+    if path == "tsconfig.scip.json" or path.endswith("/tsconfig.scip.json"):
+        return str(project_scope(path))
+    return path or "."
+
+
+def owned_by(
+    paths: list[str],
+    members: list[str],
+    known_projects: list[str],
+    kept: set[bytes] | frozenset[bytes] = frozenset(),
+) -> list[str]:
+    """The paths a member whose indexer failed would have given the merge: one of
+    `members` is among the path's preferred owners and no part kept its document
+    (`kept`, the raw paths `merge_indexes` returns). A path is compared as its raw bytes,
+    the one spelling both sides hold. Sibling tsconfigs share a scope, so a sibling
+    that indexed a file stands in for one that failed; the rest of the failed
+    sibling's files stay failed."""
+    failed = {_member_id(member) for member in members}
+    out = []
+    for path in paths:
+        if path.encode("utf-8", "surrogateescape") in kept:
+            continue
+        owners = _preferred_owners(known_projects, path)
+        if any(_member_id(owner) in failed for owner in owners):
+            out.append(path)
+    return out
 
 
 def _keeps(project: str, relpath: str, owners: list[str]) -> bool:
@@ -111,8 +152,8 @@ def merge_indexes(
     output: Path,
     projects: list[str] | None = None,
     known_projects: list[str] | None = None,
-) -> set[str]:
-    """Write the merged index; return the paths whose document it holds, as text."""
+) -> set[bytes]:
+    """Write the merged index; return the raw paths whose document it holds."""
     if projects is not None and len(projects) != len(paths):
         raise SystemExit("--project count must match the number of indexes")
     # The plan names a member as argv text, where a directory whose name is not UTF-8
@@ -120,7 +161,9 @@ def merge_indexes(
     # are the same spelling. Ownership compares the two in that key, so two members that
     # differ by one undecodable byte stay two owners — `owner_key` folds both to one
     # U+FFFD text, and a member selected alone would then keep, or lose, the other's
-    # documents with its own. The returned set is the store's key, `replace`-decoded.
+    # documents with its own. The returned set holds those raw bytes: a caller that
+    # compares a path decodes it under `surrogateescape` or encodes it back, and no
+    # second decoding (the store's `replace` key) sits between the two sides.
     owners = list(known_projects if known_projects is not None else (projects or []))
     metadata: list[Any] = []
     documents: dict[bytes, Any] = {}
@@ -168,7 +211,7 @@ def merge_indexes(
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    return {raw.decode("utf-8", "replace") for raw in documents}
+    return set(documents)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -189,11 +232,34 @@ def main(argv: list[str] | None = None) -> int:
         "dropped when a more specific member owns it, even if that member "
         "was not indexed in this run",
     )
+    parser.add_argument(
+        "--failed-project",
+        action="append",
+        default=[],
+        help="a member whose indexer failed; with --paths, the paths it owns are "
+        "written to --failed-paths",
+    )
+    parser.add_argument(
+        "--paths", type=Path, help="candidate paths, NUL-separated (`git ls-files -z`)"
+    )
+    parser.add_argument("--failed-paths", type=Path, help="where the failed members' paths go")
     parser.add_argument("indexes", nargs="+", type=Path)
     args = parser.parse_args(argv)
     projects = args.project or None
     known = args.known_project or None
-    merge_indexes(args.indexes, args.output, projects, known)
+    kept = merge_indexes(args.indexes, args.output, projects, known)
+    if args.failed_paths is not None:
+        # git prints a name that is not UTF-8 as its raw bytes. The candidate list is
+        # NUL-separated (`git ls-files -z`): a name holding a tab or a newline rides it
+        # as the one path it is, where a line list carries a C-quoted line that names
+        # nothing and the file would lose its skip record.
+        text = args.paths.read_bytes().decode("utf-8", "surrogateescape") if args.paths else ""
+        candidates = [part for part in text.split("\0") if part]
+        failed = owned_by(candidates, args.failed_project, known or args.failed_project, kept)
+        # NUL-separated too: the converter reads it as the same raw bytes.
+        args.failed_paths.write_bytes(
+            b"".join(f"{path}\0".encode("utf-8", "surrogateescape") for path in failed)
+        )
     return 0
 
 

@@ -75,8 +75,9 @@ def _parse_headers(raw: str) -> dict[str, str]:
 SERVICE_NAMESPACE = "loom"
 
 # Authentication URLs carry codes and state in their query strings; whatever the
-# setting says, they never go into a trace.
-_SIGN_IN_URLS = "/oauth/,/v1/connect/"
+# setting says, they never go into a trace. `/worker-connect/` covers the two routes and
+# the dashboard address a worker profile's authorization server redirects to.
+_SIGN_IN_URLS = "/oauth/,/v1/connect/,/worker-connect/"
 
 
 def _fastapi_excluded_urls() -> str:

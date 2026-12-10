@@ -39,7 +39,9 @@ log = logging.getLogger(__name__)
 # The routes that act in the caller's org (the route census's `token`): the token's, or
 # on two of them the sign-up org (`acting_org`).
 ASSISTANT_PATH = "/v1/assistant/chat/completions"
-_TOKEN_ORG_ROUTES = frozenset({ASSISTANT_PATH})
+_TOKEN_ORG_ROUTES = frozenset(
+    {ASSISTANT_PATH, "/v1/worker-connect/start", "/v1/worker-connect/finish"}
+)
 _TOKEN_ORG_PREFIXES = ("/scim/v2/Groups", "/v1/me/")
 
 

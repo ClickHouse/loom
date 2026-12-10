@@ -3130,7 +3130,24 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `frontend/src/lib/trackerSources.test.ts` check N's side, and the mixed-version
      gate does not check this rule.
 
-170. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
+170. **A person-authorized worker account** (the source worker and the worker routes
+     file, no migration): N serves `POST /v1/worker-connect/start` and
+     `/v1/worker-connect/finish`, which call the worker's two authorization routes for a
+     profile the routes file marks `person_authorization`. A server one release behind
+     serves neither route (404), never calls the worker's authorization routes, and
+     refuses to load a routes file that holds the key. A worker one release behind
+     refuses to start on a configuration that holds an authorization block, and reads a
+     connection record a newer worker wrote for an authorized account as `unavailable`.
+     So every worker replica is upgraded first, then every server replica, and only then
+     are the block and the key added. Before a rollback the key is removed from the
+     routes file; accounts a person authorized stop reading on an older worker, and each
+     person connects again after it. `tests/unit/test_mcp_worker_route_config.py` and
+     `tests/integration/test_worker_authorize_routes.py` check the server's half,
+     `source_worker/tests/test_profile_authorization.py` and
+     `source_worker/tests/test_authorization.py` the worker's, and the mixed-version
+     gate does not check this rule.
+
+171. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
      `loom.read_receipts`, `UInt64 DEFAULT 0`, and the index `request_id_bloom_idx`;
      the projection `by_key` on `loom.memory_versions`; `include_content`, `keys` and
      `request_id` on `run.reliance`; `served_key` on `run.list`). N-1 inserts a receipt

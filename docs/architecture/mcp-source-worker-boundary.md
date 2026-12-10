@@ -73,7 +73,12 @@ authentication (`LOOM_AUTH_REQUIRED`) and mirrored sources
 answers `denied`. Version 1 of the JSON file contains a `workers` list. Each entry names
 a `worker_id`, HTTPS `origin`, grant `issuer`, and a `profiles` map from exact
 organization names to lists of profile entries. Each entry lists a `digest`, approved
-`modes` (any of `live`, `snapshot` and `selected_refresh`), and optional `team_access`.
+`modes` (any of `live`, `snapshot` and `selected_refresh`), and optional `team_access`
+and `person_authorization`. `person_authorization` is the operator's statement that the
+worker's profile carries an authorization block, so a person connects their own account
+on it from a browser ([a person's own authorization](#a-persons-own-authorization)); the
+file is refused when a worker entry holds such a profile and no
+`enrollment_verifier_file`, since the account is linked through an enrollment.
 A collection approval cannot add an organization, profile, mode or team permission that
 the operator did not allow, and team access needs a profile with `team_access`. Only an
 administrator of the collection, in a protected session under their own sign-in, can
@@ -427,7 +432,11 @@ reads in proportion to the collection's approvals, not to the size of the provis
 Each entry gives the approved modes and team access within that provision, whether the
 worker has an enrollment key, and the caller's own account on the profile: whether it is
 linked, its connection ID and its generation as exact decimal text, `0` when the caller
-has none. When the caller holds several accounts on one profile, the entry shows the
+has none. `authorization` says who creates an account on the profile: `person`, by
+connecting it in a browser, for a profile the routes file marks `person_authorization`,
+with `connect_url`, the collection's Library on the deployment's public address (a
+relative address when none is set); `operator` otherwise, by provisioning a connection
+to enroll. When the caller holds several accounts on one profile, the entry shows the
 linked account written last, else the account written last. A member never sees a
 profile the collection does not approve, an approval generation, or another subject's
 account. The caller check is the one `knowledge.source.worker_enroll` runs, and it runs
@@ -466,7 +475,73 @@ credential on the worker's side of the boundary:
 A connection the worker wrote is linked to a Loom account by an
 [enrollment](#account-enrollment), like one an operator provisioned, and a read of it
 needs a grant like any other. The worker serves the two routes only to a holder of the
-issuer's grant key; no Loom operation calls them.
+issuer's grant key. Loom calls them from two HTTP routes of its own, which bind the
+consent to the signed-in person who started it. They are not registry operations: a
+browser flow with a cookie has no place in the operation transport, and an agent cannot
+consent for a person.
+
+`POST /v1/worker-connect/start` takes the caller's bearer token and
+`{org, namespace, worker_id, profile_digest}`. The caller is checked as an enrollment
+checks them, the collection must approve the profile, and the routes file must mark it
+`person_authorization`. Loom mints the connection ID, a nonce, a state and a cookie
+value, asks the worker for the address with a start grant, checks that the answer is an
+`https` address carrying that state, checks the caller and the approval again, and
+answers `{"status": "ok", "authorization_url": ...}` with the cookie. Every refusal, of
+the caller, the approval, the profile, the worker or the store, answers
+`{"status": "unavailable"}` and stores nothing, so a caller outside the collection and a
+profile that is not provisioned read alike.
+
+- **The pending entry.** One Keeper claim for each start, on the store the native
+  connected-account flow uses, keyed by the SHA-256 of the state and alive 600 seconds.
+  It holds the organization, the subject, the collection, the worker, profile and
+  connection IDs, the nonce, the worker's key id, the approval's generation and the
+  SHA-256 of the cookie value. It holds no state, cookie value, code, verifier or
+  credential, and nothing is kept in process memory, so a start on one replica finishes
+  on another.
+- **The cookie.** `loom_worker_connection_` and the first 16 hexadecimal characters of
+  the state's SHA-256; `HttpOnly`, `SameSite=Lax`, `Max-Age` 600, path
+  `/v1/worker-connect/finish`, and `Secure` when the deployment's public address is
+  `https`.
+- **The redirect address.** The operator sets the profile's reviewed redirect address
+  to `<the deployment's public address>/worker-connect/callback`, a dashboard address.
+  The page there posts what the authorization server returned to the finish route with
+  the person's token. Neither route nor that address opens a trace span.
+
+`POST /v1/worker-connect/finish` takes the caller's bearer token, the cookie and
+`{state, code}`, or `{state, error}` for a declined consent. Any other body answers 400
+`{"status": "invalid"}` without echoing it. The request is private work, as the native
+callback is, so the code reaches no event row, log line or span. A finish answers 200
+with one of four words, and deletes the cookie when it spent the entry:
+
+| `status`      | Meaning                                                                                                                                                                                                                            |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `connected`   | The worker redeemed the code and stored the token, and the account is linked at generation 1 for the caller. One `worker_account.connected` audit row names the worker, profile and connection IDs.                                |
+| `declined`    | The body carried `error`. The entry is spent and nothing is sent to the worker.                                                                                                                                                    |
+| `expired`     | No live entry is the caller's: none for the state, one of another subject or organization, a missing or different cookie, or a state another request spent first. The entry is left for its owner, and no `namespace` is answered. |
+| `unavailable` | The entry is spent and no account is linked: the caller's standing or the approval changed since the start, the routes file no longer marks the profile, the worker refused or failed, or the link failed.                         |
+
+`connected`, `declined` and `unavailable` carry `namespace`, answered only to the
+subject who started the flow in it. The entry is read, checked and only then spent, so a
+request without the cookie cannot spend another person's attempt, and it is spent before
+the worker is asked. Standing is read from the finish's own token, never from the
+cookie: the caller and the approval are checked as in the start, the approval's
+generation must be the entry's, and one transaction of the account store reads the
+erasure ledger and locks the approval row, all before the worker is called. The account
+is then linked through the same enrollment `knowledge.source.worker_enroll` runs, with
+the caller's agent, session, actor and source class.
+
+A worker call or a link that answers `overloaded` is made again with a fresh grant after
+a random wait of 100 to 300 ms, until 10 seconds after a start arrived and 30 seconds
+after a finish arrived; past that the answer is `unavailable`. The repeat is safe: the
+worker refuses `overloaded` before it writes, and its finish answers `ok` for a binding
+whose token it already stored. A finish reads the caller, the approval and the erasure
+ledger again before each grant that carries the code, so a role removed during a wait,
+or an erasure that may reach the collection started during it, hands over no code. An
+erasure of the collection that starts while the worker's call is in flight is not seen:
+the worker stores the token, and the link refuses the account.
+A deployment with no routes file, without the Postgres knowledge authority, with
+authentication off or with mirrored sources off answers `unavailable` to a start and has
+no entry for a finish to find.
 
 The worker refreshes a token that is about to expire at the profile's reviewed token
 endpoint when a read loads it. A refresh rewrites the token record alone: the binding

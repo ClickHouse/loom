@@ -15973,6 +15973,8 @@ class WorkerAccountChoice(TypedDict, total=False):
     approved_modes: Required[list["WorkerMode"]]
     approved_team_access: Required[bool]
     enrollment_configured: Required[bool]
+    authorization: Required[Literal["person", "operator"]]
+    connect_url: NotRequired[Optional[str]]
     account_linked: Required[bool]
     connection_id: NotRequired[Optional[str]]
     connection_generation: Required[str]

@@ -4848,7 +4848,8 @@ class ObservabilitySettings(BaseModel):
     otel_environment: str = "dev"
     # Comma-separated path regexes the FastAPI instrumentation opens no span
     # for (health polls). "" = instrument every path but the sign-in routes
-    # (/oauth/ and /v1/connect/), which are always left out: their URLs carry codes.
+    # (/oauth/, /v1/connect/ and /worker-connect/), which are always left out: their
+    # URLs carry codes.
     # Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an
     # excluded path.
     otel_excluded_urls: str = "/v1/health"
