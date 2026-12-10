@@ -451,6 +451,17 @@ def test_a_read_in_a_stops_when_cut_block_is_sent_read_only() -> None:
     assert "readonly" not in ch_mod.statement_settings("SELECT 1")
 
 
+def test_shared_work_started_in_a_stops_when_cut_block_is_sent_as_any_read() -> None:
+    """Fails when a cache fill or a task other requests join, started inside the block,
+    carries the block's `readonly = 2`: no cut of this caller's ends that work, and a
+    profile that refuses the setting would fail a read every request shares."""
+    with ch_mod.stops_when_cut():
+        with ch_mod.shared_work():
+            assert "readonly" not in ch_mod.statement_settings("SELECT 1")
+        assert "readonly" not in ch_mod.shared_context().run(ch_mod.statement_settings, "SELECT 1")
+        assert ch_mod.statement_settings("SELECT 1")["readonly"] == 2
+
+
 async def test_best_effort_work_holds_its_kinds_slots_and_never_waits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

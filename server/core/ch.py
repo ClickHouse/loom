@@ -688,7 +688,8 @@ def stops_when_cut() -> Iterator[None]:
     (`cancel_http_readonly_queries_on_client_close`, which the driver sets); any other
     statement runs on to its class deadline after its slot was released. For a read a
     caller cuts at a deadline of its own. A statement of a coordination session or of the
-    analyst carries no such setting."""
+    analyst carries no such setting, and neither does shared work started in the block
+    (`shared_work()`, `shared_context()`): no cut of this caller's ends it."""
     token = _stops_when_cut_var.set(True)
     try:
         yield
@@ -717,15 +718,16 @@ def bulk_share() -> Iterator[None]:
 
 
 def shared_context() -> Context:
-    """A copy of the current context without its `best_effort()` or `bulk_share()` block,
-    for a task whose work outlives the block or is shared beyond it: a load other requests
-    join, a deferred write. Its statements hold none of a best-effort claim's slots, are
-    never refused for them and keep no deadline of the claim's, and take no slot of the
-    pool's share; a `statement_timeout()` around the block (a claim's bound) still
-    applies."""
+    """A copy of the current context without its `best_effort()`, `bulk_share()` or
+    `stops_when_cut()` block, for a task whose work outlives the block or is shared beyond
+    it: a load other requests join, a deferred write. Its statements hold none of a
+    best-effort claim's slots, are never refused for them and keep no deadline of the
+    claim's, take no slot of the pool's share and are sent as any read; a
+    `statement_timeout()` around the block (a claim's bound) still applies."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
+    ctx.run(_stops_when_cut_var.set, False)
     return ctx
 
 
@@ -733,13 +735,15 @@ def shared_context() -> Context:
 def shared_work() -> Iterator[None]:
     """`shared_context()` for work awaited inline: a fill of a process-wide cache or
     snapshot, whose answer every request reads. Its statements run outside the
-    `best_effort()` and `bulk_share()` blocks, so a refusal is never kept as everyone's
-    answer and the fill never queues behind one request's share."""
+    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, so a refusal is never
+    kept as everyone's answer and the fill never queues behind one request's share."""
     token = _best_effort_var.set(None)
     share_token = _bulk_share_var.set(False)
+    cut_token = _stops_when_cut_var.set(False)
     try:
         yield
     finally:
+        _stops_when_cut_var.reset(cut_token)
         _bulk_share_var.reset(share_token)
         _best_effort_var.reset(token)
 
