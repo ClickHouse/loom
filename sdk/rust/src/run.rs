@@ -5,7 +5,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, MutexGuard,
     },
-    time::Instant,
 };
 
 use serde_json::Value;
@@ -167,6 +166,8 @@ impl RunFinishOptions {
         self
     }
 
+    /// Overrides the server's elapsed duration. Values must fit in a `u64`.
+    /// When omitted, the server measures from the run's original start.
     pub fn duration_ms(mut self, value: impl Into<Integer>) -> Self {
         self.input.duration_ms = Some(value.into());
         self
@@ -352,7 +353,6 @@ pub struct RunHandle {
     client: Client,
     lifecycle: Client,
     context: Arc<RunContext>,
-    clock: Instant,
     pending: Option<RunCompleteInput>,
     completion: Option<RunCompletion>,
 }
@@ -430,7 +430,6 @@ impl Client {
             lifecycle,
             context,
             started,
-            clock: Instant::now(),
             pending: None,
             completion: None,
         })
@@ -564,11 +563,6 @@ impl RunHandle {
         input.user_id = Some(effective_string(identity, "user_id").unwrap_or_else(|| "-".into()));
         input.session_id =
             Some(effective_string(identity, "session_id").unwrap_or_else(|| "-".into()));
-        input.duration_ms.get_or_insert_with(|| {
-            u64::try_from(self.clock.elapsed().as_millis())
-                .unwrap_or(u64::MAX)
-                .into()
-        });
         validate_finish(&input)?;
         let override_keys = input.memories_used.take().map(|keys| {
             let mut normalized = OrderedKeys::default();
@@ -717,18 +711,12 @@ fn confidence(value: Option<f64>, field: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn integer_range(value: &Integer, field: &str, min: u64, max: Option<u64>) -> Result<(), Error> {
+fn integer_range(value: &Integer, field: &str, min: u64, max: u64) -> Result<(), Error> {
     let encoded =
         serde_json::to_value(value).map_err(|_| Error::Input(format!("cannot encode {field}")))?;
-    let number = encoded.as_number().expect("Integer encodes a JSON number");
-    let nonnegative = !number.to_string().starts_with('-');
-    let in_range = if let Some(max) = max {
-        number
-            .as_u64()
-            .is_some_and(|number| (min..=max).contains(&number))
-    } else {
-        nonnegative && (min == 0 || number.as_u64().is_some_and(|number| number >= min))
-    };
+    let in_range = encoded
+        .as_u64()
+        .is_some_and(|number| (min..=max).contains(&number));
     if !in_range {
         return Err(Error::Input(format!(
             "{field} is outside its allowed range"
@@ -744,10 +732,10 @@ fn validate_finish(input: &RunCompleteInput) -> Result<(), Error> {
     }
     confidence(input.confidence, "confidence")?;
     if let Some(value) = &input.weight {
-        integer_range(value, "weight", 1, Some(100))?;
+        integer_range(value, "weight", 1, 100)?;
     }
     if let Some(value) = &input.duration_ms {
-        integer_range(value, "duration_ms", 0, None)?;
+        integer_range(value, "duration_ms", 0, u64::MAX)?;
     }
     if let Some(Some(reflection)) = &input.reflection {
         confidence(reflection.confidence, "reflection.confidence")?;
@@ -786,7 +774,7 @@ fn validate_finish(input: &RunCompleteInput) -> Result<(), Error> {
             return Err(Error::Input("reflection lessons require evidence".into()));
         }
         if let Some(value) = &reflection.expires_in_days {
-            integer_range(value, "reflection.expires_in_days", 0, Some(3650))?;
+            integer_range(value, "reflection.expires_in_days", 0, 3650)?;
         }
     }
     Ok(())
@@ -812,7 +800,6 @@ mod tests {
                     .unwrap(),
                 metadata: crate::CallMetadata::new("start", 1),
             },
-            clock: Instant::now(),
             pending: None,
             completion: None,
         }

@@ -323,6 +323,61 @@ fn per_job_binding_preserves_identity_and_does_not_mutate_base_or_other_runs() {
 }
 
 #[test]
+fn default_completion_duration_is_left_to_the_server() {
+    for status in ["completed", "failed", "cancelled"] {
+        let server = Server::new(vec![begin("run"), completed("run", status)]);
+        let mut run = server.client().start_run("task").unwrap();
+        server.request("/v1/run.begin");
+        let done = match status {
+            "completed" => run.complete("done"),
+            "failed" => run.fail(),
+            _ => run.cancel(),
+        }
+        .unwrap();
+        assert!(server
+            .request("/v1/run.complete")
+            .body
+            .get("duration_ms")
+            .is_none());
+        assert_eq!(done.result.data.duration_ms, 7.into());
+        server.finish();
+    }
+}
+
+#[test]
+fn duration_overflow_is_refused_before_completion_and_maximum_is_accepted() {
+    let server = Server::new(vec![begin("run"), completed("run", "completed")]);
+    let mut run = server.client().start_run("task").unwrap();
+    server.request("/v1/run.begin");
+    for value in ["18446744073709551616", "184467440737095516160"] {
+        let duration: clickhouse_loom::Integer = serde_json::from_str(value).unwrap();
+        assert!(matches!(
+            run.finish_with_options(
+                RunFinishOptions::completed().duration_ms(duration),
+                CallOptions::default(),
+            ),
+            Err(RunFinishError::Input { .. })
+        ));
+        assert_eq!(run.state(), RunState::Active);
+        assert!(run.pending_completion().is_none());
+        assert!(matches!(
+            server.requests.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+    }
+    run.finish_with_options(
+        RunFinishOptions::completed().duration_ms(u64::MAX),
+        CallOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        server.request("/v1/run.complete").body["duration_ms"],
+        json!(u64::MAX)
+    );
+    server.finish();
+}
+
+#[test]
 fn facade_preserves_accounting_advanced_options_metadata_and_local_recovery() {
     let server = Server::new(vec![begin("run"), completed("run", "completed")]);
     let mut run = server.client().start_run("task").unwrap();

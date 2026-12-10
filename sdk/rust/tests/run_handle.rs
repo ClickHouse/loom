@@ -860,28 +860,90 @@ async fn preflight_errors_leave_active_and_unicode_length_counts_characters() {
 }
 
 #[tokio::test]
+async fn retrying_a_lost_begin_preserves_server_duration() {
+    let server = Server::new(vec![
+        Reply::Disconnect,
+        Reply::Json(
+            200,
+            json!({"run_id":"run", "started_at":"2020-01-01T00:00:00Z", "status":"active"}),
+        ),
+        complete("run", "completed"),
+    ]);
+    let client = server.client().with_retry(RetryPolicy::disabled()).unwrap();
+    let input = RunBeginInput::new("goal").run_id("run");
+    let error = client
+        .start_run_with_options(input, CallOptions::default())
+        .await
+        .unwrap_err();
+    let first = server.request().await;
+    let mut run = client
+        .start_run_with_options(*error.input, CallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(server.request().await.body, first.body);
+    assert_eq!(run.started().data.started_at, "2020-01-01T00:00:00Z");
+    let done = run.complete("done").await.unwrap();
+    assert!(server.request().await.body.get("duration_ms").is_none());
+    assert_eq!(done.result.data.duration_ms, 12.into());
+}
+
+#[tokio::test]
+async fn duration_overflow_is_refused_before_completion_and_maximum_is_accepted() {
+    let server = Server::new(vec![begin("run"), complete("run", "completed")]);
+    let mut run = server.client().start_run("goal").await.unwrap();
+    server.request().await;
+    for value in ["18446744073709551616", "184467440737095516160"] {
+        let duration: Integer = serde_json::from_str(value).unwrap();
+        assert!(matches!(
+            run.finish_with_options(
+                RunFinishOptions::completed().duration_ms(duration),
+                CallOptions::default(),
+            )
+            .await,
+            Err(RunFinishError::Input { .. })
+        ));
+        assert_eq!(run.state(), RunState::Active);
+        assert!(run.pending_completion().is_none());
+        assert!(matches!(
+            server.requests.lock().await.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+    run.finish_with_options(
+        RunFinishOptions::completed().duration_ms(u64::MAX),
+        CallOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(server.request().await.body["duration_ms"], json!(u64::MAX));
+}
+
+#[tokio::test]
 async fn status_defaults_and_advanced_fields_preserve_generated_contracts() {
-    for status in ["failed", "cancelled"] {
+    for status in ["completed", "failed", "cancelled"] {
         let server = Server::new(vec![begin("run"), complete("run", status)]);
         let mut run = server.client().start_run("goal").await.unwrap();
         server.request().await;
-        if status == "failed" {
+        if status == "completed" {
+            run.complete("done").await.unwrap();
+        } else if status == "failed" {
             run.fail().await.unwrap();
         } else {
             run.cancel().await.unwrap();
         }
         let sent = server.request().await;
         assert_eq!(sent.body["status"], status);
+        assert!(sent.body.get("duration_ms").is_none());
         if status == "failed" {
             assert_eq!(sent.body["outcome"], "negative");
-        } else {
+        } else if status == "cancelled" {
             assert!(sent.body.get("outcome").is_none());
         }
     }
     let server = Server::new(vec![begin("run"), complete("run", "failed")]);
     let mut run = server.client().start_run("goal").await.unwrap();
     server.request().await;
-    let huge: Integer = serde_json::from_str("184467440737095516160").unwrap();
+    let huge: Integer = u64::MAX.into();
     run.finish_with_options(
         RunFinishOptions::failed()
             .final_response("private-answer")
