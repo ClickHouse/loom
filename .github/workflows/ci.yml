@@ -557,8 +557,8 @@ jobs:
           # The PrometheusRule's schema: the CRD catalog at a pinned commit.
           crd='https://raw.githubusercontent.com/datreeio/CRDs-catalog/c86448cbf1a840ca62d119259864863897c8748a/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 
-          # The Cloud overlay layers on the EKS one.
-          for overlays in values-eks.yaml values-kind.yaml "values-eks.yaml values-clickhouse-cloud.yaml"; do
+          # The Cloud overlay layers on the EKS one, the cell overlay on both.
+          for overlays in values-eks.yaml values-kind.yaml "values-eks.yaml values-clickhouse-cloud.yaml" "values-eks.yaml values-clickhouse-cloud.yaml values-cell.yaml"; do
             args=(--set secrets.jwtSecret="$secret")
             for overlay in $overlays; do args+=(-f "$chart/$overlay"); done
             helm lint --strict "$chart" "${args[@]}"
@@ -609,6 +609,14 @@ jobs:
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=169.254.169.254/32
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=
           refused "networkPolicy.egressExcept must be a list of CIDRs" --set networkPolicy.egressExcept=0
+          # Only the workers pods keep git mirrors, so the switches have one source.
+          refused "workers.keepsMirrors needs workers.enabled" --set workers.keepsMirrors=true
+          mirrors=(--set workers.enabled=true --set workers.keepsMirrors=true)
+          refused "set LOOM_CODE_MIRROR_WARMUP through workers.keepsMirrors, not env" "${mirrors[@]}" --set env.LOOM_CODE_MIRROR_WARMUP=true
+          refused "set LOOM_CODE_HISTORY_CLONE_ON_READ through workers.keepsMirrors, not extraEnv" "${mirrors[@]}" --set "extraEnv[0].name=LOOM_CODE_HISTORY_CLONE_ON_READ"
+          refused "set LOOM_CODE_MIRROR_WARMUP through workers.keepsMirrors, not secrets.extra" "${mirrors[@]}" --set secrets.extra.LOOM_CODE_MIRROR_WARMUP=true
+          refused "set code_mirror_warmup through workers.keepsMirrors, not settingsFile" "${mirrors[@]}" --set settingsFile.code_mirror_warmup=true
+          refused "set code_history_clone_on_read through workers.keepsMirrors, not settingsFile" "${mirrors[@]}" --set settingsFile.code_history_clone_on_read=true
       - name: install PyYAML for the render gates
         run: |
           python3 -m pip install --quiet --user --require-hashes --only-binary=:all: -r scripts/gates/requirements.txt
@@ -632,6 +640,9 @@ jobs:
         run: python3 -m scripts.gates.helm_tls
       - name: private cell probe
         run: python3 -m scripts.gates.helm_cell_probe
+      # The cell overlay: git mirrors on the workers pods only, and settings the build has.
+      - name: cell values
+        run: python3 -m scripts.gates.helm_cell_values
       # The web pods switch every compiler tier off; the chart's list matches COMPILER_TIER_SWITCHES.
       - name: compiler tiers off the web pods
         run: python3 -m scripts.gates.helm_compiler_tiers

@@ -11,7 +11,9 @@ Deployment of web pods over one ClickHouse service, each pod a full replica. It 
 any conformant cluster; `values-eks.yaml` sets it up on EKS, `values-kind.yaml` runs it on
 a laptop, and `values-clickhouse-cloud.yaml`, over the EKS one, adds ClickHouse Managed
 Postgres as the memory authority ([ClickHouse Cloud and Managed
-Postgres](./clickhouse-cloud.md)).
+Postgres](./clickhouse-cloud.md)). `values-cell.yaml`, over both, configures a cell that
+holds many orgs ([a cell of a multi-org
+deployment](./clickhouse-cloud.md#a-cell-of-a-multi-org-deployment)).
 
 | Object                                | What it does                                                                                                                                                                                                                       |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -362,6 +364,15 @@ gives each web pod its own volume from a StorageClass instead (`cache.ephemeral`
 for full clones of every indexed repository plus the module cache. The pod that runs an
 [instance transfer](./consolidation.md) holds its bundle twice under
 `/app/var/transfer-work` (`LOOM_INSTANCE_TRANSFER_WORK_DIR`) while it runs.
+
+With the workers pods on (`workers.enabled`), `workers.keepsMirrors: true` keeps the
+mirrors on their claims only: the web pods run with `LOOM_CODE_MIRROR_WARMUP` and
+`LOOM_CODE_HISTORY_CLONE_ON_READ` off and clone nothing, at boot or on a read. A history
+read on a web pod then answers `no_git_mirror: <entry> not on this host
+(code_history_clone_on_read off)`, or serves without the mirror and says so, and
+`LOOM_READY_REQUIRES_MIRRORS` waits for nothing there. The workers pods keep the defaults,
+clone and index from their mirrors. The chart refuses either name set through `env`,
+`extraEnv`, `secrets.extra` or `settingsFile` beside it.
 
 `cache.ephemeral.dataSourceRef` starts each new web pod's volume from a snapshot instead of
 empty (on EKS this needs the CSI snapshot controller and a `VolumeSnapshotClass` for the EBS

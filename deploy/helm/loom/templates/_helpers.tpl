@@ -206,6 +206,25 @@ and an extraEnv entry, appended after the chart's own, would win over them. */}}
 {{- if has (printf "LOOM_%s" (upper $k)) $shape }}{{ fail (printf "set %s through %s, not settingsFile, while postgres.connectionBudget is set" $k $through) }}{{ end }}
 {{- end }}
 {{- end }}
+{{- /* workers.keepsMirrors renders the mirror switches on the web pods only
+(loom.container): an env, extraEnv or secrets.extra entry would override them there, and a
+settingsFile value would also turn them off on the workers pods. */}}
+{{- if .Values.workers.keepsMirrors }}
+{{- if not .Values.workers.enabled }}
+{{- fail "workers.keepsMirrors needs workers.enabled: without workers pods no pod keeps the git mirrors" }}
+{{- end }}
+{{- $mirrorNames := list "LOOM_CODE_MIRROR_WARMUP" "LOOM_CODE_HISTORY_CLONE_ON_READ" }}
+{{- range $mirrorNames }}
+{{- if hasKey $.Values.env . }}{{ fail (printf "set %s through workers.keepsMirrors, not env" .) }}{{ end }}
+{{- if hasKey $.Values.secrets.extra . }}{{ fail (printf "set %s through workers.keepsMirrors, not secrets.extra" .) }}{{ end }}
+{{- end }}
+{{- range .Values.extraEnv }}
+{{- if has .name $mirrorNames }}{{ fail (printf "set %s through workers.keepsMirrors, not extraEnv" .name) }}{{ end }}
+{{- end }}
+{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- if has (printf "LOOM_%s" (upper $k)) $mirrorNames }}{{ fail (printf "set %s through workers.keepsMirrors, not settingsFile" $k) }}{{ end }}
+{{- end }}
+{{- end }}
 {{- /* The names the tls block renders (loom.tlsEnv), with the mount and the HTTPS probes
 they need: set anywhere else, the probes would still use HTTP. */}}
 {{- $_ := include "loom.tls" . }}
@@ -832,6 +851,13 @@ for the workers. */}}
       value: "false"
     {{- end }}
     {{- end }}
+    {{- end }}
+    {{- if and $serves $.Values.workers.keepsMirrors }}
+    # The workers pods keep the git mirrors; a web pod clones none.
+    - name: LOOM_CODE_MIRROR_WARMUP
+      value: "false"
+    - name: LOOM_CODE_HISTORY_CLONE_ON_READ
+      value: "false"
     {{- end }}
     {{- if not (hasKey $.Values.env "LOOM_CODE_SCIP_CLANG_JOBS") }}
     # A web pod that leads the workers runs one scip-clang job inside its limits.
