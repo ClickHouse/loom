@@ -3206,16 +3206,9 @@ class MemorySettings(BaseModel):
     # rest are recorded for the projection repair to follow. 0 = the repair follows all.
     memory_bulk_follow_max_pairs: Annotated[int, LIVE] = Field(default=1024, ge=0)
     # Similarity reads one request runs at once (at least 1): a bulk write's conflict
-    # checks, and a coding capture's reads of the stored memories nearest its facts.
+    # checks and value-update peer reads, and a coding capture's reads of the stored
+    # memories nearest its facts.
     bulk_conflict_check_concurrency: int = Field(default=8, ge=1)
-    # Facts per batched candidate lookup (conflict and value-update peers) on
-    # the write path; matches the per-fact concurrency so wall time stays flat.
-    # 0 = one statement per fact.
-    memory_write_candidate_batch: int = 6
-    # How a bulk write reads each fact's conflict and value-update peers: batched = one join
-    # per memory_write_candidate_batch facts; per_fact = memory.set's codes-first read per
-    # fact, for large namespaces (it may pick another last peer where distances tie).
-    memory_bulk_peer_read: Literal["batched", "per_fact"] = "batched"
 
     # Cosine ≥ this with a canonical-form mismatch marks a write 'duplicate'
     # with a duplicate_of pointer instead of 'conflicted'. Per-namespace
