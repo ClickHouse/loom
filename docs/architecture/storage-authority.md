@@ -798,10 +798,10 @@ ClickHouse retrieves and ranks; Postgres says what is current
   fails the search with 503 `POSTGRES_UNAVAILABLE`, with no plain read in its place. A stamp
   read in a statement of its own could miss a delivery cleared between the two, and a search
   over several namespaces that read only the addressed one's stamp would miss a write to
-  another (`tests/unit/test_search_barrier.py`). A `memory.search` with `namespace_scope:
-  taken_up` captures the addressed namespace alone: a revision of a taken-up namespace that
-  is not yet published is not found, and a write stamp of one does not make the search read
-  sequentially. A taken-up hit is judged by the validation rule below, and one that fails it
+  another (`tests/unit/test_search_barrier.py`). A `memory.search` with
+  `namespace_scope: taken_up` captures the addressed namespace alone: a revision of a
+  taken-up namespace that is not yet published is not found, and a write stamp of one does
+  not make the search read sequentially. A taken-up hit is judged by the validation rule below, and one that fails it
   is dropped with no refill and no count in `stale_dropped`. Writes committed after the
   capture do not move the barrier: it promises coverage through it, not a snapshot across
   the two stores. A `memory.delete_version` check waits the same way for its own key's rows

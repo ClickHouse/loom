@@ -1,11 +1,12 @@
 """A search's one read-your-writes decision under the Postgres authority: the barrier's
 single statement reads, from one snapshot, the deliveries still owed and the write stamps
-of every namespace the search reads, and the read goes sequentially when either says so
+of each namespace the barrier captures, and the read goes sequentially when either says so
 (`pg_validation.admit`, `pg_memory.barrier`)."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from types import SimpleNamespace
 from typing import Any
@@ -14,6 +15,15 @@ import pytest
 
 from server.core import pg, write_stamps
 from server.core.ch import query_settings, sequential_reads, sequential_reads_active
+from server.memory.api.models_crud import MemoryListInput
+from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
+from server.memory.app import (
+    blacklist_sweep,
+    definition_disputes,
+    namespace_rollback,
+    past_time,
+    query,
+)
 from server.memory.app.search import pg_validation
 from server.memory.store import pg_memory
 from server.settings import settings
@@ -116,27 +126,23 @@ class _Stopped(Exception):
     """Ends the caller once its barrier ran."""
 
 
-def _callers() -> dict[str, Any]:
-    from server.memory.api.models_crud import MemoryListInput
-    from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
-    from server.memory.app import (
-        blacklist_sweep,
-        definition_disputes,
-        namespace_rollback,
-        past_time,
-        query,
-    )
-
-    return {
-        "memory.list": lambda: query.handle_memory_list(
-            MemoryListInput(org="o", namespace="n", agent="a")
-        ),
-        "definitions.disputes": lambda: definition_disputes.handle_memory_definitions_disputes(
+_CALLERS = [
+    pytest.param(
+        lambda: query.handle_memory_list(MemoryListInput(org="o", namespace="n", agent="a")),
+        id="memory.list",
+    ),
+    pytest.param(
+        lambda: definition_disputes.handle_memory_definitions_disputes(
             MemoryDefinitionsDisputesInput(org="o", namespace="n")
         ),
-        "rollback": lambda: namespace_rollback.wait_published("o", "n", documents=True),
-        "past_time": lambda: past_time._admit("o", "n"),
-        "blacklist_sweep": lambda: blacklist_sweep.sweep_pattern(
+        id="definitions.disputes",
+    ),
+    pytest.param(
+        lambda: namespace_rollback.wait_published("o", "n", documents=True), id="rollback"
+    ),
+    pytest.param(lambda: past_time._admit("o", "n"), id="past_time"),
+    pytest.param(
+        lambda: blacklist_sweep.sweep_pattern(
             org="o",
             namespace="n",
             pattern_id="p",
@@ -145,15 +151,15 @@ def _callers() -> dict[str, Any]:
             scope="org",
             ch=object(),
         ),
-    }
+        id="blacklist_sweep",
+    ),
+]
 
 
-@pytest.mark.parametrize(
-    "caller", ["memory.list", "definitions.disputes", "rollback", "past_time", "blacklist_sweep"]
-)
+@pytest.mark.parametrize("caller", _CALLERS)
 @pytest.mark.asyncio
 async def test_a_caller_that_reads_sequentially_anyway_reads_no_stamps(
-    fake: _PG, monkeypatch: pytest.MonkeyPatch, caller: str
+    fake: _PG, monkeypatch: pytest.MonkeyPatch, caller: Callable[[], Awaitable[Any]]
 ) -> None:
     """These callers read sequentially whatever the barrier says, so the stamps would be
     a Postgres probe nobody reads."""
@@ -164,7 +170,7 @@ async def test_a_caller_that_reads_sequentially_anyway_reads_no_stamps(
 
     monkeypatch.setattr(pg, "fetch", _fetch)
     with pytest.raises(_Stopped):
-        await _callers()[caller]()
+        await caller()
     ((sql, _),) = fake.calls
     assert "loom.memory_deliveries" in sql and write_stamps.TABLE not in sql
 
