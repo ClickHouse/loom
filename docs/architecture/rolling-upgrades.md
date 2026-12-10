@@ -3054,6 +3054,18 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      record without a location keeps nothing, and the mixed-version gate does not check
      this rule.
 
+166. **An erasure's Postgres step runs in pages** (`pg_erasure_page_rows`, a new LIVE
+     setting N-1 neither reads nor needs; no migration, no wire change): N removes the
+     scope in transactions of at most that many heads and revisions, each cut from what
+     Postgres still holds, so no cursor or list lives in a process. N-1 resuming a saga N
+     started runs its one transaction over what N's pages left. N removed every user row
+     in the same page as the consolidated rows it fed, so N-1's read of the dependents
+     through the keys still held misses none still present. N resumes an N-1 run the same
+     way, and an N-1 run committed all of its scope or none. Only N's last page marks the
+     step, so a restore between pages runs it again on either build. A rollback needs no
+     step. `tests/integration/test_pg_authority.py` checks a run stopped between pages and
+     resumed, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

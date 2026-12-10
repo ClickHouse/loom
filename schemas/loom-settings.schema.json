@@ -6620,6 +6620,12 @@
           "type": "integer",
           "description": "Document ids an erasure reads from ClickHouse per statement, and keeps as deletion evidence per insert: what one page of a large scope holds in memory."
         },
+        "pg_erasure_page_rows": {
+          "default": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user erasure the organization's, so a page ends well inside the 2,000 ms a commit or a migration's lock wait allows. A memory with more revisions is a page of its own."
+        },
         "pg_lease_margin_seconds": {
           "default": 1.0,
           "minimum": 0,

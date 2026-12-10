@@ -1109,29 +1109,42 @@ retry after that is a new request.
 ## Erasure
 
 The first step that erases is `pg_memory.delete` (`server/erasure/store/steps_pg.py`);
-a namespace erasure only stops the namespace's document sources before it. In one
-transaction the step (`steps_pg._erase_once`) takes the scope's refusal locks
-exclusively, and a user erasure the organization's too, which every commit of the
-organization takes shared (`refusals.lock_postgres`). A commit that has not taken its
-refusal locks yet answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the
+a namespace erasure only stops the namespace's document sources before it. The step
+(`steps_pg._erase_once`) removes the scope in pages: transactions of at most
+`pg_erasure_page_rows` heads and revisions (2,000 by default; a memory with more
+revisions is a page of its own), so no page holds its locks longer as the scope grows.
+Each page is cut from what the scope still holds, with no cursor or list carried
+between pages, so a rerun after a crash resumes where the last committed page left off.
+Each page takes the scope's refusal locks exclusively, and a user erasure the
+organization's too, which every commit of the organization takes shared
+(`refusals.lock_postgres`). Between pages the erasure holds no lock: the organization's
+publishers and a migration's lock wait for at most one page, and the open ledger row
+of the erasure still refuses every commit into its scope. A commit that has not taken
+its refusal locks yet answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the
 erasure refuses a write of a memory the erasure removed, and a verdict in flight that
 links one is reached again. A ClickHouse send is refused at once the same way: a flush
 whose send an erasure refuses sends each commit alone, so only the erased scope's are
 left to the delivery worker; a delivery pass releases that namespace's claims and goes
 on to the next; and the embedding worker leaves that namespace's stubs for its next
 pass. A commit that holds the locks makes the erasure wait, and the erasure removes what
-that commit wrote in the erased scope. The transaction then advances every affected
-namespace's generation, so an admission that captured the old one checks the gap again,
-and a redaction waits on it. It moves the audit rows ClickHouse does not have yet to
-`loom.audit_outbox`, deletes the scope's [usage counters](#usage-counters), revisions
+that commit wrote in the erased scope. A user's page takes, before the user's own rows,
+the consolidated rows those rows fed in their own namespace, so a user row leaves in the
+same page as its summaries: a later page finds a summary only through the keys the user
+still holds. Each page then advances the generation of every namespace it removes rows
+from, so an admission that captured the old one checks the gap again, and a redaction
+waits on it. It moves the audit rows ClickHouse does not have yet to
+`loom.audit_outbox`, deletes the page's [usage counters](#usage-counters), revisions
 (and with them their deliveries) and heads, and reads the latest lease among the
-deliveries it removed.
-It then waits until every publisher that held one has stopped: a publisher sends nothing
-past its lease, every insert it sent starts on the server within a transit allowance of
-the lease's end (a later one is refused, carried table or not), and it runs for at most
-the write limit (the ClickHouse write timeout, or 60 s when it is 0). What the wait
-covers is what the authority publishes: the memory rows, search documents, audit rows,
-decision records and old vectors' retirements its deliveries owe. A write's own
+deliveries it removed. Only the last page marks the saga's step, so a restore to a
+point between pages runs the step again. Between pages, a head read can find part of the
+scope removed and part still served.
+After the last page the step waits until every publisher of a delivery any page removed
+has stopped: a publisher sends nothing past its lease, every insert it sent starts on
+the server within a transit allowance of the lease's end (a later one is refused,
+carried table or not), and it runs for at most the write limit (the ClickHouse write
+timeout, or 60 s when it is 0). What the wait covers is what the authority publishes:
+the memory rows, search documents, audit rows, decision records and old vectors'
+retirements its deliveries owe. A write's own
 ClickHouse copies of search rows after its publish (a delete's or expiry's vector
 retirement, a fence, a lift, a status or expiry mirror) and
 what is derived from it (the graph projection, conflict judging, the background
