@@ -2,7 +2,7 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { post } from "../api";
-import type { Identity } from "../api";
+import type { Coverage, Identity } from "../api";
 
 // ---------------------------------------------------------------------------
 // Run ledger: one row per agent execution — goal → recalled → used → written → cost → outcome. Wire shapes mirror server/tasks/api/models_run.py.
@@ -73,6 +73,8 @@ export interface RunListOptions {
   q?: string;
   fields?: string[];
   memoryActivity?: "" | "with" | "without";
+  // A memory key: the list keeps the runs that were served it.
+  servedKey?: string;
   signal?: AbortSignal;
 }
 
@@ -84,6 +86,9 @@ export interface RunListPage {
   // False when the server does not page (a replica a release behind): it ignores `offset`
   // and answers its newest runs with no total.
   paged: boolean;
+  // What the answer to `servedKey` covers; null when the server sent none. A replica a
+  // release behind ignores the key and answers every run, with no coverage.
+  coverage?: Coverage | null;
 }
 
 /** The agent a curator pass's row is filed under (`PASS_AGENT`, server/tasks/domain/session_runs.py). */
@@ -108,7 +113,12 @@ export async function listRunsPage(
 ): Promise<RunListPage> {
   // Cut by characters (code points, as the server counts), never inside one.
   const q = opts.q ? Array.from(opts.q.trim()).slice(0, RUN_LIST_MAX_Q).join("") : undefined;
-  const out = await post<{ runs: RunRow[]; total?: number; ignored_args?: string[] }>(
+  const out = await post<{
+    runs: RunRow[];
+    total?: number;
+    ignored_args?: string[];
+    coverage?: Coverage | null;
+  }>(
     "/v1/run.list",
     {
       org: id.org,
@@ -121,13 +131,14 @@ export async function listRunsPage(
       ...(opts.offset ? { offset: opts.offset } : {}),
       ...(opts.orderBy ? { order_by: opts.orderBy } : {}),
       ...(q ? { q } : {}),
+      ...(opts.servedKey ? { served_key: opts.servedKey } : {}),
       ...(opts.fields ? { fields: opts.fields } : {}),
     },
     opts.signal,
   );
   const total = typeof out.total === "number" ? out.total : null;
   const paged = opts.offset ? !(out.ignored_args ?? []).includes("offset") : total !== null;
-  return { runs: out.runs || [], total, paged };
+  return { runs: out.runs || [], total, paged, coverage: out.coverage ?? null };
 }
 
 // The page's rows alone, for callers that do not page.
@@ -137,6 +148,30 @@ export async function listRuns(id: { org: string; namespace: string }, opts: Run
 
 export async function getRun(id: { org: string; namespace: string }, runId: string): Promise<RunGetResponse> {
   return post<RunGetResponse>("/v1/run.get", { org: id.org, namespace: id.namespace, run_id: runId });
+}
+
+/** What the history holds of one revision a run was served. */
+export interface RunRelianceServed {
+  // A memory's value or a skill's body; null when withheld, redacted, or a document.
+  value?: unknown;
+  // A document: the passages the run was served.
+  passages?: { chunk_idx: number; text: string }[];
+  whole_document?: boolean;
+  // "" when the value is returned; otherwise why it is not.
+  withheld?: string;
+  redacted_at?: string | null;
+  // `current`, `changed` or `deleted`, against today.
+  since?: string | null;
+}
+
+/** One revision a run was served. `match` and `served` come only with the text. */
+export interface RunRelianceRevision {
+  versions: string[];
+  // The run read it as recorded at another time. Absent from a server a release behind.
+  past_time?: boolean;
+  // How the history names the revision; "none" when it holds no text for this read.
+  match?: string | null;
+  served?: RunRelianceServed | null;
 }
 
 /** One item a run was served or its agent reported. `state` is a string the server derives:
@@ -150,8 +185,10 @@ export interface RunRelianceItem {
   state: string;
   // Highest version first; a revision held by its hash alone has no version. Versions are
   // decimal text: a memory's is above 2^53.
-  revisions: { versions: string[] }[];
+  revisions: RunRelianceRevision[];
   last_served_at: string; // "" for a report with no record
+  // With the text: what the item says today.
+  now?: { found: boolean; value?: unknown; withheld?: string } | null;
 }
 
 export interface RunRelianceResponse {
@@ -160,6 +197,8 @@ export interface RunRelianceResponse {
   truncated: boolean;
   // Holds `namespaces` when the server read the run's namespace alone.
   ignored_args?: string[];
+  // What the answer covers. Absent from a server a release behind.
+  coverage?: Coverage | null;
 }
 
 /** What a run was served, at which revisions, and what its agent reported relying on, in
@@ -175,6 +214,20 @@ export async function getRunReliance(
     namespace: id.namespace,
     run_id: runId,
     ...(namespaces.length > 0 ? { namespaces } : {}),
+  });
+}
+
+/** The same read with the text each revision held when the run was served it, beside
+ *  what each item says today, in the run's namespace alone. */
+export async function getRunAsServed(
+  id: { org: string; namespace: string },
+  runId: string,
+): Promise<RunRelianceResponse> {
+  return post<RunRelianceResponse>("/v1/run.reliance", {
+    org: id.org,
+    namespace: id.namespace,
+    run_id: runId,
+    include_content: true,
   });
 }
 
