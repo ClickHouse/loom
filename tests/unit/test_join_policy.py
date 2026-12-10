@@ -249,10 +249,11 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
 ) -> None:
     """To a caller with no grant or request there, `namespace.join` answers a closed
     namespace as an absent name, so browse lists one, with `include_closed`, only to its
-    member (under any of their spellings, or a delegated token's creator, with that
-    standing), a flat admin or a caller with auth off, as `code.repos` lists one. It
-    decides in SQL, before the LIMIT: a stranger's one-row page holds the open repository,
-    not nothing."""
+    member (under any of their spellings, or a delegated token or its creator), a flat
+    admin or a caller with auth off, as `code.repos` lists one. A delegated token's
+    standing is its own rows, which its leave ends, and its role the one its gate admits:
+    its creator's within its claim. It decides in SQL, before the LIMIT: a stranger's
+    one-row page holds the open repository, not nothing."""
     import asyncio
 
     from server.auth.directory import directory
@@ -278,7 +279,9 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
         "('o', 'mem-closed', 'Alice@X.com', 'admin', 'active', now(), 'ann', 1), "
         "('o', 'mem-closed', 'alice', 'viewer', 'active', now(), 'ann', 1), "
         "('o', 'mem-closed', 'alice@x.com', 'writer', 'pending', now(), 'ann', 1), "
-        "('o', 'code-closed', 'Carol@X.com', 'viewer', 'pending', now(), 'ann', 1)",
+        "('o', 'code-closed', 'Carol@X.com', 'viewer', 'pending', now(), 'ann', 1), "
+        # a delegated token's own grant, which its gate does not read off a restricted row
+        "('o', 'code-closed', 'tok', 'viewer', 'active', now(), 'ann', 1)",
     )
 
     async def _none(*_a: Any) -> set[str]:
@@ -320,9 +323,11 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
         "code-open": ("none", ""),
     }
     assert standing("tok", "viewer", creator="alice") == {
-        "mem-closed": ("member", "admin"),
+        "mem-closed": ("none", "viewer"),
+        "code-closed": ("member", ""),
         "code-open": ("none", ""),
     }
+    assert standing("tok", "writer", creator="alice")["mem-closed"] == ("none", "writer")
     assert listed("alice", "viewer") == ["mem-closed", "code-open"]
     assert listed("alice", "viewer", include_closed=False) == ["code-open"]
     assert sorted(listed("root", "admin")) == ["code-closed", "code-open", "mem-closed"]
