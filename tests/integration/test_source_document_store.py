@@ -48,7 +48,9 @@ async def test_content_identity_and_pending_head_are_exact() -> None:
     )
     try:
         await ch.connect()
-        await ch.insert("loom.documents", [row])
+        # A copy: the insert stamps the namespace's retention on the row it is given,
+        # and `row` stays what the read answers.
+        await ch.insert("loom.documents", [{**row}])
         if pg.enabled():
             assert await source_documents.contents(org, mirror, uri, 10, 0) is None
             await pg_documents.commit([row], over={}, targets={uri: 1})
@@ -66,7 +68,7 @@ async def test_content_identity_and_pending_head_are_exact() -> None:
         if pg.enabled():
             await pg_documents.commit([next_row], over={uri: 10}, targets={uri: 1})
         else:
-            await ch.insert("loom.documents", [next_row])
+            await ch.insert("loom.documents", [{**next_row}])
         assert await source_documents.contents(org, mirror, uri, 10, 0) is None
         current = await source_documents.contents(org, mirror, uri, 11, 0)
         assert current is not None and current.model_dump() == next_row
