@@ -5138,7 +5138,7 @@
             "worker-profiles": {
              "prog": "loom knowledge source worker-profiles",
              "usage": null,
-             "description": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "description": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -5279,7 +5279,7 @@
             "worker-approve": {
              "prog": "loom knowledge source worker-approve",
              "usage": null,
-             "description": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "description": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -5492,7 +5492,7 @@
             "worker-accounts": {
              "prog": "loom knowledge source worker-accounts",
              "usage": null,
-             "description": "List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "description": "List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -5633,7 +5633,7 @@
             "worker-enroll": {
              "prog": "loom knowledge source worker-enroll",
              "usage": null,
-             "description": "Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "description": "Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -5806,7 +5806,7 @@
             "worker-preview": {
              "prog": "loom knowledge source worker-preview",
              "usage": null,
-             "description": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "description": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -6099,7 +6099,7 @@
             "worker-register": {
              "prog": "loom knowledge source worker-register",
              "usage": null,
-             "description": "Register the worker source a preview showed (knowledge.source.worker_register; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "description": "Register the worker source a preview showed (knowledge.source.worker_register; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -6392,7 +6392,7 @@
             "worker-link": {
              "prog": "loom knowledge source worker-link",
              "usage": null,
-             "description": "Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "description": "Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -6533,7 +6533,7 @@
             "worker-unlink": {
              "prog": "loom knowledge source worker-unlink",
              "usage": null,
-             "description": "Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "description": "Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -6674,7 +6674,7 @@
             "worker-disconnect": {
              "prog": "loom knowledge source worker-disconnect",
              "usage": null,
-             "description": "Disconnect your own worker accounts on a profile; stored copies are kept (knowledge.source.worker_disconnect; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "description": "Disconnect your own worker accounts on a profile; stored copies are kept (knowledge.source.worker_disconnect; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -6815,7 +6815,7 @@
             "live": {
              "prog": "loom knowledge source live",
              "usage": null,
-             "description": "Read one selected resource of a worker source now, through your linked account, and print it; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "description": "Read one selected resource of a worker source now, through your linked account; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -7021,52 +7021,52 @@
             },
             {
              "dest": "worker-profiles",
-             "help": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "help": "List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "metavar": "worker-profiles"
             },
             {
              "dest": "worker-approve",
-             "help": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "help": "Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "metavar": "worker-approve"
             },
             {
              "dest": "worker-accounts",
-             "help": "List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "help": "List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "metavar": "worker-accounts"
             },
             {
              "dest": "worker-enroll",
-             "help": "Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "help": "Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "metavar": "worker-enroll"
             },
             {
              "dest": "worker-preview",
-             "help": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "help": "Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "metavar": "worker-preview"
             },
             {
              "dest": "worker-register",
-             "help": "Register the worker source a preview showed (knowledge.source.worker_register; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "help": "Register the worker source a preview showed (knowledge.source.worker_register; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "metavar": "worker-register"
             },
             {
              "dest": "worker-link",
-             "help": "Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "help": "Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "metavar": "worker-link"
             },
             {
              "dest": "worker-unlink",
-             "help": "Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "help": "Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "metavar": "worker-unlink"
             },
             {
              "dest": "worker-disconnect",
-             "help": "Disconnect your own worker accounts on a profile; stored copies are kept (knowledge.source.worker_disconnect; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "help": "Disconnect your own worker accounts on a profile; stored copies are kept (knowledge.source.worker_disconnect; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "metavar": "worker-disconnect"
             },
             {
              "dest": "live",
-             "help": "Read one selected resource of a worker source now, through your linked account, and print it; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection: a terminal, or LOOM_SESSION_PROTECTION=v1).",
+             "help": "Read one selected resource of a worker source now, through your linked account; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection). A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1.",
              "metavar": "live"
             }
            ]

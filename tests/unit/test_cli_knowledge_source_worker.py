@@ -400,8 +400,8 @@ def test_each_worker_command_says_in_its_own_help_when_it_is_answered(
     text = " ".join(capsys.readouterr().out.split())
     op = "knowledge.source." + name.replace("-", "_")
     assert (
-        f"({op}; experimental; answered only to a call that declares session protection: "
-        "a terminal, or LOOM_SESSION_PROTECTION=v1)"
+        f"({op}; experimental; answered only to a call that declares session protection). "
+        "A call declares at a terminal, or with LOOM_SESSION_PROTECTION=v1."
     ) in text
     assert "answered denied" not in text
 

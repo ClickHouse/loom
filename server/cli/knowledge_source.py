@@ -178,11 +178,12 @@ _COLLECTION = "The collection (namespace)"
 
 def _worker_parser(ssub: Any, name: str, summary: str) -> argparse.ArgumentParser:
     op = "knowledge.source." + name.replace("-", "_")
-    answered = (
-        "experimental; answered only to a call that declares session protection: a "
-        "terminal, or LOOM_SESSION_PROTECTION=v1"
+    answered = "experimental; answered only to a call that declares session protection"
+    # How a call declares is a second sentence: the CLI reference prints the first.
+    text = (
+        f"{summary} ({op}; {answered}). A call declares at a terminal, or with "
+        "LOOM_SESSION_PROTECTION=v1."
     )
-    text = f"{summary} ({op}; {answered})."
     parser: argparse.ArgumentParser = ssub.add_parser(name, help=text, description=text)
     return parser
 
@@ -304,8 +305,8 @@ def _register_live(ssub: Any) -> None:
     p_live = _worker_parser(
         ssub,
         "live",
-        "Read one selected resource of a worker source now, through your linked account, "
-        "and print it; nothing is stored",
+        "Read one selected resource of a worker source now, through your linked account; "
+        "nothing is stored",
     )
     _common(p_live, _COLLECTION)
     p_live.add_argument("--name", required=True, help="The worker source's name")

@@ -442,7 +442,12 @@ def test_the_cli_previews_with_save_and_registers_at_a_terminal(
     if profile is None:
         pytest.skip("the server has no worker profile provisioned for the fixture")
     setup = {"worker_id": worker_id, "profile_digest": digest}
-    approval = {"modes": ["live"], "expected_generation": profile["approval_generation"]}
+    # An approval replaces the stored one, so it keeps what the collection approves.
+    approval = {
+        "modes": sorted({*profile["approved_modes"], "live"}),
+        "team_access": profile["approved_team_access"],
+        "expected_generation": profile["approval_generation"],
+    }
     approved = call(admin, "knowledge.source.worker_approve", {**setup, **approval}).json()
     assert approved["status"] == "ok", approved
     link = {"connection_id": account["connection_id"], "connection_generation": "1"}

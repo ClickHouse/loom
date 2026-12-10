@@ -857,8 +857,8 @@ fails leaves no file (exit 1), so the same path can be given again. The registra
 the fingerprint and evidence from that file (`--preview-file`).
 
 Both take `--replaces <source id>` to replace the selection of the caller's own source;
-the answer stays JSON on stdout, and
-stderr adds the preview's counts ("Adds 2, removes 1, keeps 3; 1 stored copies will be
+the answer is printed or saved as without it, and stderr adds the preview's counts
+("Adds 2, removes 1, keeps 3; 1 stored copies will be
 removed.", and for a team source "Members who linked this source must link it again."), the
 registration's sentence for its `copies` word, and for a refusal why: `denied` says that
 only the selection changes, and `name_taken` that the server that answered does not replace

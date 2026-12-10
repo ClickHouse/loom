@@ -1454,9 +1454,10 @@ the public fallback. No reranking provider receives the provisional pools.
     and the command does not run as a workload agent (`LOOM_CLIENT_ID` with a workload
     token): a person reads the output and the process ends with nothing left to send. A
     host that sets `LOOM_SESSION_PROTECTION` decides instead: `v1` declares, with output
-    piped too, and any other non-empty value does not, at a terminal too. Piped or
-    redirected output, standard error and standard input never declare. `ingest-transcript`,
-    `memory-search`, `import-recall` and `okf` send no declaration.
+    piped too, and any other non-empty value does not, at a terminal too. Without the
+    variable, piped or redirected output does not declare, whatever standard error and
+    standard input are. `ingest-transcript`, `memory-search`, `import-recall` and `okf`
+    send no declaration.
   - The dashboard declares on every request. A browser profile that has shown a flagged
     answer sends no `ui.vitals`, in any tab and for anyone who signs in, until its site
     data is cleared.
@@ -2738,7 +2739,8 @@ Each implementing pull request lists its own; these pin the model:
       not captured into the parent session.
     - A `loom` CLI run through a shell and a prompt-recall injection carrying
       `mirrored: true` stopping every hook of the session.
-    - The CLI's `ingest-transcript` refusing a transcript that carries the flag.
+    - The CLI's `ingest-transcript` sending no declaration, at a terminal too, and refused
+      with nothing stored.
     - A dashboard view of an answer carrying `mirrored: true`, with or without an
       admitted item, sending no `ui.vitals`.
     - A forked or resumed session not captured after its parent saw the flag.
