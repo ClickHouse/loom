@@ -59,6 +59,43 @@ def test_probe_query_refuses_what_does_not_describe_the_unit() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "Hacking around the parser is what this unit does.",
+        "Hackday notes the tool that reads the logs.",
+        "Todos are written to the ledger by hand.",
+        "Today we build the index from scratch.",
+        "Copyrighted material stays out of the store.",
+        "Type the payload into the buffer at once.",
+        # a word the sentence quotes as its subject, not a note
+        "``todo`` rows a pull may claim are listed by priority.",
+    ],
+)
+def test_probe_query_keeps_a_description_that_opens_like_a_marker(doc: str) -> None:
+    """A marker is a word of its own, so a longer first word is a description."""
+    assert probe_query(doc) == doc
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        "TODO: split this function into two parts",
+        "FIXME the retry loop is wrong here",
+        "XXX this is a placeholder body of text",
+        "hack: temporary shim for the old api call",
+        "noqa keeps the lint quiet in this body",
+        "pylint: disable the unused import in here",
+        "type: str the payload is a string value",
+        "SPDX-License-Identifier: Apache-2.0 for this file",
+        # a section line, which the tag rule upstream of the marker rule refuses
+        "@type: str the payload is typed as a string",
+    ],
+)
+def test_probe_query_refuses_a_doc_that_opens_with_a_marker(doc: str) -> None:
+    assert probe_query(doc) == ""
+
+
 def test_probe_query_drops_the_name_a_go_doc_comment_opens_with() -> None:
     doc = "// ParseConfig reads the file at path into a Config."
     assert probe_query(doc, "ParseConfig") == "reads the file at path into a Config."

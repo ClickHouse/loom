@@ -34,7 +34,18 @@ _SECTION = re.compile(
 # `end`/`endif` close a block in lower case; a description can start with "End".
 _NOT_PROSE = re.compile(r"://|^namespace(?:\s+\w+)?\s*$|(?-i:^(?:end|endif)\b)", re.IGNORECASE)
 _WORD = re.compile(r"[A-Za-z]{2}")
-_NOT_DESCRIPTION = ("todo", "fixme", "xxx", "hack", "copyright", "spdx", "noqa", "type:", "pylint")
+# not a setting: a doc comment that opens with one of these words is a note to the
+# maintainers, not a description. The first word is compared whole -- case folded, with the
+# punctuation a marker carries taken off -- so `Hacking around the parser` and `Todos are
+# written` describe a unit while `TODO:`, `hack,` and `TODO(bob):` are notes. A tag opens a
+# machine-readable line rather than a sentence -- `type:` and the `spdx-` of a license
+# identifier -- so a tag is matched as a prefix of the query instead of as a word.
+_NOT_DESCRIPTION = ("todo", "fixme", "xxx", "hack", "copyright", "spdx", "noqa", "pylint")
+_NOT_DESCRIPTION_TAG = ("type:", "spdx-")
+# a marker's own punctuation in the sentence, and the owner annotation it may carry:
+# `TODO:`, `hack,`, `TODO(bob):`
+_MARKER_TAIL = re.compile(r"[:(]")
+_TRAILING_PUNCTUATION = re.compile(r"[.,;:!?']+$")
 
 
 @dataclass(frozen=True)
@@ -59,7 +70,9 @@ class Probes:
 def probe_query(doc_comment: str, name: str = "") -> str:
     """The first paragraph of a doc comment as a search query, or '' when it does not
     describe the unit (too short, a tag, a link, a note to maintainers). A leading `name`
-    is dropped: Go opens a doc comment with it, and a question seldom names the unit."""
+    is dropped: Go opens a doc comment with it, and a question seldom names the unit. A
+    note is read from the first word alone, compared whole, so `Hacking ...` describes a
+    unit while `hack:` is a note; a tag (`type:`, `spdx-`) is matched as a prefix."""
     words: list[str] = []
     for raw in doc_comment.strip().splitlines():
         # the closer is the two characters `*/`, so a line ending in `src/*` keeps its glob
@@ -79,11 +92,16 @@ def probe_query(doc_comment: str, name: str = "") -> str:
     first, _, rest = query.partition(" ")
     if name and first.rstrip(",.:;") == name:
         query = rest
-    if len(query.split()) < _MIN_QUERY_WORDS or query.lower().startswith(_NOT_DESCRIPTION):
+    parts = query.split()
+    if len(parts) < _MIN_QUERY_WORDS:
+        return ""
+    word = _MARKER_TAIL.split(parts[0], maxsplit=1)[0]
+    head = _TRAILING_PUNCTUATION.sub("", word).lower()
+    if head in _NOT_DESCRIPTION or query.lower().startswith(_NOT_DESCRIPTION_TAG):
         return ""
     if sum(ch.isalpha() or ch.isspace() for ch in query) < 0.8 * len(query):
         return ""
-    return " ".join(query.split()[:_MAX_QUERY_WORDS])
+    return " ".join(parts[:_MAX_QUERY_WORDS])
 
 
 # the closing token of a block comment or docstring at the end of a line
