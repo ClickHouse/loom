@@ -1,13 +1,14 @@
 """`loom skill list | show | diff | check | save | publish | reject | archive | delete |
-pull | status | usage`: read the skills a server holds, check a folder, save one as a
-draft, decide a revision, delete a revision or a whole skill, write a skill to a folder,
-and report which revisions were fetched.
+pull | status | usage | fork`: read the skills a server holds, check a folder, save one
+as a draft, decide a revision, delete a revision or a whole skill, write a skill to a
+folder, report which revisions were fetched, and fork a skill into another namespace.
 
 `list` prints the catalog `skill.list` answers: it follows the op's cursor through every
 page, or stops after `--limit` rows, and reads no row it does not print. `show` prints
 one skill as `skill.get` answers it: the server's notice, where its text lives (built
-into the server, a declared repository, or Loom alone), `SKILL.md`, then the files
-beside it. Exit 0 when the skill is printed, 1 when there is no such skill.
+into the server, a declared repository, or Loom alone), for a fork where it was forked
+from (`lineage_line`), `SKILL.md`, then the files beside it. Exit 0 when the skill is
+printed, 1 when there is no such skill.
 
 `diff` reads two revisions with their files, or one revision and a folder, compares
 them here and prints a unified diff a file, then the command that publishes the
@@ -51,6 +52,9 @@ caller is listed. A server that answers neither field prints neither.
 
 `usage` prints which revisions of a namespace's skills were fetched and which skills
 are stale, in the server's sentences (`loom.cli_skill_usage`).
+
+`fork` copies another namespace's published skill into a namespace as a draft, after a
+plan that shows what the fork replaces (`loom.cli_skill_fork`).
 
 `pull` writes a revision to a folder beside a lock file and `status` compares such
 folders with what the server serves (`loom.cli_skill_pull`). `check`, `save` and `diff`
@@ -100,8 +104,8 @@ LIST_PAGE_ROWS = 200
 
 _GROUP_HELP = """List and read the skills a Loom server holds, check a skill folder against
 its package rules, save one as a draft, publish, reject or archive it, delete a
-revision or a whole skill, write a published skill to a folder, and report which
-revisions were fetched.
+revision or a whole skill, write a published skill to a folder, report which
+revisions were fetched, and fork another namespace's skill.
 
   loom skill list
   loom skill show loom --builtin
@@ -113,6 +117,7 @@ revisions were fetched.
   loom skill pull team/deploy-notes --to skills
   loom skill status skills
   loom skill usage team
+  loom skill fork platform/deploy-notes --namespace apps
 """
 
 _LIST_HELP = """List skills: the ones your namespaces hold, then the ones built into the
@@ -155,6 +160,10 @@ to review it, not to follow it.
 The source: line says where the text of the revision shown lives: built into this
 server, repository-backed with the repository, path and commit its save declared (Loom
 fetched none of them), or Loom-managed when the save declared none.
+
+A revision that is a fork prints one line more: the skill and revision it was forked
+from, that its text changed since it was forked, or that the original is in a namespace
+this token cannot read.
 
 Exit 0 when the skill is printed, 1 when there is no such skill, 2 when the server does
 not serve skill.get.
@@ -317,8 +326,8 @@ def _caller_flags(p: Any) -> None:
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "skill",
-        help="list and read the server's skills, check a folder, save, decide, delete, pull "
-        "and report fetches",
+        help="list and read the server's skills, check a folder, save, decide, delete, pull, "
+        "report fetches and fork",
         description=_GROUP_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -389,10 +398,11 @@ def add_parser(sub: Any) -> None:
     _caller_flags(delete)
     _add_review_parsers(actions)
     # Imported here: the modules take their helpers from this one.
-    from loom import cli_skill_pull, cli_skill_usage
+    from loom import cli_skill_fork, cli_skill_pull, cli_skill_usage
 
     cli_skill_pull.add_parsers(actions)
     cli_skill_usage.add_parsers(actions)
+    cli_skill_fork.add_parsers(actions)
 
 
 def _add_review_parsers(actions: Any) -> None:
@@ -590,17 +600,32 @@ def _source_line(answer: dict[str, Any]) -> str:
     )
 
 
+def lineage_line(answer: dict[str, Any]) -> str:
+    """What `skill.get` says of where the answered revision's text came from; "" for a
+    revision that is no fork, and for an answer without the field. The original is
+    named only in an answer that holds it: the server leaves it out for a caller who
+    may not read its namespace."""
+    if not answer.get("forked"):
+        return ""
+    original = answer.get("forked_from")
+    if not original:
+        return "a fork (the original is in a namespace this token cannot read)"
+    skill = f"{original.get('namespace')}/{original.get('name')}"
+    named = f"{skill}, revision {original.get('revision')}"
+    if answer.get("content_sha256") == original.get("content_sha256"):
+        return f"forked from {named}"
+    return f"changed since it was forked from {named}"
+
+
 def render_show(answer: dict[str, Any]) -> str:
-    """One skill as text: the notice, the source, `SKILL.md`, then each file's path, size
-    and digest, and its text where the answer carries it. The text of a revision that is
-    not published follows a line that says so; a skill with nothing published and no
-    revision named prints its state and its open draft."""
+    """One skill as text: the notice, the source, the lineage of a fork, `SKILL.md`, then
+    each file's path, size and digest, and its text where the answer carries it. The text
+    of a revision that is not published follows a line that says so; a skill with nothing
+    published and no revision named prints its state and its open draft."""
     parts = [_shown(answer.get("notice"))] if answer.get("notice") else []
     if answer.get("kind") == "team" and answer.get("revision"):
         parts += [_shown(line) for line in _listing_lines(answer)]
-    source = _source_line(answer)
-    if source:
-        parts.append(_shown(source))
+    parts += [_shown(line) for line in (_source_line(answer), lineage_line(answer)) if line]
     draft = answer.get("open_draft") or {}
     if not answer.get("revision") and answer.get("kind") == "team":
         parts.append(_shown(f"{answer.get('state')}: no revision is published."))
@@ -875,6 +900,18 @@ def evidence_entries(values: list[str]) -> list[dict[str, str]] | str:
     return entries
 
 
+def replaces_lines(replaced: dict[str, Any]) -> list[str]:
+    """The revision a new draft would be and the one it would replace, from the mapping
+    of `_replaced`."""
+    if not replaced:
+        return ["next revision: 1 (a new skill)", "replaces: nothing"]
+    return [
+        f"next revision: {replaced['next']}",
+        f"replaces: revision {replaced['revision']} ({replaced['state']}), saved by "
+        f"{replaced['author']} at {replaced['saved_at']}",
+    ]
+
+
 def render_plan(
     folder: str,
     namespace: str,
@@ -883,14 +920,8 @@ def render_plan(
 ) -> str:
     """What a save would do, and the command that does it."""
     command = f"loom skill save {folder} --namespace {namespace} --apply"
-    if not replaced:
-        lines = ["next revision: 1 (a new skill)", "replaces: nothing"]
-    else:
-        lines = [
-            f"next revision: {replaced['next']}",
-            f"replaces: revision {replaced['revision']} ({replaced['state']}), saved by "
-            f"{replaced['author']} at {replaced['saved_at']}",
-        ]
+    lines = replaces_lines(replaced)
+    if replaced:
         command += f" --expected-revision {replaced['revision']}"
     if evidence:
         lines.append(f"evidence: {len(evidence)} entries")
@@ -1362,7 +1393,7 @@ def _decide(args: argparse.Namespace, server: str | None) -> int:
 
 def run(args: argparse.Namespace, server: str | None) -> int:
     """Run `loom skill <action>`; a request that fails raises, as every command's does."""
-    from loom import cli_skill_pull, cli_skill_usage
+    from loom import cli_skill_fork, cli_skill_pull, cli_skill_usage
 
     actions = {
         "list": _list,
@@ -1377,5 +1408,6 @@ def run(args: argparse.Namespace, server: str | None) -> int:
         "pull": cli_skill_pull.pull,
         "status": cli_skill_pull.status,
         "usage": cli_skill_usage.usage,
+        "fork": cli_skill_fork.fork,
     }
     return actions[args.action](args, server)

@@ -94,6 +94,38 @@ it("Choose branches keeps a branch read through an inheriting account's creator 
   await waitFor(() => expect(leaves()).toEqual(["code-app-main"]));
 });
 
+it("Choose branches keeps a delegated token's own grant its gate does not read with until it is unticked, even on a closed branch", async () => {
+  // code.repos: the token's own row (`my_status`), and no role its gate admits (`my_role`).
+  const rows = [
+    {
+      ...BRANCHES[0],
+      my_status: "member" as const,
+      my_role: "" as const,
+      join_policy: "closed" as const,
+      readable: false,
+    },
+    BRANCHES[1],
+  ];
+  stubCodeFetch(() => rows, { "/v1/namespace.leave": { left: true } });
+  const leaves = () =>
+    vi
+      .mocked(fetch)
+      .mock.calls.filter(([input]) => String(input).includes("/v1/namespace.leave"))
+      .map(([, init]) => JSON.parse(String(init?.body)).namespace);
+  const user = userEvent.setup();
+  render(<CodeView />);
+  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 }));
+  await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Choose branches…" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByText("No changes")).toBeInTheDocument();
+  const held = dialog.getByRole("checkbox", { name: "main: joined, not readable" });
+  expect(held).toBeChecked();
+  await user.click(held);
+  expect(dialog.getByRole("checkbox", { name: "main: will leave" })).not.toBeChecked();
+  await user.click(dialog.getByRole("button", { name: "Apply 1 change" }));
+  await waitFor(() => expect(leaves()).toEqual(["code-app-main"]));
+});
+
 it("Leave all leaves the branches held and not one read through an inheriting account's creator", async () => {
   const rows = [
     { ...BRANCHES[0], my_status: "member" as const, my_role: "viewer" as const },
