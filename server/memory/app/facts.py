@@ -355,11 +355,6 @@ async def _after_own_projections(org: str, ns: str) -> LastWrite:
     )
 
 
-def _within(written: datetime | None, now: datetime | None, window: timedelta) -> bool:
-    """Whether a store's last write is inside the window of that store's own clock."""
-    return written is not None and now is not None and now - written < window
-
-
 class _Walked(NamedTuple):
     expires: datetime
     started: datetime
@@ -369,10 +364,9 @@ class _Walked(NamedTuple):
 
 class _WalkMemo:
     """Walks remembered per seed and arguments, checked against the graph-write marks.
-    The expiry and the start are the ClickHouse server's clock, as the KeeperMap's stamps
-    are, and the start is read before the walk is; the generation is Postgres's, None
-    unless the marks are kept in Postgres too. No stamp of one store is compared with the
-    other's clock."""
+    The expiry and the start are the marks' store's clock, as its stamps are, and the
+    start is read before the walk is; the generation is Postgres's, None under the
+    ClickHouse authority."""
 
     def __init__(self) -> None:
         self.cache: dict[tuple[Any, ...], _Walked] = {}
@@ -397,16 +391,14 @@ class _WalkMemo:
             hit is not None
             and not marks.write_now
             and hit.expires > started
-            # A write in the walk's own millisecond retires it (`>`).
-            and (marks.keeper_written is None or hit.started > marks.keeper_written)
             and hit.generation == marks.generation
+            # A write in the walk's own millisecond retires it (`>`).
+            and (marks.written is None or hit.started > marks.written)
         ):
             return hit.walk.model_copy(deep=True)
         window = timedelta(seconds=float(settings.ch_read_your_writes_window_s))
-        settling = (
-            marks.write_now
-            or _within(marks.keeper_written, started, window)
-            or _within(marks.pg_written, marks.pg_now, window)
+        settling = marks.write_now or (
+            marks.written is not None and started - marks.written < window
         )
         with degradations.unit():
             if settling and read_your_writes_enabled() and not sequential_reads_active():

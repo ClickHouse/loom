@@ -197,10 +197,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/erasure/store/steps_ledgers.py": {
         ("_erase_suites_locked", "DELETE FROM", "{pg_table}"): 1
     },
-    "server/knowledge/store/pg_suites.py": {
-        ("_insert_sql", "INSERT INTO", "{table}"): 1,
-        ("delete_ids", "DELETE FROM", "{table}"): 1,
-    },
+    "server/knowledge/store/pg_suites.py": {("_insert_sql", "INSERT INTO", "{table}"): 1},
     # The pre-copy's staging tables, its scope's own rows replaced in its transaction, and
     # an erasure's removal from the copy, each over a fixed list of the copy's tables.
     "server/cli/authority_mover.py": {

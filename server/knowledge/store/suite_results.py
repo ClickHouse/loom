@@ -4,22 +4,15 @@ recorded for one content of a memory key under one suite revision
 
 A row is only inserted, and a read names memory keys, the head of the sort key. The
 sets of a key are read as one aggregate per content hash and revision: the newest set's
-columns are taken together, as a tuple, so no read mixes two sets.
-
-Under the Postgres authority each read is given `tail`, the backfill's boundary, and
-reads only the rows of a build that writes ClickHouse alone stamped at or after it
-(`suites.TAIL`); `newest_counts` then also answers `newest_at`, the deciding set's
-`recorded_at`, which the merge with Postgres's sets compares."""
+columns are taken together, as a tuple, so no read mixes two sets."""
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection
-from datetime import datetime
 from typing import Any
 
 from server.core import ch_params
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.store.suites import TAIL
 
 _SET_COLUMNS = ("case_ids", "candidate", "baseline", "config", "runner", "recorded_at")
 # The set that decides among one content's sets: the newest, and of two recorded at one
@@ -30,46 +23,34 @@ _NEWEST = f"argMax(({', '.join(_SET_COLUMNS)}), {_DECIDES})"
 # The groups `newest_counts` reads in one statement. A group is one content of a key
 # at one revision: a page of 500 keys reaches the bound past 40 groups a key.
 _MAX_GROUPS = 20_000  # not a setting: a statement past it is read again in halves
-_SCOPE = "org = {org:String} AND namespace = {ns:String} "
-
-
-def _counts(tail: bool) -> str:
-    """The deciding set's outcomes alone: no case id, no baseline, no `config`."""
-    newest_at = ", newest_at" if tail else ""
-    return (
-        "SELECT memory_key, suite, content_sha256, suite_revision, sets, "
-        "countEqual(newest, 'pass') AS passed, countEqual(newest, 'fail') AS failed, "
-        f"countEqual(newest, 'unavailable') AS unavailable{newest_at} FROM ("
-        "SELECT memory_key, suite, content_sha256, suite_revision, count() AS sets, "
-        f"argMax(candidate, {_DECIDES}) AS newest"
-        + (", max(recorded_at) AS newest_at " if tail else " ")
-        + "FROM loom.knowledge_suite_results WHERE "
-        + _SCOPE
-        + "AND memory_key IN {keys:Array(String)}"
-        + (TAIL.format(stamp="recorded_at") if tail else "")
-        + " GROUP BY memory_key, suite, content_sha256, suite_revision "
-        "LIMIT {lim:UInt32})"
-    )
-
-
-def _sets(tail: bool) -> str:
-    """Each group of one key's sets under one suite: the asked one first, then one more."""
-    return (
-        "SELECT content_sha256, suite_revision, sets, failed_sets, "
-        + ", ".join(f"newest.{i} AS {name}" for i, name in enumerate(_SET_COLUMNS, 1))
-        + ", countEqual(candidate, 'pass') AS passed, countEqual(candidate, 'fail') AS failed, "
-        "countEqual(candidate, 'unavailable') AS unavailable FROM ("
-        "SELECT content_sha256, suite_revision, count() AS sets, "
-        f"countIf(has(candidate, 'fail')) AS failed_sets, {_NEWEST} AS newest "
-        "FROM loom.knowledge_suite_results WHERE "
-        + _SCOPE
-        + "AND memory_key = {key:String} AND suite = {suite:String}"
-        + (TAIL.format(stamp="recorded_at") if tail else "")
-        + " GROUP BY content_sha256, suite_revision "
-        # The asked content at the asked revision first; one more row says another exists.
-        "ORDER BY content_sha256 = {sha:String} AND suite_revision = {rev:UInt32} DESC "
-        "LIMIT 2)"
-    )
+# The deciding set's outcomes alone: no case id, no baseline, no `config`.
+_COUNTS = (
+    "SELECT memory_key, suite, content_sha256, suite_revision, sets, "
+    "countEqual(newest, 'pass') AS passed, countEqual(newest, 'fail') AS failed, "
+    "countEqual(newest, 'unavailable') AS unavailable FROM ("
+    "SELECT memory_key, suite, content_sha256, suite_revision, count() AS sets, "
+    f"argMax(candidate, {_DECIDES}) AS newest "
+    "FROM loom.knowledge_suite_results "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "AND memory_key IN {keys:Array(String)} "
+    "GROUP BY memory_key, suite, content_sha256, suite_revision "
+    "LIMIT {lim:UInt32})"
+)
+_SETS = (
+    "SELECT content_sha256, suite_revision, sets, failed_sets, "
+    + ", ".join(f"newest.{i} AS {name}" for i, name in enumerate(_SET_COLUMNS, 1))
+    + ", countEqual(candidate, 'pass') AS passed, countEqual(candidate, 'fail') AS failed, "
+    "countEqual(candidate, 'unavailable') AS unavailable FROM ("
+    "SELECT content_sha256, suite_revision, count() AS sets, "
+    f"countIf(has(candidate, 'fail')) AS failed_sets, {_NEWEST} AS newest "
+    "FROM loom.knowledge_suite_results "
+    "WHERE org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String} "
+    "AND suite = {suite:String} "
+    "GROUP BY content_sha256, suite_revision "
+    # The asked content at the asked revision first; one more row says another exists.
+    "ORDER BY content_sha256 = {sha:String} AND suite_revision = {rev:UInt32} DESC "
+    "LIMIT 2)"
+)
 
 
 class GroupBoundError(RuntimeError):
@@ -94,7 +75,6 @@ async def sets_for(
     content_sha256: str,
     revision: int,
     *,
-    tail: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     """The sets that name `memory_key` under `suite`, grouped by content hash and
@@ -111,9 +91,7 @@ async def sets_for(
         "sha": content_sha256,
         "rev": revision,
     }
-    if tail is not None:
-        params["tail"] = tail
-    rows: list[dict[str, Any]] = await ch.query_all(_sets(tail is not None), params=params)
+    rows: list[dict[str, Any]] = await ch.query_all(_SETS, params=params)
     return split_sets(rows, content_sha256, revision)
 
 
@@ -129,12 +107,7 @@ def split_sets(
 
 
 async def newest_counts(
-    org: str,
-    namespace: str,
-    keys: Collection[str],
-    *,
-    tail: datetime | None = None,
-    ch: _CHClient | None = None,
+    org: str, namespace: str, keys: Collection[str], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
     """The sets that name any of `keys`, grouped by memory key, suite, content hash and
     revision: how many sets the group holds (`sets`) and its newest set's cases by
@@ -143,13 +116,10 @@ async def newest_counts(
     one statement reads is read again in two halves, and one key with more raises: a
     cut read could drop the group that decides a state."""
     client = ch or _default_client()
-    sql = _counts(tail is not None)
 
     async def read(part: list[str], lim: int) -> list[dict[str, Any]]:
         params: dict[str, Any] = {"org": org, "ns": namespace, "keys": part, "lim": lim}
-        if tail is not None:
-            params["tail"] = tail
-        rows: list[dict[str, Any]] = await client.query_all(sql, params=params)
+        rows: list[dict[str, Any]] = await client.query_all(_COUNTS, params=params)
         return rows
 
     return await in_slices(keys, read)

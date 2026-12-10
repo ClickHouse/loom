@@ -1,6 +1,7 @@
 """The ClickHouse reads that copy the suite rows of a build that writes ClickHouse alone
-(`id` '') into Postgres, and that find each Postgres row's ClickHouse twin: the backfill
-(`server/knowledge/workers/suites_backfill.py`) and `loom erasure-re-verify`.
+(`id` '') into Postgres when this build boots (`server/knowledge/app/suites_boot.py`).
+A missing table holds no row: the release after this one drops the three tables while
+this build may still boot.
 
 A copied row's id is derived from its columns (`derived_id`), the same way by every
 reader, so a second copy of a row conflicts with the first and inserts nothing."""
@@ -21,7 +22,7 @@ from server.knowledge.store import pg_suites
 class Table(NamedTuple):
     """A ClickHouse suite table: its Postgres table, the column that stamps a row, its
     sort key after `(org, namespace)` with each column's type, and the rows one page of
-    the backfill reads."""
+    the copy reads."""
 
     pg_table: str
     stamp: str
@@ -49,7 +50,7 @@ TABLES = {
 }
 # The namespace of every derived id; fixed, so every build derives the same one.
 _COPY_IDS = uuid.UUID("4f3c2a6e-7d1b-5c8e-9a0f-1b2c3d4e5f60")
-# Namespaces one page of the backfill's walk names.
+# Namespaces one page of the copy's walk names.
 _PAGE = 500  # not a setting: a page of keys, not of rows
 
 
@@ -146,19 +147,3 @@ def _bound(value: Any) -> Any:
 def key_of(table: str, row: dict[str, Any]) -> tuple[Any, ...]:
     """`row`'s sort key after `(org, namespace)`, as `tail_page` takes it."""
     return tuple(row[name] for name, _ in TABLES[table].key)
-
-
-async def twin_ids(
-    table: str, org: str, namespace: str, *, ch: _CHClient | None = None
-) -> set[str]:
-    """The id of every row `table` holds in the namespace: its own, or for a row sent
-    with none the id its copy has."""
-    ch = ch or _default_client()
-    columns = pg_suites.TABLES[TABLES[table].pg_table]
-    with sequential_reads():
-        rows = await ch.query_all(
-            f"SELECT id, {', '.join(columns)} FROM {table} "
-            "WHERE org = {org:String} AND namespace = {ns:String}",
-            params={"org": org, "ns": namespace},
-        )
-    return {str(r["id"]) or derived_id(table, r) for r in rows}

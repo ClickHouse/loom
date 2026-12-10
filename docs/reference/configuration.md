@@ -2064,7 +2064,6 @@ Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/r
 | `LOOM_PG_DELIVERY_BATCH_ROWS` | `int` | `500` |  | Deliveries one delivery pass publishes; also the expired deletion evidence and settled knowledge deliveries one pass sweeps, and the revisions one payload clearing batch checks. |
 | `LOOM_PG_PAYLOAD_CLEAR_ENABLED` | `bool` | `False` |  | The pg_payload_clear worker: clears a revision's payload once every usable ClickHouse backup holds it. Turn it off before a ClickHouse restore (backup-and-recovery.md). |
 | `LOOM_PG_PAYLOAD_CLEAR_INTERVAL_SECONDS` | `int` | `60` |  | Seconds between payload clearing passes. |
-| `LOOM_SUITES_BACKFILL_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between passes of the suites_backfill worker, which copies the regression suite rows a ClickHouse-only build wrote into Postgres; idle under ClickHouse. |
 | `LOOM_CH_BACKUP_INTERVAL_MINUTES` | `int` | `1440` | live | Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is never under it plus 60. |
 | `LOOM_PG_PAYLOAD_RESTORE_HORIZON_MINUTES` | `int` | `0` | live | Minutes a delivered revision keeps its payload: 0 is twice the backup interval plus 60; under the interval plus 60 or the insert bound plus 60, it is raised to the larger. |
 | `LOOM_PG_RESTORE_BATCH_ROWS` | `int` | `500` |  | Memories one Postgres commit of a `namespace.restore` writes; each batch commits within a request's lease (`pg_request_lease_seconds`). |

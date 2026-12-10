@@ -9,8 +9,8 @@ Each publish writes one frozen revision and names the revision it was made from;
 two publishes made from one revision the second is refused with the current revision.
 A memory key is covered by at most one suite of its namespace. The check and the
 insert run under a deployment-wide claim on the namespace's suites, and under the
-Postgres authority inside the namespace's suite transaction too, its lock taken
-exclusive before the claim (`server/knowledge/app/suite_stores.py`).
+Postgres authority in the namespace's suite transaction instead, its lock taken
+exclusive (`server/knowledge/app/suite_stores.py`).
 
 A suite also holds drafts a writer filed (`server/knowledge/app/suite_drafts.py`). A
 read of the current revision serves the pending ones, and a publish takes one by
@@ -33,6 +33,8 @@ import hashlib
 import hmac
 import json
 from typing import Any
+
+import asyncpg
 
 from server.auth import machines
 from server.auth.authz import CachedGate
@@ -114,19 +116,32 @@ async def _publish(
     prefixes: list[str],
     cases: list[suites.Case],
 ) -> KnowledgeSuitesPublishOutput:
+    if pg.enabled():
+        # Exclusive: no other publish reads the head before this one's revision commits.
+        try:
+            async with suite_stores.writing(input.org, input.namespace, exclusive=True) as write:
+                return await _publish_held(input, keys, prefixes, cases, write)
+        except asyncpg.UniqueViolationError:
+            # Another publish wrote this revision number first.
+            head = await suite_stores.head(input.org, input.namespace, input.suite)
+            return KnowledgeSuitesPublishOutput(
+                written=False,
+                conflict=True,
+                revision=int(head["revision"]) if head else 0,
+                required=bool(head["required"]) if head else False,
+            )
     name = "knowledge-suites:" + json.dumps([input.org, input.namespace])
-    # Exclusive: the claim ends before the transaction commits, so a second publish
-    # could take it and read the head before this one's revision is visible.
-    async with suite_stores.writing(input.org, input.namespace, exclusive=True) as write:
-        # A lease has no fencing: `settle_writes` keeps the claim until an insert whose
-        # reply was lost can no longer land, so the next publish never reads a head that
-        # an older insert then follows with the same revision number.
-        async with leases.holding(name, ttl_s=30, wait_s=5.0, settle_writes=True) as held:
-            if not held:
-                raise OverloadedError(
-                    "another publish to this namespace's suites is being saved; retry shortly"
-                )
-            return await _publish_held(input, keys, prefixes, cases, write)
+    # A lease has no fencing: `settle_writes` keeps the claim until an insert whose
+    # reply was lost can no longer land, so the next publish never reads a head that
+    # an older insert then follows with the same revision number.
+    async with leases.holding(name, ttl_s=30, wait_s=5.0, settle_writes=True) as held:
+        if not held:
+            raise OverloadedError(
+                "another publish to this namespace's suites is being saved; retry shortly"
+            )
+        return await _publish_held(
+            input, keys, prefixes, cases, suite_stores.Writing(input.org, input.namespace, None)
+        )
 
 
 async def _publish_held(
@@ -136,7 +151,7 @@ async def _publish_held(
     cases: list[suites.Case],
     write: suite_stores.Writing,
 ) -> KnowledgeSuitesPublishOutput:
-    """The checks and the insert of a publish, under its claim."""
+    """The checks and the insert of a publish, under its claim or its lock."""
     conn = write.conn
     with own_write_reads():
         heads = await suite_stores.heads(input.org, input.namespace, conn=conn)
@@ -161,10 +176,7 @@ async def _publish_held(
             written=False, conflict=True, revision=current, required=was
         )
     _check_namespace(input.suite, heads, keys, prefixes)
-    with own_write_reads():
-        revision = await suite_stores.next_revision(
-            input.org, input.namespace, input.suite, current
-        )
+    revision = current + 1
     change = suites.requirement_change(
         was,
         required,
@@ -200,8 +212,9 @@ async def _record_requirement(
     input: KnowledgeSuitesPublishInput, current: int, revision: int, change: dict[str, Any]
 ) -> None:
     """The audit row of a publish that turns the requirement on or off, or takes a key, a
-    prefix or a case out of a required suite. Written under the claim, before the
-    revision, and waited for: a requirement is never lowered without its record."""
+    prefix or a case out of a required suite. Written under the claim or the lock,
+    before the revision, and waited for: a requirement is never lowered without its
+    record."""
     try:
         await audit.emit_strict(
             REQUIREMENT_EVENT,

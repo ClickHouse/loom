@@ -19,7 +19,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import authority_copy, object_store, pg
-from server.core.ch import class_timeout_s, sequential_reads, statement_timeout
+from server.core.ch import (
+    BEFORE_MIGRATIONS_CODES,
+    class_timeout_s,
+    sequential_reads,
+    statement_timeout,
+)
+from server.core.ch_errors import error_code
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import (
     namespaces_of,
@@ -104,6 +110,9 @@ class Substrate:
     # Counted with sequential consistency: a replica behind an acknowledged write would
     # count zero and pass the census with the row live.
     sequential: bool = False
+    # A table the next release drops while this build still serves: when it no longer
+    # exists it holds nothing.
+    absent_is_empty: bool = False
 
     def counted_in(self, scope_type: str) -> bool:
         return scope_type == "namespace" or self.user_pred is not None
@@ -512,14 +521,30 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.skills", "1", None, "skills.delete", None),
     # A namespace's regression suites: cases its administrators wrote, which quote the
     # expected answers. No user axis: a user's erasure does not reach a case.
-    Substrate("loom.knowledge_suites", "1", None, "knowledge_suites.delete", None),
+    Substrate(
+        "loom.knowledge_suites", "1", None, "knowledge_suites.delete", None, absent_is_empty=True
+    ),
     # The results a runner recorded for a suite's cases: no case text, but `config`
     # values are free text the runner wrote. No user axis.
-    Substrate("loom.knowledge_suite_results", "1", None, "knowledge_suites.delete", None),
+    Substrate(
+        "loom.knowledge_suite_results",
+        "1",
+        None,
+        "knowledge_suites.delete",
+        None,
+        absent_is_empty=True,
+    ),
     # The draft cases writers filed for a suite: each holds a prompt and an expected
     # answer, and a dismissed draft's text stays until this step. No user axis: a
     # user's erasure does not reach a draft.
-    Substrate("loom.knowledge_suite_drafts", "1", None, "knowledge_suites.delete", None),
+    Substrate(
+        "loom.knowledge_suite_drafts",
+        "1",
+        None,
+        "knowledge_suites.delete",
+        None,
+        absent_is_empty=True,
+    ),
     # Task inbox plane: the brief and the notes quote source
     # and issue text; keyed on the inbox's owner namespace. Its user axis is the
     # reminder task, whose brief names the accounts that should act.
@@ -1188,11 +1213,16 @@ async def table_residue(
             _count_deadline(scope_type),
             sequential_reads() if sub.sequential else contextlib.nullcontext(),
         ):
-            row = await ch.query_one(
-                f"SELECT count() AS n FROM {table}{final} "
-                f"WHERE org = {{org:String}} AND {pred} AND {live}",
-                params=params,
-            )
+            try:
+                row = await ch.query_one(
+                    f"SELECT count() AS n FROM {table}{final} "
+                    f"WHERE org = {{org:String}} AND {pred} AND {live}",
+                    params=params,
+                )
+            except Exception as e:
+                if not (sub.absent_is_empty and error_code(e) in BEFORE_MIGRATIONS_CODES):
+                    raise
+                row = None
         out[table] = int((row or {}).get("n") or 0)
     out.update(await copy_residue(org, scope_type, scope_value, ch=ch))
     return out

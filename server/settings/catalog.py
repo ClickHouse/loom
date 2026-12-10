@@ -6201,9 +6201,6 @@ class StorageSettings(BaseModel):
     pg_payload_clear_enabled: bool = False
     # Seconds between payload clearing passes.
     pg_payload_clear_interval_seconds: int = Field(default=60, ge=1)
-    # Seconds between passes of the suites_backfill worker, which copies the regression
-    # suite rows a ClickHouse-only build wrote into Postgres; idle under ClickHouse.
-    suites_backfill_interval_seconds: int = Field(default=300, ge=1)
     # Minutes between the starts of scheduled ClickHouse backups. The clearing horizon is
     # never under it plus 60.
     ch_backup_interval_minutes: Annotated[int, LIVE] = Field(default=1440, ge=1)

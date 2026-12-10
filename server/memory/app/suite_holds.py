@@ -27,9 +27,10 @@ async def read_required(
 ) -> SuiteAnswer:
     """What the required suites of `(org, namespace)` say about each `(memory_key,
     content hash)` of `pairs`, read through `ch` (the process's client when None): every
-    pair is answered, and a pair a required suite covers carries its checks. Both
-    statements are sequentially consistent, so a requirement or a result set another
-    replica just stored is seen. Nothing is cached: a process that remembered "no
+    pair is answered, and a pair a required suite covers carries its checks. Under the
+    Postgres authority both reads are Postgres's; under the ClickHouse authority both
+    statements are sequentially consistent. Either way a requirement or a result set
+    another replica just stored is seen. Nothing is cached: a process that remembered "no
     required suite here" would write unchecked after another replica served the
     publish."""
     with sequential_reads():
@@ -97,7 +98,7 @@ def held_entry(held: Held, *, value_carried: bool) -> ChecksHeld:
 
 async def required_cover(org: str, namespace: str, *, ch: _CHClient | None) -> Cover:
     """Which memory keys of `(org, namespace)` a required suite covers now, for a writer
-    that decides before it pays for a write: one sequentially consistent statement, and
-    a failed read raises."""
+    that decides before it pays for a write: one Postgres read, or one sequentially
+    consistent ClickHouse statement, and a failed read raises."""
     with sequential_reads():
         return await suite_checks.required_cover(org, namespace, ch=ch)

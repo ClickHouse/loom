@@ -1266,7 +1266,6 @@
  "structured_profile_scan_max_age_seconds": 600,
  "structured_profile_scan_max_memory_bytes": 4294967296,
  "structured_profile_scan_timeout_seconds": 60,
- "suites_backfill_interval_seconds": 300,
  "supervisor_lease_ttl_s": 30,
  "task_lease_sweep_enabled": true,
  "task_lease_sweep_idle_interval_seconds": 300,

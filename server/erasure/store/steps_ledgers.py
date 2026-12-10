@@ -13,7 +13,14 @@ from datetime import datetime
 from typing import Any
 
 from server.core import lease_writes, leases, pg, rmt_carry
-from server.core.ch import class_timeout_s, sequential_reads, statement_timeout, write_limit_s
+from server.core.ch import (
+    BEFORE_MIGRATIONS_CODES,
+    class_timeout_s,
+    sequential_reads,
+    statement_timeout,
+    write_limit_s,
+)
+from server.core.ch_errors import error_code
 from server.core.ch_params import chunks
 from server.core.errors import BackendUnavailableError
 from server.core.lease_writes import fenced
@@ -919,6 +926,20 @@ _SUITE_TABLES = (
 _SUITE_SEND_TRIES = 3
 
 
+async def _delete_suite_rows(
+    table: str, org: str, ns: str | Sequence[str], ch: _CHClient | None
+) -> int:
+    """`delete_scoped` on a ClickHouse suite table, counting a table that does not exist
+    as holding nothing: the release after this one drops the three tables while this
+    build still serves."""
+    try:
+        return await delete_scoped(table, org=org, scope_where=NS_EQ, params={"ns": ns}, ch=ch)
+    except Exception as e:
+        if error_code(e) in BEFORE_MIGRATIONS_CODES:
+            return 0
+        raise
+
+
 class _SendsLive(Exception):
     """A send row of the namespaces is live for `left_s` more seconds."""
 
@@ -946,9 +967,7 @@ async def delete_knowledge_suites_by_namespace(
         # With none storable, `namespace` as given: the ClickHouse authority's statements.
         ns = rest if storable else namespace
         for table, _ in _SUITE_TABLES:
-            total += await delete_scoped(
-                table, org=org, scope_where=NS_EQ, params={"ns": ns}, ch=ch
-            )
+            total += await _delete_suite_rows(table, org, ns, ch)
     if not storable:
         return total
     for attempt in range(_SUITE_SEND_TRIES):
@@ -971,9 +990,10 @@ async def delete_knowledge_suites_by_namespace(
 async def _erase_suites_locked(org: str, names: list[str], ch: _CHClient | None) -> int:
     """One try: under the namespaces' suite locks, `_SendsLive` (nothing deleted) while a
     send row is live, else the three tables' ClickHouse rows, then their Postgres rows,
-    then the send rows, committed. A write sends its insert only after its send row committed
-    and a statement of its transaction then answered under the lock, so a send row is
-    the only sign of an insert that may still land."""
+    then the send rows, committed. This build writes Postgres alone; the build before it
+    writes ClickHouse too, and sends its insert only after its send row committed and a
+    statement of its transaction then answered under the lock, so a send row is the only
+    sign of an insert that may still land."""
     # The saga's reserved long session: no statement timeout. The transaction sends
     # nothing to Postgres while the three ClickHouse deletes wait for their mutations,
     # one after another, so its idle timeout covers all three waits.
@@ -992,9 +1012,7 @@ async def _erase_suites_locked(org: str, names: list[str], ch: _CHClient | None)
         total = 0
         with statement_timeout(write_limit_s()):
             for ch_table, _ in _SUITE_TABLES:
-                total += await delete_scoped(
-                    ch_table, org=org, scope_where=NS_EQ, params={"ns": names}, ch=ch
-                )
+                total += await _delete_suite_rows(ch_table, org, names, ch)
         for _, pg_table in _SUITE_TABLES:
             status = await conn.execute(
                 f"DELETE FROM {pg_table} WHERE org = $1 AND namespace = ANY($2::text[])",
