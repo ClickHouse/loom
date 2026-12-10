@@ -750,9 +750,12 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     state = read if read is not None else {}
     if external and read is not None:
         # the whole answer of this one read, not the kept status with fields replaced;
-        # only its compiler candidates are taken, without the notes of its reads
+        # only its compiler candidates are taken, with the note of a failed inference,
+        # which says an empty list is a fallback, and none of its other reads' notes
         with degradations.scoped():
             candidates = (await _repo_status_cached(cfg)).compiler_candidates
+            inferred = [n for n in degradations.current() if "compiler_inference_unread" in n]
+        degradations.restore(inferred)
         st = await _repo_status(entry, state=read, candidates=candidates)
     elif external:  # unread: the kept status answers, as for an entry indexed here
         st = (await _repo_status_cached(cfg)).model_copy()

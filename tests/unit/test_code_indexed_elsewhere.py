@@ -1326,7 +1326,8 @@ async def test_a_shipped_entry_s_status_names_no_note_of_the_kept_status_s_reads
 ) -> None:
     """The answer of a shipped entry whose state read succeeds takes only the compiler
     candidates of the kept status: a read that failed while that status was built is
-    not named by an answer that did not make it."""
+    not named by an answer that did not make it, except the manifest read the candidates
+    come from. When it failed, the empty list is a fallback, and the answer says so."""
     from server.code.api.models_status import CodeIndexStatusInput
     from server.code.app import index_status
 
@@ -1348,20 +1349,28 @@ async def test_a_shipped_entry_s_status_names_no_note_of_the_kept_status_s_reads
     async def nothing(*args: Any, **kw: Any) -> Any:
         return {}
 
+    async def ledger_unread(*args: Any, **kw: Any) -> Any:
+        degradations.partial("code_index", "workers_unread", "the ledger did not answer")
+        return {}
+
     async def calibrated(org: str, ns: str) -> list[str]:
         return []
 
     monkeypatch.setattr(index_status, "CodeRepo", Repo)
-    monkeypatch.setattr(index_status, "_worker_passes_from_ledger", nothing)
+    monkeypatch.setattr(index_status, "_worker_passes_from_ledger", ledger_unread)
     monkeypatch.setattr(index_status, "_calibration_warnings", calibrated)
     asked = CodeIndexStatusInput(org=ORG, namespace=NS)
     index_status.reset_repo_status_cache()
     try:
-        for _ in range(2):  # the kept status built, then served from the cache
+        await index_status._repo_status_cached(_entry())  # kept, with both notes
+        monkeypatch.setattr(index_status, "_worker_passes_from_ledger", nothing)
+        for _ in range(2):  # the kept status served from the cache
             degradations.begin()
             out = await index_status.handle_code_index_status(asked)
-            assert out.git_head == HEAD
-            assert not [n for n in degradations.current() if "compiler_inference" in n]
+            assert out.git_head == HEAD and out.compiler_candidates == []
+            noted = degradations.current()
+            assert [n for n in noted if "compiler_inference_unread" in n]  # with the list
+            assert not [n for n in noted if "workers_unread" in n]  # the kept status's own
     finally:
         index_status.reset_repo_status_cache()
 
