@@ -62,6 +62,7 @@ const GAP_WORDS: Record<string, string> = {
   cut: "The read did not take everything that may answer, so more may exist.",
   date_not_stated: "The answer rests on a date the writer did not state.",
   below_precision: "A change is recorded in the very instant asked: it is counted, and may have come just after.",
+  todays: "Today's state stands in for part of the content.",
 };
 
 // The words of a gap of the shared copies. A count, when a gap carries one, is the
@@ -90,6 +91,8 @@ const TODAYS_WORDS: Record<string, string> = {
   vectors: "the vectors",
   access: "the access check",
   state: "the state",
+  graph: "the graph",
+  title: "the titles",
 };
 
 /** What in the answer is today's, in one sentence. */

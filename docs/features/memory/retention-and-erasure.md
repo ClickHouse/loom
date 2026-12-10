@@ -365,24 +365,51 @@ flowchart TD
   documents; then their rows of `loom.blob_uploads` go. The census counts both tables.
   Originals kept in an S3-compatible bucket (`LOOM_DOCUMENT_OBJECT_STORE=s3`) go before
   their rows: a namespace erasure deletes every object of the scope under its prefix and
-  the census counts what is left there (`objects.document_originals`); a user erasure
-  deletes every object holding bytes of the user's own originals, named by a row or not,
-  lists their prefixes again and fails the step if the store kept any, then deletes the
-  rows, and then deletes what those prefixes still hold that no row names, so the user's
-  own upload of those bytes whose row the deletion took loses its object too. An upload of
-  those bytes still in flight when the step runs, by any writer (its object stored, its
-  row not yet in), loses its object, and its row, once in, answers `410 BLOB_GONE`. Each
-  batch of originals is read again right before it is deleted, so an original that another
-  writer's document has named since stays; another writer storing the same bytes in the
-  same namespace after that read can lose them, as on the ClickHouse store. A row naming
-  an object while no bucket is configured, or one outside the configured bucket and
-  prefix, fails the step rather than leaving the bytes. On either store, a user erasure
-  deletes the rows in as few mutations as its originals fit in (each binds as many as one
-  ClickHouse parameter carries). Moving originals from ClickHouse to the bucket
+  the census counts what is left there (`objects.document_originals`). A user erasure
+  deletes every object and row of the user's own originals, an object named by a row or
+  not, and fails the step if the store kept an object it deleted. It keeps the objects
+  another user's upload record locates (an end user's upload records the object it stores
+  before storing it) and the rows naming them, so another user's upload of the same bytes
+  in flight while the step runs (its object stored, or its row in and its document not
+  yet) keeps both. The step reads the rows, then the records, right before it deletes the
+  rows, and keeps a row it did not read when that user's record is younger than
+  `LOOM_DOCUMENT_BLOB_MIN_AGE_SECONDS`, which outlasts a write. The objects go first, then
+  the rows, then what the prefixes still hold that no row names and no other user's record
+  locates, so the user's own upload of those bytes whose row the deletion took loses its
+  object too, and last any row left naming an object the step deleted. Each batch of
+  originals is read again right before it is deleted, so an original that another writer's
+  document has named since stays. A row naming an object while no bucket is configured, or
+  one outside the configured bucket and prefix, fails the step rather than leaving the
+  bytes. On either store, a user erasure deletes the rows in as few mutations as its
+  originals and the writes it keeps fit in (each binds as many as one ClickHouse parameter
+  carries). Moving originals from ClickHouse to the bucket
   (`loom knowledge migrate-originals`) is fenced by this ledger: it does not move an
   original an unfinished erasure covers, and a move an erasure overtakes ends as that
   erasure decides
-  ([where originals are stored](../knowledge.md#where-originals-are-stored)).
+  ([where originals are stored](../knowledge.md#where-originals-are-stored)). What a user
+  erasure does not cover:
+  - Another user's upload whose record, object and row all land between the step's last
+    read of the records and its delete of the rows loses its row.
+  - Each upload of one original by other users within `LOOM_DOCUMENT_BLOB_MIN_AGE_SECONDS`
+    keeps its write's id (32 characters) in the delete of the rows. More than about 1,800
+    of them do not fit in one parameter: the step then fails and says so, and a retry goes
+    through once those uploads are older.
+  - An upload with no record (a service's) loses its object, and its row, if it lands
+    after the step, names a deleted object. So does a row of the user's own upload of
+    those bytes that lands after the step's last delete, or between its two deletes of
+    rows until the second. Such a row is the original's latest, so every document of those
+    bytes, another user's included, answers `410 BLOB_GONE` until the bytes are uploaded
+    again.
+  - The rows of an original merge to the newest: when a newer row of the user's upload, or
+    of one with no record, replaces another user's row and the step then deletes it, that
+    user's object stays with no row naming it, and their download answers `410 BLOB_GONE`
+    until the bytes are uploaded again.
+  - While a build that predates the record's location still serves ([rolling
+    upgrades](../../architecture/rolling-upgrades.md#the-rules)), its records keep nothing
+    and its erasure deletes every object under the prefixes.
+  - On the ClickHouse store, where the bytes are the row the step deletes, another writer
+    storing the same bytes in the same namespace after the batch's last read can lose
+    them.
 - **Ingest cancels.** A user erasure deletes the user's ingestion rows, cancels among them.
   A cancel the user asked for on another writer's job that is still pending or processing
   is kept first as a row with no identity (`agent`, `user_id` and `session_id` `'-'`,

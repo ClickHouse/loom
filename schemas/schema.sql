@@ -379,7 +379,8 @@ CREATE TABLE IF NOT EXISTS loom.blob_uploads
     `namespace` LowCardinality(String),
     `sha256` FixedString(64),
     `user_id` String,
-    `created_at` DateTime64(3) DEFAULT now64(3)
+    `created_at` DateTime64(3) DEFAULT now64(3),
+    `location` String DEFAULT ''
 )
 ENGINE = MergeTree
 ORDER BY (org, user_id, namespace, sha256)
