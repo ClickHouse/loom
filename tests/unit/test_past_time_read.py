@@ -583,7 +583,7 @@ async def test_a_read_by_id_resolves_its_key_behind_the_delivery_barrier(
     delivered: list[tuple[str, list[str], int]] = []
     heads: list[Any] = []
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -1518,7 +1518,7 @@ async def test_a_page_names_its_keys_behind_the_delivery_barrier(
     version = INSTANTS.record_ns - 1
     delivered: list[tuple[str, list[str], int]] = []
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -2390,7 +2390,7 @@ async def test_coverage_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -
     delivered: list[tuple[str, list[str], int]] = []
     sent: list[bool] = []
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -2404,7 +2404,7 @@ async def test_coverage_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -
     assert read.at.kinds[0].retained_from == bound_time(INSTANTS.record_ns - 5)
     assert delivered == [("o", ["ns"], pg_memory.MEMORY_ROW)] and sent == [True]
 
-    async def _behind(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _behind(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         raise ProjectionBehindError("the history is behind")
 
     monkeypatch.setattr(pg_validation, "admit", _behind)

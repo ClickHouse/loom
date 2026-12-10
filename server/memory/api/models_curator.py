@@ -218,15 +218,15 @@ class CuratorSetup(BaseModel):
 class CuratorBudget(BaseModel):
     """The namespace's daily cost cap and the curator's share of it, in USD."""
 
-    # The cap on the namespace's model and embedding spend over 24 hours: its own, else
-    # the deployment's default; 0 for a namespace with no cap.
+    # The cap on the namespace's model and embedding spend over the current hour and the
+    # 24 before it: its own, else the deployment's default; 0 for a namespace with no cap.
     cap_usd: float = 0.0
-    # What the namespace spent in the last 24 hours.
+    # What the namespace spent over the current hour and the 24 before it.
     spent_24h_usd: float = 0.0
     # The most the curator's model calls may spend of the cap: `cap_usd` times the
     # deployment's curator share; 0 for a namespace with no cap.
     curator_cap_usd: float = 0.0
-    # What the curator's model calls spent in the last 24 hours.
+    # What the curator's model calls spent over the current hour and the 24 before it.
     curator_spent_24h_usd: float = 0.0
     # `unreadable` when the cap or the spend could not be read: every figure is then 0,
     # not computed. "" when the section was computed.
@@ -442,8 +442,8 @@ class CuratorStatusOutput(BaseModel):
     # of a namespace in `assist` mode; empty in any other mode, without a guide and
     # with no pending proposal.
     opinions: CuratorOpinions | None = None
-    # The namespace's daily cost cap and its spend of the last 24 hours, with the
-    # curator's share of each.
+    # The namespace's daily cost cap and its spend over the current hour and the 24 before
+    # it, with the curator's share of each.
     budget: CuratorBudget | None = None
     # The items under stewardship by state, the inbox of the namespace's weekly reminder
     # and the newest reminder posted there.

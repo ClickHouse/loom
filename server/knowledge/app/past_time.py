@@ -61,7 +61,7 @@ from server.knowledge.store import past_time as store
 from server.knowledge.store.documents import DocumentRow, RevisionHead
 from server.memory.app.read_receipts import note_document
 from server.memory.app.search import pg_validation
-from server.memory.domain.use_guidance import guidance_for_row
+from server.memory.domain.use_guidance import document_guidance
 from server.settings import settings
 
 # Why the block of a document read names every other kind at `none`.
@@ -687,9 +687,7 @@ async def _mark(
     uris = list(dict.fromkeys(h.source_uri for h in top))
     retired = await store.retirements(org, namespace, uris, sorted({h._doc_version for h in top}))
     for hit in top:
-        hit.use_guidance = guidance_for_row(
-            {"source_class": hit.source_class}, code_state="not_applicable"
-        )
+        hit.use_guidance = document_guidance(hit.source_class, hit._source_state)
         at = retired.get((hit.source_uri, hit._doc_version))
         head = heads.get(hit.source_uri)
         hit.doc_version = hit._doc_version

@@ -51,6 +51,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "cell_probe": "empty by design",
     "orgs": "empty by design",
     "org_registry_state": "empty by design",
+    "org_sync_state": "empty by design",
     "cell_readers": "empty by design",
     "mcp_worker_enrollment_challenges": "empty by design",
     "mcp_worker_accounts": "empty by design",

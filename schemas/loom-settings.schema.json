@@ -544,7 +544,7 @@
         "ch_read_your_writes_window_s": {
           "default": 20.0,
           "type": "number",
-          "description": "memory.search on a namespace this process wrote within this many seconds reads with select_sequential_consistency from the start. 0 = off (the empty-pool retry remains the backstop)."
+          "description": "Seconds a namespace counts as just written: its reads at the search barrier and facts.traverse use select_sequential_consistency (docs/architecture/clickhouse.md#read-your-writes). 0 = off (the empty-pool retry remains the backstop)."
         },
         "ch_reader_user": {
           "default": "",
@@ -2753,13 +2753,13 @@
         "default_daily_cost_cap_usd": {
           "default": 1.0,
           "type": "number",
-          "description": "Daily LLM spend cap per namespace, USD: the workers and request steps that check it skip or refuse their model work once the rolling 24 h cost reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
+          "description": "Daily LLM spend cap per namespace, USD: the workers and request steps that check it skip or refuse their model work once the cost of the current hour and the 24 before it reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers."
         },
         "default_daily_user_cost_cap_usd": {
           "default": 0.0,
           "minimum": 0,
           "type": "number",
-          "description": "Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it. A namespace's daily_user_cost_cap_usd overrides this default when positive."
+          "description": "Separate daily cap per named user_id within a namespace, over the same hours, USD; 0 disables it. A namespace's daily_user_cost_cap_usd overrides this default when positive."
         },
         "default_namespace": {
           "default": "local",
@@ -4701,7 +4701,7 @@
         "memory_ask_synth_budget_cheap_ratio": {
           "default": 0.7,
           "type": "number",
-          "description": "Fraction of the namespace's 24 h cost cap at which the cascade routes every ask cheap, with no escalation. 0 = off."
+          "description": "Fraction of the namespace's daily cost cap at which the cascade routes every ask cheap, with no escalation. 0 = off."
         },
         "memory_ask_synth_budget_ratio": {
           "default": 0.75,
@@ -5490,12 +5490,12 @@
         "memory_search_embed_bound_retries": {
           "default": 1,
           "type": "integer",
-          "description": "Retries of a query embedding after a timed-out first attempt, each bounded by `memory_search_embed_bound_s`."
+          "description": "Retries of a search's embed after a timed-out first attempt, each bounded by `memory_search_embed_bound_s`."
         },
         "memory_search_embed_bound_s": {
           "default": 2.5,
           "type": "number",
-          "description": "Per-attempt bound (seconds) on the query embedding; after the retries the search answers 503 EMBED_TIMEOUT. 0 = unbounded."
+          "description": "Per-attempt bound (seconds) on every embed a search makes. After the retries the query embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion phrase, date-difference operand) drops its leg, and an entity's embed drops that entity's boost. 0 = unbounded."
         },
         "memory_search_entity_boost_max_pairs": {
           "default": 400,
@@ -5759,7 +5759,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds memory.search's reranker endpoint (a named endpoint of rerank_endpoints_json, or builtin:cohere) may take to answer; past it the search keeps its input order and says so in `degraded`. builtin:openai is an LLM call and waits llm_request_timeout_s."
+          "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere or builtin:openai) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`."
         },
         "memory_search_sensitivity_demote": {
           "default": 0.1,
@@ -6367,6 +6367,16 @@
           "type": "integer",
           "description": "Days the `procedure_plane` check of ops.health reads: it warns when ≥ `ops_procedure_plane_min_packs` packs flowed and none showed a procedure while procedures exist, or when success retention over ≥ `ops_procedure_plane_min_pairs` pairs is below `ops_procedure_plane_retention_warn`."
         },
+        "org_registry_required": {
+          "default": false,
+          "type": "boolean",
+          "description": "Make this cell's org registry required: once every live process runs its gate and the router's org directory holds every org placed here, an org with no registry row answers 404 ORG_NOT_FOUND. Needs LOOM_CELL; never undone once set on the cell."
+        },
+        "org_reserved_names": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated org names, beside the built-in list (www, api, admin, ...) and the cells' own host labels, that only a platform admin's org.create may take; read by the router. \"\" = the built-in list alone."
+        },
         "orphan_vector_reconcile_enabled": {
           "default": true,
           "type": "boolean",
@@ -6609,6 +6619,12 @@
           "minimum": 1,
           "type": "integer",
           "description": "Document ids an erasure reads from ClickHouse per statement, and keeps as deletion evidence per insert: what one page of a large scope holds in memory."
+        },
+        "pg_erasure_page_rows": {
+          "default": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user erasure the organization's, so a page should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a migration's ALTER waits. A memory with more revisions is a page of its own, and a user page also scans the consolidated heads of the namespaces it removes rows from."
         },
         "pg_lease_margin_seconds": {
           "default": 1.0,

@@ -10,9 +10,12 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
+from clickhouse_connect.driver.exceptions import DatabaseError
+
 from server.core import object_store
 from server.core.background import gather_or_cancel
 from server.core.ch import sequential_reads
+from server.core.ch_errors import error_code
 from server.core.ch_params import chunks, chunks_multi, fits, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
@@ -173,7 +176,9 @@ async def scrub_events_by_user(
     `memory_key` column and the identifier entries of `args` that named the
     subject's rows; on an end user's own calls, the `subject` that
     names them (`user:<user_id>`) too. Preserves aggregate cost rollups;
-    removes the identity and what it pointed at."""
+    removes the identity and what it pointed at. Then the user's rows of the hourly
+    spend rollup (`_delete_user_spend`), which hold the user_id in their sort key."""
+    ch = ch or _default_client()
     where = "org = {org:String} AND (user_id = {uid:String} OR subject = {p:String})"
     total = 0
     for table in ("loom.agent_events", "loom.agent_events_private"):
@@ -187,7 +192,35 @@ async def scrub_events_by_user(
             final=False,
             ch=ch,
         )
-    return total
+    return total + await _delete_user_spend(org, user_id, ch)
+
+
+# A named user's rows of the hourly spend rollup.
+_USER_SPEND = "org = {org:String} AND scope = 'u' AND user_id = {uid:String}"
+# SYSTEM WAIT VIEW's answer when the latest refresh failed: none is running then either.
+_REFRESH_FAILED = 730
+
+
+async def _delete_user_spend(org: str, user_id: str, ch: _CHClient) -> int:
+    """Delete the user's spend rollup rows once every refresh that read the user's events
+    before the scrub has finished (docs/architecture/cost-budgets.md, "Erasure")."""
+    try:
+        await ch.execute("SYSTEM WAIT VIEW loom.agent_spend_hourly_refresh")
+    except DatabaseError as e:
+        if error_code(e) != _REFRESH_FAILED:
+            raise
+    # The refresh may have committed on another replica: count with sequential
+    # consistency, or a stale count of 0 skips the delete.
+    with sequential_reads():
+        return await count_then_mutate(
+            "loom.agent_spend_hourly",
+            count_where=_USER_SPEND,
+            mutation="DELETE",
+            mutation_where=_USER_SPEND,
+            params={"org": org, "uid": user_id},
+            final=False,
+            ch=ch,
+        )
 
 
 async def delete_last_seen_by_user(

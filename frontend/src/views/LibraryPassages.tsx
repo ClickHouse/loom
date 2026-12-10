@@ -102,11 +102,16 @@ function shortName(uri: string): string {
 
 /** Where an imported copy is from and how old its text is at most: its source, and
  *  `synced_at` (an assigned source's last verified turn, an MCP worker copy's last read
- *  that matched its text), never later than now, whatever the two clocks say. */
-function fromText(synced: SyncedFrom): string {
+ *  that matched its text), never later than now, whatever the two clocks say. A copy
+ *  whose source is not syncing says so: its text may be behind the source's. */
+function fromText(synced: SyncedFrom, notSyncing: boolean): string {
   const at = parseChTime(synced.synced_at);
   const checked = at ? relativeTime(new Date(Math.min(at.getTime(), Date.now())).toISOString()) : "";
-  return [synced.name && `from ${synced.name}`, checked ? `checked ${checked}` : "last check unknown"]
+  return [
+    synced.name && `from ${synced.name}`,
+    checked ? `checked ${checked}` : "last check unknown",
+    notSyncing && "source not syncing",
+  ]
     .filter(Boolean)
     .join(", ");
 }
@@ -304,7 +309,7 @@ export function LibraryPassages({
             // The whole address too, so two documents of one name tell apart; an imported
             // copy's address is a hash, which tells a reader nothing.
             const address = !synced && name !== h.source_uri ? h.source_uri : "";
-            const from = synced ? fromText(synced) : "";
+            const from = synced ? fromText(synced, h.use_guidance?.freshness?.source === "not_syncing") : "";
             // Only a link that passed the check becomes an `href`.
             const link = displayLink(h.source_link);
             const dated = parseChTime(h.source_modified_at) ? h.source_modified_at : null;

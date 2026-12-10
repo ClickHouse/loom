@@ -113,8 +113,11 @@ is checked, on every boot, for `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`,
 `loom.*`, with boot migrations on or off: besides the migrations, it sets retention TTLs,
 compacts and rebuilds provider tables. Without `SYSTEM REFRESH VIEW` on `loom.*` it boots
 with a warning: purged code stays in the refreshable views until their next scheduled
-refresh. `GRANT CURRENT GRANTS ON loom.*` from an admin covers all of them. The process
-that migrates also needs `CREATE DATABASE`, `CREATE TABLE`, `CREATE VIEW`, `INSERT` and
+refresh, and user erasures, whose `agent_events.scrub` step waits on the spend rollup's
+refresh, are abandoned until an admin grants it; request them again after
+([cost budgets](../architecture/cost-budgets.md#erasure)).
+`GRANT CURRENT GRANTS ON loom.*` from an admin covers all of them. The process that
+migrates also needs `CREATE DATABASE`, `CREATE TABLE`, `CREATE VIEW`, `INSERT` and
 `SELECT` on `loom_telemetry.*` (`GRANT CURRENT GRANTS ON loom_telemetry.*`), the database
 of the request SLI rollup. Only the replica-version and system-table reads and the
 `loom_telemetry` grants, which only migrations need, relax while nothing is pending or
@@ -615,6 +618,29 @@ inspect both tables by hand.
 
 Start Loom again after cleanup; each process reads the codec settings when it starts.
 
+### Measure codes-first recall
+
+`scripts/ops/vector_codes_recall.py` reads each codes-first read twice on the cell's largest
+namespaces, exact and codes-first, with the model, width, tables and fetch multipliers the
+cell serves. A read passes when each of at least 20 probes keeps at least 0.95 of the exact
+top hits and their mean is at least 0.99; a namespace under 25,000 rows does not count. Like
+the rebuild tool, it runs from a clone at the deployed version with the deployment's
+`LOOM_*` environment, and it sends only reads. Name the query cache's label of the served
+embedder; without `--cache-model` the tool lists the labels:
+
+```bash
+uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
+```
+
+It exits 0 when every read with a namespace of 25,000 rows passed, 1 when one failed,
+and 2 when it could not measure: too few probes, a refused precondition, an error, or no
+such namespace. After a pass its last line gives the largest
+`LOOM_NAMESPACE_SCAN_CEILING_ROWS` the passed reads cover. A deployment that holds
+`LOOM_VECTOR_SEARCH_QUANTIZED_CODES` off turns it on only after a run without `--org`
+exits 0. Run it again at each upgrade, and with `--org` and `--namespace` for a namespace
+that reports `namespace_over_scan_ceiling`; turn the setting off again when a read that
+has grown a namespace of 25,000 rows fails.
+
 ### Document vector index
 
 A namespace whose document vector search method is `hnsw`
@@ -842,7 +868,7 @@ search abstains.
 | `LOOM_MEMORY_SEARCH_TRUST_WEIGHT`             | `0.0`                                                                     | Weight of provenance (`source_class`, `verified`) in ranking; `0` is off.                                                                                                                                                                                                                                                     |
 | `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `true`                                                                    | Keeps unattested `external` rows out of `memory.ask` synthesis; they still appear as hits.                                                                                                                                                                                                                                    |
 | `LOOM_ENTITY_EXTRACT_ENABLED`                 | `true`                                                                    | Background LLM entity tagging. Turn it off to save LLM spend on a quiet instance.                                                                                                                                                                                                                                             |
-| `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`                                                                     | Per-namespace rolling 24-hour LLM spend cap; `0` disables. A namespace overrides it with `daily_cost_cap_usd`.                                                                                                                                                                                                                |
+| `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`                                                                     | Per-namespace LLM spend cap over the current hour and the 24 before it; `0` disables. A namespace overrides it with `daily_cost_cap_usd`.                                                                                                                                                                                     |
 
 The fallback gates apply when adaptive thresholds are off or the embedder is a fake. If
 you pin `LOOM_ADAPTIVE_THRESHOLDS=false`, re-bench them after every embedder change.

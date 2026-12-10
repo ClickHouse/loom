@@ -669,7 +669,7 @@ async def _admit(org: str, namespace: str) -> None:
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
-    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW)
+    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW, stamps=False)
 
 
 async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> KeyId | None:

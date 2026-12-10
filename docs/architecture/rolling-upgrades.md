@@ -2985,10 +2985,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      clock passes its `ts`; uncapped, that row would hide every org's later events from
      N-1. It misses the rows with a `ts` at or below the max that the 70 s
      `ingested_at` margin has not yet let a refresh fold, for at most the margin plus
-     one refresh. Budgets read the ledger and are unaffected. A rollback keeps N's query,
-     so N-1's `cost.summary` keeps that lag until N serves again; nothing else needs a
-     step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's tail over the
-     new rollup, and the mixed-version gate does not check this rule.
+     one refresh. Budgets read `loom.agent_spend_hourly` and are unaffected. A rollback
+     keeps N's query, so N-1's `cost.summary` keeps that lag until N serves again; nothing
+     else needs a step. `tests/integration/test_cost_rollup_ingested_at.py` checks N-1's
+     tail over the new rollup, and the mixed-version gate does not check this rule.
 
 161. **A consolidation preview that is applied** (`memory.consolidate_apply`, and
      `cluster_hash` and `members` on each `consolidated` entry of a `memory.consolidate`
@@ -3034,11 +3034,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      never reads, rules 1 and 9): N raises it before the commit of each clear of a
      searched target and of each transaction that holds a direct ClickHouse write, and
      after any other direct write. N-1 raises none, so while N-1 serves, a write it
-     cleared or wrote directly leaves no stamp. N keeps setting and reading the KeeperMap
-     write key, and keeps the re-reads that catch such a write, until N-1 no longer
-     serves: N+1 stops reading the key, and N+2 drops it under rule 8. A rollback needs
-     no step: N-1 ignores the table. `tests/unit/test_write_stamps.py` checks when N
-     raises it, and the mixed-version gate does not check this rule.
+     cleared or wrote directly leaves no stamp. N's search reads the stamps of every
+     namespace it reads in its barrier's statement, and N keeps setting and reading the
+     KeeperMap write key, and keeps the re-reads that catch such a write, until N-1 no
+     longer serves: N+1 stops reading the key, and N+2 drops it under rule 8. A rollback
+     needs no step: N-1 ignores the table and reads its own key.
+     `tests/unit/test_write_stamps.py` checks when N raises it and
+     `tests/unit/test_search_barrier.py` how a search reads it; the mixed-version gate
+     does not check this rule.
 
 165. **An upload record's location** (`loom.blob_uploads.location`, migration
      `169_blob_upload_location.sql`): N records the object an end user's upload stores
@@ -3054,7 +3057,30 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      record without a location keeps nothing, and the mixed-version gate does not check
      this rule.
 
-166. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
+166. **An erasure's Postgres step runs in pages** (`pg_erasure_page_rows`, a new LIVE
+     setting N-1 neither reads nor needs; no migration, no wire change): N removes the
+     scope in transactions of at most that many heads and revisions, each cut from what
+     Postgres still holds, so no cursor or list lives in a process. N-1 resuming a saga N
+     started runs its one transaction over what N's pages left. N removed every user row
+     in the same page as the consolidated rows it fed, so N-1's read of the dependents
+     through the keys still held misses none still present. N resumes an N-1 run the same
+     way, and an N-1 run committed all of its scope or none. Only N's last page marks the
+     step, so a restore between pages runs it again on either build. A rollback needs no
+     step. `tests/integration/test_pg_authority.py` checks a run stopped between pages and
+     resumed, and the mixed-version gate does not check this rule.
+
+167. **A document hit's source freshness `not_syncing`** (no migration): on a hit of a
+     copy a source's worker keeps, N serves `use_guidance.freshness.source` as
+     `unchanged`, `not_syncing` or `unknown` from the source's sync state, and
+     `not_applicable` on a writer's own document. N-1 serves `unknown` for every
+     document hit. The value is derived on each read and stored in no row, blob or
+     parked page, so N-1 never reads `not_syncing`; while both builds serve, the same
+     hit can read `not_syncing` from N and `unknown` from N-1. A client generated with
+     a closed enum reads the value once it is regenerated. Nothing runs after the
+     rollout, and a rollback needs no step. `tests/unit/test_knowledge_use_guidance.py`
+     checks the value, and the mixed-version gate does not check this rule.
+
+168. **The record time on a receipt, and the text a run was served** (`as_of_ns` on
      `loom.read_receipts`, `UInt64 DEFAULT 0`, and the index `request_id_bloom_idx`;
      the projection `by_key` on `loom.memory_versions`; `include_content`, `keys` and
      `request_id` on `run.reliance`; `served_key` on `run.list`). N-1 inserts a receipt
@@ -3067,7 +3093,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      caller of another client checks `coverage` itself
      ([read receipts](read-receipts.md#what-the-run-was-served-as-it-was-then)). The
      index is added without a mutation, so no part of `loom.read_receipts` is
-     rewritten during the roll. Migration `171_memory_versions_by_key.sql` gives
+     rewritten during the roll. Migration `172_memory_versions_by_key.sql` gives
      `loom.memory_versions` a ClickHouse projection, `by_key`, that holds the key
      columns of each part sorted by the key, and the two table settings a projection
      needs there, `deduplicate_merge_projection_mode` and

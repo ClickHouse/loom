@@ -343,11 +343,12 @@ async def test_history_and_a_get_by_id_replay_wait_for_the_namespaces_memory_row
 
 
 @pytest.mark.parametrize("behind", [False, True])
-async def test_history_reads_sequentially_once_the_barrier_waited(
+async def test_history_reads_sequentially_when_the_barrier_says_so(
     monkeypatch: pytest.MonkeyPatch, behind: bool
 ) -> None:
-    """A wait at the barrier means the flush landed moments ago: history then reads with
-    sequential consistency, so a lagging replica does not miss it."""
+    """A delivery owed or a fresh write stamp at the barrier means a write landed moments
+    ago: history then reads with sequential consistency, so a lagging replica does not
+    miss it."""
     import server.memory.store as memory_repo
     from server.core import ch as core_ch
     from server.memory.api.models_temporal import MemoryHistoryInput

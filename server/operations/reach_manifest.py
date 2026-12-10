@@ -1209,6 +1209,9 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.create": ("sdk_method",),
+    "org.get": ("sdk_method",),
+    "org.list": ("sdk_method",),
     "org.model_calls": (
         "sdk_method",
         "dashboard",
@@ -1217,6 +1220,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "org.update": ("sdk_method",),
     "policy.check": (
         "sdk_method",
         "dashboard",

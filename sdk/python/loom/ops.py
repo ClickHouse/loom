@@ -402,8 +402,12 @@ OpName = Literal[
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
+    "org.create",
+    "org.get",
+    "org.list",
     "org.model_calls",
     "org.set_model_calls",
+    "org.update",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -864,8 +868,12 @@ OP_NAMES: tuple[str, ...] = (
     "ops.projection_failures.list",
     "ops.projection_failures.resolve",
     "ops.projection_failures.retry",
+    "org.create",
+    "org.get",
+    "org.list",
     "org.model_calls",
     "org.set_model_calls",
+    "org.update",
     "policy.check",
     "policy.decisions",
     "policy.delete",
@@ -5283,6 +5291,42 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "org.create": OpSpec(
+        "org.create",
+        "OrgCreateInput",
+        "OrgCreateBody",
+        "Org",
+        True,
+        "platform_admin",
+        "experimental",
+        300,
+        True,
+        False,
+    ),
+    "org.get": OpSpec(
+        "org.get",
+        "OrgGetInput",
+        "OrgGetBody",
+        "Org",
+        True,
+        "platform_admin",
+        "experimental",
+        100,
+        False,
+        False,
+    ),
+    "org.list": OpSpec(
+        "org.list",
+        "OrgListInput",
+        "OrgListBody",
+        "OrgListOutput",
+        True,
+        "platform_admin",
+        "experimental",
+        200,
+        False,
+        False,
+    ),
     "org.model_calls": OpSpec(
         "org.model_calls",
         "OrgModelCallsInput",
@@ -5304,6 +5348,18 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         100,
+        True,
+        False,
+    ),
+    "org.update": OpSpec(
+        "org.update",
+        "OrgUpdateInput",
+        "OrgUpdateBody",
+        "Org",
+        True,
+        "platform_admin",
+        "experimental",
+        300,
         True,
         False,
     ),
@@ -7338,7 +7394,9 @@ class GuidanceLifecycle(TypedDict, total=False):
 
 
 class GuidanceFreshness(TypedDict, total=False):
-    source: Required[Literal["unchanged", "changed", "missing", "not_applicable", "unknown"]]
+    source: Required[
+        Literal["unchanged", "changed", "missing", "not_syncing", "not_applicable", "unknown"]
+    ]
     code: Required[
         Literal["fresh", "moved", "changed", "unresolved", "missing", "not_applicable", "unknown"]
     ]
@@ -20250,6 +20308,8 @@ class MemoryProposal(TypedDict, total=False):
     copy_rule: NotRequired[str]
     citation_check: NotRequired[Optional["ProposalCitationCheck"]]
     source: NotRequired[Optional["ProposalSource"]]
+    same_text_keys: NotRequired[list[str]]
+    same_text_total: NotRequired[int]
 
 
 class ProposalAdviceReason(TypedDict, total=False):
@@ -23592,6 +23652,57 @@ class ProjectionFailureRetryRow(TypedDict, total=False):
     error: NotRequired[str]
 
 
+class OrgCreateInput(TypedDict, total=False):
+    name: Required[str]
+    display_name: NotRequired[str]
+
+
+class OrgCreateBody(TypedDict, total=False):
+    name: Required[str]
+    display_name: NotRequired[str]
+
+
+class Org(TypedDict, total=False):
+    name: Required[str]
+    state: Required[str]
+    display_name: Required[str]
+    legacy_name: Required[bool]
+    origin: Required[str]
+    cell: Required[str]
+    version: Required[int]
+    created_at: Required[str]
+    updated_at: Required[str]
+
+
+class OrgGetInput(TypedDict, total=False):
+    name: Required[str]
+
+
+class OrgGetBody(TypedDict, total=False):
+    name: Required[str]
+
+
+class OrgListInput(TypedDict, total=False):
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+    state: NotRequired[Optional[str]]
+    cell: NotRequired[Optional[str]]
+    origin: NotRequired[Optional[Literal["admin", "backfill", "config"]]]
+
+
+class OrgListBody(TypedDict, total=False):
+    cursor: NotRequired[str]
+    limit: NotRequired[int]
+    state: NotRequired[Optional[str]]
+    cell: NotRequired[Optional[str]]
+    origin: NotRequired[Optional[Literal["admin", "backfill", "config"]]]
+
+
+class OrgListOutput(TypedDict, total=False):
+    orgs: Required[list["Org"]]
+    next_cursor: Required[str]
+
+
 class OrgModelCallsInput(TypedDict, total=False):
     org: Required[str]
 
@@ -23622,6 +23733,18 @@ class OrgSetModelCallsBody(TypedDict, total=False):
     enabled: Required[bool]
     reason: NotRequired[str]
     locked: NotRequired[Optional[bool]]
+
+
+class OrgUpdateInput(TypedDict, total=False):
+    name: Required[str]
+    version: Required[int]
+    display_name: Required[str]
+
+
+class OrgUpdateBody(TypedDict, total=False):
+    name: Required[str]
+    version: Required[int]
+    display_name: Required[str]
 
 
 class PolicyCheckInput(TypedDict, total=False):

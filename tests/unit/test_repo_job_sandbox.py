@@ -844,8 +844,9 @@ def test_a_required_sandbox_is_an_error_whatever_else_is_set(monkeypatch) -> Non
 
 
 def test_the_tier_switches_are_those_of_the_workers_that_run_a_compiler_tier() -> None:
-    """A new tier worker joins the list, or its jobs would run behind an `info`. A tier
-    worker is one whose module runs the compiler-tier pass."""
+    """A new tier worker joins the list, or its jobs would run behind an `info` and on
+    the chart's web pods (`scripts/gates/helm_compiler_tiers.py`). A tier worker is one
+    whose module runs the compiler-tier pass."""
     from importlib.util import find_spec
 
     from server.observability.problems import COMPILER_TIER_SWITCHES

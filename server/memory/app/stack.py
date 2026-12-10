@@ -24,7 +24,11 @@ from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.stack_knowledge import StackKnowledge
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
-from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
+from server.memory.domain.use_guidance import (
+    UseGuidance,
+    document_guidance,
+    guidance_for_row,
+)
 from server.memory.store.sql import FILE_LISTING_VISIBLE
 from server.observability import degradations
 
@@ -351,9 +355,8 @@ def _render(fill: _StackFill, hits: list[Any]) -> MemoryStackOutput:
                 memory_type="knowledge",
                 value=value,
                 tokens=cost,
-                use_guidance=guidance_for_row(
-                    {"source_class": getattr(hit, "source_class", "")}, code_state="not_applicable"
-                ),
+                # No sync state is read for the stack: a worker's copy reads `unknown`.
+                use_guidance=document_guidance(str(getattr(hit, "source_class", "") or "")),
             )
         )
     return MemoryStackOutput(

@@ -10,7 +10,8 @@ read by every process and stamped by the ClickHouse server's clock:
   Its end records the namespace's write first and then clears it, so a walk that sees
   it cleared also sees the write.
 - any other graph write (a graph mutation, an insert into a graph table): recorded
-  within `_FLUSH_S`, one flush at a time, the writes of a burst together.
+  within `_FLUSH_S`, one flush at a time, the writes of a burst together. The inserts
+  reach `observe_insert`, which `server/wiring.py` registers on the ClickHouse client.
 
 A walk takes its stamp from the server's clock in its first read, before it reads the
 graph, so no two hosts' clocks are compared. A write of this process not recorded yet
@@ -52,6 +53,36 @@ _waited_out: dict[str, float] = {}
 # Namespaces with a tracked projection running in this process, and how many: the
 # projection's end records the write, so its inserts are not recorded one by one.
 _projecting: dict[tuple[str, str], int] = {}
+
+# The entity-graph tables: an insert into one marks its namespace's graph as written.
+GRAPH_TABLES = frozenset(
+    {
+        "loom.entity_edges",
+        "loom.entity_edge_memories",
+        "loom.entity_triples",
+        "loom.entity_triple_memories",
+    }
+)
+
+
+def namespaces_of_rows(table: str, rows: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """(org, namespace) pairs a graph-table insert touches; empty for other tables or rows
+    without both columns. Looks at the first rows only — a bulk insert writes one
+    namespace."""
+    if table not in GRAPH_TABLES or not rows:
+        return set()
+    out: set[tuple[str, str]] = set()
+    for r in rows[:64]:
+        org, ns = r.get("org"), r.get("namespace")
+        if org and ns:
+            out.add((str(org), str(ns)))
+    return out
+
+
+def observe_insert(table: str, rows: list[dict[str, Any]]) -> None:
+    """After a successful insert: note a graph write for the entity-graph tables."""
+    for org, ns in namespaces_of_rows(table, rows):
+        note_write(org, ns)
 
 
 def note_write(org: str, namespace: str) -> None:
