@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from server.memory.domain.evidence_pack import EvidenceItem, cut_to_fit, pack_evidence
 
 
@@ -124,7 +126,7 @@ def test_cut_to_fit_gives_every_item_a_line_inside_the_budget() -> None:
     assert first.startswith("- [memory:ns/long code_state=moved] word word ")
     assert first.endswith(" word [cut here: memory.get(long) reads the whole record]")
     assert second == "- [memory:ns/short] A short line."
-    assert fitted[1] is short and packed.truncated is False
+    assert fitted[1] == short and packed.truncated is False
     assert len(packed.rendered) == 600
 
     # No call reads the whole record: the cut line ends with the bare mark.
@@ -132,8 +134,9 @@ def test_cut_to_fit_gives_every_item_a_line_inside_the_budget() -> None:
     assert bare.rendered.splitlines()[1].endswith(" word [cut here]")
     assert len(bare.rendered) == 599  # the cut fell after a space, which is given up
 
-    # Lines that fit are the items as given.
-    assert cut_to_fit([long, short], ["", ""], char_budget=4000) == [long, short]
+    # Lines that fit are the items as given, without the space a text ends with.
+    whole = replace(long, text=long.text.rstrip())
+    assert cut_to_fit([long, short], ["", ""], char_budget=4000) == [whole, short]
 
     # A share that holds no text beside the label and the call's mark: the bare mark.
     other = EvidenceItem("memory:ns/other", "term " * 200, score=0.8, code_state="moved")
@@ -154,9 +157,10 @@ def test_cut_to_fit_gives_every_item_a_line_inside_the_budget() -> None:
 def test_cut_to_fit_measures_a_text_as_its_line_prints_it() -> None:
     """Fails when the space a text ends with is counted as cut from its line: a final
     line break prints nothing, so the line stays longer than its share and the item
-    after it is left out. Fails too when a text that fits without that space is cut."""
+    after it is left out. Fails too when a text that fits without that space is cut, or
+    keeps a share for it that a longer line could use."""
     short = EvidenceItem("memory:ns/short", "A short line.", score=0.8)
-    for end in ("\n", "\r\n", "\r\n\r\n", "\n\n\n"):
+    for end in ("\n", "\r\n", "\r\n\r\n", "\n\n\n", " \t\n "):
         long = EvidenceItem("memory:ns/long", "x" * 900 + end, score=0.9)
         for call, mark in (
             ("", "[cut here]"),
@@ -186,3 +190,13 @@ def test_cut_to_fit_measures_a_text_as_its_line_prints_it() -> None:
         f"- [memory:ns/long] {'x' * 540}",
         "- [memory:ns/short] A short line.",
     ]
+
+    # The space a short text ends with has no share: the longer line is cut to the rest.
+    ended = EvidenceItem("memory:ns/long", "a" * 250 + "\n" * 20, score=0.9)
+    other = EvidenceItem("memory:ns/other", "b" * 900, score=0.8)
+    packed = pack_evidence(cut_to_fit([ended, other], ["", ""], char_budget=600), char_budget=600)
+    assert packed.rendered.splitlines() == [
+        f"- [memory:ns/long] {'a' * 250}",
+        f"- [memory:ns/other] {'b' * 299} [cut here]",
+    ]
+    assert len(packed.rendered) == 600
