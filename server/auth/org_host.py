@@ -46,17 +46,18 @@ def _name(host: str) -> str:
 
 
 def org_of(host_header: str) -> str | None:
-    """The org a request's Host names: '' for a host that is no org host (the deployment's
-    own host, or any host outside the suffix, served as before), the org for an org host
-    this server serves, and None for any other host under the suffix, which is answered
-    421 whatever the reason, so the answer does not say which orgs exist or where."""
+    """The org a request's Host names: '' for a host outside the suffix, served as before
+    (the deployment's own host is one, as `settings_problem` requires), the org for an org
+    host this server serves, and None for any other host under the suffix, which is
+    answered 421 whatever the reason, so the answer does not say which orgs exist or
+    where."""
     from server.core import org_names, org_registry
 
     under = suffix()
     if not under:
         return ""
     name = _name(host_header)
-    if name == _name(settings.public_base_url) or not name.endswith(f".{under}"):
+    if not name.endswith(f".{under}"):
         return ""
     label = name.removesuffix(f".{under}")
     # A label with a dot, an invalid or a reserved name has no org host, as behind a router.

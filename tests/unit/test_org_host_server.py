@@ -449,7 +449,6 @@ def test_an_org_host_takes_the_port_the_deployment_is_served_on(
     monkeypatch.setattr(settings, "public_base_url", "http://loom.local:7777")
     monkeypatch.setattr(settings, "org_host_suffix", "orgs.local")
     assert org_host.origin("acme") == "http://acme.orgs.local:7777"
-    assert org_host.org_of("loom.local") == org_host.org_of("loom.local:7777") == ""
     c = TestClient(_app(), base_url="http://acme.orgs.local", follow_redirects=False)
     meta = c.get("/.well-known/oauth-authorization-server").json()
     assert meta["issuer"] == "http://acme.orgs.local:7777"
@@ -658,7 +657,6 @@ CENSUS = {
     "server/auth/public_url.py:public_base_url": "c",
     "server/auth/public_url.py:own_origin": "b",
     "server/auth/public_url.py:on_own_host": "c",
-    "server/auth/org_host.py:org_of": "d",
     "server/auth/org_host.py:origin": "d",
     "server/auth/org_host.py:settings_problem": "d",
     "server/auth/self_signup.py:_base_url": "c",
