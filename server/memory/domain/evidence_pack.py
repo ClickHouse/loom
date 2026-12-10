@@ -7,10 +7,16 @@ bounded bullets for context.pack and future search/evidence surfaces.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 
 from server.memory.domain import code_change, session_change
-from server.memory.domain.context_layout import label_part, one_item
+from server.memory.domain.context_layout import (
+    DISPUTE_READ,
+    DISPUTE_UNSHOWN,
+    label_part,
+    one_item,
+)
 from server.memory.domain.cut_mark import cut_mark
 from server.memory.domain.use_guidance import UseGuidance
 
@@ -53,6 +59,10 @@ class EvidenceItem:
     # that reads the whole record (the hit's `next`), which a mark at the line's end names.
     # The citation alone does not name another user's row. "" for a whole text.
     rest_call: str = ""
+    # The citation of the item this one is printed directly after: another claim of a
+    # disputed definition, printed under that definition's line. "" for an item that is
+    # ordered by its own score.
+    follows: str = ""
 
 
 @dataclass(frozen=True)
@@ -162,36 +172,26 @@ def cut_to_fit(
     return fitted
 
 
-def pack_evidence(
-    items: list[EvidenceItem],
-    *,
-    char_budget: int,
-    max_per_group: int = 3,
-) -> PackedEvidence:
-    """Render a bounded, source-diverse evidence list.
-
-    Sorts by score descending, then lets each source group contribute up to
-    `max_per_group` items before filling the remaining budget. This prevents
-    one verbose transcript or document from crowding out other evidence planes.
-    Order stays relevance-descending; the event date rides each line as a label
-    (`_line`). When a line it renders shows a code state the list opens with what was
-    compared (`code_change.compared`), and when one is of a memory that states code
-    as it was before its session's change, with what that label means
-    (`session_change.NOTE`), both inside the budget.
-    """
-
-    if char_budget <= 0 or not items:
-        return PackedEvidence("", [], 0, False, [])
-
+def _in_print_order(
+    items: list[EvidenceItem], max_per_group: int
+) -> tuple[list[EvidenceItem], dict[str, list[EvidenceItem]]]:
+    """The items ordered by their own score, one a citation, each group's first
+    `max_per_group` ahead of the rest; and, by the citation they follow, the items
+    printed after another's line (`EvidenceItem.follows`), one a citation too."""
     deduped: list[EvidenceItem] = []
     seen_citations: set[str] = set()
     for item in sorted(items, key=lambda i: -float(i.score or 0.0)):
         citation = item.citation.strip()
         text = item.text.strip()
-        if not citation or not text or citation in seen_citations:
+        if item.follows or not citation or not text or citation in seen_citations:
             continue
         seen_citations.add(citation)
         deduped.append(item)
+    followers: dict[str, list[EvidenceItem]] = {}
+    for item in items:
+        if item.follows and item.text.strip() and item.citation not in seen_citations:
+            seen_citations.add(item.citation)
+            followers.setdefault(item.follows, []).append(item)
 
     group_counts: dict[str, int] = {}
     primary: list[EvidenceItem] = []
@@ -204,36 +204,105 @@ def pack_evidence(
             group_counts[group] = count + 1
         else:
             overflow.append(item)
-    ordered = primary + overflow
+    return primary + overflow, followers
 
-    lines: list[str] = []
-    kept: list[EvidenceItem] = []
+
+@dataclass
+class _Lines:
+    """The lines of one list as they are fitted inside its budget."""
+
+    char_budget: int
+    # By the citation of a disputed definition, the citations of its other claims.
+    others: Mapping[str, Collection[str]]
+    lines: list[str] = field(default_factory=list)
+    kept: list[EvidenceItem] = field(default_factory=list)
+    served: list[str] = field(default_factory=list)  # the code state of each kept line
+    changed: bool = False  # a kept line is of a memory of code before its session's change
+    printed: set[str] = field(default_factory=set)
+
+    def unshown(self, kept: list[EvidenceItem], printed: set[str]) -> list[bool]:
+        """For each of `kept`, whether it is a disputed definition with another claim
+        that is not in `printed`."""
+        return [
+            not item.follows and not printed.issuperset(self.others.get(item.citation, ()))
+            for item in kept
+        ]
+
+    def add(self, item: EvidenceItem, line: str) -> bool:
+        """Keep `line` when it fits with the sentences the list then opens with and the
+        room of each `DISPUTE_UNSHOWN` the list would then owe."""
+        said = _opening([*self.served, _state(item)], self.changed or bool(item.changed_in))
+        owed = sum(self.unshown([*self.kept, item], self.printed | {item.citation}))
+        size = len("\n".join([*said, *self.lines, line])) + owed * len(DISPUTE_UNSHOWN)
+        if size > self.char_budget:
+            return False
+        self.lines.append(line)
+        self.served.append(_state(item))
+        self.changed = self.changed or bool(item.changed_in)
+        self.kept.append(item)
+        self.printed.add(item.citation)
+        return True
+
+    def rendered(self) -> str:
+        marked = [
+            line + (DISPUTE_UNSHOWN if unshown else "")
+            for line, unshown in zip(self.lines, self.unshown(self.kept, self.printed), strict=True)
+        ]
+        return "\n".join([*_opening(self.served, self.changed), *marked])
+
+
+def pack_evidence(
+    items: list[EvidenceItem],
+    *,
+    char_budget: int,
+    max_per_group: int = 3,
+    others: Mapping[str, Collection[str]] | None = None,
+) -> PackedEvidence:
+    """Render a bounded, source-diverse evidence list.
+
+    Sorts by score descending, then lets each source group contribute up to
+    `max_per_group` items before filling the remaining budget. This prevents
+    one verbose transcript or document from crowding out other evidence planes.
+    Order stays relevance-descending; the event date rides each line as a label
+    (`_line`). When a line it renders shows a code state the list opens with what was
+    compared (`code_change.compared`), and when one is of a memory that states code
+    as it was before its session's change, with what that label means
+    (`session_change.NOTE`), both inside the budget.
+
+    An item that `follows` another is outside the sort and the group cap: it is printed
+    directly after that item's line when that line was kept, inside the budget, and one
+    that does not fit is skipped without ending the list. The first one printed ends
+    with `DISPUTE_READ`. `others` names, by the citation of a disputed definition, the
+    citations of its other claims: a kept definition with one of them not printed ends
+    with `DISPUTE_UNSHOWN`, whose room is counted from when its line is fitted.
+    """
+
+    if char_budget <= 0 or not items:
+        return PackedEvidence("", [], 0, False, [])
+    ordered, followers = _in_print_order(items, max_per_group)
+    fitted = _Lines(char_budget, others or {})
     groups: list[str] = []
     truncated = False
-    served: list[str] = []
-    changed = False  # a line served is of a memory of code before its session's change
+    read_named = False  # a following item carries `DISPUTE_READ`
     for item in ordered:
         group = item.group or item.source or "fact"
-        line = _line(item)
-        # the line fits with the sentences the list then opens with
-        said = _opening([*served, _state(item)], changed or bool(item.changed_in))
-        if len("\n".join([*said, *lines, line])) > char_budget:
+        if not fitted.add(item, _line(item)):
             truncated = True
             break
-        lines.append(line)
-        served.append(_state(item))
-        changed = changed or bool(item.changed_in)
-        kept.append(item)
         if group not in groups:
             groups.append(group)
-    lines[:0] = _opening(served, changed)
+        for other in followers.get(item.citation, ()):
+            if fitted.add(other, _line(other) + ("" if read_named else DISPUTE_READ)):
+                read_named = True
+            else:
+                truncated = True
 
-    rendered, trim_truncated = _trim("\n".join(lines), char_budget)
+    rendered, trim_truncated = _trim(fitted.rendered(), char_budget)
     return PackedEvidence(
         rendered=rendered,
-        citations=[item.citation for item in kept],
-        source_count=len(kept),
+        citations=[item.citation for item in fitted.kept],
+        source_count=len(fitted.kept),
         truncated=truncated or trim_truncated,
         groups=groups,
-        kept=kept,
+        kept=fitted.kept,
     )

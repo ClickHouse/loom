@@ -5,7 +5,11 @@ rendered pack."""
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
+
+from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND
 
 # The pack's first line. Recalled text can come from anyone who writes to the namespace, so
 # the reader is told once that it is data, that an item names its author (`by=`), and
@@ -66,6 +70,116 @@ def author_label(actors: Any) -> str:
     An actor carries a caller-chosen service-account name, so each one is escaped."""
     names = sorted({label_part(a) for a in (actors or []) if a})
     return f" by={','.join(names[:3]) or 'unknown'}"
+
+
+# What the first other claim printed in one pack or one search text ends with: the read
+# that lists every claim of a name.
+DISPUTE_READ = " (every claim: memory.definitions.disputes)"
+# What a disputed definition's line ends with when the pack printed not all of its other
+# claims.
+DISPUTE_UNSHOWN = " (disputed: other definitions of this name are not shown)"
+_NO_TEXT = "(text not shown)"
+
+
+@dataclass(frozen=True)
+class DisputeItem:
+    """Another definition of a served definition's name, as a text prints it: data with
+    its own writer, under a lead that prefers no claim."""
+
+    memory_key: str
+    actor: str
+    lead: str
+    body: str
+
+
+def _of(obj: Any, name: str) -> Any:
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def _scope(applies_to: Any) -> str:
+    pairs = [f"{label_part(k)}={label_part(v)}" for k, v in dict(applies_to or {}).items()]
+    return ", ".join(pairs) or "no declared scope"
+
+
+def disputed(detail: Any) -> bool:
+    """Whether a dispute object's state leaves its definitions in disagreement: any but
+    the two under which both stand, whose leads never say "disputed"."""
+    return bool(detail) and _of(detail, "state") not in BOTH_STAND
+
+
+def dispute_items(key: str, detail: Any) -> list[DisputeItem]:
+    """One item per other claim of `detail`, the dispute object served with the
+    definition under `key` (a model or its wire form), in the object's order. The lead
+    is fixed text chosen by the object's state; every stored text in it is escaped
+    (`label_part`). A claim served without a body says so in its place."""
+    names = list(_of(detail, "names") or [])
+    served = label_part(key)
+    named = f'{served} (name "{label_part(names[0]) if names else ""}")'
+    state = _of(detail, "state")
+    items: list[DisputeItem] = []
+    for other in _of(detail, "others") or []:
+        if state == ALTERNATIVES:
+            lead = (
+                f"ALTERNATIVE to {named}: this one applies to "
+                f"{_scope(_of(other, 'applies_to'))}, {served} applies to "
+                f"{_scope(_of(detail, 'applies_to'))}."
+            )
+        elif state == ALLOWED:
+            lead = f"BOTH APPLY with {named}."
+        else:
+            lead = f"DISPUTED with {named}: none is preferred, so show both or ask which applies."
+        body = _of(other, "body")
+        items.append(
+            DisputeItem(
+                memory_key=str(_of(other, "memory_key") or ""),
+                actor=str(_of(other, "actor") or ""),
+                lead=lead,
+                body=_NO_TEXT if body is None else str(body),
+            )
+        )
+    return items
+
+
+def place_dispute_items(
+    hits: Sequence[tuple[str, Any]],
+) -> tuple[list[str], list[list[DisputeItem]]]:
+    """Where one text prints the other claims of its definitions, each claim once.
+    `hits` are the text's hits in print order, each as its key and its dispute object
+    (None without one); a hit that cannot be a claim of the addressed namespace has the
+    key "". Answers, by hit: the lead its own text starts with when it is another claim
+    of a printed definition (the first by key of those that list it; "" otherwise), and
+    the items printed under it, which are its other claims that are no hit and that no
+    earlier hit printed."""
+    at: dict[str, int] = {}
+    for i, (key, _) in enumerate(hits):
+        if key:
+            at.setdefault(key, i)
+    leads = [""] * len(hits)
+    lists_it = [""] * len(hits)
+    under: list[list[DisputeItem]] = [[] for _ in hits]
+    printed: set[str] = set()
+    for i, (key, detail) in enumerate(hits):
+        if not key or not detail:
+            continue
+        for item in dispute_items(key, detail):
+            hit = at.get(item.memory_key)
+            if hit is None:
+                if item.memory_key not in printed:
+                    printed.add(item.memory_key)
+                    under[i].append(item)
+            elif not lists_it[hit] or key < lists_it[hit]:
+                leads[hit], lists_it[hit] = item.lead, key
+    return leads, under
+
+
+def dispute_item_line(item: DisputeItem, *, body_chars: int | None, read: bool) -> str:
+    """`- [<key> by=<actor>] <lead> <body>` for a search text. With `body_chars` the
+    body is on one line, its whitespace runs single spaces, and cut at that length;
+    with None it is whole, as written, for a caller that indents its lines (`one_item`).
+    `read` ends the item with the read that lists every claim (`DISPUTE_READ`)."""
+    body = item.body if body_chars is None else " ".join(item.body.split())[:body_chars]
+    label = f"{label_part(item.memory_key)}{author_label([item.actor])}"
+    return f"- [{label}] {item.lead} {body}{DISPUTE_READ if read else ''}"
 
 
 def guide_item(revision: int, writer: str, summary: str, content: str, *, cut: bool = False) -> str:

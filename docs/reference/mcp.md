@@ -428,6 +428,14 @@ result. `Operation.mcp_tool` names it, so no second `loom_search_query` tool is
 listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
 
+The text prints the other definitions of a disputed definition under it, each as an
+item with its own writer and a lead that prefers none, and the first such item names
+`memory.definitions.disputes`, the read that lists every definition of the name
+([reading the memory section](../features/unified-search.md#reading-the-memory-section)).
+The structured result keeps the hit's `use_guidance.definition_dispute`, as the
+`loom_context_pack` result keeps it in its `use_guidance` list, whose `rendered` prints
+the same items.
+
 **Hidden ops** (`_MCP_HIDDEN_OPS` in `server/operations/toolsets.py`) are neither
 listed nor callable over MCP: the per-store searches `loom_search` replaces
 (`memory.search`, `knowledge.search`, `conversation.search`), the learnings review

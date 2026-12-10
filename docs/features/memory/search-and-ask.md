@@ -250,6 +250,10 @@ Chunks and records hold no place in the pool either: no record is read, and a ch
 leaves each namespace's pool before it is cut, after the chunks of a long row's own
 value are folded onto that row. A
 governed definition is served when its namespace-wide source row passes the rule.
+The rule holds for the other definitions a hit's `use_guidance.definition_dispute`
+lists: one whose current text no person other than its writer attested is listed with
+`body: null`, the object reads `incomplete`, and a text built from the object prints
+`(text not shown)` for it. A later page of a filtered search applies the same rule.
 `taken_up_results` holds reviewed rows only. `retrieval_work.review_filter_dropped`
 counts the rows the filter dropped. The filter fails closed: when the read of the
 rows' current state fails, the search serves none of them and `degraded` names
@@ -312,6 +316,11 @@ from the tags the search legs already read with each hit:
   `[cut here: <its next> reads the whole record]` in its paragraph of `reader_block`
   (`render="reader"`), its excerpt cut so the two fit the block's 2,000 characters a row,
   and in its `loom_search` line.
+- A definition whose `use_guidance.definition_dispute` lists other definitions of its
+  name is followed in `reader_block` by one indented item for each,
+  `- [<other key> by=<writer>] <lead> <text>`, inside the definition's paragraph: data
+  with its own writer, under a lead that prefers no definition
+  ([reading the memory section](../unified-search.md#reading-the-memory-section)).
 - A shared row's copy is in `loom.shared`. `memory.get` does not read the copy: it reads
   `loom.memory`, where the key names other rows. `unit` reads the copy itself, and a
   governed definition carries its whole value already. Over the budget, a shared row's

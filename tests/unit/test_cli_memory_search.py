@@ -329,3 +329,93 @@ def test_an_ignored_reviewed_only_prints_no_hit_and_exits_1(
         assert envelope["results"] == []
     else:
         assert printed.out == ""
+
+
+def _disputed_hit() -> dict[str, Any]:
+    """A definition hit as `memory.search` serves it with another claim of its name."""
+    return {
+        "memory_key": "definition/a",
+        "content_excerpt": "thirty days",
+        "similarity": 0.9,
+        "use_guidance": {
+            "next_step": "clarify_dispute",
+            "dispute": "unresolved",
+            "definition_dispute": {
+                "state": "suspected",
+                "names": ["active user"],
+                "applies_to": {},
+                "others": [
+                    {
+                        "memory_key": "definition/b",
+                        "memory_id": "m-2",
+                        "version": 3,
+                        "content_sha256": "b" * 64,
+                        "actor": "agent:b",
+                        "term": "Active User",
+                        "applies_to": {},
+                        "body": "ninety\ndays\x1b[2J " + "x" * 300,
+                    },
+                    {
+                        "memory_key": "definition/c",
+                        "memory_id": "m-3",
+                        "version": 1,
+                        "content_sha256": "c" * 64,
+                        "actor": "",
+                        "term": "active user",
+                        "applies_to": {},
+                        "body": None,
+                    },
+                ],
+                "incomplete": False,
+            },
+        },
+    }
+
+
+def test_the_human_output_prints_the_dispute_items(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a disputed definition is printed alone, when another claim is printed
+    without its writer or the lead, when its body spans lines, passes 160 characters or
+    carries a control character to the terminal, or when the read that lists every
+    claim is named on no item or on more than the first."""
+    lead = (
+        'DISPUTED with definition/a (name "active%20user"): none is preferred, so show '
+        "both or ask which applies."
+    )
+    _answering(monkeypatch, {"results": [_disputed_hit()]})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    body = ("ninety days [2J " + "x" * 300)[:160]
+    assert capsys.readouterr().out.splitlines() == [
+        "  1 hit(s) for 'secret query text':",
+        "   1. definition/a  (sim=0.900)",
+        "      thirty days",
+        f"      - [definition/b by=agent:b] {lead} {body}"
+        " (every claim: memory.definitions.disputes)",
+        f"      - [definition/c by=unknown] {lead} (text not shown)",
+    ]
+    # A claim that is itself a hit is printed once: its excerpt starts with the lead.
+    other = {"memory_key": "definition/b", "content_excerpt": "ninety days", "similarity": 0.8}
+    _answering(monkeypatch, {"results": [_disputed_hit(), other]})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed[3:] == [
+        f"      - [definition/c by=unknown] {lead} (text not shown)"
+        " (every claim: memory.definitions.disputes)",
+        "   2. definition/b  (sim=0.800)",
+        f"      {lead} ninety days",
+    ]
+
+
+def test_json_agent_carries_use_guidance(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the envelope drops a hit's use guidance or changes it, or adds the
+    key to a hit that was served none."""
+    hit = _disputed_hit()
+    plain = {"memory_key": "mine", "content_excerpt": "my note", "similarity": 0.5}
+    _answering(monkeypatch, {"results": [hit, plain]})
+    assert shell._cmd_memory_search(_search_args(json_agent=True)) == 0
+    first, second = json.loads(capsys.readouterr().out)["results"]
+    assert first["use_guidance"] == hit["use_guidance"]
+    assert "use_guidance" not in second

@@ -139,6 +139,28 @@ is the `memory.get` that reads that row, naming its namespace, key and agent, an
 not `-` ([kinds](./memory/search-and-ask.md#kinds)). A shared row, a governed definition included, has none and ends
 with `[cut here]` alone.
 
+A definition whose name another live definition of the namespace holds with different text
+([using retrieved guidance](./memory/history-and-provenance.md#using-retrieved-guidance)) is followed by the other
+definitions its `use_guidance.definition_dispute` lists, one indented item each, inside its paragraph:
+`- [<other key> by=<writer>] <lead> <text>`. The item is data with its own writer, and its lead prefers no
+definition:
+
+| The object's `state`     | Lead                                                                                           |
+| ------------------------ | ---------------------------------------------------------------------------------------------- |
+| `alternatives`           | `ALTERNATIVE to <key> (name "<name>"): this one applies to <scope>, <key> applies to <scope>.` |
+| `allowed`                | `BOTH APPLY with <key> (name "<name>").`                                                       |
+| `suspected`, `confirmed` | `DISPUTED with <key> (name "<name>"): none is preferred, so show both or ask which applies.`   |
+
+`<key>` is the served definition's key, `<name>` the first name both hold, and `<scope>` what a definition declares
+it applies to (`team=<value>, product=<value>`, or `no declared scope`). Keys, names and scope values are
+percent-escaped, so stored text cannot close the label or add a writer. A definition served without its text reads
+`(text not shown)`. The first item of a text ends with `(every claim: memory.definitions.disputes)`, the read that
+lists every definition of the name. Another definition that is itself a hit is printed once, in its own place, and
+its text starts with the lead. In the block each line of an item's text is indented under the item, so a line of it
+starts neither an item nor a paragraph; on the plain hit lines of a later page the text is on one line, cut at 200
+characters. A token narrowed to one user or session is served no dispute object and so no item, and a definition
+whose dispute was not read (`dispute: unknown`) has none. The structured result keeps the object on the hit.
+
 The reading rule rides ahead of the block once per MCP session, then as a one-line pointer (every time for a client
 that sends no session id).
 
@@ -333,6 +355,20 @@ working memory, profile, pins or a guide change.
   entry of `memory_stack`, a `knowledge` passage and a `conversations` line name none. `code_state=`, `rev=` and the day are
   printed for a link that is not `fresh` ([memories linked to code](../concepts/memory.md#memories-linked-to-code)).
   The key is on the line once, in the citation; a key the label escapes also follows the text as `(#<key>)`.
+- A definition of the `memories` section whose dispute object lists other definitions
+  ([reading the memory section](#reading-the-memory-section)) is followed by each of them as a line of its own,
+  `- [memory:<namespace>/<other key> by=<writer>] <lead> <text>`, directly after the definition's line and never
+  under the definition's writer. These lines count in the section's budget and are dropped before the definition's
+  line is: one that does not fit is left out and the list goes on. A definition whose state is `suspected` or
+  `confirmed`, and whose other definitions are not all printed, ends with
+  `(disputed: other definitions of this name are not shown)`. Another definition that is itself a hit is printed
+  once, where it ranks, and its text starts with the lead. A printed other definition is a served row: the pack's
+  receipts name its version and hash, and the `use_guidance` list holds no entry for it. Under a memory search
+  that keeps reviewed rows only, a definition whose current text no person other than its writer attested is
+  listed without its text and the object reads `incomplete`
+  ([reviewed rows only](./memory/search-and-ask.md#reviewed-rows-only)). The startup pack with no `query` runs no
+  search and prints no such line; the `memory_stack`, `procedures`, `decisions` and `knowledge` sections print
+  none either.
 - A section that fails is empty; the pack still answers.
 - With `deadline_ms`, the sections have three quarters of it, counted from the request's arrival at the server, so
   the token check and the request's admission come out of their share. A section still running then is left out,

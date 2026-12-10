@@ -147,24 +147,44 @@ def _filter_not_applied(args: argparse.Namespace, data: dict[str, Any]) -> bool:
 
 
 def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None:
-    """The hits of the addressed namespace, numbered, each with its excerpt."""
+    """The hits of the addressed namespace, numbered, each with its excerpt. Under a
+    definition whose guidance carries a dispute object, one item per other claim: data
+    with its own writer, under a lead that prefers no claim, its body on one line. A
+    claim that is itself a hit is printed once: its excerpt starts with the lead."""
+    from server.memory.domain.context_layout import dispute_item_line, place_dispute_items
+
     if results:
         print(f"  {len(results)} hit(s) for {args.query!r}:")
     else:
         print(f"  (no hits in {_one_line(args.namespace)})")
-    for i, h in enumerate(results, 1):
+    disputes = [
+        (
+            str(h.get("memory_key") or "")
+            if (h.get("namespace") or args.namespace) == args.namespace
+            else "",
+            (h.get("use_guidance") or {}).get("definition_dispute"),
+        )
+        for h in results
+    ]
+    leads, under = place_dispute_items(disputes)
+    read_named = False
+    for i, (h, lead, claims) in enumerate(zip(results, leads, under, strict=True), 1):
         src = h.get("source", "fact")
         src_tag = "" if src == "fact" else f"[{src}] "
         key = h.get("memory_key", "")
         excerpt = (h.get("content_excerpt") or "").replace("\n", " ")[:160]
         sim = h.get("similarity", 0.0)
         print(f"  {i:2d}. {src_tag}{key}  (sim={sim:.3f})")
-        print(f"      {excerpt}")
+        print(f"      {lead + ' ' if lead else ''}{excerpt}")
+        for claim in claims:
+            item = dispute_item_line(claim, body_chars=160, read=not read_named)
+            print(f"      {_one_line(item)}")
+            read_named = True
 
 
 def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:
-    """One hit of the `--json-agent` envelope."""
-    return {
+    """One hit of the `--json-agent` envelope, with its use guidance as served."""
+    hit = {
         "memory_key": h.get("memory_key"),
         "content": h.get("content_excerpt"),
         "similarity": h.get("similarity"),
@@ -172,6 +192,9 @@ def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:
         "temporal_anchor": h.get("temporal_anchor", ""),
         "namespace": h.get("namespace", ""),
     }
+    if h.get("use_guidance") is not None:
+        hit["use_guidance"] = h["use_guidance"]
+    return hit
 
 
 def _one_line(text: object) -> str:
