@@ -236,7 +236,7 @@ async def _commit_missing(gitrepo: Any, git_dir: str, shas: tuple[str, ...]) -> 
     return False
 
 
-async def _lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> int:
+async def lag_between(gitrepo: Any, git_dir: str, since: str, until: str) -> int:
     """`commit_count_between`, remembered: the pair is immutable history."""
     key = (git_dir, since, until)
     hit = _lag_cache.get(key)
@@ -274,7 +274,7 @@ async def _clone_lags(
         # remembered per sha pair — a warm status costs one git call.
         marks = [(k, val(k)) for k in lags if val(k)]
         lag_counts = await asyncio.gather(
-            *(_lag_between(gitrepo, cfg.git_dir, wm, clone_head) for _, wm in marks)
+            *(lag_between(gitrepo, cfg.git_dir, wm, clone_head) for _, wm in marks)
         )
         for (name, _), n in zip(marks, lag_counts, strict=True):
             lags[name] = n

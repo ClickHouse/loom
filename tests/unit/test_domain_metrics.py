@@ -743,9 +743,16 @@ _INSTRUMENTS = {
 }
 
 
+# Observability modules that make no instrument and feed no gauge: genai.py stamps the
+# tenant keys on model-call spans through a loop variable.
+_SPAN_ONLY = {"server/observability/genai.py"}
+
+
 def test_no_module_that_makes_an_instrument_names_a_tenant_label_outside_a_span() -> None:
-    """Every module under server/ that creates a metric instrument names a tenant key only
-    as a span attribute (`span.set_attribute(key, ...)`), never in a metric's attributes."""
+    """Every module under server/ that creates a metric instrument, and every module under
+    server/observability/ (the gauge probes build their series' attributes there), names
+    a tenant key only as a span attribute (`span.set_attribute(key, ...)`), never in a
+    metric's attributes."""
     import ast
     from pathlib import Path
 
@@ -753,10 +760,12 @@ def test_no_module_that_makes_an_instrument_names_a_tenant_label_outside_a_span(
     found: list[str] = []
     modules = 0
     for path in sorted((root / "server").rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
         calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
         names = {getattr(c.func, "attr", getattr(c.func, "id", "")) for c in calls}
-        if not names & _INSTRUMENTS:
+        observability = rel.startswith("server/observability/") and rel not in _SPAN_ONLY
+        if not (names & _INSTRUMENTS or observability):
             continue
         modules += 1
         on_spans = {
@@ -770,6 +779,7 @@ def test_no_module_that_makes_an_instrument_names_a_tenant_label_outside_a_span(
                 and node.value in _TENANT_KEYS
                 and id(node) not in on_spans
             ):
-                found.append(f"{path.relative_to(root)}:{node.lineno} {node.value}")
+                found.append(f"{rel}:{node.lineno} {node.value}")
     assert modules >= 5
     assert found == []
+    assert all((root / rel).is_file() for rel in _SPAN_ONLY)

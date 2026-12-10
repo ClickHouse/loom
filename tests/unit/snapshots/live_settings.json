@@ -77,7 +77,6 @@
  "code_tier_failing_error_lag_commits",
  "code_tier_failing_warn_hours",
  "code_tier_failing_warn_passes",
- "code_tier_lags_max_age_s",
  "context_offload_max_bytes",
  "conversation_search_excerpt_chars",
  "conversation_search_min_similarity",

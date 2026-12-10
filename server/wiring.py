@@ -20,6 +20,7 @@ from __future__ import annotations
 def wire() -> None:
     from server.auth.directory import use_directory
     from server.code.app.index import tier_health
+    from server.code.app.index import tier_lags as tier_lag_rows
     from server.code.domain.index import repos, tier_lags
     from server.core.ch import add_insert_observer
     from server.core.datetimes import utc_now
@@ -82,8 +83,9 @@ def wire() -> None:
             ),
             code_tier_lag_counts=lambda states: tier_lags.lag_counts(
                 states,
+                tiers=tier_lag_rows.lag_tiers(),
                 now=utc_now(),
-                max_age_s=settings.code_tier_lags_max_age_s,
+                max_age_s=tier_lag_rows.max_age_s(),
                 stale_after=settings.code_stale_after_commits,
             ),
             code_tier_counts=lambda: tier_health.fleet_counts(),

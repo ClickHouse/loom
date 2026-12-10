@@ -1412,9 +1412,6 @@ class CodeSettings(BaseModel):
     # this many commits behind the fetched tip; the fetch tier, whose lag is unknown,
     # stays a warn.
     code_tier_failing_error_lag_commits: Annotated[int, LIVE] = Field(default=100, ge=1)
-    # A tier's lag on an entry is known while the ingest pass fetched the entry within
-    # this many seconds (its `clone_head` row); past it the lag reads as unmeasured.
-    code_tier_lags_max_age_s: Annotated[int, LIVE] = Field(default=1800, ge=1)
     # --- code.callers ---
     # code.callers/callees: a bare name with more distinct definitions than
     # this returns `ambiguous` + candidates instead of walking them all.

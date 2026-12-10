@@ -23,7 +23,7 @@
       "alert": {
         "name": "code tier lags unmeasured",
         "condition": "max(unmeasured_share) > 0.05 for 30m",
-        "why": "LoomCodeTierLagsUnmeasured at the chart's defaults: at least 5 entries in at least 3 orgs and more than 5% of the tier's entries (codeTierUnmeasuredRatio) have no lag counted against a fetch within LOOM_CODE_TIER_LAGS_MAX_AGE_S, so the behind tile cannot see them: the ingest pass falls behind its entries, their fetches fail, or nothing runs it. Check the code_ingest worker in /v1/admin/workers.status."
+        "why": "LoomCodeTierLagsUnmeasured at the chart's defaults: at least 5 entries in at least 3 orgs and more than 5% of the tier's entries (codeTierUnmeasuredRatio) have no lag counted against a fetch within two ingest passes, so the behind tile cannot see them: the ingest pass falls behind its entries, their fetches fail, or nothing runs it. Check the code_ingest worker in /v1/admin/workers.status."
       }
     },
     {

@@ -59,8 +59,10 @@ def _entry(
     return state
 
 
-def _counts(states: dict[tuple[str, str], Any]) -> dict[str, dict[str, int]]:
-    return tier_lags.lag_counts(states, now=NOW, max_age_s=1800, stale_after=5)
+def _counts(
+    states: dict[tuple[str, str], Any], tiers: tuple[str, ...] = tier_lags.LAG_TIERS
+) -> dict[str, dict[str, int]]:
+    return tier_lags.lag_counts(states, tiers=tiers, now=NOW, max_age_s=1800, stale_after=5)
 
 
 def test_an_entry_counts_behind_above_the_threshold_and_a_moved_mark_as_measured() -> None:
@@ -149,6 +151,41 @@ def test_a_frozen_compiler_mark_reads_further_behind_as_the_tip_moves() -> None:
         )
         state["status_snapshot"] = {"value": json.dumps({"compiler_tiers": [{"lag": 0}]})}
         assert tier_lags.known_lag(state, "scip_commit_py", NOW, 1800) == behind
+
+
+def test_only_the_tiers_counted_get_a_point() -> None:
+    state = _entry(
+        {"git_head": ("a1", 0), "scip_commit_go": ("g1", 90)},
+        {"git_head": "a1", "scip_commit_go": "g1"},
+        records={"go": {"state": "ok"}},
+    )
+    assert set(_counts({("o", "a"): state})) == {"ingest", "go"}
+    assert set(_counts({("o", "a"): state}, tiers=("ingest",))) == {"ingest"}
+    assert _counts({("o", "a"): state}, tiers=()) == {}
+
+
+def test_no_lag_is_counted_while_the_ingest_worker_is_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the ingest pass refreshes `clone_head` and counts lags: with it off every
+    entry would read unmeasured. A tier whose worker is off is left out too."""
+    from server.code.app.index.tier_lags import lag_tiers
+
+    assert lag_tiers() == frozenset(tier_lags.LAG_TIERS)
+    monkeypatch.setattr(settings, "code_scip_go_delta_enabled", False)
+    assert lag_tiers() == frozenset(tier_lags.LAG_TIERS) - {"go"}
+    monkeypatch.setattr(settings, "code_ingest_enabled", False)
+    assert lag_tiers() == frozenset()
+
+
+def test_a_lag_stays_known_for_two_ingest_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.code.app.index.tier_lags import max_age_s
+
+    monkeypatch.setattr(settings, "code_ingest_interval_seconds", 3600)
+    monkeypatch.setattr(settings, "code_ingest_max_pass_seconds", 900)
+    assert max_age_s() == 2 * (3600 + 900)
+    state = _entry({"git_head": ("a1", 9)}, {"git_head": "a1"}, fetched_s_ago=5000)
+    assert tier_lags.known_lag(state, "git_head", NOW, max_age_s()) == 9
 
 
 def _client(rows: list[tuple[Any, ...]], seen: list[tuple[str, Any]]) -> Any:

@@ -1571,11 +1571,6 @@ settings:
   # warn. [live]
   # code_tier_failing_error_lag_commits: 100
 
-  # A tier's lag on an entry is known while the ingest pass fetched the entry within
-  # this many seconds (its `clone_head` row); past it the lag reads as unmeasured.
-  # [live]
-  # code_tier_lags_max_age_s: 1800
-
   # --- code.callers ---
 
   # code.callers/callees: a bare name with more distinct definitions than this returns

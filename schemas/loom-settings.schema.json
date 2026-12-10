@@ -2618,12 +2618,6 @@
           "type": "integer",
           "description": "A code-index tier failing this many passes in a row is a `code_tier_failing` health problem (warn); fewer is a transient failure the next pass retries."
         },
-        "code_tier_lags_max_age_s": {
-          "default": 1800,
-          "minimum": 1,
-          "type": "integer",
-          "description": "A tier's lag on an entry is known while the ingest pass fetched the entry within this many seconds (its `clone_head` row); past it the lag reads as unmeasured."
-        },
         "code_trace_log_enabled": {
           "default": true,
           "type": "boolean",

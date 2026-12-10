@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.code.app.index import tier_health as recorder
+from server.code.app.index.tier_lags import max_age_s
 from server.code.domain.index import tier_health
 from server.observability.problems import HealthState, collect_problems
 from server.settings import settings
@@ -92,7 +93,7 @@ def test_the_lag_is_the_one_the_ingest_pass_counted(tier: str, lag: int) -> None
 
 def test_a_lag_counted_against_another_tip_or_a_stale_fetch_is_unknown() -> None:
     assert recorder._published_lag(_state(tip="d" * 40), "clang") == -1
-    stale = datetime.now(UTC) - timedelta(seconds=settings.code_tier_lags_max_age_s + 60)
+    stale = datetime.now(UTC) - timedelta(seconds=max_age_s() + 60)
     assert recorder._published_lag(_state(fetched=stale), "clang") == -1
 
 

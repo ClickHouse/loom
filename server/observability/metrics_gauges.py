@@ -718,15 +718,16 @@ _CODE_LAG_GAUGES: tuple[tuple[str, str, str, str], ...] = (
     (
         "loom.code.tiers_measured",
         "code_tiers_measured",
-        "Entries running a tier whose lag is known (fetched within "
-        "LOOM_CODE_TIER_LAGS_MAX_AGE_S and counted against that tip)",
+        "Entries running a tier whose lag is known (fetched within two ingest passes, "
+        "each LOOM_CODE_INGEST_INTERVAL_SECONDS plus LOOM_CODE_INGEST_MAX_PASS_SECONDS, "
+        "and counted against that tip)",
         "{entry}",
     ),
     (
         "loom.code.tiers_unmeasured",
         "code_tiers_unmeasured",
-        "Entries running a tier whose lag is not known: not fetched within "
-        "LOOM_CODE_TIER_LAGS_MAX_AGE_S, not counted yet, or a count that failed",
+        "Entries running a tier whose lag is not known: not fetched within two ingest "
+        "passes, not counted yet, or a count that failed",
         "{entry}",
     ),
     (
@@ -1141,8 +1142,8 @@ def register_state_gauges(
     cache, refreshed off the export thread, so the 3s export interval turns
     into neither CH load nor export timeouts.
 
-    `code_probe` feeds the fleet code-tier lag counts: two reads of the small
-    code_index_state table, on their own one-minute cache.
+    `code_probe` feeds the fleet code-tier lag counts and the stale-files count:
+    one read of the small code_index_state table, on its own one-minute cache.
     """
     try:
         cache = _TTLCache(30.0, ch_probe)

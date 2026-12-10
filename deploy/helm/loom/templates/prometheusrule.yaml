@@ -79,7 +79,7 @@ spec:
             severity: warning
           annotations:
             summary: {{ "{{ $value }} entries running the {{ $labels.tier }} code-index tier have no known lag" | quote }}
-            description: {{ "The ingest pass has not fetched them within LOOM_CODE_TIER_LAGS_MAX_AGE_S: it falls behind its entries, their fetches fail, or nothing runs it. Check the code_ingest worker in /v1/admin/workers.status." | quote }}
+            description: {{ "The ingest pass has not fetched them within two of its passes: it falls behind its entries, their fetches fail, or nothing runs it. Check the code_ingest worker in /v1/admin/workers.status." | quote }}
         - alert: LoomMemoryCodeLinksBehindRose
           expr: >-
             max(loom_memory_code_link_repos_behind) - max(loom_memory_code_link_repos_behind offset 1h)

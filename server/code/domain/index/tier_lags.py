@@ -1,20 +1,21 @@
 """How far each tier's watermark trails the tip the ingest pass last fetched.
 
-The ingest pass counts, right after each fetch, every watermark's first-parent distance
-to the tip it fetched and keeps the counts in one `tier_lags` state row per entry
-(`server.code.app.index.tier_lags`). A lag is known while that row's tip is the entry's
-`clone_head`, the `clone_head` row (rewritten on every fetch) is recent, and the
-watermark is still the one counted from; a watermark that moved since is advancing, so
-it reads 0 until the next pass counts it again. Pure: the ingest pass writes the row,
-and the `code_tier_failing` problem and the fleet tier gauges read it.
+The ingest pass counts, after each fetch and again at the end of its work on the entry,
+every watermark's first-parent distance to the tip it fetched and keeps the counts in
+one `tier_lags` state row per entry (`server.code.app.index.tier_lags`). A lag is known
+while that row's tip is the entry's `clone_head`, the `clone_head` row (rewritten on
+every fetch) is recent, and the watermark is still the one counted from; a watermark
+that moved since (a compiler tier between ingest passes) is advancing, so it reads 0
+until the next pass counts it again. Pure: the ingest pass writes the row, and the
+`code_tier_failing` problem and the fleet tier gauges read it.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
 
 from server.code.domain.index.state import IndexState
 from server.code.domain.index.tier_health import (
@@ -104,40 +105,36 @@ def runs_tier(state: IndexState, tier: str) -> bool:
 def lag_counts(
     states: dict[tuple[str, str], IndexState],
     *,
+    tiers: Collection[str],
     now: datetime,
     max_age_s: float,
     stale_after: int,
 ) -> dict[str, dict[str, int]]:
-    """Per tier the deployment runs: the entries behind (known lag above `stale_after`),
-    measured (lag known) and unmeasured (lag unknown), and the distinct orgs behind and
-    unmeasured, each over the entries running the tier with no tenant-owned failing
-    record on it. `states` holds the configured local entries' state rows."""
-    out: dict[str, dict[str, Any]] = {}
+    """Per tier of `tiers` the deployment runs: the entries behind (known lag above
+    `stale_after`), measured (lag known) and unmeasured (lag unknown), and the distinct
+    orgs behind and unmeasured, each over the entries running the tier with no
+    tenant-owned failing record on it. `states` holds the configured local entries'
+    state rows."""
+    out: dict[str, dict[str, int]] = {}
+    behind_orgs: dict[str, set[str]] = {}
+    unmeasured_orgs: dict[str, set[str]] = {}
     for (org, _ns), state in states.items():
         for tier in LAG_TIERS:
-            if not runs_tier(state, tier):
+            if tier not in tiers or not runs_tier(state, tier):
                 continue
-            counts = out.setdefault(
-                tier, {"behind": 0, "measured": 0, "unmeasured": 0, "bo": set(), "uo": set()}
-            )
+            counts = out.setdefault(tier, {"behind": 0, "measured": 0, "unmeasured": 0})
             if tenant_failing(state, tier):
                 continue
             lag = known_lag(state, WATERMARK_FOR_TIER[tier], now, max_age_s)
             if lag < 0:
                 counts["unmeasured"] += 1
-                counts["uo"].add(org)
+                unmeasured_orgs.setdefault(tier, set()).add(org)
                 continue
             counts["measured"] += 1
             if lag > stale_after:
                 counts["behind"] += 1
-                counts["bo"].add(org)
-    return {
-        tier: {
-            "behind": c["behind"],
-            "measured": c["measured"],
-            "unmeasured": c["unmeasured"],
-            "behind_orgs": len(c["bo"]),
-            "unmeasured_orgs": len(c["uo"]),
-        }
-        for tier, c in out.items()
-    }
+                behind_orgs.setdefault(tier, set()).add(org)
+    for tier, counts in out.items():
+        counts["behind_orgs"] = len(behind_orgs.get(tier, ()))
+        counts["unmeasured_orgs"] = len(unmeasured_orgs.get(tier, ()))
+    return out

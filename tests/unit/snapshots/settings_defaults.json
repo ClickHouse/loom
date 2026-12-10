@@ -464,7 +464,6 @@
  "code_tier_failing_error_lag_commits": 100,
  "code_tier_failing_warn_hours": 3.0,
  "code_tier_failing_warn_passes": 3,
- "code_tier_lags_max_age_s": 1800,
  "code_trace_log_enabled": true,
  "code_unit_risk_max_age_s": 864000,
  "code_vector_tables": "",
