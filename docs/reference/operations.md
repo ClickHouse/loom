@@ -722,7 +722,7 @@ Fields for every `org` op: [operations/org.md](operations/org.md).
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`org.create`](operations/org.md#orgcreate) | Create an active org, on the first cell under a router, with a one-time owner claim. | platform_admin | idempotent | hidden | yes |
+| [`org.create`](operations/org.md#orgcreate) | Create an active org with a one-time owner claim, under a router on the open cell with the most room. | platform_admin | idempotent | hidden | yes |
 | [`org.get`](operations/org.md#orgget) |  | platform_admin | idempotent | hidden |  |
 | [`org.list`](operations/org.md#orglist) |  | platform_admin | idempotent | hidden |  |
 | [`org.model_calls`](operations/org.md#orgmodel_calls) | The org's current setting; enabled and unlocked when it was never set. | org_admin | idempotent | no |  |
