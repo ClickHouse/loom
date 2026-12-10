@@ -109,24 +109,31 @@ _DIFF_SIDE_RE = re.compile(r"^/*[ab]/")
 def _identifier_mismatch(a: str, b: str) -> bool:
     """Whether two canonical names are different identifiers that the character
     ratio cannot tell apart: names whose numbers differ (`v1.11.0`, `v1.1.10`)
-    or two paths whose segments differ (`app/decision.py`, `app/decisions.py`).
-    Separators inside a segment other than a dot, leading slashes and a diff's
-    `a/` or `b/` side only spell one path another way."""
+    or whose paths differ (`app/decision.py`, `app/decisions.py`). A word holding
+    a slash or a dot is a path: two such words in one place must be one path, so
+    the words around them keep their typo merges (`ci/cd pipline for node.js`),
+    and names of unequal word counts that both hold one are compared whole
+    (`my notes.txt`, `my_notes.txt`). Separators inside a segment other than a
+    dot, leading slashes and a diff's `a/` or `b/` side only spell one path
+    another way."""
 
     if _DIGIT_RUN_RE.findall(a) != _DIGIT_RUN_RE.findall(b):
         return True
-    if not (_is_path(a) and _is_path(b)):
-        return False
+    words_a, words_b = a.split(), b.split()
+    if len(words_a) != len(words_b):
+        return any(map(_is_path, words_a)) and any(map(_is_path, words_b)) and _paths_differ(a, b)
+    return any(
+        _is_path(x) and _is_path(y) and _paths_differ(x, y)
+        for x, y in zip(words_a, words_b, strict=True)
+    )
+
+
+def _is_path(word: str) -> bool:
+    return "/" in word or "." in word
+
+
+def _paths_differ(a: str, b: str) -> bool:
     return not _segment_spellings(a) & _segment_spellings(b)
-
-
-def _is_path(canon: str) -> bool:
-    """One word holding a slash or a dot (`app/decision.py`, `config.json`), or a
-    longer name holding both (`program files/northwind/config.json`); a slash or a
-    dot alone in a longer name is prose (`ci/cd pipeline`, `node.js runtime`)."""
-    if " " in canon:
-        return "/" in canon and "." in canon
-    return "/" in canon or "." in canon
 
 
 def _segment_spellings(canon: str) -> set[tuple[str, ...]]:
@@ -514,11 +521,13 @@ async def resolve_entities_for_write(
 
     now = naive_utc_now()
     insert_rows: list[dict[str, Any]] = []
+    resolved: dict[str, str] = {}
     for decision in decisions:
         if not decision.mention_text:
             continue
         existing = by_mention.get(decision.mention_text) or {}
-        canonical = redirects.get(decision.canonical_text, decision.canonical_text)
+        canonical = _redirected(decision, redirects)
+        resolved[decision.mention_text] = canonical
         insert_rows.append(
             {
                 "org": org,
@@ -577,11 +586,17 @@ async def resolve_entities_for_write(
             )
         except Exception:  # noqa: BLE001 — a failed map write must not fail the ingest
             pass
-    return {
-        d.mention_text: redirects.get(d.canonical_text, d.canonical_text)
-        for d in decisions
-        if d.mention_text
-    }
+    return resolved
+
+
+def _redirected(decision: EntityResolutionDecision, redirects: dict[str, str]) -> str:
+    """The decision's canonical after a flip moved its cluster, unless the identifier
+    guard refuses the new one: two names that each spell the old canonical can still
+    be two files (`a/b/x.py` and `x.py` both spell `b/x.py`)."""
+    target = redirects.get(decision.canonical_text, decision.canonical_text)
+    return (
+        decision.canonical_text if _identifier_mismatch(decision.mention_text, target) else target
+    )
 
 
 async def lookup_canonical_entities(

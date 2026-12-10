@@ -157,6 +157,10 @@ def test_short_name_guard_allows_long_token_typos() -> None:
             "modules/processing/configuration/server.config.py",
             "modules/processing/configuration/serverconfig.py",
         ),
+        ("c: program files northwind config.json", "c: program files northwind configs.json"),
+        ("meeting notes final.docx", "meeting notes finals.docx"),
+        ("team meeting notes.txt", "team_meeting_note.txt"),
+        ("server/memory/app/decision.py", "server memory app decisions.py"),
     ],
     ids=[
         "path-segment",
@@ -170,6 +174,10 @@ def test_short_name_guard_allows_long_token_typos() -> None:
         "moved-slash",
         "moved-dot",
         "dot-in-file-name",
+        "windows-path",
+        "spaced-file-name",
+        "respelled-file-name",
+        "slashes-for-spaces",
     ],
 )
 def test_identifier_guard_keeps_different_paths_and_numbers_apart(mention, candidate) -> None:
@@ -195,6 +203,7 @@ def test_identifier_guard_keeps_different_paths_and_numbers_apart(mention, candi
         ("type-check", "typecheck"),
         ("ci/cd pipline", "ci/cd pipeline"),
         ("client/server architecure", "client/server architecture"),
+        ("ci/cd pipline for node.js", "ci/cd pipeline for node.js"),
     ],
     ids=[
         "diff-side",
@@ -208,6 +217,7 @@ def test_identifier_guard_keeps_different_paths_and_numbers_apart(mention, candi
         "separator",
         "slash-in-prose",
         "slash-in-prose-words",
+        "slash-and-dot-in-prose",
     ],
 )
 def test_identifier_guard_allows_spelling_variants(mention, candidate) -> None:
@@ -395,6 +405,88 @@ async def test_flipped_cluster_keeps_a_row_the_identifier_guard_refuses(monkeypa
             "mention_text": old,
             "canonical_text": variant,
             "confidence": owner.entity_similarity(old, variant),
+            "strategy": "fuzzy",
+            "evidence_count": 1,
+            "updated_at": now,
+            "tombstoned_at": None,
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_flip_in_the_same_write_keeps_a_member_the_identifier_guard_refuses(
+    monkeypatch,
+) -> None:
+    """Both diff sides of `b/<path>` spell it, but the a-side of `b/<path>` and
+    `<path>` are two files: when one write flips the cluster to `<path>`, the
+    a-side keeps its canonical, in the stored row and in the returned map."""
+    from datetime import datetime
+
+    from server.memory.app import entity_resolution as owner
+
+    created, now = datetime(2024, 1, 2), datetime(2025, 1, 2)
+    canonical = "b/server/memory/app/config.py"
+    a_side, flipped = "a/b/server/memory/app/config.py", "server/memory/app/config.py"
+    ch = StubCH()
+    ch.query_all_returns.append(
+        [
+            {
+                "mention_text": canonical,
+                "canonical_text": canonical,
+                "confidence": 1.0,
+                "evidence_count": 1,
+                "created_at": created,
+            },
+            {
+                "mention_text": flipped,
+                "canonical_text": canonical,
+                "confidence": 0.98,
+                "evidence_count": 3,
+                "created_at": created,
+            },
+            {
+                "mention_text": a_side,
+                "canonical_text": canonical,
+                "confidence": 0.98,
+                "evidence_count": 0,
+                "created_at": created,
+            },
+        ]
+    )
+    monkeypatch.setattr(owner, "naive_utc_now", lambda: now)
+
+    resolved = await owner.resolve_entities_for_write(
+        ch, org="clickhouse", namespace="private-agent", entity_texts=[flipped, a_side]
+    )
+
+    assert resolved == {flipped: flipped, a_side: canonical}
+    common = {"org": "clickhouse", "namespace": "private-agent", "created_at": created}
+    assert ch.insert_calls[0][1] == [
+        {
+            **common,
+            "mention_text": a_side,
+            "canonical_text": canonical,
+            "confidence": 0.98,
+            "strategy": "existing",
+            "evidence_count": 1,
+            "updated_at": now,
+            "tombstoned_at": None,
+        },
+        {
+            **common,
+            "mention_text": flipped,
+            "canonical_text": flipped,
+            "confidence": 1.0,
+            "strategy": "self",
+            "evidence_count": 4,
+            "updated_at": now,
+            "tombstoned_at": None,
+        },
+        {
+            **common,
+            "mention_text": canonical,
+            "canonical_text": flipped,
+            "confidence": owner.entity_similarity(canonical, flipped),
             "strategy": "fuzzy",
             "evidence_count": 1,
             "updated_at": now,
