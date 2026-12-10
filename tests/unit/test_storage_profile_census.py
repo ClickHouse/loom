@@ -50,7 +50,9 @@ def _job(root: Path) -> dict:
 def named_in_job(root: Path) -> tuple[set[str], set[str]]:
     """The files the job's steps name whole, and the `path::name` node ids they name."""
     lines = (line for step in _job(root)["steps"] for line in step.get("run", "").splitlines())
-    text = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+    # Bash ignores a word starting with `#` and the rest of its line. A folded `>-` step
+    # reaches here as one line, so a comment in it hides every path after it.
+    text = "\n".join(re.sub(r"(^|\s)#.*", "", line) for line in lines)
     files, node_ids = set(), set()
     for path, name in _NAMED.findall(text):
         if name:
@@ -203,9 +205,13 @@ class _Function:
     def read(
         cls, node: ast.FunctionDef | ast.AsyncFunctionDef, marks: dict[str, ast.AST]
     ) -> _Function:
-        # A decorator naming a module-level mark, `@PG_ONLY`, skips as the mark does.
+        # A decorator naming a module-level mark, `@PG_ONLY` or `marks=PG_ONLY` in a
+        # parametrized row, skips as the mark does.
         named = [
-            marks[d.id] for d in node.decorator_list if isinstance(d, ast.Name) and d.id in marks
+            marks[n.id]
+            for d in node.decorator_list
+            for n in ast.walk(d)
+            if isinstance(n, ast.Name) and n.id in marks
         ]
         authority, dsn = _skips([node, *named])
         calls, attribute_calls = set(), set()
@@ -522,6 +528,17 @@ _CASES = {
         """,
         "case",
     ),
+    "dsn_else_skip": (
+        """
+        import os, pytest
+        def test_x():
+            if os.environ.get("LOOM_PG_DSN"):
+                pass
+            else:
+                pytest.skip("LOOM_PG_DSN not set")
+        """,
+        "whole",
+    ),
     "clickhouse_else_skip": (
         """
         import pytest
@@ -543,6 +560,17 @@ _CASES = {
         def test_x():
             pass
         def test_clickhouse():
+            pass
+        """,
+        "case",
+    ),
+    "parametrized_named_mark": (
+        """
+        import pytest
+        from server.core import pg
+        PG_ONLY = pytest.mark.skipif(not pg.enabled(), reason="needs the Postgres authority")
+        @pytest.mark.parametrize("x", [pytest.param(1, marks=PG_ONLY), 2])
+        def test_x(x):
             pass
         """,
         "case",
@@ -662,4 +690,21 @@ def test_a_case_named_by_node_id_is_covered(tmp_path, shape):
 
 def test_a_whole_file_named_by_one_node_id_is_reported(tmp_path):
     root = _tree(tmp_path, _CASES["own_database"][0], ["tests/integration/test_x.py::test_x"])
+    assert missing_files(root) == ["tests/integration/test_x.py"]
+
+
+def test_a_path_after_a_comment_in_a_folded_step_is_not_named(tmp_path):
+    root = _tree(tmp_path, _CASES["own_database"][0], [])
+    workflow = f"""
+        jobs:
+          {JOB}:
+            steps:
+              - run: >-
+                  pytest -q
+                  tests/integration/test_pg_shared.py
+                  # tests/integration/test_x.py
+                  tests/integration/test_x.py::test_x
+    """
+    (root / ".github/workflows/ci.yml").write_text(textwrap.dedent(workflow))
+    assert named_in_job(root) == ({"tests/integration/test_pg_shared.py"}, set())
     assert missing_files(root) == ["tests/integration/test_x.py"]

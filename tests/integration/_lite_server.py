@@ -560,7 +560,7 @@ def _stop(process: subprocess.Popen[bytes] | None) -> None:
 
 def suite_base(environ: dict[str, str]) -> dict[str, str]:
     """The caller's environment without its stores, storage mode or settings files, plus
-    the suite's: both processes start from it."""
+    the suite's: every process the run starts begins from it."""
     stores = ("LOOM_CH_", "LOOM_PG_", "LOOM_ROUTER_PG_")
     base = {k: v for k, v in environ.items() if not k.startswith(stores)}
     for name in ("LOOM_STORAGE", "LOOM_CHDB_PATH", "LOOM_BASE_URL", "LOOM_STORAGE_AUTHORITY"):
