@@ -6080,6 +6080,8 @@ export interface KnowledgeSourceWorker {
   last_synced_at?: string | null;
   requested_at?: string | null;
   resources?: string[] | null;
+  source_id?: string | null;
+  team_access?: boolean | null;
 }
 
 export type WorkerMode = "live" | "snapshot" | "selected_refresh";
@@ -6728,12 +6730,14 @@ export interface KnowledgeSourceWorkerPreviewInput {
   team_access?: boolean;
   /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
   selection: ResourceIdentity[];
+  /** The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry). Every other field must be the source's own; */
+  replaces?: string | null;
 }
 
 export type ReaderPolicy = "owner_only" | "current_team_access";
 
 export interface KnowledgeSourceWorkerPreviewOutput {
-  /** `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overlo */
+  /** `ok` carries the preview; `denied`: the caller cannot register it here, the account cannot read every resource, or `replaces` names no source of the caller's wi */
   status: "ok" | "denied" | "name_taken" | "overloaded" | "timeout" | "unavailable";
   /** Who reads through the source: `owner_only`, the caller alone; `current_team_access`, also each member who links their own account. */
   reader_policy?: ReaderPolicy | null;
@@ -6749,6 +6753,16 @@ export interface KnowledgeSourceWorkerPreviewOutput {
   evidence?: string | null;
   /** Unix seconds when the evidence expires; register before. */
   expires_at?: number | null;
+  /** With `replaces`: resources the new selection adds. */
+  adds?: number | null;
+  /** With `replaces`: resources the new selection drops. */
+  removes?: number | null;
+  /** With `replaces`: resources both selections hold. */
+  keeps?: number | null;
+  /** With `replaces`: whether each member who linked the source must link it again, which a team source's replacement asks. */
+  team_links_end?: boolean | null;
+  /** With `replaces`: stored copies the new selection does not hold, which the source's next turn removes. */
+  retiring?: number | null;
 }
 
 export interface KnowledgeSourceWorkerProfilesInput {
@@ -6813,6 +6827,8 @@ export interface KnowledgeSourceWorkerRegisterInput {
   team_access?: boolean;
   /** The exact resources the source reads, in order: 1 to 240 distinct ids. */
   selection: ResourceIdentity[];
+  /** The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry). Every other field must be the source's own; */
+  replaces?: string | null;
   /** The preview's `fingerprint`. */
   fingerprint: string;
   /** The preview's `evidence`. */
@@ -6820,12 +6836,16 @@ export interface KnowledgeSourceWorkerRegisterInput {
 }
 
 export interface KnowledgeSourceWorkerRegisterOutput {
-  /** `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded` */
+  /** `ok` carries the source; `stale`: the preview no longer holds, its evidence expired or the source changed since, so preview again; `name_taken`: a source holds  */
   status: "ok" | "denied" | "name_taken" | "stale" | "overloaded" | "unavailable";
-  /** The new source's ID on `ok`. */
+  /** The source's ID on `ok`: the held one for a replacement. */
   source_id?: string | null;
-  /** The new source's name on `ok`. */
+  /** The source's name on `ok`. */
   name?: string | null;
+  /** With `replaces`, what the change does to the stored copies: `retiring` (the next turn removes `retiring` of them), `kept` or `none` (nothing is stored). */
+  copies?: string | null;
+  /** With `replaces`: stored copies the new selection does not hold. */
+  retiring?: number | null;
 }
 
 export interface KnowledgeSourceWorkerUnlinkInput {

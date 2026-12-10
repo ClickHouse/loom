@@ -34005,6 +34005,10 @@ pub struct KnowledgeSourceWorker {
     pub requested_at: Option<String>,
     #[serde(default = "default_knowledge_source_worker_resources")]
     pub resources: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_worker_source_id")]
+    pub source_id: Option<String>,
+    #[serde(default = "default_knowledge_source_worker_team_access")]
+    pub team_access: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36175,6 +36179,16 @@ pub struct WorkerPreviewOutput {
     pub evidence: Option<String>,
     #[serde(default = "default_worker_preview_output_expires_at")]
     pub expires_at: Option<Integer>,
+    #[serde(default = "default_worker_preview_output_adds")]
+    pub adds: Option<Integer>,
+    #[serde(default = "default_worker_preview_output_removes")]
+    pub removes: Option<Integer>,
+    #[serde(default = "default_worker_preview_output_keeps")]
+    pub keeps: Option<Integer>,
+    #[serde(default = "default_worker_preview_output_team_links_end")]
+    pub team_links_end: Option<bool>,
+    #[serde(default = "default_worker_preview_output_retiring")]
+    pub retiring: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36244,6 +36258,12 @@ pub struct WorkerPreviewInput {
     )]
     pub team_access: Option<bool>,
     pub selection: Vec<ResourceIdentity>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub replaces: Option<Option<String>>,
 }
 impl WorkerPreviewInput {
     pub fn new(
@@ -36265,6 +36285,7 @@ impl WorkerPreviewInput {
             interval_seconds: None,
             team_access: None,
             selection,
+            replaces: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -36285,6 +36306,14 @@ impl WorkerPreviewInput {
     }
     pub fn team_access(mut self, team_access: bool) -> Self {
         self.team_access = Some(team_access);
+        self
+    }
+    pub fn replaces(mut self, replaces: impl Into<String>) -> Self {
+        self.replaces = Some(Some(replaces.into()));
+        self
+    }
+    pub fn replaces_null(mut self) -> Self {
+        self.replaces = Some(None);
         self
     }
     pub async fn send(
@@ -36457,6 +36486,10 @@ pub struct WorkerRegisterOutput {
     pub source_id: Option<String>,
     #[serde(default = "default_worker_register_output_name")]
     pub name: Option<String>,
+    #[serde(default = "default_worker_register_output_copies")]
+    pub copies: Option<String>,
+    #[serde(default = "default_worker_register_output_retiring")]
+    pub retiring: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36516,6 +36549,12 @@ pub struct WorkerRegisterInput {
     )]
     pub team_access: Option<bool>,
     pub selection: Vec<ResourceIdentity>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub replaces: Option<Option<String>>,
     pub fingerprint: String,
     pub evidence: String,
 }
@@ -36532,6 +36571,7 @@ impl WorkerRegisterInput {
             interval_seconds: None,
             team_access: None,
             selection: required.selection,
+            replaces: None,
             fingerprint: required.fingerprint,
             evidence: required.evidence,
         }
@@ -36554,6 +36594,14 @@ impl WorkerRegisterInput {
     }
     pub fn team_access(mut self, team_access: bool) -> Self {
         self.team_access = Some(team_access);
+        self
+    }
+    pub fn replaces(mut self, replaces: impl Into<String>) -> Self {
+        self.replaces = Some(Some(replaces.into()));
+        self
+    }
+    pub fn replaces_null(mut self) -> Self {
+        self.replaces = Some(None);
         self
     }
     pub async fn send(
@@ -81045,6 +81093,12 @@ fn default_knowledge_source_worker_requested_at() -> Option<String> {
 fn default_knowledge_source_worker_resources() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_worker_source_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_team_access() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_worker() -> Option<KnowledgeSourceWorker> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -81338,6 +81392,21 @@ fn default_worker_preview_output_evidence() -> Option<String> {
 fn default_worker_preview_output_expires_at() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_worker_preview_output_adds() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_preview_output_removes() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_preview_output_keeps() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_preview_output_team_links_end() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_preview_output_retiring() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_worker_profiles_output_profiles() -> Vec<WorkerProfileChoice> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -81348,6 +81417,12 @@ fn default_worker_register_output_source_id() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_worker_register_output_name() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_register_output_copies() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worker_register_output_retiring() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_suites_get_output_revision() -> Integer {

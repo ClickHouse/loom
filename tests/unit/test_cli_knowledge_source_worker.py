@@ -254,6 +254,96 @@ def test_register_sends_the_preview_fingerprint_and_evidence(
     assert "selected" not in sent["body"] and "status" not in sent["body"]
 
 
+SOURCE = "3b0c9e1a-7d2f-4a6b-8c5d-9e0f1a2b3c4d"
+PREVIEWED = {"status": "ok", "fingerprint": "cd" * 32, "evidence": "sealed"}
+
+
+def _previewed(tmp_path: Path) -> str:
+    path = tmp_path / "preview.json"
+    path.write_text(json.dumps(PREVIEWED), encoding="utf-8")
+    return str(path)
+
+
+def test_replaces_is_sent_on_the_preview_and_the_registration(
+    tmp_path: Path, posted: Server
+) -> None:
+    """Fails when either command drops `--replaces`: the server would then check the
+    name as a new source's and answer `name_taken`. Without the flag the field is not
+    sent."""
+    selection = _selection(tmp_path)
+    assert _run([*_source_argv("worker-preview", selection), "--replaces", SOURCE]) == 0
+    argv = [*_source_argv("worker-register", selection), "--preview-file", _previewed(tmp_path)]
+    assert _run([*argv, "--replaces", SOURCE]) == 0
+    assert _run(_source_argv("worker-preview", selection)) == 0
+    preview, register, plain = posted
+    assert preview["body"]["replaces"] == register["body"]["replaces"] == SOURCE
+    assert register["body"]["fingerprint"] == "cd" * 32
+    assert "replaces" not in plain["body"]
+
+
+def test_the_preview_prints_the_counts_and_the_team_sentence(
+    tmp_path: Path, posted: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a replacement's preview leaves out how many resources it adds, removes
+    and keeps, how many stored copies go, or that the members link again; when those
+    lines reach stdout, which `--preview-file` reads as JSON; or when the registration
+    words `retiring` as the removal of every copy."""
+    change = {"adds": 2, "removes": 1, "keeps": 3, "retiring": 1}
+    posted.answer = {**PREVIEWED, **change, "team_links_end": True}
+    argv = [*_source_argv("worker-preview", _selection(tmp_path)), "--replaces", SOURCE]
+    assert _run(argv) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out) == posted.answer
+    assert out.err.splitlines() == [
+        "Adds 2, removes 1, keeps 3; 1 stored copies will be removed.",
+        "Members who linked this source must link it again.",
+    ]
+    posted.answer = {**PREVIEWED, **change, "team_links_end": False}
+    assert _run(argv) == 0
+    assert capsys.readouterr().err.splitlines() == [
+        "Adds 2, removes 1, keeps 3; 1 stored copies will be removed."
+    ]
+    register = [*_source_argv("worker-register", _selection(tmp_path)), "--replaces", SOURCE]
+    register += ["--preview-file", _previewed(tmp_path)]
+    sentences = {
+        "retiring": "1 stored copies will be removed; the rest are kept.",
+        "kept": "Stored copies are kept.",
+        "none": "Nothing is stored for this source.",
+    }
+    for word, sentence in sentences.items():
+        posted.answer = {"status": "ok", "copies": word, "retiring": int(word == "retiring")}
+        assert _run(register) == 0
+        out = capsys.readouterr()
+        assert json.loads(out.out) == posted.answer and out.err.splitlines() == [sentence]
+
+
+@pytest.mark.parametrize("command", ["worker-preview", "worker-register"])
+def test_a_denied_replacement_says_only_the_selection_changes(
+    tmp_path: Path, posted: Server, capsys: pytest.CaptureFixture[str], command: str
+) -> None:
+    """Fails when a refused replacement prints the bare status: `denied` must say that
+    every field but the selection is the source's own, `name_taken` that the server
+    does not replace selections, and neither line is printed without `--replaces`."""
+    argv = _source_argv(command, _selection(tmp_path))
+    if command == "worker-register":
+        argv += ["--preview-file", _previewed(tmp_path)]
+    op = "knowledge.source." + command.replace("-", "_")
+    said = {
+        "denied": "Only the selection changes: the worker, profile, connection, mode, "
+        "interval and team access must be the source's own.",
+        "name_taken": "The server that answered does not replace selections yet. Try again.",
+    }
+    for status, line in said.items():
+        posted.answer = {"status": status}
+        assert _run([*argv, "--replaces", SOURCE]) == 1
+        assert capsys.readouterr().err.splitlines() == [f"{op} → {status}", line]
+        assert _run(argv) == 1
+        assert capsys.readouterr().err.splitlines() == [f"{op} → {status}"]
+    posted.answer = {"status": "stale"}
+    assert _run([*argv, "--replaces", SOURCE]) == 1
+    assert capsys.readouterr().err.splitlines() == [f"{op} → stale"]
+
+
 def test_register_reads_the_preview_from_stdin(
     tmp_path: Path, posted: Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:

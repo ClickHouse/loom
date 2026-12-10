@@ -7493,6 +7493,8 @@ type KnowledgeSourceWorker struct {
 	LastSyncedAt         Optional[string]   `json:"last_synced_at,omitempty"`
 	RequestedAt          Optional[string]   `json:"requested_at,omitempty"`
 	Resources            Optional[[]string] `json:"resources,omitempty"`
+	SourceID             Optional[string]   `json:"source_id,omitempty"`
+	TeamAccess           Optional[bool]     `json:"team_access,omitempty"`
 }
 
 // KnowledgeSourceWorkerAccountsInput is the request to knowledge.source.worker_accounts.
@@ -16842,6 +16844,7 @@ type WorkerPreviewInput struct {
 	IntervalSeconds Optional[int64]    `json:"interval_seconds,omitempty"`
 	TeamAccess      *bool              `json:"team_access,omitempty"`
 	Selection       []ResourceIdentity `json:"selection"`
+	Replaces        Optional[string]   `json:"replaces,omitempty"`
 }
 
 // WorkerPreviewOutput is a model used by Loom operations.
@@ -16858,6 +16861,11 @@ type WorkerPreviewOutput struct {
 	Fingerprint  Optional[string]       `json:"fingerprint,omitempty"`
 	Evidence     Optional[string]       `json:"evidence,omitempty"`
 	ExpiresAt    Optional[int64]        `json:"expires_at,omitempty"`
+	Adds         Optional[int64]        `json:"adds,omitempty"`
+	Removes      Optional[int64]        `json:"removes,omitempty"`
+	Keeps        Optional[int64]        `json:"keeps,omitempty"`
+	TeamLinksEnd Optional[bool]         `json:"team_links_end,omitempty"`
+	Retiring     Optional[int64]        `json:"retiring,omitempty"`
 }
 
 // WorkerProfileChoice is a model used by Loom operations.
@@ -16910,6 +16918,7 @@ type WorkerRegisterInput struct {
 	IntervalSeconds Optional[int64]    `json:"interval_seconds,omitempty"`
 	TeamAccess      *bool              `json:"team_access,omitempty"`
 	Selection       []ResourceIdentity `json:"selection"`
+	Replaces        Optional[string]   `json:"replaces,omitempty"`
 	Fingerprint     string             `json:"fingerprint"`
 	Evidence        string             `json:"evidence"`
 }
@@ -16923,6 +16932,8 @@ type WorkerRegisterOutput struct {
 	Status      string             `json:"status"`
 	SourceID    Optional[string]   `json:"source_id,omitempty"`
 	Name        Optional[string]   `json:"name,omitempty"`
+	Copies      Optional[string]   `json:"copies,omitempty"`
+	Retiring    Optional[int64]    `json:"retiring,omitempty"`
 }
 
 // WorkerUnlinkInput is a model used by Loom operations.

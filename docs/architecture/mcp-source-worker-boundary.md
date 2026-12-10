@@ -566,6 +566,53 @@ row. A worker source counts with connected sources, as a source on a person's ow
 toward the namespace's and the person's quotas. Both refuse tokens restricted to one user or
 session.
 
+### Replacing a selection
+
+The owner of a registration changes which resources it holds with the same two operations
+and one more field, `replaces`: the ID of the source, which `knowledge.source.list` and
+`knowledge.source.inspect` answer as `worker.source_id` to the owner alone, with
+`worker.team_access`. The source keeps its ID, its owner and its creation time, so an owner
+erasure whose cutoff covered the registration still covers it, and the copies of the
+resources that stay are not read again. Only the selection changes: the worker, the profile,
+the account, the mode, the interval and team access must be the source's own, and a change
+of any of them is a removal and a new registration.
+
+With `replaces`, the preview mints no source ID and checks neither the free name nor a
+source quota, since the name is held and no source is added. It checks the collection and
+the erasure ledger as a registration does and reads the active source of that name. The row
+must decode as a source worker's registration, its ID must equal `replaces`, its owner must
+be the caller's verified subject, and its worker, profile digest, connection ID, mode,
+`interval_seconds` and team access must equal the request's. Anything else answers `denied`,
+the word a name that holds no source gets, so a caller who does not own the source, an
+administrator included, learns nothing about it. The proof then runs for the held source ID
+at the selection generation after the held one, and each of its authority checks reads the
+registration again: one written since answers `denied`. The plan must equal the held
+registration in every field but the selection generation, so an approval or an account
+whose generation moved since the registration is not taken up by an edit; that too is
+`denied`. A paused source's plan is paused. The answer adds `adds`, `removes` and `keeps`
+(how many resource ids the new selection adds to, takes from and shares with the held one),
+`team_links_end` (true for a team source: a member's link is bound to the selection
+generation, so each member links again with `knowledge.source.worker_link`) and `retiring`
+(how many stored copies the new selection does not hold; 0 for a `live` source and for a
+collection without a mirror).
+
+The registration takes the same `replaces`, fingerprint and evidence. Under the source
+lease it answers `stale` when the evidence is for another source ID than `replaces`, and
+`denied` when the held source fails the preview's checks. Evidence for the held generation
+whose selection is the held one is the same registration sent again: it answers `ok` as the
+first time and writes nothing. Evidence for any generation but the one after the held one
+is `stale`: another replacement landed. Inside the authority transaction the plan is
+confirmed against the held source's ID, the next generation and its pause flag, so a source
+paused, resumed or otherwise written since the preview fails the fingerprint and answers
+`stale`. The write is one new version of the row through the one writer of an active worker
+row, with the plan's registration and selection and the held ID, creation time and creator.
+The answer carries the held `source_id` and `name`, `retiring` and `copies`: `retiring` when
+stored copies fall outside the new selection, `kept` when none does and at least one is
+stored, `none` when nothing is stored. Nothing is queued: the source's next turn retires
+those copies ([Stored copies and refresh](#stored-copies-and-refresh)). A stored copy's read
+grant of the generation before the change is refused by the binding check of its
+confirmation, and a member's link of that generation by the team read's own check.
+
 ### The registration's access rule
 
 `knowledge.source.list` and `knowledge.source.inspect` state who reads a registration in
@@ -691,7 +738,13 @@ call these eight operations on a running server with the CLI's token, as an SDK 
 ([CLI reference](../reference/cli.md)). Each prints the answer as JSON and exits 1 when
 its `status` is not `ok`. The preview and the registration read the selection from a
 JSON file (`--selection-file`), and the registration reads the fingerprint and evidence
-from the preview's saved answer (`--preview-file`). The CLI sends no session protection
+from the preview's saved answer (`--preview-file`). Both take `--replaces <source id>` to
+replace the selection of the caller's own source; the answer stays JSON on stdout, and
+stderr adds the preview's counts ("Adds 2, removes 1, keeps 3; 1 stored copies will be
+removed.", and for a team source "Members who linked this source must link it again."), the
+registration's sentence for its `copies` word, and for a refusal why: `denied` says that
+only the selection changes, and `name_taken` that the server that answered does not replace
+selections. The CLI sends no session protection
 declaration, so the server answers these commands `denied`, as it answers any caller
 that does not declare one.
 
@@ -787,8 +840,30 @@ count against the pass's mirror document bound, each taking its place before it 
 giving it back when no document arrives, so the copies in flight never spend more than the
 bound has left; checks count against its time alone, so a worker source's turn still starts
 once other mirrored sources have used up the bound, and only its due copies wait for a pass
-with room. A copy's address is fixed by its source ID and its resource, and a registration's
-selection never changes, so every stored copy belongs to a selected resource.
+with room. A copy's address is fixed by its source ID and its resource.
+
+A selection changes only through a new verified preview, by its owner, and the source keeps
+its ID ([Replacing a selection](#replacing-a-selection)). Two things follow from a selection
+that is fixed between replacements: every stored copy belongs to a selected resource, and a
+copy's address is stable. Both still hold. The address is the source ID's and the
+resource's, and a replacement keeps the ID. Every stored copy is a selected one again once
+the turn that follows a replacement has swept: before anything else, and without the worker
+or the directory, that turn lists every live copy the sync wrote under the source's tag and
+retires each one whose address is not a selected resource's, reading the registration again
+before each retirement. The sweep runs when the registration's selection generation is above
+one and the mirror sync state's `worker_selection_swept` is not that generation, so a source
+whose selection was never replaced pays no read for it and a replaced one lists its copies
+once. It spends no place in the document bound; out of the pass's time it marks `pass bound
+reached` and records nothing, so the next turn lists the copies still stored, and only a
+sweep that reached the end records the generation. A resource both selections hold keeps its
+copy, its address and its entry in the state (`copied_at`, `verified_at`), so no read is made
+for it. An added resource has no copy and no wait, so the same turn reads it. A removed
+resource's entry is dropped, since the state keeps selected resources only. A paused source
+takes no turn: its removed copies are retired by the first turn after it is resumed, and
+none of its copies is served meanwhile. Until the sweep, a removed resource's copy is still
+stored and served to its owner. A turn that read the registration before a replacement
+writes nothing after it: each write, each retirement and the turn's state are refused once
+the registration is read again and differs.
 
 Capacity: within the mirrored phase of each `knowledge_source_sync` pass, which native
 mirrored sources share, a process runs up to `knowledge_source_worker_turn_concurrency`

@@ -1558,10 +1558,11 @@ Preview a worker source on the caller's linked account; nothing is written.
 | `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
 | `team_access` | `bool` | `False` | Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
+| `replaces` | `UUID \| None` | `None` | The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'denied', 'name_taken', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overloaded` (another selection check on the worker runs in this process, or the… |
+| `status` | `Literal['ok', 'denied', 'name_taken', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the preview; `denied`: the caller cannot register it here, the account cannot read every resource, or `replaces` names no source of the caller's with these fields; `name_taken`: a source holds the name; `overloaded` (another… |
 | `reader_policy` | `ReaderPolicy \| None` | Who reads through the source: `owner_only`, the caller alone; `current_team_access`, also each member who links their own account. |
 | `stores_copy` | `bool \| None` | Whether Loom stores a copy. |
 | `disclosure` | `str \| None` | What the mode reads and keeps. |
@@ -1569,6 +1570,11 @@ Preview a worker source on the caller's linked account; nothing is written.
 | `fingerprint` | `str \| None` | What the registration will be; send it to register. |
 | `evidence` | `str \| None` | Opaque proof of the selection check; send it to register. |
 | `expires_at` | `int \| None` | Unix seconds when the evidence expires; register before. |
+| `adds` | `int \| None` | With `replaces`: resources the new selection adds. |
+| `removes` | `int \| None` | With `replaces`: resources the new selection drops. |
+| `keeps` | `int \| None` | With `replaces`: resources both selections hold. |
+| `team_links_end` | `bool \| None` | With `replaces`: whether each member who linked the source must link it again, which a team source's replacement asks. |
+| `retiring` | `int \| None` | With `replaces`: stored copies the new selection does not hold, which the source's next turn removes. |
 
 ## `knowledge.source.worker_profiles`
 
@@ -1607,14 +1613,17 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
 | `team_access` | `bool` | `False` | Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
+| `replaces` | `UUID \| None` | `None` | The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry). |
 | `fingerprint` | `str` | required | The preview's `fingerprint`. |
 | `evidence` | `str` | required | The preview's `evidence`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'denied', 'name_taken', 'stale', 'overloaded', 'unavailable']` | `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded`: another change to the collection's sources is running, or a writer holds the… |
-| `source_id` | `UUID \| None` | The new source's ID on `ok`. |
-| `name` | `str \| None` | The new source's name on `ok`. |
+| `status` | `Literal['ok', 'denied', 'name_taken', 'stale', 'overloaded', 'unavailable']` | `ok` carries the source; `stale`: the preview no longer holds, its evidence expired or the source changed since, so preview again; `name_taken`: a source holds the name; `overloaded`: another change to the collection's sources is running… |
+| `source_id` | `UUID \| None` | The source's ID on `ok`: the held one for a replacement. |
+| `name` | `str \| None` | The source's name on `ok`. |
+| `copies` | `str \| None` | With `replaces`, what the change does to the stored copies: `retiring` (the next turn removes `retiring` of them), `kept` or `none` (nothing is stored). |
+| `retiring` | `int \| None` | With `replaces`: stored copies the new selection does not hold. |
 
 ## `knowledge.source.worker_unlink`
 
