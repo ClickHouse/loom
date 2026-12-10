@@ -12,6 +12,7 @@ import urllib.error
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,7 +31,7 @@ from server.cli._transcripts import format_bytes, parse_jsonl_session
 if TYPE_CHECKING:
     from datetime import datetime
 
-    from server.cli._local_sessions import SessionFile
+    from server.cli._local_sessions import LocalSession, SessionFile
     from server.cli._transcript_exports import ExportTurn
 
 
@@ -728,6 +729,40 @@ def _extracted_by_others(
 _RETENTION_MARGIN = timedelta(hours=1)
 
 
+def _session_to_import(
+    run: _LocalRun, file: SessionFile
+) -> tuple[int, LocalSession | None, _ThreadState | None]:
+    """The session and what its thread holds, or None for a session with nothing to
+    import: no turns, or one another agent logged, which is left to it."""
+    from server.cli._local_sessions import load_session
+
+    sess = load_session(file)
+    if sess is None:
+        return 0, None, None
+    ids = [t.msg_id for t in sess.turns]
+    code, state = _thread_state(run, file.session_id)
+    if code != 0 or state is None:
+        return code, None, None
+    if state.peer_count and (not state.held & set(ids) or set(ids) <= state.held):
+        run.captured += 1
+        return 0, None, None
+    code, state.deleted = _deleted_turns(run, file.session_id, ids)
+    if code != 0:
+        return code, None, None
+    return 0, sess, state
+
+
+def _pending_turns(turns: Sequence[ExportTurn], marked: str) -> list[ExportTurn]:
+    """The turns after the window end this importer marked last. A prompt still waiting
+    for its reply is left out: it waits, unwritten, to be extracted with it."""
+    ids = [t.msg_id for t in turns]
+    pending = list(turns[ids.index(marked) + 1 :] if marked in ids else turns)
+    replied = max((i for i, t in enumerate(pending) if t.role == "assistant"), default=-1)
+    if any(t.role == "user" for t in pending[replied + 1 :]):
+        pending = pending[: replied + 1]
+    return pending
+
+
 def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     """Import one session's turns and queue each extraction window once.
 
@@ -746,43 +781,27 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     nor extracted; a window with no other turn to write is left out whole, so no
     run queues it.
     """
-    from server.cli._local_sessions import extraction_windows, load_session, window_messages
+    from server.cli._local_sessions import extraction_windows, window_messages
     from server.cli._transcript_exports import redact_head
 
-    sess = load_session(file)
-    if sess is None:
-        return 0
+    code, sess, state = _session_to_import(run, file)
+    if sess is None or state is None:
+        return code
     thread_id = file.session_id
-    ids = [t.msg_id for t in sess.turns]
-    code, state = _thread_state(run, thread_id)
-    if code != 0 or state is None:
-        return code
-    if state.peer_count and (not state.held & set(ids) or set(ids) <= state.held):
-        run.captured += 1
-        return 0
-    code, state.deleted = _deleted_turns(run, thread_id, ids)
-    if code != 0:
-        return code
-    pending = list(sess.turns[ids.index(state.marked) + 1 :] if state.marked in ids else sess.turns)
-    # A prompt still waiting for its reply waits, unwritten, to be extracted with it.
-    replied = max((i for i, t in enumerate(pending) if t.role == "assistant"), default=-1)
-    if any(t.role == "user" for t in pending[replied + 1 :]):
-        pending = pending[: replied + 1]
+    pending = _pending_turns(sess.turns, state.marked)
     if not pending:
         return 0
     code, covered = _extracted_by_others(run, thread_id, sess.turns)
     if code != 0:
         return code
-    cutoff = state.retention_cutoff
-
-    def redact(text: str, n: int) -> str:
-        return redact_head(text, n, token=run.token)
+    redact = partial(redact_head, token=run.token)
 
     def left_out(t: ExportTurn) -> bool:
         # The server's cutoff bounds age; a deleted turn, and any other refusal,
         # leaves out that turn alone.
         if t.msg_id in state.deleted or t.msg_id in run.tally.refused:
             return True
+        cutoff = state.retention_cutoff
         return cutoff is not None and t.ts is not None and t.ts < cutoff + _RETENTION_MARGIN
 
     def write(turns: Sequence[ExportTurn], metadata: dict[str, Any] | None = None) -> int:
@@ -804,7 +823,10 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
 
     written_before = run.tally.written
     windows = extraction_windows(pending, redact)
+    carry: list[ExportTurn] = []  # a window too little to extract, joined to the next
     for n, window in enumerate(windows, 1):
+        window = [*carry, *window]
+        carry = []
         fresh = [
             t
             for t in window
@@ -812,8 +834,11 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
         ]
         if not fresh:
             continue  # stored already, deleted, or past retention
-        if n == len(windows) and mine(window) and not window_messages(mine(window), redact):
-            break  # too little yet: it waits, unwritten, for the turns that follow
+        if mine(window) and not window_messages(mine(window), redact):
+            if n == len(windows):
+                break  # too little yet: it waits, unwritten, for the turns that follow
+            carry = window
+            continue
         *head, last = fresh
         code = write(head)
         if code != 0 or run.tally.logging_disabled:
@@ -823,6 +848,12 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
             code = _queue_window(run, file, msgs)
             if code != 0:
                 return code  # the window's mark stays unwritten: a rerun queues it
+        elif mine(window):
+            # The server refused turns of it: too little is left, so it is not marked.
+            if n == len(windows):
+                break
+            carry = window
+            continue
         code = write([last], {_WINDOW_END: window[-1].msg_id})
         if code != 0 or run.tally.logging_disabled:
             return code
@@ -998,6 +1029,58 @@ def _discover_local_projects(args: argparse.Namespace) -> int:
     return 0
 
 
+def _import_session_file(
+    args: argparse.Namespace,
+    base: str,
+    headers: dict[str, str],
+    org: str,
+    thread_id: str,
+    turns: list[dict[str, str]],
+    msg_ids: list[str],
+) -> int:
+    """A Claude Code or Codex `.jsonl` through `conversation.import`: each turn keeps
+    its own time and the `imported` class, and a turn already stored counts as skipped."""
+    from server.cli._transcript_exports import (
+        ExportTurn,
+        normalize_turn_timestamps,
+        parse_iso_ts,
+    )
+
+    stamped = normalize_turn_timestamps(
+        [
+            ExportTurn(
+                role=t["role"],
+                content=t["content"],
+                msg_id=msg_ids[i],
+                ts=parse_iso_ts(t.get("timestamp") or None),
+            )
+            for i, t in enumerate(turns)
+        ],
+        None,
+    )
+    tally = _ImportTally()
+    code = _import_turns(
+        stamped,
+        base=base,
+        headers=headers,
+        identity={"org": org, "namespace": args.namespace, "agent": args.agent},
+        thread_id=thread_id,
+        token=headers["Authorization"].removeprefix("Bearer "),
+        tally=tally,
+        clip=False,
+    )
+    if code != 0:
+        return code
+    if tally.logging_disabled:
+        print(f"recording is disabled on {args.namespace}; stopped after {tally.written} turn(s)")
+        return 0
+    print(
+        f"✓ ingested {tally.written} turns into thread {thread_id} on {args.namespace} "
+        f"({tally.skipped} skipped)"
+    )
+    return 0
+
+
 def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
     """Read a chat history file or local sessions and POST each turn to the server.
 
@@ -1085,7 +1168,12 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
         session = parse_jsonl_session(src)
         if session is not None:
             turns = [
-                {"role": t.role, "content": redact_secrets(t.content, token)} for t in session.turns
+                {
+                    "role": t.role,
+                    "content": redact_secrets(t.content, token),
+                    "timestamp": t.timestamp,
+                }
+                for t in session.turns
             ]
     elif suffix == ".json":
         raw = src.read_text(encoding="utf-8")
@@ -1161,6 +1249,8 @@ def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
         "Content-Type": "application/json",
         "Authorization": f"Bearer {token}",
     }
+    if suffix == ".jsonl":
+        return _import_session_file(args, base, headers, org, thread_id, turns, msg_ids)
     # No conversation.create — append works against an unknown thread_id;
     # the thread row is implicit. One append per turn, fail-fast.
     written = 0

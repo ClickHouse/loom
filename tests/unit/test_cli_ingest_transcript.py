@@ -470,6 +470,62 @@ def test_jsonl_file_ingest_redacts_secrets_in_outgoing_body(
     assert "tail_backslash" not in sent
 
 
+def test_jsonl_file_ingest_is_an_import_that_counts_only_stored_turns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A session `.jsonl` goes through conversation.import with the `imported` class and
+    each turn's own time; a re-run stores nothing and says so."""
+    ops: list[str] = []
+    bodies: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    class _Answer:
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self._payload = payload
+
+        def __enter__(self) -> _Answer:
+            return self
+
+        def __exit__(self, *_: Any) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return json.dumps(self._payload).encode()
+
+    def urlopen(req: Any, timeout: float = 0) -> _Answer:
+        ops.append(req.full_url.rsplit("/v1/", 1)[1])
+        body = json.loads(req.data)
+        bodies.append(body)
+        key = (body["thread_id"], body["msg_id"])
+        duplicate = key in seen
+        seen.add(key)
+        return _Answer({"stored": True, "reason": "duplicate" if duplicate else ""})
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    src = tmp_path / "sess.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {
+                "type": role,
+                "sessionId": "s-imp",
+                "cwd": "/tmp/p",
+                "timestamp": f"2026-11-03T10:00:0{i}Z",
+                "message": {"role": role, "content": f"turn {i} says something useful"},
+            }
+            for i, role in enumerate(("user", "assistant"))
+        ],
+    )
+    assert shell._cmd_ingest_transcript(_args(src, token="tok-12345678")) == 0
+    assert "ingested 2 turns" in capsys.readouterr().out
+    assert set(ops) == {"conversation.import"}
+    assert [b["source_class"] for b in bodies] == ["imported", "imported"]
+    assert [b["ts"][:19] for b in bodies] == ["2026-11-03T10:00:00", "2026-11-03T10:00:01"]
+
+    assert shell._cmd_ingest_transcript(_args(src, token="tok-12345678")) == 0
+    assert "ingested 0 turns" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "content",
     [

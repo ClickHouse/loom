@@ -668,7 +668,7 @@ def test_a_session_past_retention_is_not_extracted(
     _claude_fixture(tmp_path)
     server.import_reason = "deleted"
     assert _run(monkeypatch, "--yes") == 0
-    assert "2 turns skipped" in capsys.readouterr().out
+    assert "1 turns skipped" in capsys.readouterr().out
     assert server.extracts == []
 
 
@@ -1143,6 +1143,29 @@ def test_a_short_tail_padded_by_turns_another_agent_extracted_waits(
     assert _run(monkeypatch, "--yes") == 0
     assert server.extracts == []
     assert server.imports == []
+
+
+def test_a_window_left_too_little_by_another_agents_batch_joins_the_next(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The plugin's batch sent all of the first window but its first turn: the turn is
+    too little to extract alone, so the window is not marked past it, and it is
+    extracted with the next window's turns."""
+    _long_session(tmp_path, 400)
+    # t000..t199 are at or before 00:03:19; the batch holds the newest 199 of them.
+    server.queued.append(
+        server.batch("claude-code", "sess-long", "2026-10-01T00:03:19Z", count=199)
+    )
+    assert _run(monkeypatch, "--yes") == 0
+    [batch] = server.extracts
+    sent = [m["content"] for m in batch["messages"]]
+    assert sent[0] == "turn 0 of the long session about caching"
+    assert len(sent) == 201
+    assert sent[-1] == "turn 399 of the long session about caching"
+    assert len(server.stored["ingest-cli"]) == 400
+
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.extracts) == 1
 
 
 def test_a_wildcard_agent_is_refused(

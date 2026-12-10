@@ -251,7 +251,10 @@ last `LOOM_CONVERSATION_TITLER_WINDOW_HOURS` (168) with at least
 
 `loom ingest-transcript --namespace NS --file session.md` reads a Markdown file with
 alternating `# user` / `# assistant` sections, or a JSON array of `{role, content}`,
-and appends each turn (`--dry-run` counts them; `--thread-id` sets a stable id).
+and appends each turn (`--dry-run` counts them; `--thread-id` sets a stable id). A Claude
+Code or Codex `.jsonl` goes through `conversation.import` instead, redacted, with each
+turn's own timestamp and `source_class` `imported`; a turn already stored is counted as
+skipped, so a rerun stores nothing.
 
 The same command backfills the Claude Code and Codex sessions on this machine.
 `loom ingest-transcript --discover` lists the projects under `~/.claude/projects` and
@@ -284,8 +287,9 @@ rewound fork stay out. The command names the matched projects and asks before se
   carrying the window's end in its metadata, and a rerun resumes after the newest
   mark: a window whose queueing failed is queued again, a finished session queues
   nothing, and turns a session gained after its import are queued in new windows. A
-  closing window with too little to extract, and a closing prompt with no reply yet,
-  are not written, so a later run stores and extracts them with the turns that follow.
+  window left with too little to extract joins the next window; the closing window, and
+  a closing prompt with no reply yet, are not written, so a later run stores and
+  extracts them with the turns that follow.
 - Each session goes into its own thread, the id the plugins log it under, so
   `--thread-id` is refused with `--project`. `--agent` must name one agent, not `-` or
   `*`: the import reads its own turns and the ones other agents stored apart.
