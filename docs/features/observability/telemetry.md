@@ -260,6 +260,8 @@ no effect on retrieval limits or response content.
 `response_tokens` estimates the serialized handler result as JSON characters divided
 by four. It measures a different quantity from source or lesson characters and can
 differ from the MCP-rendered response size. Neither measure is a provider invoice.
+A zero lesson count does not distinguish a disabled read, no matches, an inaccessible
+scope or an enrichment failure; use the request arguments and enrichment span as well.
 
 A successful `context.pack` row carries the size of its pack in `args`:
 
@@ -276,8 +278,6 @@ integer) and `pack_sections` (a map of section name to tokens, without a pair th
 cut); both are `null` on a row of another operation and on a pack row that holds no size.
 The dashboard's Flow page shows the median `out_pack_tokens` of an agent's packs in a
 namespace over seven days.
-A zero lesson count does not distinguish a disabled read, no matches, an inaccessible
-scope or an enrichment failure; use the request arguments and enrichment span as well.
 
 Code spans record exclusive stage milliseconds in `out_stage_ms` when the request
 has no response stage partition. The ledger includes spans after the retrieval

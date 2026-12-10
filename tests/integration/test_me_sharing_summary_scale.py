@@ -1,6 +1,6 @@
-"""The Flow summary's per-agent read over real event rows: the `context.pack` rows it now
+"""The Flow summary's per-agent read over real event rows: the `context.pack` rows it
 reads add the size of an agent's packs to its row and change no count, and reading them
-costs at most a fifth more over 100,000 events."""
+costs at most the larger of a fifth and 25 ms more over 100,000 events."""
 
 from __future__ import annotations
 
@@ -148,8 +148,8 @@ async def test_the_summary_over_100k_events_stays_within_a_fifth_of_before(
     """Fails when, over 100,000 event rows of one organization of which one in twenty
     is a pack row, the statement the route builds takes more than a fifth longer than
     the statement without the pack predicate and aggregates (the fastest of nine runs
-    each by `system.query_log`, the run a busy machine disturbed least, with 25 ms of
-    slack for a statement of a few milliseconds)."""
+    each by `system.query_log`, the run a busy machine disturbed least; the bound is the
+    larger of a fifth and 25 ms more)."""
     from server.core.ch import get_client, query_tag
 
     namespaces = [f"ns-{n}" for n in range(4)]
