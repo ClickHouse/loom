@@ -4057,9 +4057,9 @@ class MemorySearchSettings(BaseModel):
     # namespace. A guard, not a tuning knob: set well above what one person
     # holds, so it bounds a runaway sweep rather than trimming normal ones.
     memory_search_fanout_max_namespaces: Annotated[int, LIVE] = Field(default=32, ge=1)
-    # Seconds memory.search's reranker endpoint (a named endpoint of rerank_endpoints_json,
-    # or builtin:cohere) may take to answer; past it the search keeps its input order and
-    # says so in `degraded`. builtin:openai is an LLM call and waits llm_request_timeout_s.
+    # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
+    # builtin:cohere or builtin:openai) may take to answer, connect included; past it the
+    # search keeps its input order and says so in `degraded`.
     memory_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
     # Places a search hit moves down within the served results when its linked code
     # changed, was not found again or is gone (0 moves nothing).
@@ -4203,10 +4203,12 @@ class MemorySearchSettings(BaseModel):
     memory_search_floor_mode: Annotated[
         Literal["readmit", "ids_only", "drop"], CaseFolded, LIVE
     ] = "readmit"
-    # Per-attempt bound (seconds) on the query embedding; after the retries
-    # the search answers 503 EMBED_TIMEOUT. 0 = unbounded.
+    # Per-attempt bound (seconds) on every embed a search makes. After the retries the query
+    # embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion
+    # phrase, date-difference operand) drops its leg, and an entity's embed drops that
+    # entity's boost. 0 = unbounded.
     memory_search_embed_bound_s: Annotated[float, LIVE] = 2.5
-    # Retries of a query embedding after a timed-out first attempt, each bounded by
+    # Retries of a search's embed after a timed-out first attempt, each bounded by
     # `memory_search_embed_bound_s`.
     memory_search_embed_bound_retries: Annotated[int, LIVE] = 1
     # A query of at most this many words embeds each all-lowercase word of 4+

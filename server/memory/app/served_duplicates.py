@@ -9,8 +9,9 @@ This module is the read-side rule: a search window carries no `duplicate`
 row unless the call asks (`include_duplicates`); the duplicate's canonical
 takes its slot when it is active and not already in the pool, disclosed as
 `resolved_from`; memory.list skips them; memory.get keeps returning the
-exact row and names the canonical. The status of a row is read from
-`loom.memory`, not from the search leg's mirror: older duplicates carry
+exact row and names the canonical. The status of a row is read from the
+memory authority's head (`loom.memory_current` under Postgres, `loom.memory`
+under ClickHouse), never from the search leg's mirror: older duplicates carry
 `active` in `memory_embeddings`, so the leg's own predicate — tightened here as
 well — cannot see them. Both lookups stay inside the request's read scope: a
 canonical another user (or session) owns is treated as gone, never named.
@@ -21,9 +22,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from server.core import pg
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.domain.search_types import RowKey, hit_row_key, names_row, record_row_key
+from server.memory.store import pg_memory
 from server.memory.store.dedup import CanonicalRow, DuplicateStatus
 from server.observability import degradations
 
@@ -126,7 +129,10 @@ async def hide_pool_duplicates(ctx: Any) -> None:
 
         # a fact hit whose leg read no identity is not judged
         rows = [hit_row_key(h, ns_default) for h in facts if names_row(h)]
-        found = await memory_repo.status_by_rows(input.org, rows, scope=scope)
+        if pg.enabled():
+            found = await pg_memory.duplicate_status(input.org, rows, scope=scope)
+        else:
+            found = await memory_repo.status_by_rows(input.org, rows, scope=scope)
         truth: _Truth = {record_row_key(r): r for r in found}
     except Exception as e:  # noqa: BLE001 — hiding is a filter, never a failure
         degradations.partial("memory.search", "duplicates_unhidden", e)

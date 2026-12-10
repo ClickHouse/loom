@@ -14,6 +14,7 @@ import pytest
 
 from server.core import pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.memory.domain.search_types import RowKey
 from server.memory.store import pg_memory
 
 NUL = "a\x00b"
@@ -140,6 +141,47 @@ async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) 
     # Search serves only unexpired heads it may show; the check of a writer reads them all.
     assert ("rejected" in sql) is servable
     assert await pg_memory.chunk_heads("o", []) == {}
+
+
+_DUP_ROWS = [
+    RowKey("n", "a", "u", "s", "k2"),
+    RowKey("n", "a", "u", "s2", "k1"),
+    RowKey("n", "a", "v", "s", "k1"),
+    RowKey("n", "a", "u", "s", "k2"),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scope, narrowed",
+    [
+        (WHOLE_NAMESPACE, ""),
+        (OWN_USER, " AND user_id = $7"),
+        (OWN_SESSION, " AND user_id = $7 AND session_id = $8"),
+    ],
+)
+async def test_duplicate_status_reads_each_row_once_on_its_exact_key(
+    fake: _PG, scope: ReadFilters, narrowed: str
+) -> None:
+    fake.rows = [
+        {**dict(zip(RowKey._fields, _DUP_ROWS[0], strict=True)), "row_status": "duplicate"},
+        {**dict(zip(RowKey._fields, _DUP_ROWS[1], strict=True)), "row_status": "active"},
+    ]
+    found = await pg_memory.duplicate_status("o", _DUP_ROWS, scope=scope)
+    assert [(f.memory_key, f.status) for f in found] == [("k2", "duplicate"), ("k1", "active")]
+    sql, args = fake.only()
+    assert list(zip(*args[:6], strict=True)) == [("o", *r) for r in sorted(set(_DUP_ROWS))]
+    assert pg_memory._EXACT_KEYS in sql
+    assert sql.endswith("WHERE c.row->>'tombstoned_at' IS NULL" + narrowed)
+
+
+@pytest.mark.asyncio
+async def test_duplicate_status_sends_nothing_for_rows_it_cannot_hold(fake: _PG) -> None:
+    rows = [RowKey("n", "a", "u", "s", ""), RowKey("n", NUL, "u", "s", "k")]
+    assert await pg_memory.duplicate_status("o", rows, scope=OWN_USER) == []
+    assert await pg_memory.duplicate_status(NUL, [_DUP_ROWS[0]], scope=OWN_USER) == []
+    assert await pg_memory.duplicate_status("o", [], scope=WHOLE_NAMESPACE) == []
+    assert fake.calls == []
 
 
 @pytest.mark.asyncio
