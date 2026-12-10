@@ -2098,7 +2098,9 @@ its isolation lives in ClickHouse:
   takes away the views a user is not to read before it writes the scope rows, grants last,
   reads an existing user's views back and takes away any that another grant gave
   meanwhile, so a step that fails leaves fewer views or a narrower scope than the command
-  named, never a view or a namespace it did not name. A
+  named, never a view or a namespace it did not name. Two grants of one user at once are
+  the exception: each writes the scope rows from the scope it read, so both sets of
+  namespaces can stay granted until the next `grant`. A
   grant that names no view gives a new user the five views
   other than the runs view and leaves an existing user's views as they are; it refuses a
   user whose views it cannot read.

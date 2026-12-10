@@ -286,7 +286,10 @@ loom sql-access revoke --user acme_bi
   did not name. A view the user keeps is read over the new scope from the scope write on,
   as it is when the command succeeds. When the views read back are not the ones
   named, because another `grant` of the same user ran meanwhile, the command takes away
-  the views it did not name and exits 2: run it again. When a step after a new password
+  the views it did not name and exits 2: run it again. Two grants of one user at once
+  that name different namespaces can leave both sets of namespaces granted, read through
+  the views the user is left with, until `grant` is run again: run the grants of one user
+  one after the other. When a step after a new password
   fails, `grant` says so; run it again with
   `--rotate --views` and the names it prints.
 - `list` prints each scope row with the user's views in a fourth column. The column reads

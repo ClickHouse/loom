@@ -9,7 +9,9 @@ the views the user no longer reads, then writes the rows that stay and go in
 one insert, then grants, then reads the views back and takes away any that
 another grant gave meanwhile; a revocation takes the rows away before the user
 goes. A step that fails leaves fewer views or a narrower scope than the command
-named, never a view or a namespace it did not name.
+named, never a view or a namespace it did not name. Two grants of one user at
+once are the exception: each writes the scope rows from the scope it read, so
+both sets of namespaces can stay granted until the next grant.
 """
 
 from __future__ import annotations
