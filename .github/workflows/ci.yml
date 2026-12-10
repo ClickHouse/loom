@@ -1756,9 +1756,13 @@ jobs:
       # target branch's tip can carry a newer migration by the time the run starts.
       - name: Mixed-version gate
         run: python scripts/gates/mixed_version.py --require --base HEAD~1
-      # v1.3.0 checks the analyst version before probing retired relations.
+      # v1.3.0 checks the analyst version before probing retired relations. Head creates
+      # the schema here (--schema-from-head): v1.3.0's migrations set the block-number
+      # columns with MODIFY SETTING, which the resolved ClickHouse release can refuse, and
+      # a published tag cannot change. The step checks that the published build serves
+      # beside head on head's schema, not that it installs on an empty ClickHouse.
       - name: Published build event-view compatibility
-        run: python scripts/gates/mixed_version.py --require --base 47b479dcdae4c089aef2690428fa4c9a8f54554c
+        run: python scripts/gates/mixed_version.py --require --base 47b479dcdae4c089aef2690428fa4c9a8f54554c --schema-from-head
 
   sdk-rust:
     needs: validate-ref
