@@ -128,7 +128,7 @@ meter alone.
 After a rollback to a build without the meter, nothing writes meter rows until a build with
 it serves again, and the meter's metrics and its alerts go silent with the processes that
 exported them: those days fail the check above
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 169).
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 171).
 
 ## Size
 
