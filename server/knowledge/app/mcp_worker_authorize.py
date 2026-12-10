@@ -26,7 +26,7 @@ from server.auth.oauth_store import PENDING_TTL, token_id
 from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError
 from server.core.errors import ValidationError as RequestRefused
-from server.core.shielded import drain_waits_for, finish_cleanup
+from server.core.shielded import drain_waits_for, finish_cleanup, held
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app.mcp_worker_approval import (
     WorkerSetupRefused,
@@ -67,7 +67,10 @@ _CLEANUP_WAIT_SECONDS = 0.2  # not a setting: the wait between two of them
 # waits 5 seconds for the writes a cancelled request left running, the audit row among
 # them, and its cancellation can arrive once the cleanup is running.
 _CLEANUP_SECONDS = 3.0  # not a setting: inside the shutdown's wait for writes
-# What the cleanup gives Postgres to revoke Loom's own row; the rest is the worker's.
+# How long the cleanup waits for Postgres to revoke Loom's own row. The wait ends then
+# whatever the revocation's transaction is doing, and the rest of the bound is the
+# worker's. A row Postgres did not revoke stays active with its token deleted until its
+# owner disconnects it, and the worker refuses a read through it.
 _ROW_SECONDS = 1.0  # not a setting: a share of the cleanup's bound
 
 _Name = Annotated[str, StringConstraints(min_length=1, max_length=255)]
@@ -303,19 +306,29 @@ async def _still_current(authority: EnrollmentAuthority, account: enrollment.Acc
 async def _revoke_row(
     account: enrollment.AccountKey, until: float, origin: enrollment.WriteOrigin
 ) -> None:
-    """Revoke `account`'s row at generation 1, within `_ROW_SECONDS` and by the loop
-    time `until`. A link whose commit the finish did not hear (its answer lost, the
-    request cancelled or timed out from the COMMIT on) may have left the row active; the
-    revocation takes the account's lock, which that transaction holds until it ends.
-    Nothing is written when the link stored no row. A row Postgres does not let this
-    revoke in time stays as it is, and the worker is asked all the same: no token is
-    kept for the row's sake."""
-    by = min(until, asyncio.get_running_loop().time() + _ROW_SECONDS)
-    try:
-        async with asyncio.timeout_at(by), enrollment.owner_transaction(account) as conn:
-            await enrollment.revoke_account(conn, account, generation=1, origin=origin)
-    except Exception:  # noqa: BLE001 — the worker is asked whatever became of the row
-        return
+    """Revoke `account`'s row at generation 1, waiting `_ROW_SECONDS` at most and never
+    past the loop time `until`. A link whose commit the finish did not hear (its answer
+    lost, the request cancelled or timed out from the COMMIT on) may have left the row
+    active; the revocation takes the account's lock, which that transaction holds until
+    it ends. Nothing is written when the link stored no row. The revocation is a task of
+    its own, so the wait ends on time: a revocation Postgres has not answered by then
+    is cancelled and left to roll back and give its connection back, which can take two
+    seconds more, and one Postgres refused ends the wait at once. The row then stays as
+    it is and the worker is asked all the same: no token is kept for the row's sake."""
+
+    async def revoke() -> None:
+        try:
+            async with enrollment.owner_transaction(account) as conn:
+                await enrollment.revoke_account(conn, account, generation=1, origin=origin)
+        except Exception:  # noqa: BLE001 — the worker is asked whatever became of the row
+            return
+
+    loop = asyncio.get_running_loop()
+    revocation = held(revoke(), name="worker account row revocation")
+    wait = min(until - loop.time(), _ROW_SECONDS)
+    done, _ = await asyncio.wait({revocation}, timeout=max(wait, 0.0))
+    if not done:
+        revocation.cancel()  # not waited for: its unwinding is not the worker's time
 
 
 async def _delete_unlinked(
@@ -323,15 +336,16 @@ async def _delete_unlinked(
 ) -> None:
     """Revoke the account row a link may have committed, then ask the worker to delete
     the token of `account`'s connection, which Loom did not link, until it answers
-    `deleted` or the attempts are spent. Loom's row goes first, as in a disconnect: no
-    account stays connected once its token is deleted. The worker's revocation marks or
-    creates the revoked record, so a finish still running there stores nothing that
-    stays. Only `deleted` confirms. After any other answer (no routes, a worker or a
-    profile the routes do not name, a profile no person authorizes, a record the worker
-    kept, three asks unanswered) the token may stay in the worker's mount with no
-    active account row to name it: one audit row holds the worker's and the
-    connection's ids, which are not secrets, for the operator who deletes the record.
-    Asking stops at the loop time `until`; the row is written after it too."""
+    `deleted` or the attempts are spent. Loom's row goes first, as in a disconnect, so
+    the account is left connected with its token deleted only when Postgres did not let
+    the row be revoked (`_revoke_row`). The worker's revocation marks or creates the
+    revoked record, so a finish still running there stores nothing that stays. Only
+    `deleted` confirms. After any other answer (no routes, a worker or a profile the
+    routes do not name, a profile no person authorizes, a record the worker kept, three
+    asks unanswered) the token may stay in the worker's mount with no active account row
+    to name it: one audit row holds the worker's and the connection's ids, which are not
+    secrets, for the operator who deletes the record. Asking stops at the loop time
+    `until`; the audit row is written after it too."""
     from server.knowledge.app.mcp_worker_credentials import revoke_at_worker
 
     await _revoke_row(account, until, origin)

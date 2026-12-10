@@ -981,22 +981,24 @@ worker's answer was a timeout, a failure or unreadable, Loom sends the worker an
 first, as in a disconnect. A link whose commit the finish did not hear (its answer was
 lost, or the request was cancelled or timed out as it committed) may have left the
 account row active, so the cleanup revokes that row at generation 1 before it asks the
-worker: the account ends disconnected, not connected with no token. When Postgres does
-not answer that revocation within a second, the worker is asked all the same, so the
-token goes; a row the link did commit then stays active with no token until its owner
-disconnects it. A request cancelled once the code was sent (the server is stopping) does
-the same: the cleanup runs to its end in a task of its own, however often the request is
-cancelled meanwhile, and the cancellation is raised once it is done. The 3 seconds are
-inside the 5 seconds a stopping server waits for such work, and that wait covers a
-cleanup that has yet to start, because a cancelled link spends its enrollment challenge
-first. The worker's revocation marks or creates the revoked binding record, so a finish
-still running there stores nothing that stays. Nothing is asked after `denied` or
-`overloaded`: a worker that answers either left no token. Only the worker's answer
-`deleted` ends the cleanup without a record. After any other outcome (three asks
-unanswered, the 3 seconds over, a record the worker kept, or routes that do not name the
-worker or the profile or give the profile no person's authorization) the token may stay
-in the worker's mount and Loom writes one audit row, `worker_account.orphaned`, with the
-worker's and the connection's ids; the operator deletes that token record.
+worker: the account ends disconnected, not connected with no token. The cleanup waits
+for Postgres one second at most: a revocation Postgres has not answered by then is given
+up, and one it refused ends the wait at once. The worker is asked either way, with the
+rest of the 3 seconds. A row Postgres did not revoke stays active with its token deleted
+until its owner disconnects it, and the worker refuses a read through it. A request
+cancelled once the code was sent (the server is stopping) does the same: the cleanup
+runs to its end in a task of its own, however often the request is cancelled meanwhile,
+and the cancellation is raised once it is done. The 3 seconds are inside the 5 seconds a
+stopping server waits for such work, and that wait covers a cleanup that has yet to
+start, because a cancelled link spends its enrollment challenge first. The worker's
+revocation marks or creates the revoked binding record, so a finish still running there
+stores nothing that stays. Nothing is asked after `denied` or `overloaded`: a worker
+that answers either left no token. Only the worker's answer `deleted` ends the cleanup
+without a record. After any other outcome (three asks unanswered, the 3 seconds over, a
+record the worker kept, or routes that do not name the worker or the profile or give the
+profile no person's authorization) the token may stay in the worker's mount and Loom
+writes one audit row, `worker_account.orphaned`, with the worker's and the connection's
+ids; the operator deletes that token record.
 
 ## Stored copies and refresh
 

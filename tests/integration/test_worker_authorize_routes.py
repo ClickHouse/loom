@@ -1193,7 +1193,7 @@ async def test_a_link_that_committed_unheard_ends_disconnected(
     """The link's transaction commits and the finish does not hear it: the commit's
     answer is lost, or the request is cancelled as the commit returns. The account row
     is active by then, so the cleanup revokes it before the worker deletes the token:
-    the account ends disconnected, never connected with no token."""
+    the account ends disconnected, not connected with no token."""
     from contextlib import asynccontextmanager
 
     from server.core import pg
@@ -1247,24 +1247,69 @@ async def test_a_link_that_committed_unheard_ends_disconnected(
 async def test_a_cleanup_that_cannot_revoke_the_row_still_has_the_worker_delete_the_token(
     world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Postgres does not answer the cleanup's revocation of Loom's row: the worker is
-    asked all the same, so the token does not stay."""
+    """Postgres refuses the cleanup's revocation of Loom's row: the worker is asked all
+    the same, so the token does not stay."""
     from server.core import pg
     from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
 
     revocations: list[int] = []
 
-    async def unanswered(_conn: Connection, _account: Any, *, generation: int, **_: Any) -> bool:
+    async def refused(_conn: Connection, _account: Any, *, generation: int, **_: Any) -> bool:
         revocations.append(generation)
         raise pg.PostgresUnavailableError("Postgres did not answer")
 
-    monkeypatch.setattr(enrollment, "revoke_account", unanswered)
+    monkeypatch.setattr(enrollment, "revoke_account", refused)
     alice = world.person("alice")
     state, cookie = await world.started(alice)
     world.worker.drops_after_redeeming = True
     assert (await world.finish(alice, state, cookie))[:2] == world.unavailable
     (connection,) = world.worker.redeemed
     assert revocations == [1]
+    assert world.worker.revoked == [connection] and world.worker.stored == {}
+    assert await world.accounts(pg_conn) == {} and await world.audited() == []
+
+
+@pytest.mark.asyncio
+async def test_a_cleanup_whose_row_revocation_is_never_answered_asks_the_worker_on_time(
+    world: _World, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Postgres takes the cleanup's transaction and then answers nothing, neither the
+    revocation of Loom's row nor the rollback once the revocation is given up. The
+    cleanup stops waiting at its bound and asks the worker with the time that is left,
+    so the token does not stay."""
+    from server.core import shielded
+    from server.knowledge.app import mcp_worker_authorize
+    from server.knowledge.store import pg_mcp_worker_enrollment as enrollment
+
+    monkeypatch.setattr(mcp_worker_authorize, "_ROW_SECONDS", 0.2)
+    asked, answers = asyncio.Event(), asyncio.Event()
+
+    async def silent(_conn: Connection, _account: Any, **_: Any) -> bool:
+        asked.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await answers.wait()  # the rollback of the cancelled statement waits too
+        return False
+
+    monkeypatch.setattr(enrollment, "revoke_account", silent)
+    alice = world.person("alice")
+    state, cookie = await world.started(alice)
+    world.worker.drops_after_redeeming = True
+    task = world.finishing(alice, state, cookie)
+    async with asyncio.timeout(30):
+        await asked.wait()
+    began = time.monotonic()
+    # The cleanup's own bound, from its first statement: a finish still waiting for
+    # Postgres then is not cancelled here, and ends once Postgres answers below.
+    done, _ = await asyncio.wait({task}, timeout=mcp_worker_authorize._CLEANUP_SECONDS)
+    elapsed = time.monotonic() - began
+    answers.set()
+    response = await task
+    assert await shielded.drain() == []  # the revocation the cleanup gave up has unwound
+    assert done == {task} and elapsed < mcp_worker_authorize._CLEANUP_SECONDS
+    assert (response.status_code, json.loads(response.body)) == world.unavailable
+    (connection,) = world.worker.redeemed
     assert world.worker.revoked == [connection] and world.worker.stored == {}
     assert await world.accounts(pg_conn) == {} and await world.audited() == []
 
