@@ -1,6 +1,6 @@
 // The session's token → the one file every reader knows.
 //
-// `claude plugin install loom@loom --config server_url=… --config token=…`
+// `claude plugin install clickhouse-loom@loom --config server_url=… --config token=…`
 // stores the values with Claude Code and exports them to hook processes as
 // CLAUDE_PLUGIN_OPTION_SERVER_URL / CLAUDE_PLUGIN_OPTION_TOKEN. The MCP entry
 // takes the URL by `${user_config.server_url}` substitution, but its header

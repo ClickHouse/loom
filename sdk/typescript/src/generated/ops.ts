@@ -3092,11 +3092,12 @@ export interface CuratorProposals {
   unavailable?: string;
 }
 
-export interface CuratorFindings {
+export interface CuratorFlagged {
   items?: CuratorFinding[];
   unavailable?: string;
   partial?: CuratorCode | null;
   citing_unavailable?: string;
+  reports?: CuratorReports | null;
 }
 
 export interface CuratorFinding {
@@ -3123,6 +3124,29 @@ export interface TuneApply {
 export interface CuratorCode {
   code: string;
   title: string;
+}
+
+export interface CuratorReports {
+  missing?: number;
+  incorrect?: number;
+  outdated?: number;
+  oldest_at?: string | null;
+  documents?: CuratorReportedDocument[];
+  not_listed?: number;
+  unavailable?: string;
+}
+
+export interface CuratorReportedDocument {
+  source_uri: string;
+  count: number;
+  ref: string;
+}
+
+export interface CuratorFindings {
+  items?: CuratorFinding[];
+  unavailable?: string;
+  partial?: CuratorCode | null;
+  citing_unavailable?: string;
 }
 
 export interface CuratorPrimer {
@@ -3230,7 +3254,7 @@ export interface CuratorStatusOutput {
   last_pass?: CuratorLastPass | null;
   setup?: CuratorSetup[];
   proposals?: CuratorProposals | null;
-  flagged?: CuratorFindings | null;
+  flagged?: CuratorFlagged | null;
   stale?: CuratorFindings | null;
   primer?: CuratorPrimer | null;
   pin?: CuratorFindings | null;
@@ -9751,6 +9775,7 @@ export interface MemoryProposal {
   graded_passes?: number;
   graded_fails?: number;
   last_graded_at?: string;
+  graded_set_aside?: number;
   used_count?: number;
   harm_count?: number;
   ready?: "" | "accept" | "reject";
@@ -11641,6 +11666,7 @@ export interface NamespaceSummaryOutput {
   recent_recalls: number;
   distinct_agents: number;
   last_activity_at: string | null;
+  served_7d?: number | null;
 }
 
 export interface NamespaceTaxonomyInput {

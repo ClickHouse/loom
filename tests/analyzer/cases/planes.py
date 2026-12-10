@@ -1690,6 +1690,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.harmed(ORG, NS, limit=20, ch=ch)
     await store.failed_keys(ORG, NS, limit=20, ch=ch)
     await store.rows_by_key(ORG, NS, ["k1"], statuses=("active",), limit=20, ch=ch)
+    # The rows at the identities the namespace's open problem reports name.
+    await store.rows_by_identity(ORG, NS, [("a", "-", "-", "k1")], statuses=("active",), ch=ch)
     await store.rows_tagged(ORG, NS, "source-changed", statuses=("active",), limit=20, ch=ch)
     pin = "00000000-0000-0000-0000-000000000001"
     await store.pinned_rows(ORG, NS, statuses=("active",), limit=20, ch=ch)
@@ -1702,7 +1704,7 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.usage_labelled(ORG, NS, ch=ch)
     await store.used_since(ORG, NS, [pin], days=30, ch=ch)
     # The scheduled pass's selection and its read of one namespace's mode.
-    await store.opted_in(limit=20, ch=ch)
+    await store.opted_in(limit=20, refused=["x"], ch=ch)
     await store.pass_mode(ORG, NS, ch=ch)
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
@@ -1795,10 +1797,12 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     without the prefix, tags and keys, under the whole namespace or a narrowed scope, and
     the keys that hold a page's hashes. The handlers case fills
     `count_only` and its stub locates no row, which leaves the filtered locate, the fetch
-    and the comparison undriven. Then the reads of the
+    and the comparison undriven. Then the history that gives each key the floor of its
+    graded counts and the counts read with it, and the reads of the
     sources a page states: the live threads, the kinds of the review candidates and the
     sessions that hold a run."""
     from server.knowledge.store import conversations
+    from server.memory.app import proposals
     from server.memory.store import learnings
     from server.memory.store import proposals as store
     from server.tasks.store import runs
@@ -1824,6 +1828,8 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
+    await store.text_floors(ch, ORG, NS, [(AGENT, "-", "-", "k1", "ab" * 32)])
+    await proposals.graded_counts(ch, ORG, NS, ["k1", "k2"], scope, floors={"k1": 1})
     await conversations.live_threads(ORG, NS, ["t1", "t2"], ch=ch)
     await learnings.candidate_kinds(ORG, NS, [_UUID], ch=ch)
     await runs.sessions_with_runs(ch, ORG, NS, ["s1", "s2"])

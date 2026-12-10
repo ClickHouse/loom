@@ -105,10 +105,11 @@ settings:
   # no-op on single-node MergeTree. [restart]
   # ch_read_your_writes: true
 
-  # Seconds a namespace counts as just written: its reads at the search barrier and
-  # facts.traverse use select_sequential_consistency
-  # (docs/architecture/clickhouse.md#read-your-writes). 0 = off (the empty-pool retry
-  # remains the backstop). [restart]
+  # Seconds a namespace counts as just written: searches of it (both storage modes), any
+  # read admitted at the Postgres barrier and facts.traverse read it with
+  # select_sequential_consistency. 0 turns the window off; the empty-pool retry and,
+  # under Postgres, the barrier's wait for an owed delivery and the sequential read
+  # after it stay. See docs/architecture/clickhouse.md#read-your-writes. [restart]
   # ch_read_your_writes_window_s: 20.0
 
   # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
@@ -2986,7 +2987,7 @@ settings:
   # content-less and already distilled: loom's own MCP tools (observing one copies a
   # memory outside the key the user can delete) and the harness's meta tools, which say
   # nothing about the task. "" disables the skip. [live]
-  # observe_skip_tools: "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree"
+  # observe_skip_tools: "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,loom_procedure_*,loom_context_*,loom_ask,ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,ExitPlanMode,EnterWorktree,ExitWorktree"
 
   # --- extraction queue ---
 
@@ -4292,6 +4293,19 @@ settings:
   # consent to a schedule is still stored, and the owner still runs the rule by hand.
   # [live]
   # copy_rule_runs_enabled: true
+
+  # Most scheduled runs one pass of the copy rule schedule worker makes (1 to 1000); the
+  # rules left are due at its next pass, the longest due first. [live]
+  # copy_rule_runs_max_runs_per_pass: 50
+
+  # Seconds after which a pass of the copy rule schedule worker starts no further run (1
+  # to 600). A run in flight ends inside its claim, so the pass ends inside its
+  # deadline. [live]
+  # copy_rule_runs_pass_seconds: 60
+
+  # Seconds the copy rule schedule worker waits, instead of its 900, after a pass that
+  # stopped at a bound with due rules left and moved them (1 to 900). [restart]
+  # copy_rule_runs_behind_interval_seconds: 60
 
   # --- code-linked memories ---
 

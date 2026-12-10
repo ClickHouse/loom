@@ -50,7 +50,7 @@ npm view @clickhouse/loom dist-tags   # latest names the highest final; next a c
 curl -fsS -o /dev/null https://pypi.org/integrity/clickhouse-loom/X.Y.Z/clickhouse_loom-X.Y.Z-py3-none-any.whl/provenance   # X.Y.ZrcN for a candidate
 ```
 
-The plugins, in a throwaway `HOME`: `claude plugin marketplace add ClickHouse/loom && claude plugin install loom@loom`, and `codex plugin marketplace add ClickHouse/loom` then install `loom` from it; each lists the plugin version on `main`, and its SessionStart against this server prints no `loom:` line about the server's version. The autonomous release run includes installer, signature, upgrade and package-install checks. Report any skipped, blocked or failed check and provide the release and run links.
+The plugins, in a throwaway `HOME`: `claude plugin marketplace add ClickHouse/loom && claude plugin install clickhouse-loom@loom`, and `codex plugin marketplace add ClickHouse/loom` then install `loom` from it; each lists the plugin version on `main`, and its SessionStart against this server prints no `loom:` line about the server's version. The autonomous release run includes installer, signature, upgrade and package-install checks. Report any skipped, blocked or failed check and provide the release and run links.
 
 Draft an announcement only when requested. A public post needs authorization. Use the ongoing release-announcements discussion and check for the same version before posting.
 

@@ -90,4 +90,14 @@ describe("the report clients", () => {
       ],
     ]);
   });
+
+  // Fails when the key stays in the client: a second send would then file as a new call.
+  it("sends a report's idempotency key as the header, and the run it names in the body", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    await submitReport(SCOPE, { kind: "incorrect", problem: "Wrong.", run_id: "run-7" }, { idempotencyKey: "key-1" });
+    const init = fetchMock.mock.calls[0][1];
+    expect(new Headers(init?.headers).get("Idempotency-Key")).toBe("key-1");
+    expect(JSON.parse(String(init?.body))).toMatchObject({ kind: "incorrect", problem: "Wrong.", run_id: "run-7" });
+  });
 });

@@ -6,11 +6,15 @@
 Prints whether the curator's scheduled pass runs in the namespace, what it still needs
 there with who can change each, and how its newest pass ended, then one line per section
 and one per finding: why the fact is listed, its key and the operation that fixes it.
-The primer line gives the tokens the guide and the pinned facts spend of their startup
-budgets. A pin candidate's line says the days of the last 7 it was served on, then the
-readers it was served to and their sessions, as counts: "served on 5 of 7 days to 4
-readers in 9 sessions"; it says the days alone when the readers were not counted, and
-the pin line then says that facts read by many readers are not listed. For a namespace
+A fact with an open report that it is incorrect or outdated is listed first, with the
+id of its newest report; after the flagged facts come one line per reported document,
+the namespace's open reports counted by kind with the age of the oldest, and how many
+reported items are not listed. The primer line gives the tokens the guide and the
+pinned facts spend of their startup budgets. A pin candidate's line says the days of
+the last 7 it was served on, then the readers it was served to and their sessions, as
+counts: "served on 5 of 7 days to 4 readers in 9 sessions"; it says the days alone when
+the readers were not counted, and the pin line then says that facts read by many
+readers are not listed. For a namespace
 in `assist` mode it also prints what the model work of the
 newest pass did, how many of the questions people keep asking it drafted an answer to,
 how many a shared document could answer and why not the others, what the curator spent
@@ -44,6 +48,7 @@ import argparse
 import contextlib
 import json
 from collections.abc import AsyncIterator, Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
@@ -502,12 +507,63 @@ def _finding(item: Mapping[str, Any]) -> str:
         count = f" ({_served(item)})"
     else:
         count = f" ({item['count']})" if item.get("count") else ""
-    ref = f" ({_line(item['ref'])})" if item.get("ref") else ""
+    # A reported fact's `ref` is a report's id, and says so.
+    report = "report " if item.get("code") == "problem_reported" else ""
+    ref = f" ({report}{_line(item['ref'])})" if item.get("ref") else ""
     apply = item.get("apply") or {}
     fix = f"fix with {_line(apply['op'])}" if apply.get("op") else "no guarded write"
     return f"  {_line(item.get('title') or item.get('code'))}{count}: " + (
         f"{_line(item.get('memory_key'))}{ref}  {fix}"
     )
+
+
+def _age_days(at: object, now: datetime) -> int | None:
+    """The whole days from `at`, a time in UTC as the server sends it, to `now`; None for
+    no time and for text that is no time."""
+    if not isinstance(at, str) or not at:
+        return None
+    try:
+        filed = datetime.fromisoformat(at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if filed.tzinfo is None:
+        filed = filed.replace(tzinfo=UTC)
+    return max((now - filed).days, 0)
+
+
+def _reports(reports: object, now: datetime) -> list[str]:
+    """The lines of the namespace's open problem reports, under the flagged facts: one
+    per reported document, then the open reports by kind with the age of the oldest in
+    whole days at `now`, then how many reported items are not listed. With more reported
+    items than the server lists, the counts line says so. Reports that were not read
+    print the code and no number. No line for a server that sends no reports, and none
+    when no report is open."""
+    if not isinstance(reports, Mapping):
+        return []
+    code = reports.get("unavailable")
+    if code and code != "too_large":
+        return [f"reports: not computed ({_line(code)})"]
+    documents = [d for d in reports.get("documents") or [] if isinstance(d, Mapping)]
+    incorrect, outdated, missing = (
+        _count(reports.get(kind)) for kind in ("incorrect", "outdated", "missing")
+    )
+    unlisted = _count(reports.get("not_listed"))
+    if not (code or incorrect or outdated or missing or documents or unlisted):
+        return []
+    out = [
+        f"  Reported document ({_count(d.get('count'))}): {_line(d.get('source_uri'))} "
+        f"(report {_line(d.get('ref'))})"
+        for d in documents
+    ]
+    said = f"reports: {incorrect} incorrect, {outdated} outdated, {missing} missing knowledge"
+    age = _age_days(reports.get("oldest_at"), now)
+    if age is not None:
+        said += f"; oldest {age} days"
+    out.append(said + ("; too many reported items to list" if code else ""))
+    if unlisted:
+        items = "1 reported item is" if unlisted == 1 else f"{unlisted} reported items are"
+        out.append(f"reports: {items} not listed")
+    return out
 
 
 def _primer(section: Mapping[str, Any]) -> list[str]:
@@ -564,10 +620,14 @@ def _stewardship(section: Mapping[str, Any]) -> list[str]:
     return out
 
 
-def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
+def render(
+    answer: Mapping[str, Any], command: str, namespace: str, *, now: datetime | None = None
+) -> str:
     """The report as lines: the state and the newest pass, then each section the
-    answer holds with its findings."""
+    answer holds with its findings. `now` is the time the oldest open report's age is
+    counted to: this machine's clock in UTC unless given."""
     out = _state(answer)
+    at = now or datetime.now(UTC)
     listed = 0
     for name in _SECTIONS:
         section = answer.get(name)
@@ -581,6 +641,8 @@ def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
             continue
         if section.get("unavailable"):
             out.append(f"{name}: not computed ({_line(section['unavailable'])})")
+            # The open reports are served with a flagged section that lists nothing.
+            out += _reports(section.get("reports"), at) if name == "flagged" else []
             continue
         if name == "proposals":
             out += _proposals(section)
@@ -600,6 +662,7 @@ def render(answer: Mapping[str, Any], command: str, namespace: str) -> str:
             code = _line(section["citing_unavailable"])
             out.append(f"  facts that cite a document: not computed ({code})")
         out += [_finding(i) for i in items]
+        out += _reports(section.get("reports"), at) if name == "flagged" else []
         listed += len(items)
     if listed:
         out.append(f"`{command} --namespace {namespace} --json` prints each write's arguments.")

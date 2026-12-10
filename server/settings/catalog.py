@@ -871,10 +871,11 @@ class ClickHouseSettings(BaseModel):
     # update_by_id, delete) re-reads once with select_sequential_consistency=1.
     # Costs only on a miss; a no-op on single-node MergeTree.
     ch_read_your_writes: bool = True
-    # Seconds a namespace counts as just written: its reads at the search barrier and
-    # facts.traverse use select_sequential_consistency
-    # (docs/architecture/clickhouse.md#read-your-writes). 0 = off (the empty-pool retry
-    # remains the backstop).
+    # Seconds a namespace counts as just written: searches of it (both storage modes), any
+    # read admitted at the Postgres barrier and facts.traverse read it with
+    # select_sequential_consistency. 0 turns the window off; the empty-pool retry and, under
+    # Postgres, the barrier's wait for an owed delivery and the sequential read after it
+    # stay. See docs/architecture/clickhouse.md#read-your-writes.
     ch_read_your_writes_window_s: float = 20.0
     # Deadline, seconds, for read statements, applied as `max_execution_time` and as a
     # client-side bound that frees the pool slot. 0 = no general read bound.
@@ -2498,9 +2499,10 @@ class ExtractionSettings(BaseModel):
     # (observing one copies a memory outside the key the user can delete) and the
     # harness's meta tools, which say nothing about the task. "" disables the skip.
     observe_skip_tools: Annotated[str, LIVE] = (
-        # The plugin-installed server's tools arrive as
-        # `mcp__plugin_loom_loom__*`, hence the `mcp__plugin_loom*` glob.
-        "mcp__loom__*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,"
+        # Claude Code names this plugin's tools `mcp__plugin_clickhouse-loom_loom__*`.
+        # `mcp__plugin_loom*` still skips `mcp__plugin_loom_loom__*` (the Codex
+        # plugin, and a Claude Code install recorded as loom@loom).
+        "mcp__loom__*,mcp__plugin_clickhouse-loom*,mcp__plugin_loom*,loom_memory_*,loom_knowledge_*,loom_search,loom_observe*,"
         "loom_procedure_*,loom_context_*,loom_ask,"
         "ToolSearch,ListAgents,ListMcpResourcesTool,ReadMcpResourceTool,"
         "ReadMcpResourceDirTool,AskUserQuestion,TodoWrite,Skill,EnterPlanMode,"
@@ -3655,6 +3657,16 @@ class MemorySettings(BaseModel):
     # owner's consent to a schedule is still stored, and the owner still runs the rule
     # by hand.
     copy_rule_runs_enabled: Annotated[bool, LIVE] = True
+    # Most scheduled runs one pass of the copy rule schedule worker makes (1 to 1000);
+    # the rules left are due at its next pass, the longest due first.
+    copy_rule_runs_max_runs_per_pass: Annotated[int, LIVE] = Field(default=50, ge=1, le=1000)
+    # Seconds after which a pass of the copy rule schedule worker starts no further run
+    # (1 to 600). A run in flight ends inside its claim, so the pass ends inside its
+    # deadline.
+    copy_rule_runs_pass_seconds: Annotated[int, LIVE] = Field(default=60, ge=1, le=600)
+    # Seconds the copy rule schedule worker waits, instead of its 900, after a pass that
+    # stopped at a bound with due rules left and moved them (1 to 900).
+    copy_rule_runs_behind_interval_seconds: int = Field(default=60, ge=1, le=900)
     # ---- code-linked memories ----
     # Link memories to the code they name (symbols and files of the repository
     # their `repo:` tag or code namespace names) and keep the links current as the

@@ -238,6 +238,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "unconverted_reasons": {},
         "skipped": 0,
         "error": "",
+        "cut_reason": "",
         "pending_extract": 0,
         "last_extracted_at": "",
         "extracted": 0,

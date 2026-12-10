@@ -246,6 +246,17 @@ Namespace column when an item was read outside the run's namespace, and says und
 list which namespaces were read and how many were not. After a refusal it offers the
 run's namespace alone.
 
+Each memory and document row with a revision listed offers **Report a problem…**, which
+files a [problem report](knowledge.md#knowledge-reports) about the item in the namespace
+that holds it. A report of an item the run's namespace holds names the run; one filed in
+another namespace names none, since a report names a run of its own namespace. The report
+is about the item as it reads now, not the revision the run was served: the dialog reads
+the item, sends the revision it has now, and for a document says when that revision is
+not among those the run read, unless a read of it is on record without its revision. For
+a memory it says only that the report is about the item as it reads now: a recorded
+version can be its search document's or a shared copy's. A row with no revision listed
+and a skill's row offer no report, and an item that is gone files none.
+
 ### What is listed
 
 A read is listed when its receipt names the run and the item is held by the run's
@@ -867,7 +878,9 @@ runs by `session_id` once its own check has run:
 
 Every memory in a graded run's `memories_used` is counted against the grade. Those
 counts are what `memory.proposals` shows beside each fact on trial (a
-`memory.set(proposed=true)` row). Pass counts mark a proposal ready for independent human review
+`memory.set(proposed=true)` row), for the runs that started at or after the proposal's
+current text was first written; the earlier ones are counted in `graded_set_aside`
+([proposals](memory/writing.md#proposals)). Pass counts mark a proposal ready for independent human review
 (`ready`); the listing's `advice` is `ready` with `accept` withheld while a recorded conflict, a
 harm report, unread usage counters or a `high` value blocks it, with the
 [reasons](memory/writing.md#proposals) beside it. When the namespace owner

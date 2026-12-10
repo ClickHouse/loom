@@ -89,6 +89,9 @@ LITE_DEFAULTS: dict[str, Any] = {
     "assistant_enabled": True,
     # The chDB engine shares the server's memory: one full-size upload at a time.
     "max_in_flight_uploads": 1,
+    # One process serves requests and workers: with sign-in on and more scheduled copy
+    # rules due than one pass runs, the next pass still waits the worker's interval.
+    "copy_rule_runs_behind_interval_seconds": 900,
 }
 # Ask AI's model, unless the operator names a provider of their own: a free model on the
 # machine's own Ollama, the default `local_llm_base_url`.

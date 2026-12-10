@@ -212,7 +212,7 @@ async def admin_workers_status() -> WorkersStatusOutput:
     its 28-day reading in `counts_28d`.
     """
     from server.workers import status_store
-    from server.workers.registry import worker_meta
+    from server.workers.registry import RUNS_UNDER_TEXT, worker_meta
     from server.workers.status import get_registry
 
     snapshot = get_registry().snapshot()
@@ -222,10 +222,16 @@ async def admin_workers_status() -> WorkersStatusOutput:
     # callers can distinguish "disabled" from "enabled but hasn't fired yet."
     out: dict[str, dict[str, object]] = {}
     for name, m in worker_meta().items():
-        enabled = bool(m["enabled"])
+        enabled = m["enabled"]
         reason = None if enabled else "disabled_by_setting"
         # off by its own LOOM_*_ENABLED switch or by the plane switch it also requires
         detail = None if enabled else "A setting turned this worker off, or the plane it needs."
+        mode = m["outside_mode"]
+        if mode == "cell":
+            detail = f"Runs only {RUNS_UNDER_TEXT[mode]}; this process is not on a cell."
+        elif mode:
+            here = RUNS_UNDER_TEXT[settings.storage_authority]
+            detail = f"Runs only {RUNS_UNDER_TEXT[mode]}; this deployment runs {here}."
         base: dict[str, object] = {
             "enabled": enabled,
             "effective": enabled,
@@ -347,6 +353,8 @@ async def admin_events_tail(
                     "error_code": r["error_code"],
                     "request_id": r["request_id"],
                     "trace_id": r["trace_id"],
+                    "pack_tokens": r["pack_tokens"],
+                    "pack_sections": r["pack_sections"] or None,
                 }
                 for r in rows
             ],

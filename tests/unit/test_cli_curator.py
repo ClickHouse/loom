@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from loom import cli
+from loom import cli, cli_curator
 
 HASH = "ab" * 32
 
@@ -1260,3 +1261,133 @@ def test_a_draft_value_is_printed_only_as_json(
     wire.reply = {"drafts": {"open": 0, "cap": 20, "items": [], "unavailable": "unreadable"}}
     assert _status(capsys, "--org", "acme")[1] == "drafts: not computed (unreadable)\n"
     assert len(wire.bodies) == 4
+
+
+# ---------------------------------------------------------------- the open reports
+
+REPORTS: dict[str, Any] = {
+    "missing": 4,
+    "incorrect": 2,
+    "outdated": 1,
+    "oldest_at": "2026-03-01T08:00:00.000Z",
+    "documents": [{"source_uri": "kb://handbook/returns.md", "count": 3, "ref": "rep-7"}],
+    "not_listed": 3,
+    "unavailable": "",
+}
+# Twelve days and seven hours after the oldest report was filed.
+CLOCK = datetime(2026, 3, 13, 15, 0, tzinfo=UTC)
+REPORTED = _item(
+    "refund-window", "problem_reported", "Reported incorrect or outdated", count=2, ref="rep-9"
+)
+
+
+def _report_lines(flagged: dict[str, Any]) -> list[str]:
+    """The lines the command prints for a `flagged` section at CLOCK."""
+    printed = cli_curator.render({"flagged": flagged}, "loom curator status", "support", now=CLOCK)
+    return printed.split("\n")
+
+
+def test_status_prints_reported_lines_and_open_counts() -> None:
+    """Fails when a reported fact's line lacks its report's id, when a reported document
+    has no line, when the counts are not in the order incorrect, outdated, missing
+    knowledge, when the oldest report's age is not counted in whole days to the clock
+    given, or when the items that are not listed are not said."""
+    harmed = _item("retry-policy", "harm_reported", "Reported harmful", count=4)
+    flagged = {"items": [REPORTED, harmed], "unavailable": "", "reports": REPORTS}
+    assert _report_lines(flagged) == [
+        "flagged: 2",
+        "  Reported incorrect or outdated (2): refund-window (report rep-9)"
+        "  fix with memory.update_by_id",
+        "  Reported harmful (4): retry-policy  fix with memory.update_by_id",
+        "  Reported document (3): kb://handbook/returns.md (report rep-7)",
+        "reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days",
+        "reports: 3 reported items are not listed",
+        "`loom curator status --namespace support --json` prints each write's arguments.",
+    ]
+    one = {**REPORTS, "not_listed": 1, "oldest_at": None, "documents": []}
+    assert _report_lines({"items": [], "unavailable": "", "reports": one}) == [
+        "flagged: 0",
+        "reports: 2 incorrect, 1 outdated, 4 missing knowledge",
+        "reports: 1 reported item is not listed",
+    ]
+    # An address is its writer's text: a line break in it is shown escaped.
+    broken = {**REPORTS, "documents": [{"source_uri": "kb://a\nb", "count": 1, "ref": "rep-1"}]}
+    lines = _report_lines({"items": [], "unavailable": "", "reports": broken})
+    assert lines[1] == "  Reported document (1): kb://a\\nb (report rep-1)"
+
+
+@pytest.mark.parametrize("code", ["unreadable", "a_later_code"])
+def test_status_says_the_reports_were_not_read_and_prints_no_zero(code: str) -> None:
+    """Fails when reports that were not read, or a code this build has no words for,
+    print a count: a zero would read as no open report."""
+    unread = {
+        "missing": 0,
+        "incorrect": 0,
+        "outdated": 0,
+        "oldest_at": None,
+        "documents": [],
+        "not_listed": 0,
+        "unavailable": code,
+    }
+    harmed = _item("retry-policy", "harm_reported", "Reported harmful", count=4)
+    lines = _report_lines({"items": [harmed], "unavailable": "", "reports": unread})
+    assert lines[:3] == [
+        "flagged: 1",
+        "  Reported harmful (4): retry-policy  fix with memory.update_by_id",
+        f"reports: not computed ({code})",
+    ]
+    assert not any(c.isdigit() for c in lines[2])
+
+
+def test_status_keeps_the_counts_when_there_are_too_many_reported_items() -> None:
+    """Fails when the counts by kind are dropped for a namespace with more reported
+    items than the server lists, when the line does not say so, or when the reports are
+    not printed under a flagged section that was not computed itself."""
+    many = {**REPORTS, "documents": [], "not_listed": 0, "unavailable": "too_large"}
+    counted = (
+        "reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days; "
+        "too many reported items to list"
+    )
+    assert _report_lines({"items": [], "unavailable": "", "reports": many}) == [
+        "flagged: 0",
+        counted,
+    ]
+    assert _report_lines({"items": [], "unavailable": "too_large", "reports": many}) == [
+        "flagged: not computed (too_large)",
+        counted,
+    ]
+    assert _report_lines({"items": [], "unavailable": "too_large", "reports": REPORTS})[1:] == [
+        "  Reported document (3): kb://handbook/returns.md (report rep-7)",
+        "reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days",
+        "reports: 3 reported items are not listed",
+    ]
+
+
+def test_a_server_without_reports_prints_no_report_line(
+    wire: _Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an answer with no `reports`, a null one or one with no open report
+    prints a report line."""
+    none_open = {
+        "missing": 0,
+        "incorrect": 0,
+        "outdated": 0,
+        "oldest_at": None,
+        "documents": [],
+        "not_listed": 0,
+        "unavailable": "",
+    }
+    for flagged in (
+        {"items": [], "unavailable": ""},
+        {"items": [], "unavailable": "", "reports": None},
+        {"items": [], "unavailable": "", "reports": none_open},
+    ):
+        assert _report_lines(flagged) == ["flagged: 0"]
+        wire.reply = {"flagged": flagged}
+        assert _status(capsys, "--org", "acme") == (0, "flagged: 0\n", "")
+    # The command counts the age to this machine's clock, and `--json` prints the answer.
+    wire.reply = {"flagged": {"items": [], "unavailable": "", "reports": REPORTS}}
+    code, out, _ = _status(capsys, "--org", "acme")
+    assert code == 0 and "reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest " in out
+    code, out, _ = _status(capsys, "--org", "acme", "--json")
+    assert code == 0 and json.loads(out) == wire.reply

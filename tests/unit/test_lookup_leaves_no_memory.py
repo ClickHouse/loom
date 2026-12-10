@@ -20,6 +20,9 @@ from server.memory.domain.observation_tags import is_self_referential
 
 def test_plugin_installed_loom_tools_are_self_referential() -> None:
     for t in (
+        "mcp__plugin_clickhouse-loom_loom__loom_search",
+        "mcp__plugin_clickhouse-loom_loom__loom_memory_set",
+        "mcp__plugin_clickhouse-loom_loom__loom_code_symbol",
         "mcp__plugin_loom_loom__loom_search",
         "mcp__plugin_loom_loom__loom_memory_set",
         "mcp__plugin_loom_loom__loom_code_symbol",

@@ -212,7 +212,7 @@ const loomSession = [
         {
           type: "tool_use",
           id: "t2",
-          name: "mcp__plugin_loom_loom__loom_search",
+          name: "mcp__plugin_clickhouse-loom_loom__loom_search",
           input: { query: "what merge style do I prefer?" },
         },
         { type: "tool_use", id: "t3", name: "Bash", input: { command: "ls -la /some/where/long" } },
