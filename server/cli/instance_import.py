@@ -319,12 +319,13 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
     created namespace whose refusals would pass the scope's RE2 instruction cap, a memory
     the target cannot store or a merge would lose the expiry action of
     (`_landing_problem`), a document whose address the Postgres authority cannot store,
-    an original missing from the bundle or changed since the export. Each is added as a
-    problem."""
+    an original missing from the bundle or changed since the export, a document past the
+    chunks one source may hold, or more live memories or documents than a target org's
+    limit leaves room for. Each is added as a problem."""
     from pydantic import ValidationError as ModelError
 
+    from server.core import org_quota
     from server.core.errors import ValidationError
-    from server.knowledge.store.documents import check_storable
     from server.memory.app.blacklist_guard import (
         REGEX_PROGRAM_PER_SCOPE,
         compile_regex,
@@ -364,11 +365,16 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
             )
     # The apply stops at a row the target refuses, at every run: named here instead.
     run = _Run(ch, bundle, p, targets)
+    # (target org, unit) → the live rows the apply writes there, each counted as new: a
+    # merged row over a live key too, so the count may refuse one the limit would take.
+    landing: Counter[tuple[str, str]] = Counter()
     async for m in bundle.arecords("memories"):
         if (into := todo.get((m["org"], m["namespace"]))) is None:
             continue
         try:
             row = _row(run, into, m)
+            if _lands(into, row, run.now):
+                landing[(into.target_org, org_quota.MEMORIES)] += 1
             if row is not None and (why := await _landing_problem(into, row, run.now)):
                 p.problems.append(
                     f"{into.source_org}/{into.source} memory {m['memory_key']!r}: {why}"
@@ -380,11 +386,32 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                 f"{into.source_org}/{into.source} memory {m.get('memory_key')!r}: the target "
                 f"refuses it ({why}): change it on the source and export again"
             )
+    await _document_problems(bundle, todo, p, landing)
+    _quota_problems(p, landing)
+
+
+async def _document_problems(
+    bundle: Bundle,
+    todo: Mapping[tuple[str, str], NsDecision],
+    p: Plan,
+    landing: Counter[tuple[str, str]],
+) -> None:
+    """`check`'s documents: an address or a size the target refuses, an original missing
+    from the bundle or changed since the export; each live one counted in `landing`."""
+    from server.core import org_quota
+    from server.core.errors import ValidationError
+    from server.knowledge.app.writes import chunk_text
+    from server.knowledge.store.documents import check_storable
+
     async for doc in bundle.arecords("documents"):
         if (into := todo.get((doc["org"], doc["namespace"]))) is None:
             continue
+        if doc.get("superseded_at") is None:
+            landing[(into.target_org, org_quota.DOCUMENTS)] += 1
         try:  # under the Postgres authority, an address it cannot store
             check_storable([{**doc, "org": into.target_org, "namespace": into.target}])
+            # The apply chunks and embeds it again, under this deployment's chunk cap.
+            chunk_text(str(doc.get("content") or ""))
         except ValidationError as e:
             p.problems.append(
                 f"{doc['org']}/{doc['namespace']} document {doc['source_uri']!r}: the target "
@@ -399,6 +426,25 @@ async def check(ch: Any, bundle: Bundle, p: Plan, targets: Mapping[str, TargetOr
                     f"{doc['org']}/{doc['namespace']} document {doc['source_uri']!r}: {e}: "
                     "copy the whole bundle"
                 )
+
+
+def _quota_problems(p: Plan, landing: Counter[tuple[str, str]]) -> None:
+    """A target org the import would take past its memories or documents limit, or whose
+    usage is unknown: no count was read yet."""
+    from server.core import org_quota
+
+    for (org, unit), n in sorted(landing.items()):
+        room = org_quota.headroom(org, unit)
+        if room is not None and not org_quota.measured():
+            p.problems.append(
+                f"{org}: the org's live {unit} are not counted yet, so its limit cannot be "
+                "checked: plan again once the org_usage_measure worker has run"
+            )
+        elif room is not None and n > room:
+            p.problems.append(
+                f"{org}: the import writes {n} live {unit}, past the {max(room, 0)} the org's "
+                "limit leaves: a platform admin raises it (/v1/admin/tenant_quota.set) first"
+            )
 
 
 async def _landing_problem(d: NsDecision, row: Any, now: datetime) -> str | None:
@@ -1154,6 +1200,13 @@ async def _held_keys(
                 break
             after = page[-1][0]
     return held
+
+
+def _lands(d: NsDecision, row: Any, now: datetime) -> bool:
+    """Whether the apply may write source head `row` as a live head in `d`'s namespace: a
+    created namespace takes every head the export read, a merge only the live ones
+    (`_kept`)."""
+    return row is not None and (d.action == "create" or _live(row, now))
 
 
 def _live(m: Any, now: datetime) -> bool:

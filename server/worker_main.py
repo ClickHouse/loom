@@ -22,7 +22,7 @@ import threading
 from typing import Any
 
 from server import boot
-from server.core import instances, retirement
+from server.core import instances, org_quota, retirement
 from server.knowledge.app.mcp_worker_runtime import source_worker_runtime
 from server.settings import settings
 from server.workers import child, leader
@@ -70,6 +70,7 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
             track(await repo_registry.start_refresher(ch)),
             # The workers read LIVE settings too: their passes see the deployment's overrides.
             track(boot.start_runtime_overrides()),
+            track(org_quota.start_refresh_loop()),
         ]
         await boot.await_warm_up(settings.boot_warmup_timeout_s, ("runtime_overrides",))
     return tasks

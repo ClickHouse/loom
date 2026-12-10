@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from server.core import org_quota, pg
 from server.core.errors import ValidationError
 from server.core.leases import ClaimExpired
 from server.core.object_store import ObjectStoreError
@@ -600,6 +601,7 @@ def real_copy(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[st
 
 
 _REAL_COPY = move._copy
+_REAL_INSERT_ONE = documents_repo.insert_one
 
 
 async def _running_move() -> asyncio.Task[Any]:
@@ -607,6 +609,29 @@ async def _running_move() -> asyncio.Task[Any]:
     for _ in range(50):
         await asyncio.sleep(0)
     return task
+
+
+async def test_an_org_over_its_documents_limit_may_still_move_a_source(
+    real_copy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the copy's insert is not marked as retiring the source.
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    org_quota.set_limit(ORG, org_quota.DOCUMENTS, 1)
+    org_quota.record(ORG, org_quota.DOCUMENTS, 2)
+    real_copy["copy_gate"].set()
+
+    async def publish(rows: list[Any], **_: Any) -> None:
+        (row,) = rows
+        real_copy["dst"][URI] = _doc("dst", version=row["version"])
+
+    # The real insert, which checks the limit; its statement lands in `store`.
+    monkeypatch.setattr(documents_repo, "insert_one", _REAL_INSERT_ONE)
+    monkeypatch.setattr(documents_repo, "publish", publish)
+    try:
+        assert _answers(await _run()) == [(URI, True, "")]
+    finally:
+        org_quota.reset()
 
 
 async def test_a_cancel_during_the_chunk_copy_takes_the_copy_back_under_the_claims(

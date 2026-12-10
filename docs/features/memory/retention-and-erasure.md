@@ -222,12 +222,13 @@ stamps could not be read. A copy into another namespace, `knowledge.move` includ
 its target's.
 
 On a ClickHouse-only deployment, the default, the TTLs keep naming each namespace, so a
-change reaches existing rows at the next pass. Each namespace with its own
-`retention_days` or `warm_days` adds a branch to every table's TTL, so their number is
-bounded by the server's `max_query_size` (256 KiB by default: a few thousand namespaces,
-fewer with long names or tiering). `namespace.register` answers 409 for a value that would
-render a table's TTL past it, and a TTL the server refuses shows on
-`loom.retention.ttl_unapplied`
+change reaches existing rows at the next pass. A lowering's rows leave at the TTL merge
+that follows the recalculation below: within about a day on the event ledgers, 4 hours
+elsewhere. Each namespace with its own `retention_days` or `warm_days` adds a branch to
+every table's TTL, so their number is bounded by the server's `max_query_size` (256 KiB by
+default: a few thousand namespaces, fewer with long names or tiering).
+`namespace.register` answers 409 for a value that would render a table's TTL past it, and
+a TTL the server refuses shows on `loom.retention.ttl_unapplied`
 ([monitoring](../../operations/monitoring.md#retention-restamp-behind)). Under the
 Postgres memory authority, the mode for many tenants, a table's TTL reads the stamps
 instead, once the `retention_backfill` worker has set every row's stamps from the
@@ -245,12 +246,13 @@ directory; the clause then has the same size for any number of namespaces. There
   namespaces at once sets its default instead. Lengthenings made while a table's backfill
   runs are not bounded; if they pass a cap, the table keeps the TTL that names each
   namespace until its restamps empty the list.
-- **A lowering reaches existing rows within about a day.** The `retention_restamp` worker
+- **A lowering reaches existing rows within about two days.** The `retention_restamp` worker
   writes a change onto the rows written before it: a lightweight `UPDATE` at most once
   per `LOOM_RETENTION_RESTAMP_INTERVAL_S` per table, taking at most
   `LOOM_RETENTION_RESTAMP_PAIRS_PER_ORG` namespaces of one org per run, after a delay
   that lets every row stamped from the old value land. The recalculation below follows
-  it, and the rows leave at the TTL merge it schedules: about 29 hours at the defaults.
+  it, and the rows leave at the TTL merge it schedules: about 49 hours at the defaults
+  on `agent_events` and `agent_events_private`, and about 29 on the other tables.
   `namespace.register` and `org.set_retention` answer the estimate as
   `retention_applies_by`. Rows written after the change follow it within the cache TTL.
 
@@ -262,8 +264,11 @@ automatic TTL merges would not pick those rows until the part merged for another
 `warm_days` needs a managed table whose storage policy has the warm volume:
 `namespace.register` refuses it with 422 where none has, as on ClickHouse Cloud.
 
-- **A table TTL deletes physically** at the part's next merge. There is no restore
-  window, and tombstones age out with the rows they hide.
+- **A table TTL deletes physically** at the part's next TTL merge. ClickHouse runs one
+  per partition at most every `merge_with_ttl_timeout`: a day on `agent_events` and
+  `agent_events_private`, 4 hours by default on the other tables. A row may stay up to
+  that long past its expiry; erasure, not retention, is the deletion guarantee. There is
+  no restore window, and tombstones age out with the rows they hide.
 - **An Undo holds while its record does.** The conflict resolver honours a person's Undo
   of a retirement by its `memory.unsupersede` row in `audit_log`. With an `audit_log` TTL
   shorter than a pair's life, an aged-out Undo stops holding, and the resolver may judge

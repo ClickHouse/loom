@@ -15,6 +15,7 @@ from typing import Any, Literal, NamedTuple, TypedDict, cast
 
 from pydantic import BaseModel, ConfigDict
 
+from server.core import org_quota
 from server.core.ch import sequential_reads
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import hash_text, sha256_document_text
@@ -823,6 +824,18 @@ class DocumentInsertRow(TypedDict):
     access_json: str
 
 
+def new_source(prior: DocumentRow | None) -> int:
+    """1 when a live version written over `prior`, the source's newest row a writer read
+    (superseded ones included), adds a live source to its org: none, or a deleted one."""
+    return 1 if prior is None or prior.superseded_at is not None else 0
+
+
+def live_source(prior: DocumentRow | None) -> int:
+    """1 when `prior`, the source's newest row a writer read, is live: a tombstone written
+    over it deletes a live source."""
+    return 1 - new_source(prior)
+
+
 def version_of(doc: DocumentRow | None) -> int:
     """The version a writer read: the document's, or 0 for none."""
     return doc.version if doc is not None else 0
@@ -890,14 +903,17 @@ async def insert_one(
     row: DocumentInsertRow,
     *,
     over: int,
+    sources_added: int,
     retire_older: bool = False,
     built_from: str = "",
     chunked: bool = False,
     ch: _CHClient | None = None,
 ) -> None:
     """Insert one document row, written over the source's version `over` (0: none),
-    the one its writer read. `built_from`: the `doc_id` of the live document the row
-    carries columns from (its original, its author), refused once an erasure removed it.
+    the one its writer read. `sources_added`: 1 when the row is live over no live version,
+    -1 when it deletes a live one (`insert_many`). `built_from`: the `doc_id` of the live
+    document the row carries columns from (its original, its author), refused once an
+    erasure removed it.
     `chunked`: the write inserted the source's chunks at the row's version, which its
     head serves from now on under the Postgres authority (`pg_serving`).
 
@@ -911,6 +927,7 @@ async def insert_one(
     await insert_many(
         [row],
         over={row["source_uri"]: over},
+        sources_added=sources_added,
         retire_older={row["source_uri"]} if retire_older else frozenset(),
         built_from=[built_from] if built_from else [],
         chunked=chunked,
@@ -922,6 +939,7 @@ async def insert_many(
     rows: list[DocumentInsertRow],
     *,
     over: Mapping[str, int],
+    sources_added: int,
     retire_older: Set[str] = frozenset(),
     built_from: Sequence[str] = (),
     chunked: bool = False,
@@ -934,17 +952,27 @@ async def insert_many(
     when the new one is published, and before a tombstone's (`publish`). Under the
     Postgres authority the rows are committed as heads first, and a publication cut off
     here (the row or the retirement) is finished by the delivery worker. `built_from` and
-    `chunked`: as `insert_one`'s, for every row."""
+    `chunked`: as `insert_one`'s, for every row.
+
+    `sources_added`: the live sources the rows add as their writer read the sources: each
+    row written live over no live version counts 1, each deleting a live one -1. Under
+    the ClickHouse authority a positive count is refused past the org's documents limit
+    (QUOTA_EXCEEDED) before anything is written, and a negative one counted once the rows
+    are in."""
     from server.core import pg
 
     if not rows:
         return 0
     if not pg.enabled():
+        org = str(rows[0]["org"])
+        org_quota.take(org, org_quota.DOCUMENTS, sources_added)
         try:
             await publish(rows, ch=ch, retire_older=retire_older)
         except asyncio.CancelledError as e:  # its row may land: the writer keeps its chunks
             pg.mark_commit_in_flight(e)
             raise
+        if sources_added < 0:
+            org_quota.record(org, org_quota.DOCUMENTS, sources_added)
         return len(rows)
     from server.knowledge.store import pg_documents
 

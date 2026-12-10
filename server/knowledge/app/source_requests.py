@@ -36,7 +36,7 @@ from server.code.app.index import repo_registry
 from server.code.domain.index.repos import require_registry_read
 from server.core import leases, org_registry
 from server.knowledge.app import source_sync
-from server.knowledge.domain.sources import KnowledgeSource, turn_lease_name
+from server.knowledge.domain.sources import CUT_TIME, KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_requests as markers
 from server.settings import settings
 from server.workers import pass_context
@@ -100,7 +100,7 @@ async def run_once() -> source_sync.PassResult:
     try:
         for marker in page:
             if run.budget.exhausted():
-                result.cut = True
+                result.cut_on(CUT_TIME)
                 break
             # The next pass scans past the last marker walked, served or not.
             pass_context.set_cursor(json.dumps(list(marker)))

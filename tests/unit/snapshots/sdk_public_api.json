@@ -2952,6 +2952,9 @@
             "sso_unlink": [
               "body"
             ],
+            "tenant_quota_set": [
+              "body"
+            ],
             "token_mint": [
               "body"
             ],
@@ -4076,6 +4079,7 @@
         "revision_runs": [
           "key",
           "kind",
+          "report_id",
           "since",
           "until",
           "limit",

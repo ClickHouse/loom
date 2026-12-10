@@ -137,11 +137,20 @@ def test_the_repo_reads_select_the_hash_the_erasure_stamp_and_the_permission_lis
 def _capture_inserts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
 
-    async def _one(row, *, over=0, retire_older=False, built_from="", chunked=False, ch=None):
+    async def _one(
+        row, *, over=0, sources_added=0, retire_older=False, built_from="", chunked=False, ch=None
+    ):
         rows.append(row)
 
     async def _many(
-        batch, *, over=None, retire_older=frozenset(), built_from=(), chunked=False, ch=None
+        batch,
+        *,
+        over=None,
+        sources_added=0,
+        retire_older=frozenset(),
+        built_from=(),
+        chunked=False,
+        ch=None,
     ):
         rows.extend(batch)
         return len(batch)
@@ -394,7 +403,7 @@ def test_a_delete_retires_older_chunks_even_when_its_count_saw_none(monkeypatch)
 
     seen: list[bool] = []
 
-    async def _one(row, *, over=0, retire_older=False, built_from="", ch=None):
+    async def _one(row, *, over=0, sources_added=0, retire_older=False, built_from="", ch=None):
         seen.append(retire_older)
 
     async def _zero(*a, **kw):

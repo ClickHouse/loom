@@ -16,6 +16,7 @@ from typing import Any, Literal, TypeGuard
 
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
+from server.core import org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ValidationError
@@ -386,7 +387,16 @@ async def _copy(
                 raise _TakenBack
         await datasets_repo.insert_catalog(copy.tables)
         try:
-            await documents_repo.insert_one(row, over=over, retire_older=True, chunked=True)
+            # The source is deleted next: the move adds no source, so it is admitted
+            # whatever the org holds.
+            with org_quota.retiring(1):
+                await documents_repo.insert_one(
+                    row,
+                    over=over,
+                    sources_added=documents_repo.new_source(there),
+                    retire_older=True,
+                    chunked=True,
+                )
         except PublicationPending:
             pass  # committed: the delivery worker publishes it
         # Under the ClickHouse authority `over` is not checked: a write there since
@@ -432,6 +442,7 @@ async def _delete_source(doc: DocumentRow) -> None:
                 doc, version=documents_repo.version_past(doc.version), superseded_at=naive_utc_now()
             ),
             over=doc.version,
+            sources_added=-documents_repo.live_source(doc),
             retire_older=True,
         )
     except PublicationPending:

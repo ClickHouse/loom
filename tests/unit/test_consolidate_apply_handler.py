@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from loom.cli_memory import CLAIM_HELD
 
+from server.core import org_quota
 from server.core.ch_params import FIELD_BYTES, fits
 from server.core.errors import OverloadedError
 from server.core.hashing import sha256_value
@@ -680,3 +681,16 @@ def test_a_request_outside_its_bounds_is_refused(clusters: list[dict[str, Any]])
     sent["members"] = [{**m, "value": "v", "value_truncated": False} for m in whole["members"]]
     accepted = MemoryConsolidateApplyInput(org="o", namespace="n", agent="a", clusters=[sent])
     assert len(accepted.clusters[0].members) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("org_over_its_memories_limit")
+async def test_an_org_over_its_limit_may_apply_a_previewed_consolidation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when the summary's write is not marked as retiring the members.
+    world = _World(monkeypatch, _two_row_cluster())
+    (cluster,) = await _previewed(world, _LLM(_DOG))
+    out = await _apply([cluster])
+    assert [(c.status, c.canonical_key) for c in out.clusters] == [("applied", "dog")]
+    assert org_quota.usage("o", org_quota.MEMORIES) == 2
