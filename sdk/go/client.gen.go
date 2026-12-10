@@ -3119,6 +3119,9 @@ type OpsProjectionFailuresRetryOutput = wire.OpsProjectionFailuresRetryOutput
 // Org is a model used by Loom operations.
 type Org = wire.Org
 
+// OrgClaimed is a model used by Loom operations.
+type OrgClaimed = wire.OrgClaimed
+
 // OrgCreateInput is the request to org.create.
 type OrgCreateInput = wire.OrgCreateInput
 

@@ -221,9 +221,9 @@ module ClickHouse
         "knowledge.source.worker_assign" => OpSpec.new("knowledge.source.worker_assign", "knowledge", "source_worker_assign", false, false, "admin", "experimental", %w[org namespace name worker_subject reader ref generation profile_digest selection changed_since items max_documents paused].freeze, %w[org namespace name worker_subject reader ref generation profile_digest selection items].freeze),
         "knowledge.source.worker_enroll" => OpSpec.new("knowledge.source.worker_enroll", "knowledge", "source_worker_enroll", false, false, "viewer", "experimental", %w[org namespace worker_id profile_digest connection_id connection_generation].freeze, %w[org namespace worker_id profile_digest connection_id connection_generation].freeze),
         "knowledge.source.worker_link" => OpSpec.new("knowledge.source.worker_link", "knowledge", "source_worker_link", false, false, "viewer", "experimental", %w[org namespace name connection_id].freeze, %w[org namespace name connection_id].freeze),
-        "knowledge.source.worker_preview" => OpSpec.new("knowledge.source.worker_preview", "knowledge", "source_worker_preview", false, false, "writer", "experimental", %w[org namespace name worker_id profile_digest connection_id mode interval_seconds team_access selection].freeze, %w[org namespace name worker_id profile_digest connection_id mode selection].freeze),
+        "knowledge.source.worker_preview" => OpSpec.new("knowledge.source.worker_preview", "knowledge", "source_worker_preview", false, false, "writer", "experimental", %w[org namespace name worker_id profile_digest connection_id mode interval_seconds team_access selection replaces].freeze, %w[org namespace name worker_id profile_digest connection_id mode selection].freeze),
         "knowledge.source.worker_profiles" => OpSpec.new("knowledge.source.worker_profiles", "knowledge", "source_worker_profiles", true, false, "admin", "experimental", %w[org namespace limit after].freeze, %w[org namespace].freeze),
-        "knowledge.source.worker_register" => OpSpec.new("knowledge.source.worker_register", "knowledge", "source_worker_register", false, false, "writer", "experimental", %w[org namespace name worker_id profile_digest connection_id mode interval_seconds team_access selection fingerprint evidence].freeze, %w[org namespace name worker_id profile_digest connection_id mode selection fingerprint evidence].freeze),
+        "knowledge.source.worker_register" => OpSpec.new("knowledge.source.worker_register", "knowledge", "source_worker_register", false, false, "writer", "experimental", %w[org namespace name worker_id profile_digest connection_id mode interval_seconds team_access selection replaces fingerprint evidence].freeze, %w[org namespace name worker_id profile_digest connection_id mode selection fingerprint evidence].freeze),
         "knowledge.source.worker_unlink" => OpSpec.new("knowledge.source.worker_unlink", "knowledge", "source_worker_unlink", true, false, "viewer", "experimental", %w[org namespace name reader].freeze, %w[org namespace name].freeze),
         "knowledge.suites.add_draft" => OpSpec.new("knowledge.suites.add_draft", "knowledge", "suites_add_draft", true, false, "writer", "experimental", %w[org namespace memory_key case].freeze, %w[org namespace memory_key case].freeze),
         "knowledge.suites.dismiss_drafts" => OpSpec.new("knowledge.suites.dismiss_drafts", "knowledge", "suites_dismiss_drafts", true, false, "admin", "experimental", %w[org namespace suite case_ids].freeze, %w[org namespace suite case_ids].freeze),
@@ -375,10 +375,10 @@ module ClickHouse
         "ops.projection_failures.retry" => OpSpec.new("ops.projection_failures.retry", "ops", "projection_failures_retry", true, false, "org_admin", "experimental", %w[org namespace projection limit].freeze, %w[org].freeze),
         "org.create" => OpSpec.new("org.create", "org", "create", true, false, "platform_admin", "experimental", %w[name display_name].freeze, %w[name].freeze),
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
-        "org.list" => OpSpec.new("org.list", "org", "list", true, false, "platform_admin", "experimental", %w[cursor limit state cell origin].freeze, [].freeze),
+        "org.list" => OpSpec.new("org.list", "org", "list", true, false, "platform_admin", "experimental", %w[cursor limit state cell origin unclaimed_before].freeze, [].freeze),
         "org.model_calls" => OpSpec.new("org.model_calls", "org", "model_calls", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[org enabled reason locked].freeze, %w[org enabled].freeze),
-        "org.update" => OpSpec.new("org.update", "org", "update", true, false, "platform_admin", "experimental", %w[name version display_name].freeze, %w[name version display_name].freeze),
+        "org.update" => OpSpec.new("org.update", "org", "update", true, false, "platform_admin", "experimental", %w[name version display_name reissue_owner_claim remove_org_admin].freeze, %w[name version].freeze),
         "policy.check" => OpSpec.new("policy.check", "policy", "check", true, true, "viewer", "stable", %w[org namespace operation agent user_id session_id args at rules].freeze, %w[org namespace operation].freeze),
         "policy.decisions" => OpSpec.new("policy.decisions", "policy", "decisions", true, true, "viewer", "experimental", %w[org namespace decision limit].freeze, %w[org namespace].freeze),
         "policy.delete" => OpSpec.new("policy.delete", "policy", "delete", true, false, "admin", "experimental", %w[org namespace policy_id removed_by].freeze, %w[org namespace policy_id].freeze),
@@ -3003,7 +3003,7 @@ module ClickHouse
         end
 
         # `org.update` (platform_admin, writes, Idempotency-Key, experimental).
-        # Required: name, version, display_name.
+        # Required: name, version.
         def update(body = nil, request_options: nil, **fields)
           call_op("org.update", body, fields, request_options)
         end

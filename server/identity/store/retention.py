@@ -46,3 +46,13 @@ async def org_days(orgs: list[str], *, ch: _CHClient | None = None) -> dict[str,
         )
         out.update({str(r["org"]): int(r["retention_days"] or 0) for r in rows})
     return out
+
+
+async def org_retention_may_have_run(org: str, since_s: int, *, ch: _CHClient) -> bool:
+    """An active organization default or an intervening retention reduction."""
+    row = await ch.query_one(
+        "SELECT retention_days > 0 OR retention_lowered_at >= toDateTime64({since:Int64}, 3, 'UTC')"
+        " AS enabled FROM loom.org_retention FINAL WHERE org = {org:String} LIMIT 1" + _SEQUENTIAL,
+        params={"org": org, "since": since_s},
+    )
+    return bool(row and row["enabled"])

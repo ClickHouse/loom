@@ -130,7 +130,7 @@ knowledge_source_worker_preview = Operation(
 )
 
 # Not idempotent: a retry after a lost answer reads `name_taken`, since the first call
-# registered the name.
+# registered the name. A replacement's retry is answered as its first call.
 knowledge_source_worker_register = Operation(
     name="knowledge.source.worker_register",
     input_model=WorkerRegisterInput,

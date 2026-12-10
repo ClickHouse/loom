@@ -388,7 +388,7 @@ async def _table_sizes(ch: Any, tables: list[Any]) -> dict[str, int]:
 async def _stray_reads(ch: Any, budget_s: float) -> list[tuple[str, str, str]]:
     from server.cli import cell_scan
     from server.core import pg
-    from server.core.cell_ch import Refused, databases, read_topology
+    from server.core.cell_ch import LOG_TABLES, Refused, databases, read_topology
     from server.core.cell_triggers import ORG_TABLES
 
     topology = await read_topology(ch)
@@ -443,7 +443,7 @@ async def _stray_reads(ch: Any, budget_s: float) -> list[tuple[str, str, str]]:
         orgs = sorted(set(found.orgs) - held) + sorted(found.too_long)
         bad = [m for ms in found.malformed.values() for m in ms]
         if orgs or bad:
-            log = " (a log table: never placed)" if name in cell_scan.LOG_TABLES else ""
+            log = " (a log table: never placed)" if name in LOG_TABLES else ""
             stray[f"{store} {name}{log}"] = orgs[:5] + bad[:5]
     out = [
         (

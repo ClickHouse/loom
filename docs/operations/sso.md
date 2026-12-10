@@ -571,7 +571,7 @@ of the above, so they do not stop with someone's offboarding.
   ended session writes an `auth.*` row to the audit log:
   `auth.sso_signin`, `auth.signin_denied`, `auth.device_approved`,
   `auth.device_denied`, `auth.connect_approved`, `auth.connect_denied`,
-  `auth.jit_provisioned`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
+  `auth.jit_provisioned`, `auth.org_owner_claimed`, `auth.sso_linked`, `auth.sso_unlinked`, `auth.sso_link_declined`, `auth.password_set`, `auth.agent_claimed`, `auth.machine_created`, `auth.machine_moved`, `auth.machine_token`, `auth.machine_disabled`, `auth.agent_provisioned`, `auth.platform_admin_minted`,
   `auth.session_revoked`, `auth.scim_deactivated`, `auth.scim_reactivated`,
   `auth.scim_deleted`, `auth.scim_collateral`.
 
@@ -921,7 +921,8 @@ after the revocations landed (marking the tokens did not finish) is finished by
 the retry.
 
 `GET /v1/admin/revocations?subject=<subject>` lists a subject's revocations:
-its own, an operator cutoff's and SCIM's (`kind`). Without `subject` it lists
+its own, an operator cutoff's, SCIM's and the removals of its org admin role,
+each with the `org` it was removed in (`kind`). Without `subject` it lists
 every unexpired one, as `loom revoke-token --list` does, newest first; `since`
 (RFC 3339) keeps those written since, and `limit` (1 to 10000, default 1000)
 bounds the answer. The Python SDK passes them as

@@ -123,7 +123,7 @@ from server.code.domain.index.repos import (
     repo_members,
     require_registry_read,
 )
-from server.core import leases
+from server.core import leases, org_registry
 from server.core.ch import sequential_reads
 from server.core.errors import OverloadedError, ValidationError
 from server.core.hashing import sha256_text
@@ -448,6 +448,10 @@ async def run_sync(
     result = PassResult()
     run = Pass(budget=_budget(), left=int(settings.knowledge_source_sync_documents_per_pass))
     found = await store.all_active_sources()
+    # A source of an org that is not active on this cell waits; a shut cell gate takes
+    # none. Retirements below delete, and run either way.
+    refused = await org_registry.work_refused()
+    found = [s for s in found if org_registry.takes_work(s.org, refused)]
     if org:
         found = [s for s in found if (s.org, s.namespace) == (org, namespace)]
     if only:

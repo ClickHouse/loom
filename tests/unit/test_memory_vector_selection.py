@@ -16,8 +16,10 @@ from typing import Any
 
 import pytest
 
+from server.core import cell, org_registry
 from server.core.schema.vector_index_ddl import INDEX_TABLES
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.memory.app import vector_index_build as app
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX, Size, select
 from server.settings import settings
@@ -136,6 +138,93 @@ async def test_selection_writes_nothing_while_a_process_below_the_migration_is_l
     w = _Writes(monkeypatch, below_live=True)
     assert await app.select() == {"held": 1}
     assert w.calls == []
+
+
+async def test_selection_writes_nothing_for_an_org_that_is_not_active(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A suspended org keeps its index and its rows as they are; another org is chosen."""
+    w = _Writes(monkeypatch)
+    w.sizes = [*w.sizes, *_sizes(("held", "big", 900))]
+    w.states = [*w.states, SimpleNamespace(org="held", namespace="old", method=vi.HNSW)]
+
+    async def refused() -> list[str]:
+        return ["held"]
+
+    monkeypatch.setattr(app.org_registry, "work_refused", refused)
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(app.org_registry, "_holds", False)
+    assert await app.select() == {"hnsw": 1, "brute_force": 1, "size": 2}
+    assert all(call[1] != "held" for call in w.calls[1:])
+
+
+async def test_selection_writes_nothing_behind_a_shut_cell_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _Writes(monkeypatch)
+
+    async def shut() -> None:
+        return None
+
+    monkeypatch.setattr(app.org_registry, "work_refused", shut)
+    assert await app.select() == {}
+    assert w.calls == []
+
+
+def _held_registry(monkeypatch: pytest.MonkeyPatch, orgs: dict[str, str]) -> dict[str, str]:
+    """A workers child on a cell: `takes_work` reads this live map and the cell gate."""
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(org_registry, "_holds", True)
+    monkeypatch.setattr(org_registry, "_orgs", orgs)
+    monkeypatch.setattr(cell, "gate_reason", lambda: "")
+    return orgs
+
+
+async def test_a_suspension_during_the_state_read_writes_nothing_for_the_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The org's sizes and states are admitted together: its built index is neither
+    reset nor dropped when the suspension lands between the two reads."""
+    w = _Writes(monkeypatch)
+    orgs = _held_registry(monkeypatch, {"o": "active"})
+
+    async def suspend_then_read(_spec: Any) -> list[Any]:
+        orgs["o"] = "suspended"
+        return w.states
+
+    monkeypatch.setattr(index_state, "build_states", suspend_then_read)
+    assert await app.select() == {"hnsw": 0, "brute_force": 0, "size": 0}
+    assert w.calls == [("sizes", 600)]
+
+
+async def test_a_reactivation_during_the_state_read_keeps_the_built_indexes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _Writes(monkeypatch)
+    orgs = _held_registry(monkeypatch, {"o": "suspended"})
+
+    async def reactivate_then_read(_spec: Any) -> list[Any]:
+        orgs["o"] = "active"
+        return w.states
+
+    monkeypatch.setattr(index_state, "build_states", reactivate_then_read)
+    assert await app.select() == {"hnsw": 1, "brute_force": 1, "size": 2}
+    assert ("write_method", "o", "kept", vi.BRUTE_FORCE, None) not in w.calls
+
+
+async def test_a_gate_that_shuts_during_the_state_read_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = _Writes(monkeypatch)
+    _held_registry(monkeypatch, {"o": "active"})
+
+    async def shut_then_read(_spec: Any) -> list[Any]:
+        monkeypatch.setattr(cell, "gate_reason", lambda: "stale")
+        return w.states
+
+    monkeypatch.setattr(index_state, "build_states", shut_then_read)
+    assert await app.select() == {"hnsw": 0, "brute_force": 0, "size": 0}
+    assert w.calls == [("sizes", 600)]
 
 
 async def test_selection_does_not_run_while_the_index_is_turned_off(

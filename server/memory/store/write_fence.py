@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -39,6 +39,7 @@ async def checked_write(
     ch: _CHClient,
     refuse_values: bool = False,
     source_rows: Sequence[Mapping[str, Any]] = (),
+    before_send: Callable[[], Awaitable[None]] | None = None,
 ) -> AsyncIterator[None]:
     """Every value writer takes these fences too, closing the check/insert window.
 
@@ -78,6 +79,8 @@ async def checked_write(
             ):
                 raise AdmissionContendedError("the memory changed while it was read")
         await refusals.check_clickhouse(ch, guarded_rows)
+        if before_send is not None:
+            await before_send()
         mark(True)
         if refuse_values:
             await refusals.record_clickhouse(ch, rows)

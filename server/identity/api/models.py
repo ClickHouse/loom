@@ -751,7 +751,7 @@ class NamespaceSnapshotOutput(BaseModel):
     # Echoes the request; the payload carries no vectors either way.
     include_embeddings: bool
     # Server proof of captured provenance, empty for snapshots with no captured memories.
-    capture_proof: str = Field(default="", max_length=64)
+    capture_proof: str = Field(default="", pattern=r"^(?:[0-9a-f]{64})?$")
     # Every non-tombstoned memory row, oldest first, whatever its status.
     memories: list[_SnapshotMemoryRow]
     # The namespace's per-tag configuration rows.

@@ -37,12 +37,12 @@ from server.identity.app import registration
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.identity.store import restore_progress as journal
+from server.identity.store import retention as retention_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
 from server.memory.app.provenance import require_capture_resolver_support, writer_actor
 from server.observability import audit
 from server.settings import settings
-
 
 _CAPTURE_FIELDS = {
     "memory_id",
@@ -216,36 +216,33 @@ async def _authenticate_capture(input: NamespaceRestoreInput, ch: Any) -> None:
     """Authenticate a captured snapshot without retaining its per-memory proof on the server."""
     payload = input.payload
     if payload.capture_proof or any(row.capture_origin for row in payload.memories):
-        if input.org == payload.org and payload.capture_proof and any(
-            hmac.compare_digest(
-                _captured_proof(
-                    payload.org,
-                    payload.source_namespace,
-                    payload.snapshot_id,
-                    payload.memories,
-                    secret,
-                ).encode(),
-                payload.capture_proof.encode(),
+        if (
+            input.org == payload.org
+            and payload.capture_proof
+            and any(
+                hmac.compare_digest(
+                    _captured_proof(
+                        payload.org,
+                        payload.source_namespace,
+                        payload.snapshot_id,
+                        payload.memories,
+                        secret,
+                    ).encode(),
+                    payload.capture_proof.encode(),
+                )
+                for secret in _signing_secrets()
             )
-            for secret in _signing_secrets()
         ):
             return
-        raise PreconditionFailedError("The snapshot's captured memory provenance cannot be verified")
+        raise PreconditionFailedError(
+            "The snapshot's captured memory provenance cannot be verified"
+        )
 
     # A known captured snapshot cannot shed the proof and its marks to bypass admission.
-    metadata = await ch.query_one(
-        """
-        SELECT captured_count
-        FROM loom.namespace_snapshots
-        WHERE org = {org:String} AND snapshot_id = {sid:UUID}
-        ORDER BY created_at DESC
-        LIMIT 1
-        SETTINGS select_sequential_consistency = 1
-        """,
-        params={"org": input.org, "sid": payload.snapshot_id},
-    )
-    if metadata and metadata["captured_count"]:
-        raise PreconditionFailedError("The snapshot's captured memory provenance cannot be verified")
+    if await journal.captured_count(ch, input.org, payload.snapshot_id):
+        raise PreconditionFailedError(
+            "The snapshot's captured memory provenance cannot be verified"
+        )
 
 
 async def _restore_payload(
@@ -546,26 +543,37 @@ async def _refuse_ambiguous_recovery(
     run: _RestoreRun, target: dict[str, Any], attempt: dict[str, Any], batch: int
 ) -> None:
     org, namespace = run.scope
+    started_s = int(attempt["started_s"])
     erasures = await erasure_ledger.unfinished_reaching(
         org,
         namespace,
         None,
-        int(attempt["started_s"]),
+        started_s,
         erasure_ledger.LEDGER_CLOCK_MARGIN_S,
         ch=run.ch,
     )
     # In either case the absent version may have committed and then been removed.
     # Retaining this decision prevents a later retry from recreating it.
-    if (
-        attempt["retention"]
-        or target.get("retention_days")
-        or settings.retention_memory_days
-        or any(may_cover(e["scope_type"], e["scope_value"], namespace) for e in erasures)
-    ):
-        await run.write("blocked", {}, batch=batch)
-        raise PreconditionFailedError(
-            "Erasure or retention may have removed a restore batch's commit evidence"
-        )
+    if any(may_cover(e["scope_type"], e["scope_value"], namespace) for e in erasures):
+        reason = "erasure"
+    elif attempt["retention"] or await _retention_may_remove(run, target, started_s):
+        reason = "retention"
+    else:
+        return
+    await run.write("blocked", {"reason": reason}, batch=batch)
+    raise PreconditionFailedError(
+        "Erasure or retention may have removed a restore batch's commit evidence", reason=reason
+    )
+
+
+async def _retention_may_remove(run: _RestoreRun, target: dict[str, Any], since_s: int) -> bool:
+    if target.get("retention_days") or settings.retention_memory_days:
+        return True
+    since_s -= erasure_ledger.LEDGER_CLOCK_MARGIN_S
+    lowered = target.get("retention_lowered_at")
+    if lowered is not None and lowered.replace(tzinfo=UTC).timestamp() >= since_s:
+        return True
+    return await retention_repo.org_retention_may_have_run(run.scope[0], since_s, ch=run.ch)
 
 
 async def _commit_restore_slice(
@@ -578,8 +586,10 @@ async def _commit_restore_slice(
             raise PreconditionFailedError("The restore target is no longer active")
         if (checkpoint := await run.read("batch", batch)) is not None:
             return int(checkpoint["erased_skipped"]), [], None
-        if await run.read("blocked", batch) is not None:
-            raise PreconditionFailedError("A restore batch's commit evidence was removed")
+        if (blocked := await run.read("blocked", batch)) is not None:
+            raise PreconditionFailedError(
+                "A restore batch's commit evidence was removed", reason=blocked.get("reason", "")
+            )
         if bool(plan["postgres"]) != pg.enabled():
             raise PreconditionFailedError("The storage authority changed during this restore")
         rows, erased = await _restore_payload(
@@ -605,7 +615,8 @@ async def _commit_restore_slice(
             for row in rows:
                 row["restore_mutation_id"] = plan["mutation"]
             expected = [(str(row["memory_id"]), int(row["version"])) for row in rows]
-            retention = bool(target.get("retention_days") or settings.retention_memory_days)
+            started_s = int(time.time())
+            retention = await _retention_may_remove(run, target, started_s)
             payload = run.input.payload
             versions = {int(row["version"]) for row in rows}
             capture_sources = [
@@ -623,7 +634,7 @@ async def _commit_restore_slice(
                     await run.write(
                         "attempt",
                         {
-                            "started_s": int(time.time()),
+                            "started_s": started_s,
                             "retention": retention,
                         },
                         batch=batch,

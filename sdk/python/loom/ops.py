@@ -5323,7 +5323,7 @@ OPS: dict[str, OpSpec] = {
         "org.create",
         "OrgCreateInput",
         "OrgCreateBody",
-        "Org",
+        "OrgClaimed",
         True,
         "platform_admin",
         "experimental",
@@ -5335,7 +5335,7 @@ OPS: dict[str, OpSpec] = {
         "org.get",
         "OrgGetInput",
         "OrgGetBody",
-        "Org",
+        "OrgGetOutput",
         True,
         "platform_admin",
         "experimental",
@@ -5383,7 +5383,7 @@ OPS: dict[str, OpSpec] = {
         "org.update",
         "OrgUpdateInput",
         "OrgUpdateBody",
-        "Org",
+        "OrgClaimed",
         True,
         "platform_admin",
         "experimental",
@@ -15490,6 +15490,8 @@ class KnowledgeSourceWorker(TypedDict, total=False):
     last_synced_at: NotRequired[Optional[str]]
     requested_at: NotRequired[Optional[str]]
     resources: NotRequired[Optional[list[str]]]
+    source_id: NotRequired[Optional[str]]
+    team_access: NotRequired[Optional[bool]]
 
 
 WorkerMode = Literal["live", "snapshot", "selected_refresh"]
@@ -16202,6 +16204,7 @@ class KnowledgeSourceWorkerPreviewInput(TypedDict, total=False):
     interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
+    replaces: NotRequired[Optional[str]]
 
 
 class ResourceIdentity(TypedDict, total=False):
@@ -16222,6 +16225,7 @@ class KnowledgeSourceWorkerPreviewBody(TypedDict, total=False):
     interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
+    replaces: NotRequired[Optional[str]]
 
 
 class KnowledgeSourceWorkerPreviewOutput(TypedDict, total=False):
@@ -16233,6 +16237,11 @@ class KnowledgeSourceWorkerPreviewOutput(TypedDict, total=False):
     fingerprint: NotRequired[Optional[str]]
     evidence: NotRequired[Optional[str]]
     expires_at: NotRequired[Optional[int]]
+    adds: NotRequired[Optional[int]]
+    removes: NotRequired[Optional[int]]
+    keeps: NotRequired[Optional[int]]
+    team_links_end: NotRequired[Optional[bool]]
+    retiring: NotRequired[Optional[int]]
 
 
 ReaderPolicy = Literal["owner_only", "current_team_access"]
@@ -16287,6 +16296,7 @@ class KnowledgeSourceWorkerRegisterInput(TypedDict, total=False):
     interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
+    replaces: NotRequired[Optional[str]]
     fingerprint: Required[str]
     evidence: Required[str]
 
@@ -16304,6 +16314,7 @@ class KnowledgeSourceWorkerRegisterBody(TypedDict, total=False):
     interval_seconds: NotRequired[Optional[int]]
     team_access: NotRequired[bool]
     selection: Required[list["ResourceIdentity"]]
+    replaces: NotRequired[Optional[str]]
     fingerprint: Required[str]
     evidence: Required[str]
 
@@ -16312,6 +16323,8 @@ class KnowledgeSourceWorkerRegisterOutput(TypedDict, total=False):
     status: Required[Literal["ok", "denied", "name_taken", "stale", "overloaded", "unavailable"]]
     source_id: NotRequired[Optional[str]]
     name: NotRequired[Optional[str]]
+    copies: NotRequired[Optional[str]]
+    retiring: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceWorkerUnlinkInput(TypedDict, total=False):
@@ -22971,6 +22984,7 @@ class NamespaceSnapshotOutput(TypedDict, total=False):
     grant_count: Required[int]
     audit_tail_count: Required[int]
     include_embeddings: Required[bool]
+    capture_proof: NotRequired[str]
     memories: Required[list["SnapshotMemoryRow"]]
     types: Required[list["SnapshotTypeRow"]]
     grants: Required[list["SnapshotGrantRow"]]
@@ -23854,7 +23868,7 @@ class OrgCreateBody(TypedDict, total=False):
     display_name: NotRequired[str]
 
 
-class Org(TypedDict, total=False):
+class OrgClaimed(TypedDict, total=False):
     name: Required[str]
     state: Required[str]
     display_name: Required[str]
@@ -23864,6 +23878,11 @@ class Org(TypedDict, total=False):
     version: Required[int]
     created_at: Required[str]
     updated_at: Required[str]
+    owner_claim_version: Required[int]
+    owner_claim_expires_at: Required[Optional[str]]
+    claimed_at: Required[Optional[str]]
+    owner_claim: Required[str]
+    claim_url: Required[str]
 
 
 class OrgGetInput(TypedDict, total=False):
@@ -23874,12 +23893,28 @@ class OrgGetBody(TypedDict, total=False):
     name: Required[str]
 
 
+class OrgGetOutput(TypedDict, total=False):
+    name: Required[str]
+    state: Required[str]
+    display_name: Required[str]
+    legacy_name: Required[bool]
+    origin: Required[str]
+    cell: Required[str]
+    version: Required[int]
+    created_at: Required[str]
+    updated_at: Required[str]
+    owner_claim_version: Required[int]
+    owner_claim_expires_at: Required[Optional[str]]
+    claimed_at: Required[Optional[str]]
+
+
 class OrgListInput(TypedDict, total=False):
     cursor: NotRequired[str]
     limit: NotRequired[int]
     state: NotRequired[Optional[str]]
     cell: NotRequired[Optional[str]]
-    origin: NotRequired[Optional[Literal["admin", "backfill", "config"]]]
+    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service"]]]
+    unclaimed_before: NotRequired[str]
 
 
 class OrgListBody(TypedDict, total=False):
@@ -23887,11 +23922,12 @@ class OrgListBody(TypedDict, total=False):
     limit: NotRequired[int]
     state: NotRequired[Optional[str]]
     cell: NotRequired[Optional[str]]
-    origin: NotRequired[Optional[Literal["admin", "backfill", "config"]]]
+    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service"]]]
+    unclaimed_before: NotRequired[str]
 
 
 class OrgListOutput(TypedDict, total=False):
-    orgs: Required[list["Org"]]
+    orgs: Required[list["OrgGetOutput"]]
     next_cursor: Required[str]
 
 
@@ -23930,13 +23966,17 @@ class OrgSetModelCallsBody(TypedDict, total=False):
 class OrgUpdateInput(TypedDict, total=False):
     name: Required[str]
     version: Required[int]
-    display_name: Required[str]
+    display_name: NotRequired[Optional[str]]
+    reissue_owner_claim: NotRequired[bool]
+    remove_org_admin: NotRequired[str]
 
 
 class OrgUpdateBody(TypedDict, total=False):
     name: Required[str]
     version: Required[int]
-    display_name: Required[str]
+    display_name: NotRequired[Optional[str]]
+    reissue_owner_claim: NotRequired[bool]
+    remove_org_admin: NotRequired[str]
 
 
 class PolicyCheckInput(TypedDict, total=False):

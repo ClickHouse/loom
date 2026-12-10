@@ -101,10 +101,11 @@ async def insert_memory_versions(
             ch=ch,
             refuse_values=refuse_values,
             source_rows=source_rows,
+            before_send=before_send,
         )
     )
     async with guard:
-        if before_send is not None:
+        if pg.enabled() and before_send is not None:
             await before_send()
         if on_send is not None:
             on_send()

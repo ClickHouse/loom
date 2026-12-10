@@ -5092,6 +5092,31 @@ fn knowledge_source_worker_preview() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker_preview:expires_at"
     );
+    assert_eq!(
+        encoded["adds"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_preview:adds"
+    );
+    assert_eq!(
+        encoded["removes"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_preview:removes"
+    );
+    assert_eq!(
+        encoded["keeps"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_preview:keeps"
+    );
+    assert_eq!(
+        encoded["team_links_end"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_preview:team_links_end"
+    );
+    assert_eq!(
+        encoded["retiring"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_preview:retiring"
+    );
 }
 #[test]
 fn knowledge_source_worker_register() {
@@ -5111,6 +5136,16 @@ fn knowledge_source_worker_register() {
         encoded["name"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker_register:name"
+    );
+    assert_eq!(
+        encoded["copies"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_register:copies"
+    );
+    assert_eq!(
+        encoded["retiring"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker_register:retiring"
     );
 }
 #[test]
@@ -7577,6 +7612,11 @@ fn namespace_snapshot() {
     let value: clickhouse_loom::NamespaceSnapshotOutput = serde_json::from_str("{\"snapshot_id\":\"sample\",\"org\":\"sample\",\"source_namespace\":\"sample\",\"created_at\":\"sample\",\"memory_count\":1,\"type_count\":1,\"grant_count\":1,\"audit_tail_count\":1,\"include_embeddings\":false,\"memories\":[],\"types\":[],\"grants\":[],\"audit_tail\":[]}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["capture_proof"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "namespace.snapshot:capture_proof"
+    );
 }
 #[test]
 fn namespace_restore() {
@@ -8611,7 +8651,7 @@ fn org_create() {
         serde_json::from_str("{\"name\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::OrgClaimed = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\",\"owner_claim\":\"sample\",\"claim_url\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }
@@ -8621,7 +8661,7 @@ fn org_get() {
         serde_json::from_str("{\"name\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }
@@ -8638,11 +8678,10 @@ fn org_list() {
 #[test]
 fn org_update() {
     let value: clickhouse_loom::OrgUpdateInput =
-        serde_json::from_str("{\"name\":\"sample\",\"version\":1,\"display_name\":\"sample\"}")
-            .unwrap();
+        serde_json::from_str("{\"name\":\"sample\",\"version\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::Org = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::OrgClaimed = serde_json::from_str("{\"name\":\"sample\",\"state\":\"sample\",\"display_name\":\"sample\",\"legacy_name\":false,\"origin\":\"sample\",\"cell\":\"sample\",\"version\":1,\"created_at\":\"sample\",\"updated_at\":\"sample\",\"owner_claim_version\":1,\"owner_claim_expires_at\":\"sample\",\"claimed_at\":\"sample\",\"owner_claim\":\"sample\",\"claim_url\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
 }

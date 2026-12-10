@@ -10,6 +10,7 @@ import functools
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
+from server.core import org_registry
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.redaction_lineage import is_content_hash
@@ -40,7 +41,7 @@ async def find_unentitied_keys(
     namespace_filter: str | None = None,
     since_seconds: int | None = None,
     per_namespace: int | None = None,
-    exclude_orgs: frozenset[str] = frozenset(),
+    exclude_orgs: frozenset[str],
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Phase one of the entity extractor's candidate read:
@@ -59,9 +60,8 @@ async def find_unentitied_keys(
     if namespace_filter is not None:
         extra_where += " AND namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
-    if exclude_orgs:  # orgs whose model calls are switched off keep their rows for later
-        extra_where += " AND org NOT IN {exclude_orgs:Array(String)}"
-        params["exclude_orgs"] = sorted(exclude_orgs)
+    # Orgs whose model calls are switched off, or that are not active, keep their rows.
+    extra_where += org_registry.ch_refused_sql("org", sorted(exclude_orgs), params, "exclude_orgs")
     if since_seconds is not None and since_seconds > 0:
         extra_where += " AND m.created_at > now() - toIntervalSecond({since_s:UInt32})"
         params["since_s"] = int(since_seconds)
@@ -138,7 +138,7 @@ async def find_unentitied_memories(
     org_filter: str | None = None,
     namespace_filter: str | None = None,
     since_seconds: int | None = None,
-    exclude_orgs: frozenset[str] = frozenset(),
+    exclude_orgs: frozenset[str],
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Memories whose entities[] array is still empty: phase one then phase

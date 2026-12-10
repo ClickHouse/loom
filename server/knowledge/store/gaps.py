@@ -9,8 +9,10 @@ table's TTL.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
+from server.core import org_registry
 from server.core.repo_base import _CHClient, _default_client
 
 MISSES = "loom.search_misses"
@@ -43,22 +45,24 @@ async def delete_miss(
 
 
 async def namespaces_to_build(
-    days: int, limit: int, *, ch: _CHClient | None = None
+    days: int, limit: int, *, refused: Sequence[str], ch: _CHClient | None = None
 ) -> list[tuple[str, str]]:
     """The (org, namespace) pairs with a miss in the last `days` days or whose latest
     finished build still holds a gap, at most `limit`, those with the most misses first.
     A namespace whose misses left the window gets passes until an empty build replaces
-    its gaps, and then drops out."""
+    its gaps, and then drops out. The `refused` orgs' namespaces wait and take no slot."""
+    params: dict[str, Any] = {"days": days, "lim": limit}
+    left_out = org_registry.ch_refused_sql("org", refused, params)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT org, namespace, sum(n) AS misses
         FROM (
             SELECT org, namespace, count() AS n FROM {MISSES}
-            WHERE ts > now() - toIntervalDay({{days:UInt32}})
+            WHERE ts > now() - toIntervalDay({{days:UInt32}}){left_out}
             GROUP BY org, namespace
             UNION ALL
             SELECT DISTINCT org, namespace, toUInt64(0) AS n FROM {GAPS}
-            WHERE gap_id != '' AND (org, namespace, build) IN (
+            WHERE gap_id != ''{left_out} AND (org, namespace, build) IN (
                 SELECT org, namespace, max(build) FROM {GAPS} WHERE gap_id = ''
                 GROUP BY org, namespace
             )
@@ -67,7 +71,7 @@ async def namespaces_to_build(
         ORDER BY misses DESC, org, namespace
         LIMIT {{lim:UInt32}}
         """,
-        {"days": days, "lim": limit},
+        params,
     )
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 

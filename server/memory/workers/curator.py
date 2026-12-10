@@ -37,6 +37,7 @@ from datetime import datetime
 from itertools import groupby
 from typing import Any
 
+from server.core import org_registry
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import naive_utc_now
 from server.core.leases import LeaseBusy, cluster_lease
@@ -124,6 +125,10 @@ async def _tick() -> dict[str, int]:
         opted = opted[:_OPTED_IN_CAP]
     if not opted:
         return done
+    refused = await org_registry.work_refused()
+    if refused is None:  # a shut cell gate: nothing may be taken
+        return done
+    opted = [r for r in opted if org_registry.takes_work(r["org"], refused)]
     await _serve_requests(opted, began, done)
     due = await _due(opted, int(time.time()))
     done["due"] = len(due)

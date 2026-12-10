@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import pg, pg_lease, write_stamps
+from server.core import org_registry, pg, pg_lease, write_stamps
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -899,6 +899,19 @@ def _version_delivery_targets(
     ]
 
 
+def _admission_batch(
+    rows: list[dict[str, Any]], keys: list[IdentityKey], admission: Admission | None
+) -> tuple[Sequence[Mapping[str, Any]], list[IdentityKey]]:
+    if admission is None:
+        return rows, keys
+    return (
+        [*rows, *admission.source_rows],
+        sorted(
+            set(keys) | set(admission.head_keys) | {identity_key(r) for r in admission.source_rows}
+        ),
+    )
+
+
 async def commit_versions(
     rows: Sequence[Mapping[str, Any]],
     audits: Sequence[Mapping[str, Any]],
@@ -929,13 +942,7 @@ async def commit_versions(
     sparse = [sparse_row(r) for r in stored]
     per_row = _version_delivery_targets(stored, targets)
     per_scope, scopes, heads, keys = _batch_indexes(stored)
-    source_rows = admission.source_rows if admission is not None else ()
-    guarded_rows = [*stored, *source_rows]
-    check_keys = sorted(
-        set(keys)
-        | set(admission.head_keys if admission is not None else ())
-        | {identity_key(row) for row in source_rows}
-    )
+    guarded_rows, check_keys = _admission_batch(stored, keys, admission)
     # Before the transaction: no row lock is held across the read of the suites. The
     # commit takes no client, so the process's own reads them.
     required = await suite_gate.read(stored, None)
@@ -1252,10 +1259,15 @@ class Claimed:
 
 
 async def claim_due(
-    limit: int, *, scope: tuple[str, str] | None = None, seqs: Sequence[int] | None = None
+    limit: int,
+    *,
+    refused: Sequence[str],
+    scope: tuple[str, str] | None = None,
+    seqs: Sequence[int] | None = None,
 ) -> list[Claimed]:
     """Take up to `limit` deliveries whose lease ran out, oldest first, under a new
-    lease token each, skipping locked and parked ones; one out of attempts is parked
+    lease token each, skipping locked and parked ones and those of the `refused` orgs
+    and of deleted ones (`org_registry.work_refused`); one out of attempts is parked
     here or comes back for its stub, and one whose revision's payload was cleared sends
     its head's row, or is parked here when the revision is no longer the head
     (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
@@ -1265,16 +1277,21 @@ async def claim_due(
         limit,
         float(settings.pg_delivery_lease_seconds),
         settings.pg_delivery_max_attempts,
+        list(refused),
     ]
+    taken = org_registry.pg_refused_sql("d.org", 4)
     if scope is None:
         # Any delivery still owing a target; one out of attempts is parked here or comes
         # back for its stub (`pg_delivery._last_attempt`).
-        where = "d.lease_until < now() AND NOT d.settled"
+        where = f"d.lease_until < now() AND NOT d.settled AND {taken}"
         order = "lease_until"
     else:
         # `lease_until < now()` already leaves parked rows out, but only the spelled-out
         # predicate lets the planner read the namespace through memory_deliveries_owed.
-        where = f"d.lease_until < now() AND {_OWED_DELIVERY} AND d.org = $4 AND d.namespace = $5"
+        where = (
+            f"d.lease_until < now() AND {_OWED_DELIVERY} AND d.org = $5 AND d.namespace = $6 "
+            f"AND {taken}"
+        )
         order = "seq"
         args += list(scope)
         if seqs is not None:
@@ -1646,9 +1663,12 @@ async def oldest_owed_audit_ts() -> datetime | None:
     return value if isinstance(value, datetime) else None
 
 
-async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], int, float]:
+async def claim_outbox(
+    limit: int, *, refused: Sequence[str]
+) -> tuple[list[dict[str, Any]], int, float]:
     """Take up to `limit` audit rows of the outbox past their `due_at`, of the namespace
-    whose unclaimed row is due first, each pushed out by the claim's bound: its dedup read, then
+    whose unclaimed row is due first, leaving out the `refused` orgs and deleted ones
+    (`org_registry.work_refused`), each pushed out by the claim's bound: its dedup read, then
     an insert that lands within the insert bound. Returns them, how many rows it parked
     (below), and the monotonic time their read and insert must start by, so no later
     claimer finds them unpublished. A row refused LOOM_PG_DELIVERY_MAX_ATTEMPTS times is
@@ -1659,7 +1679,8 @@ async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], int, float]:
     read_s = float(settings.ch_timeout_read_s) or pg.insert_bound_s()
     rows = await pg.fetch(
         "WITH first AS (SELECT org, namespace FROM loom.audit_outbox "
-        "  WHERE due_at <= now() ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED), "
+        f"  WHERE due_at <= now() AND {org_registry.pg_refused_sql('audit_outbox.org', 4)} "
+        "  ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED), "
         "due AS (SELECT o.org, o.namespace, o.row_hash, o.attempts >= $3 AS parks "
         "  FROM loom.audit_outbox o "
         "  JOIN first USING (org, namespace) WHERE o.due_at <= now() "
@@ -1671,6 +1692,7 @@ async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], int, float]:
         limit,
         read_s + pg.insert_bound_s(),
         settings.pg_delivery_max_attempts,
+        list(refused),
     )
     for r in rows:
         if r["parks"]:

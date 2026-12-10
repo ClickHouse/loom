@@ -589,6 +589,7 @@ Freeze a namespace's curated state as a portable JSON payload.
 | `grant_count` | `int` | Number of rows in `grants`. |
 | `audit_tail_count` | `int` | Number of rows in `audit_tail`. |
 | `include_embeddings` | `bool` | Echoes the request; the payload carries no vectors either way. |
+| `capture_proof` | `str` | Server proof of captured provenance, empty for snapshots with no captured memories. |
 | `memories` | `list[_SnapshotMemoryRow]` | Every non-tombstoned memory row, oldest first, whatever its status. |
 | `types` | `list[_SnapshotTypeRow]` | The namespace's per-tag configuration rows. |
 | `grants` | `list[_SnapshotGrantRow]` | Active grants only; pending requests and revoked grants are left out. |

@@ -4907,7 +4907,10 @@ impl crate::blocking::Client {
         self.call("instance.bundle.get_part", &request, options)
     }
     /// Call `org.create`.
-    pub fn org_create(&self, request: crate::OrgCreateInput) -> Result<crate::Org, crate::Error> {
+    pub fn org_create(
+        &self,
+        request: crate::OrgCreateInput,
+    ) -> Result<crate::OrgClaimed, crate::Error> {
         self.org_create_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
             .map_err(|failure| failure.error)
@@ -4917,7 +4920,7 @@ impl crate::blocking::Client {
         &self,
         request: crate::OrgCreateInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgClaimed>, crate::CallFailure> {
         self.call("org.create", &request, options)
     }
     /// Call `org.get`.
@@ -4952,7 +4955,10 @@ impl crate::blocking::Client {
         self.call("org.list", &request, options)
     }
     /// Call `org.update`.
-    pub fn org_update(&self, request: crate::OrgUpdateInput) -> Result<crate::Org, crate::Error> {
+    pub fn org_update(
+        &self,
+        request: crate::OrgUpdateInput,
+    ) -> Result<crate::OrgClaimed, crate::Error> {
         self.org_update_with_options(request, crate::CallOptions::default())
             .map(|result| result.data)
             .map_err(|failure| failure.error)
@@ -4962,7 +4968,7 @@ impl crate::blocking::Client {
         &self,
         request: crate::OrgUpdateInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::Org>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::OrgClaimed>, crate::CallFailure> {
         self.call("org.update", &request, options)
     }
     /// Call `org.set_model_calls`.

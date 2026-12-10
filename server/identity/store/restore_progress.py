@@ -9,6 +9,19 @@ from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient
 
 
+async def captured_count(ch: _CHClient, org: str, snapshot_id: str) -> int:
+    """Whether a known snapshot can be imported without a capture proof."""
+    row = await ch.query_one(
+        """
+        SELECT max(captured_count) AS captured_count FROM loom.namespace_snapshots
+        WHERE org = {org:String} AND snapshot_id = {sid:UUID}
+        SETTINGS select_sequential_consistency = 1
+        """,
+        params={"org": org, "sid": snapshot_id},
+    )
+    return int(row["captured_count"]) if row else 0
+
+
 async def read(
     ch: _CHClient, org: str, namespace: str, snapshot_id: str, event: str, batch: int = 0
 ) -> dict[str, Any] | None:

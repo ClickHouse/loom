@@ -706,7 +706,11 @@ def _capture_payload(payload: NamespaceSnapshotOutput) -> NamespaceSnapshotOutpu
 
     memories = [row.model_copy(update={"capture_origin": "codex"}) for row in payload.memories]
     proof = namespace_snapshot._captured_proof(
-        payload.org, payload.source_namespace, payload.snapshot_id, memories, str(settings.jwt_secret)
+        payload.org,
+        payload.source_namespace,
+        payload.snapshot_id,
+        memories,
+        str(settings.jwt_secret),
     )
     return payload.model_copy(
         update={"memories": memories, "memory_count": len(memories), "capture_proof": proof}
@@ -775,6 +779,47 @@ def resumable_restore(wire, monkeypatch):
         }
     )
     return ch, inp.model_copy(update={"payload": _capture_payload(payload)})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["stripped", "forged", "renamed"])
+async def test_a_modified_captured_snapshot_cannot_prepare_the_target(
+    resumable_restore, monkeypatch, change
+) -> None:
+    ch, inp = resumable_restore
+    payload = inp.payload
+    lookup = ch.query_one
+
+    async def capture_count(sql: str, params: Any = None, **kwargs: Any) -> Any:
+        if "FROM loom.namespace_snapshots" in sql:
+            assert "select_sequential_consistency = 1" in sql
+            return {"captured_count": len(payload.memories)}
+        return await lookup(sql, params, **kwargs)
+
+    monkeypatch.setattr(ch, "query_one", capture_count)
+    if change == "stripped":
+        payload = payload.model_copy(
+            update={
+                "capture_proof": "",
+                "source_namespace": "another-source",
+                "memories": [
+                    row.model_copy(update={"capture_origin": ""}) for row in payload.memories
+                ],
+            }
+        )
+    elif change == "forged":
+        payload = payload.model_copy(update={"capture_proof": "0" * 64})
+    else:
+        first, *remaining = payload.memories
+        payload = payload.model_copy(
+            update={"memories": [first.model_copy(update={"memory_key": "renamed"}), *remaining]}
+        )
+
+    with pytest.raises(PreconditionFailedError, match="provenance cannot be verified"):
+        await namespace_snapshot.handle_namespace_restore(
+            inp.model_copy(update={"payload": payload})
+        )
+    assert ch.inserts == []
 
 
 @pytest.mark.asyncio

@@ -3399,13 +3399,17 @@ class OrgOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
-    async def create(self, body: _ops.OrgCreateBody | None = None, /, **options: Any) -> _ops.Org:
+    async def create(
+        self, body: _ops.OrgCreateBody | None = None, /, **options: Any
+    ) -> _ops.OrgClaimed:
         """`org.create`."""
-        return cast("_ops.Org", await self._agent.call("org.create", body, **options))
+        return cast("_ops.OrgClaimed", await self._agent.call("org.create", body, **options))
 
-    async def get(self, body: _ops.OrgGetBody | None = None, /, **options: Any) -> _ops.Org:
+    async def get(
+        self, body: _ops.OrgGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgGetOutput:
         """`org.get`."""
-        return cast("_ops.Org", await self._agent.call("org.get", body, **options))
+        return cast("_ops.OrgGetOutput", await self._agent.call("org.get", body, **options))
 
     async def list(
         self, body: _ops.OrgListBody | None = None, /, **options: Any
@@ -3430,9 +3434,11 @@ class OrgOps:
             await self._agent.call("org.set_model_calls", body, **options),
         )
 
-    async def update(self, body: _ops.OrgUpdateBody | None = None, /, **options: Any) -> _ops.Org:
+    async def update(
+        self, body: _ops.OrgUpdateBody | None = None, /, **options: Any
+    ) -> _ops.OrgClaimed:
         """`org.update`."""
-        return cast("_ops.Org", await self._agent.call("org.update", body, **options))
+        return cast("_ops.OrgClaimed", await self._agent.call("org.update", body, **options))
 
 
 class PolicyOps:

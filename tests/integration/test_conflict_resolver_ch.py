@@ -44,6 +44,79 @@ def _vec(*parts: tuple[int, float]) -> list[float]:
     return v
 
 
+async def test_captured_restore_fences_source_erasure_in_clickhouse(ch: Any) -> None:
+    from datetime import datetime
+
+    from server.core import lease_writes
+    from server.core.errors import PreconditionFailedError, ValidationError
+    from server.erasure.api.erasure import ErasureRequestInput
+    from server.erasure.app.handlers import handle_erasure_request
+    from server.identity.api.models import NamespaceSnapshotInput, _SnapshotMemoryRow
+    from server.identity.app.namespace_snapshot import handle_namespace_snapshot
+    from server.memory.app import snapshot_rows
+    from server.memory.store import insert_memory_versions, refusals
+
+    org, source, target = unique_org("snapshot-capture-fence"), "source", "copy"
+    memory = _SnapshotMemoryRow(
+        memory_id=str(uuid.uuid4()),
+        agent="a",
+        user_id="u",
+        session_id="s",
+        run_id="-",
+        memory_key="captured",
+        memory_type="semantic",
+        value='"captured fact"',
+        pinned=False,
+        confidence=1.0,
+        capture_origin="codex",
+        source_trace="",
+    )
+
+    def rows(namespace: str) -> list[dict[str, Any]]:
+        return snapshot_rows.restore_rows(
+            [memory],
+            org=org,
+            target_namespace=namespace,
+            rebind_agent=None,
+            version_base=int(datetime.now().timestamp() * 1_000_000_000),
+            actor="human:tester",
+        )
+
+    await insert_memory_versions(rows(source), ch=ch)
+    payload = await handle_namespace_snapshot(
+        NamespaceSnapshotInput(org=org, namespace=source, include_audit_tail_n=0)
+    )
+    assert payload.capture_proof and len(payload.memories) == 1
+    source_rows = [{**payload.memories[0].model_dump(), "org": org, "namespace": source}]
+
+    async def competing_eraser(_conn: Any) -> None:
+        names = refusals.erasure_fence_names(org, "namespace", source)
+        with pytest.raises(lease_writes.FenceUnavailableError):
+            async with lease_writes.fenced_many(names, ch=ch):
+                pytest.fail("Source erasure acquired the restore's fence")
+
+    await snapshot_rows.commit_restore_batch(
+        rows(target), ch=ch, before_write=competing_eraser, capture_sources=source_rows
+    )
+    erased = await handle_erasure_request(
+        ErasureRequestInput(
+            org=org, scope_type="namespace", scope_value=source, requester="tester", purge=True
+        )
+    )
+    assert erased.status == "completed", erased
+    assert await snapshot_rows.read_namespace(ch, org=org, namespace=source) == []
+    assert len(await snapshot_rows.read_namespace(ch, org=org, namespace=target)) == 1
+
+    async def must_not_admit(_conn: Any) -> None:
+        pytest.fail("An erased source authorized a destination write")
+
+    with pytest.raises((PreconditionFailedError, ValidationError)):
+        await snapshot_rows.commit_restore_batch(
+            rows("after"), ch=ch, before_write=must_not_admit, capture_sources=source_rows
+        )
+    assert await snapshot_rows.read_namespace(ch, org=org, namespace="after") == []
+
+
 # The scripted judge: per NEW key, (verdict, confidence) for every peer it is shown.
 _SCRIPT = {
     "office_location": ("update", 0.98),

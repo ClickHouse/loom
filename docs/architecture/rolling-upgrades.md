@@ -3199,7 +3199,31 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      checks the fleet gate and that it writes nothing, and the mixed-version gate does
      not check this rule.
 
-174. **Captured-memory provenance** (migration `176_captured_conflict_provenance.sql`): a
+174. **A worker source's selection is replaced, and the source is paused and refreshed**
+     (no migration): N's `knowledge.source.worker_preview` and
+     `knowledge.source.worker_register` take `replaces` and write the new selection as
+     the next version of the held row, with its selection generation advanced. A replica
+     older than N ignores `replaces` and checks the name as a new source's, so it answers
+     `name_taken`. A preview and a registration answered by different builds therefore
+     answer `stale` or `name_taken` and never write: the evidence binds the held source
+     ID and the next generation, which an older registration compares with a new ID's
+     first generation. A new registration's fingerprint is the same on both builds, since
+     the registration it hashes already carried `paused: false`. An older replica that
+     runs the sync worker takes turns over a replaced selection as over any registration:
+     it reads the added resources and keeps the kept ones, and it does not retire a copy
+     outside the selection, so that copy stays stored and served to its owner until a
+     turn of N sweeps it; an older turn keeps the mirror state's `worker_selection_swept`
+     as it found it. An older replica honours a registration's `paused` flag (it takes no
+     turn and serves no copy) and has no operation that writes it, and its turn clears a
+     refresh request without reading every selected resource once. `worker.source_id`
+     and `worker.team_access` are absent from an older replica's list and inspect
+     answers, which a client reads as a server that does not replace selections. Nothing
+     runs after the rollout, and a rollback needs no step: an older build reads a
+     replaced row as a registration of that selection.
+     `tests/unit/test_mcp_worker_setup_register.py` pins a new registration's
+     fingerprint, and the mixed-version gate does not check this rule.
+
+175. **Captured-memory provenance** (migration `176_captured_conflict_provenance.sql`): a
      captured service-account token is issued only when every live replica advertises the
      resolver capability and its namespace uses `manual_review` as the general conflict
      policy. Captured writes check the live capability again, so a mixed rollout pauses them.
@@ -3214,7 +3238,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      separate captured policy. `tests/unit/test_provenance.py` covers credential validation and
      the live resolver gate.
 
-175. **Recoverable namespace restore** (migration `177_namespace_restore_progress.sql`):
+176. **Recoverable namespace restore** (migration `177_namespace_restore_progress.sql`):
      a restore checks the fleet for the batch protocol before preparing a target and
      before writing each batch. Builds without the protocol can still finish requests
      they already accepted, so prepare and retry after they have drained. The mutation
