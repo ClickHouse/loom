@@ -14,7 +14,7 @@ from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_lifecycle import MemoryDefinitionsListInput
-from server.memory.app import definitions
+from server.memory.app import definitions, past_time
 from server.memory.domain.definition_check import (
     SharedDefinition,
     Source,
@@ -23,8 +23,10 @@ from server.memory.domain.definition_check import (
     sensitivity_lapse,
     source_lapse,
 )
+from server.memory.domain.past_time import Decision
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.store import MemoryRow, shared
+from server.memory.store import past_time as past_time_store
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -323,6 +325,65 @@ async def test_a_copy_that_lapses_alone_reads_no_source(namespace: dict[str, Any
     ]
     reasons = [e.lapse_reason for e in (await _list()).definitions]
     assert reasons == ["not_namespace_wide", "no_term"] and namespace["asked"] == []
+
+
+async def test_a_copy_that_lapses_alone_reads_no_source_at_a_record_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At a record time, as with no time field, only a copy `copy_lapse` passes has its
+    source read. Fails when the read is sent for every listed copy: a source key the
+    history cannot answer for yet then makes the answer incomplete for a read no grade
+    used."""
+    rows = [
+        _row(KEY, VALUE, NOW, promoted_from=["o/n/bot/-/-/definition/arr"]),
+        _row("definition/x", {"body": "no term"}, NOW - timedelta(days=1)),
+    ]
+    asked: list[str] = []
+
+    async def shared_at(*_a: Any, **_k: Any) -> past_time.SharedSet:
+        copies = {
+            r["memory_key"]: past_time.SharedCopy(r["memory_key"], 1, "current", None) for r in rows
+        }
+        return past_time.SharedSet(copies=copies, oldest=1)
+
+    async def rows_at(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [{**r, "total": len(rows)} for r in rows]
+
+    async def read_keys(
+        org: str, ns: str, identity: Any, keys: list[str], instants: Any, **_k: Any
+    ) -> past_time.PastRead:
+        # The history holds no row of any source key yet: each answers `pending`.
+        asked.extend(keys)
+        pending = past_time.KeyAnswer(Decision("pending"), gaps=frozenset({"pending"}))
+        coverage = past_time._coverage(
+            instants, ns, [pending] * len(keys), history=past_time.HistoryStart(), window=None
+        )
+        return past_time.PastRead(dict.fromkeys(keys, pending), coverage)
+
+    async def answers(value: Any) -> Any:
+        return value
+
+    monkeypatch.setattr(past_time, "_admit", lambda *_a: answers(None))
+    monkeypatch.setattr(past_time, "shared_at", shared_at)
+    monkeypatch.setattr(past_time_store, "definition_rows_at", rows_at)
+    monkeypatch.setattr(past_time, "shared_fenced", lambda *_a: answers(False))
+    monkeypatch.setattr(past_time, "_shared_refused", lambda *_a: answers(set()))
+    monkeypatch.setattr(past_time, "read_keys", read_keys)
+
+    async def listed() -> Any:
+        return await definitions.handle_memory_definitions_list(
+            MemoryDefinitionsListInput(org="o", namespace="n", known_as_of=NOW)
+        )
+
+    out = await listed()
+    assert [e.lapse_reason for e in out.definitions] == ["not_namespace_wide", "no_term"]
+    assert out.coverage.complete and out.coverage.gaps == [], out.coverage.gaps
+    assert asked == []
+    # A copy `copy_lapse` passes is read, and the gap of its read is the answer's.
+    rows.append(_row("definition/mrr", {"term": "MRR"}, NOW - timedelta(days=2)))
+    out = await listed()
+    assert asked == ["definition/mrr"] and out.definitions[2].lapse_reason == "gone"
+    assert [(g.kind, g.reason) for g in out.coverage.gaps] == [("memory", "pending")]
 
 
 async def test_a_namespace_with_no_definition(namespace: dict[str, Any]) -> None:

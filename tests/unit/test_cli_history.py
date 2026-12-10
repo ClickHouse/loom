@@ -906,6 +906,8 @@ def test_history_list_records_prints_coverage(
     assert (code, out) == (3, "")
     # Nor is one whose block is null.
     wire.reply = {"rows": answer["rows"], "truncated": False, "coverage": None}
+    code, out, err = _run_list(capsys, *args)
+    assert (code, out) == (1, "") and "carries no coverage" in err
     code, out, err = _run_list(capsys, *args, "--fail-incomplete")
     assert (code, out) == (3, "") and "carries no coverage" in err
     # No time, a flag that selects memory keys, or a filter that names no value: nothing
@@ -984,6 +986,8 @@ def test_history_list_definitions_prints_coverage(
     assert (code, out) == (3, "")
     # Nor is one whose block is null.
     wire.reply = {**wire.reply, "coverage": None}
+    code, out, err = _run_list(capsys, "--definitions", *_THEN[2:])
+    assert (code, out) == (1, "") and "carries no coverage" in err
     code, out, err = _run_list(capsys, "--definitions", *_THEN[2:], "--fail-incomplete")
     assert (code, out) == (3, "") and "carries no coverage" in err
     # Definitions have a record time only, and take no filter and no schema.

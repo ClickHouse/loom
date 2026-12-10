@@ -78,13 +78,14 @@ async def _list_at(
     sources as they stood then, with what the answer covers.
 
     The copies are the shared copies a read at the bound serves (`past_time.shared_at`:
-    the history's row of each key at the bound, behind the head check), and each source
-    is read at the bound as a read by key reads it (`past_time.read_keys`), so the
-    guards of both apply: the erasure fence, the head checks, the retention window and
-    the refusal probe. A copy a redaction scrubbed is not listed. A copy whose text
-    matches a deletion is listed by its key with no term and no verdict. Under the
-    Postgres authority the read first waits at the barrier `memory.history` waits at.
-    The same functions grade the copies as with no time field, with the bound as now."""
+    the history's row of each key at the bound, behind the head check), and the source
+    of each copy `copy_lapse` passes is read at the bound as a read by key reads it
+    (`past_time.read_keys`), so the guards of both apply: the erasure fence, the head
+    checks, the retention window and the refusal probe. A copy a redaction scrubbed is
+    not listed. A copy whose text matches a deletion is listed by its key with no term
+    and no verdict. Under the Postgres authority the read first waits at the barrier
+    `memory.history` waits at. The same functions grade the copies as with no time
+    field, with the bound as now."""
     started_s = int(time.time())
     await past_time._admit(org, namespace)
     shared = await past_time.shared_at(
@@ -99,27 +100,28 @@ async def _list_at(
     held = {str(r["memory_key"]): (shared.copies[str(r["memory_key"])], r) for r in rows[:ceiling]}
     refused = await past_time._shared_refused(org, namespace, held) if held else set()
     listed = [_shared(r) for key, (_, r) in held.items() if key not in refused]
+    reasons = {d.memory_key: copy_lapse(d, org=org, namespace=namespace) for d in listed}
+    # A copy that lapses alone has no source read: the gaps of a read no grade uses
+    # would make the answer incomplete.
+    passed = [d for d in listed if reasons[d.memory_key] is None]
     sources = (
         await past_time.read_keys(
             org,
             namespace,
             ("-", "-", "-"),
-            [d.memory_key for d in listed],
+            [d.memory_key for d in passed],
             instants,
             widen=False,
             admitted=True,
         )
-        if listed
+        if passed
         else None
     )
     at = to_naive_utc(bound_time(instants.record_ns))
-    reasons: dict[str, LapseReason | None] = {}
     read_before = 0  # characters graded so far, so a long run yields to the loop
-    for d in listed:
-        reason = copy_lapse(d, org=org, namespace=namespace)
+    for d in passed:
         answer = None if sources is None else sources.answers.get(d.memory_key)
-        if reason is None:
-            reason = _reason_at(d, answer, at)
+        reason = _reason_at(d, answer, at)
         if reason is None and answer is not None and answer.row is not None:
             text = await decoded_text(answer.row.value)
             level = await detect_level(text, read_before=read_before)
