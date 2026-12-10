@@ -1,7 +1,8 @@
 """The upgrade procedure's vacuum and pg_dump check, run as docs/operations/upgrades.md
 prints it in step 3, against a real Postgres in a database of its own (`_pg_database`):
-it lists a running VACUUM and a running ANALYZE on a table of schema `loom` and an open
-pg_dump session, and nothing when none runs."""
+it lists a running VACUUM and a running ANALYZE on a table of schema `loom`, a VACUUM
+in its TOAST pass under the table's name, and an open pg_dump session, and nothing when
+none runs."""
 
 from __future__ import annotations
 
@@ -36,17 +37,38 @@ async def _poll(conn: Any, sql: str, holder: str) -> list[Any]:
     raise AssertionError(f"no {holder} row in 10 s: {rows}")
 
 
-async def _running(admin: Any, dsn: str, sql: str, statement: str, holder: str) -> Any:
-    """The check's row for `statement` on loom.it_vacuum_check while it runs."""
+async def _toast_pass(admin: Any, pid: int, table: str) -> None:
+    """Wait, up to 10 s, for backend `pid`'s VACUUM to reach `table`'s TOAST relation."""
+    toast = await admin.fetchval(
+        "SELECT reltoastrelid FROM pg_class WHERE oid = $1::regclass", table
+    )
+    for _ in range(100):
+        relid = await admin.fetchval(
+            "SELECT relid FROM pg_stat_progress_vacuum WHERE pid = $1", pid
+        )
+        if relid == toast:
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError(f"no TOAST pass of {table} in 10 s")
+
+
+async def _running(
+    admin: Any, dsn: str, sql: str, statement: str, holder: str, *, toast: bool = False
+) -> Any:
+    """The check's row for `statement` on loom.it_vacuum_check while it runs; with
+    `toast`, for a VACUUM of loom.it_vacuum_toast once it reaches its TOAST relation."""
     import asyncpg
 
+    table = "loom.it_vacuum_toast" if toast else "loom.it_vacuum_check"
     conn = await asyncpg.connect(dsn)
     try:
         # A VACUUM and an ANALYZE sleep 100 ms on about every page: tens of seconds.
         await conn.execute("SET vacuum_cost_limit = 1; SET vacuum_cost_delay = 100")
         pid = await conn.fetchval("SELECT pg_backend_pid()")
-        running = asyncio.create_task(conn.execute(f"{statement} loom.it_vacuum_check"))
+        running = asyncio.create_task(conn.execute(f"{statement} {table}"))
         try:
+            if toast:
+                await _toast_pass(admin, pid, table)
             rows = await _poll(admin, sql, holder)
         finally:
             await admin.execute("SELECT pg_cancel_backend($1)", pid)
@@ -83,6 +105,22 @@ async def test_the_check_lists_a_running_vacuum_analyze_and_pg_dump_session() ->
                 found = await _running(admin, dsn, sql, statement, holder)
                 assert found["relname"] == "it_vacuum_check"
                 assert found["phase"]
+
+            # A small heap whose values sit uncompressed in the TOAST relation, so the
+            # VACUUM spends most of its time there.
+            await admin.execute(
+                "CREATE TABLE loom.it_vacuum_toast (id int, pad text)"
+                " WITH (autovacuum_enabled = false, toast.autovacuum_enabled = false)"
+            )
+            await admin.execute(
+                "ALTER TABLE loom.it_vacuum_toast ALTER COLUMN pad SET STORAGE EXTERNAL"
+            )
+            await admin.execute(
+                "INSERT INTO loom.it_vacuum_toast"
+                " SELECT g, repeat('x', 4000) FROM generate_series(1, 1000) AS g"
+            )
+            found = await _running(admin, dsn, sql, "VACUUM", "manual vacuum", toast=True)
+            assert found["relname"] == "it_vacuum_toast"
 
             dump = await asyncpg.connect(dsn, server_settings={"application_name": "pg_dump"})
             tx = dump.transaction()

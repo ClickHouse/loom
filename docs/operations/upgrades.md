@@ -190,7 +190,7 @@ must not start again on the cell: `loom doctor` names such a process.
                ELSE 'manual ' || p.command END AS holder,
           c.relname, p.phase, p.blks_done, p.blks_total, a.xact_start
    FROM progress AS p
-   JOIN pg_class AS c ON c.oid = p.relid
+   JOIN pg_class AS c ON p.relid IN (c.oid, c.reltoastrelid)
    JOIN pg_namespace AS n ON n.oid = c.relnamespace AND n.nspname = 'loom'
    JOIN pg_stat_activity AS a ON a.pid = p.pid
    WHERE a.backend_type <> 'autovacuum worker'
@@ -202,12 +202,14 @@ must not start again on the cell: `loom doctor` names such a process.
    ORDER BY holder, relname;
    ```
 
-   Deploy once it lists no holder of a noted table and no `pg_dump`. A regular
-   autovacuum or auto-analyze yields to a migration's lock request, so the query leaves
-   it out. If a boot fails with `LockNotAvailableError` after its five tries, or stays
-   unready in a concurrent index build while the query lists a holder of that index's
-   table or a `pg_dump`, take the new build out and start again once the holder has
-   ended: `helm rollback` on the chart, or on the pair
+   Deploy once it lists no holder of a noted table and no `pg_dump`. A vacuum of a
+   table's TOAST data is listed under the table's name, since a migration of the table
+   can wait for it too. A regular autovacuum or auto-analyze yields to a migration's
+   lock request, so the query leaves it out. If a boot fails with
+   `LockNotAvailableError` after its five tries, or stays unready in a concurrent index
+   build while the query lists a holder of that index's table or a `pg_dump`, take the
+   new build out and start again once the holder has ended: `helm rollback` on the
+   chart, or on the pair
    `docker stop -t 75 loom-<new colour> loom-<new colour>-workers`, since `redeploy.sh`
    did not swap and the new colour's containers restart and retry until stopped. The
    four `waited too long for a lock` lines before that error are retries: a boot whose
