@@ -403,7 +403,14 @@ def _reads_recorded(monkeypatch: pytest.MonkeyPatch, fake: Fake) -> list[bool]:
             seen.append(sequential_reads_active())
             return {p: fake.state for p in pairs}
 
+        async def state_rows(self, org: str, ns: str, keys: list[str]) -> Any:
+            seen.append(sequential_reads_active())
+            marks.append(ns)
+            return {key: fake.state[key] for key in keys if key in fake.state}
+
+    marks: list[str] = []
     monkeypatch.setattr(code_repo, "CodeRepo", _State)
+    fake.marks_read = marks  # type: ignore[attr-defined]
     return seen
 
 
@@ -460,7 +467,59 @@ async def test_an_entry_indexed_here_reads_no_shipment_mark(
     assert out.ready and out.emitted
     assert out.commit_coverage is not None and out.commit_coverage.commits_since == 2
     assert (await code_coverage_notify.run_pass()).pending == 0
-    assert seen and not any(seen)
+    assert seen and not any(seen) and fake.marks_read == []  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_a_watch_is_not_delivered_when_a_shipment_begins_after_the_pass_reads_the_state(
+    fake: Fake, history: tuple[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass reads the entry's state, judges a watch of the head A ready on it, and a
+    shipment to B is named before the event is posted. Such an entry has no mirror, so
+    A still matches the head the pass read: the marks are read again before the
+    delivery, they moved, and nothing is posted. The watch stays pending. After the
+    shipment's end the next pass posts for B, the new head, and not for A."""
+    from server.code.domain.index import repos
+
+    _, (a, b, _c) = history
+    cfg = SimpleNamespace(
+        org=ORG, namespace=NS, git_dir="", scip_producer="", indexer="external", label="acme/x"
+    )
+    monkeypatch.setattr(
+        repos, "repo_for_namespace", lambda o, n: cfg if (o, n) == (ORG, NS) else None
+    )
+    seen = _reads_recorded(monkeypatch, fake)
+    # each watch is set while its commit is not the head: both are pending
+    fake.state = {"git_head": {"value": b}}
+    assert not (await h.handle_code_coverage_watch(_watch(a))).ready
+    fake.state = {"git_head": {"value": a}}
+    assert not (await h.handle_code_coverage_watch(_watch(b))).ready
+    judged = svc.coverage_for
+
+    async def judged_then_named(cfg_: Any, commit: str, state: Any) -> Any:
+        out = await judged(cfg_, commit, state)
+        fake.state = {**state, "index_shipment_unfinished": {"value": "batch-2", "detail": b}}
+        return out
+
+    with monkeypatch.context() as during:
+        during.setattr(svc, "coverage_for", judged_then_named)
+        got = await code_coverage_notify.run_pass()
+    assert (got.pending, got.delivered, got.emitted) == (2, 0, 0) and not fake.events
+
+    fake.state = {"git_head": {"value": b}}  # the shipment has reached its end
+    got = await code_coverage_notify.run_pass()
+    assert (got.delivered, got.emitted) == (1, 1)
+    [event] = fake.events
+    assert json.loads(event["patch"])["commit"] == b
+    assert seen and all(seen)
+
+    # the handler that answers at once: a shipment named after it judged B ready
+    fake.events.clear()
+    fake.inboxes[(ORG, "other-bot")] = {"org": ORG, "inbox": "other-bot", "owner_namespace": "bots"}
+    with monkeypatch.context() as during:
+        during.setattr(svc, "coverage_for", judged_then_named)
+        out = await h.handle_code_coverage_watch(_watch(b, inbox="other-bot"))
+    assert not out.ready and not out.emitted and not fake.events
 
 
 def test_the_event_id_is_fixed_per_commit_and_inbox() -> None:

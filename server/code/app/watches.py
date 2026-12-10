@@ -55,6 +55,24 @@ async def coverage_for(cfg: Any, commit: str, state: IndexState) -> dict[str, An
     return await commit_coverage(git_dir, commit, head, tiers, gap=gap, unfinished=unfinished)
 
 
+async def still_settled(repo: Any, cfg: Any, state: IndexState) -> bool:
+    """Whether a ready answer judged on `state` may be delivered: for an entry another
+    Loom instance indexes, the shipment marks read again now, sequentially consistent,
+    are those of `state` (`ShipmentWatch.moved`), so no shipment began, ended or was
+    applied whole since. False when they cannot be read. An entry this deployment
+    indexes itself reads nothing."""
+    from server.code.app.common import _marks_of, shipment_marks
+    from server.code.domain.index.repos import externally_indexed
+
+    if not externally_indexed(cfg):
+        return True
+    try:
+        return not _marks_of(state).moved(await shipment_marks(repo, cfg.org, cfg.namespace))
+    except Exception as e:  # noqa: BLE001 — unread marks: the watch waits for the next pass
+        log.warning("coverage watch: shipment marks of %s unread: %s", cfg.namespace, e)
+        return False
+
+
 def tier_summary(coverage: dict[str, Any]) -> list[dict[str, Any]]:
     """The tiers as the event carries them: which producer, at which watermark."""
     return [
@@ -190,8 +208,9 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
         cfgs = {key: repo_for_namespace(*key) for key in groups}
         # the state of an entry another Loom instance indexes is read sequentially
         shipped = any(externally_indexed(cfg) for cfg in cfgs.values())
+        repo_reads = CodeRepo()
         with sequential_reads() if shipped else contextlib.nullcontext():
-            states = await CodeRepo().all_state_many(list(groups))
+            states = await repo_reads.all_state_many(list(groups))
         for (org, ns), rows in groups.items():
             cfg = cfgs[(org, ns)]
             if cfg is None:
@@ -203,6 +222,8 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
                     coverage = await coverage_for(cfg, w.commit_sha, state)
                     if not coverage.get("ready"):
                         continue
+                    if not await still_settled(repo_reads, cfg, state):
+                        continue  # a shipment moved since the state was read: it waits
                     posted, _ = await deliver(w, coverage)
                 except Exception as e:  # noqa: BLE001 — one watch must not stop the pass
                     log.warning("code_coverage_notify: %s/%s@%s: %s", org, ns, w.commit_sha, e)

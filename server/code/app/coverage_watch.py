@@ -112,14 +112,16 @@ async def handle_code_coverage_watch(input: CodeCoverageWatchInput) -> CodeCover
         state = await CodeRepo().all_state(org, ns)
     coverage = await svc.coverage_for(cfg, sha, state)
     emitted = False
-    if coverage.get("ready") and watch.delivered_at is None:
+    # a shipment that moved since the state was read: not ready now, the pass delivers it
+    ready = bool(coverage.get("ready")) and await svc.still_settled(CodeRepo(), cfg, state)
+    if ready and watch.delivered_at is None:
         emitted, watch = await svc.deliver(watch, coverage)
     return CodeCoverageWatchOutput(
         org=org,
         namespace=ns,
         commit=sha,
         inbox=input.inbox,
-        ready=bool(coverage.get("ready")),
+        ready=ready,
         emitted=emitted,
         delivered_at=watch.delivered_at,
         event_id=repo.event_id(org, ns, sha, input.inbox),
