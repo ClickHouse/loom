@@ -773,8 +773,8 @@ _OVERRIDES_ADOPTED = False
 
 async def adopt_runtime_overrides() -> None:
     """Read loom.runtime_overrides once and apply it: the rate-limit, latency-budget,
-    setting and org-limit overrides."""
-    from server.core import org_quota, runtime_overrides, settings_overrides
+    setting, org-limit and org in-flight overrides."""
+    from server.core import org_quota, runtime_overrides, settings_overrides, tenant_slots
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
 
@@ -783,6 +783,7 @@ async def adopt_runtime_overrides() -> None:
     get_overrides().adopt(snapshot)
     settings_overrides.adopt(snapshot)
     org_quota.adopt(snapshot)
+    tenant_slots.adopt(snapshot)
 
 
 def start_transfer_scratch_sweep() -> asyncio.Task[None]:
@@ -929,13 +930,6 @@ async def drain_writes() -> None:
 
 
 # --- readiness, drain and the workers process ---------------------------------
-
-# The lifespan's shutdown drains (supervisor, write drains, judge, scores,
-# emitter, HTTP pool) together get at most this; participant retirement and
-# the client close run after it whatever happened. With the ready delay and
-# uvicorn's graceful timeout it sizes `stop_grace_period` (docs/operations/deployment.md).
-SHUTDOWN_DRAIN_BUDGET_S = 40.0
-
 
 # Of the final cleanup's budget, what retirement leaves for the withdrawal and the
 # client close.

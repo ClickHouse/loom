@@ -4,13 +4,15 @@ read and write every table it knew afterwards, so a blue/green rollback is a
 proxy swap and never a schema rollback.
 
 Mechanised part: no migration drops or renames a table or a column, or
-exchanges tables. Widening a column's type, adding or dropping an index or a
-projection, changing a codec or a default, extending an enum, adding a column
-or a table are all additive and pass. Narrowing a type is a review question
-the rule text in docs/development/migrations.md carries; a regex cannot tell it from
-a widening.
+exchanges tables. `CREATE OR REPLACE TABLE` and `REPLACE TABLE` are exchanges:
+ClickHouse builds a new table, swaps it in and drops the old one with its rows,
+so each one passes only by name in REVIEWED_REPLACES. Widening a column's
+type, adding or dropping an index or a projection, changing a codec or a
+default, extending an enum, adding a column or a table are all additive and
+pass. Narrowing a type is a review question the rule text in
+docs/development/migrations.md carries; a regex cannot tell it from a widening.
 
-A rebuild (`-- loom: rebuild-if-empty <table>`) is the one exchange: the
+A rebuild (`-- loom: rebuild-if-empty <table>`) is another exchange: the
 runner swaps in a table with the same columns and a new sort or partition key,
 and the last test holds the target to those columns.
 
@@ -47,7 +49,8 @@ SOURCE_SUFFIXES = {".py", ".sh", ".sql"}
 FORBIDDEN = re.compile(
     r"\b(DROP\s+TABLE(?!\s+IF\s+EXISTS\s+loom\.\w+\s*;)|DROP\s+VIEW(?!\s+IF\s+EXISTS\s+loom\.\w+\s*;)|"
     r"DROP\s+DICTIONARY|DROP\s+COLUMN|RENAME\s+TABLE|"
-    r"RENAME\s+COLUMN|EXCHANGE\s+TABLES?|CLEAR\s+COLUMN)\b",
+    r"RENAME\s+COLUMN|EXCHANGE\s+TABLES?|CLEAR\s+COLUMN|"
+    r"CREATE\s+OR\s+REPLACE\s+TABLE|REPLACE\s+TABLE)\b",
     re.IGNORECASE,
 )
 
@@ -96,8 +99,21 @@ def _source() -> str:
     )
 
 
+# A table replace that loses no row, by migration file, with the reason.
+REVIEWED_REPLACES = {
+    "181_oauth_signin_state_key_limit.sql": "a KeeperMap on the same Keeper path with the "
+    "same columns: its keys live in Keeper, so the new table keeps every key and only its "
+    "key limit changes",
+}
+
+
 def test_every_migration_is_additive() -> None:
-    bad = {name: hits for name, sql in _migrations() if (hits := non_additive_statements(sql))}
+    bad = {
+        name: hits
+        for name, sql in _migrations()
+        if (hits := non_additive_statements(sql))
+        and not (name in REVIEWED_REPLACES and hits == ["CREATE OR REPLACE TABLE"])
+    }
     assert not bad, (
         "migrations with a non-additive statement (a table or column dropped, renamed or "
         f"exchanged): {bad}. The old colour must keep serving through the new colour's boot; "
@@ -227,6 +243,11 @@ def test_detector_reads_statements_not_comments() -> None:
         "RENAME TABLE"
     ]
     assert non_additive_statements("DROP TABLE loom.old;") == ["DROP TABLE"]
+    assert non_additive_statements("CREATE OR REPLACE TABLE loom.x (a UInt8)") == [
+        "CREATE OR REPLACE TABLE"
+    ]
+    assert non_additive_statements("REPLACE TABLE loom.x (a UInt8)") == ["REPLACE TABLE"]
+    assert non_additive_statements("CREATE OR REPLACE VIEW loom.v AS SELECT 1") == []
 
 
 # A rebuild (`-- loom: rebuild-if-empty <table>`, server/core/schema/table_rebuild.py)

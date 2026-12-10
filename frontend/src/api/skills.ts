@@ -517,8 +517,8 @@ export interface SkillUsage {
   published_at: string | null;
   /** One entry for each revision fetched in the window, highest revision first. */
   fetches: SkillFetches[];
-  /** What needs attention: `draft_waiting`, `unknown_operation`, for a fork
-   *  `fork_original_changed` or `fork_original_gone`, or a code a later build answers. */
+  /** What needs attention: `draft_waiting`, `draft_evidence_gone`, `unknown_operation`, for a
+   *  fork `fork_original_changed` or `fork_original_gone`, or a code a later build answers. */
   stale: string[];
   /** The counts in the server's words. */
   statement: string;

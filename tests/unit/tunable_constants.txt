@@ -38,7 +38,6 @@ server/auth/scim_routes.py::MAX_RESULTS
 server/auth/self_signup.py::CLAIM_TTL_S
 server/auth/service_accounts.py::_CLAIMS_AT_ONCE
 server/auth/service_accounts.py::_CREATORS_AT_ONCE
-server/boot.py::SHUTDOWN_DRAIN_BUDGET_S
 server/boot.py::_CLOSE_S
 server/cli/code_scip.py::_ENTRY_STOP_GRACE_S
 server/cli/doctor.py::_PROXY_MIN_ATTEMPTS
@@ -258,6 +257,7 @@ server/core/ch_schema_guard.py::_SCHEMA_GUARD_MAX_PENDING
 server/core/ch_schema_guard.py::_SCHEMA_GUARD_TTL_S
 server/core/fail_open.py::FAIL_OPEN_LOG_INTERVAL_S
 server/core/idempotency.py::IN_PROGRESS_TTL_S
+server/core/instances.py::SHUTDOWN_DRAIN_BUDGET_S
 server/core/instances.py::STOP_S
 server/core/instances.py::_LIVE_INTERVALS
 server/core/instances.py::_PRUNE_EVERY_S

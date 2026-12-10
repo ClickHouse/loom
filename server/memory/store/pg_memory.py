@@ -11,7 +11,7 @@ Lock order inside a commit: the organizations' refusal locks, then the namespace
 the users', sorted (shared, except a forget's user scope, which it takes exclusively),
 then the policy scopes' advisory locks (sorted, shared), then the namespaces' generation
 rows by (org, scope), then heads by key, then deliveries by seq, then the idempotency
-key's row.
+key's row, then the orgs' loom.org_usage_counts rows by org.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import org_registry, pg, pg_lease, write_stamps
+from server.core import org_quota, org_registry, pg, pg_lease, usage_counts, write_stamps
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -960,6 +960,7 @@ async def commit_versions(
                 per_row[heads[k]] |= OLD_VECTORS
         if refuse_values:
             await refusals.record_postgres(conn, stored)
+        live_change = _live_change(stored, heads, keys, current)
         seqs: list[tuple[str, str, int]] = []
         next_seq = {s: last[s] - per_scope[s] for s in scopes}
         for r in stored:
@@ -1011,6 +1012,9 @@ async def commit_versions(
             )
             if held is None:
                 raise IdempotencyFenced()
+        # Last, so the counter row is the last lock taken and held only to the commit.
+        for org, (delta, first) in sorted(live_change.items()):
+            await usage_counts.apply(conn, org, org_quota.MEMORIES, delta, key="/".join(first))
     return Committed(
         rows=[decode_row(r) for r in stored],
         audits=[dict(a) for a in audits],
@@ -1020,6 +1024,28 @@ async def commit_versions(
         if publisher_lease
         else started,
     )
+
+
+def _live_change(
+    stored: list[dict[str, Any]],
+    heads: dict[IdentityKey, int],
+    keys: list[IdentityKey],
+    current: dict[IdentityKey, dict[str, Any]],
+) -> dict[str, tuple[int, IdentityKey]]:
+    """org → (how many more live heads `_UPSERT_HEADS` leaves it, its first key): a row
+    written live over no head or a tombstone adds one, a tombstone over a live head takes
+    one away, and a row below its head's version writes nothing."""
+    change: dict[str, tuple[int, IdentityKey]] = {}
+    for k in keys:
+        row, head = stored[heads[k]], current.get(k)
+        if head is not None and int(row["version"]) < int(head["version"]):
+            continue
+        was_live = head is not None and head.get("tombstoned_at") is None
+        delta = int(row.get("tombstoned_at") is None) - int(was_live)
+        if delta:
+            total, first = change.get(k[0], (0, k))
+            change[k[0]] = (total + delta, first)
+    return change
 
 
 def _replaces_vectors(row: dict[str, Any], head: dict[str, Any] | None) -> bool:

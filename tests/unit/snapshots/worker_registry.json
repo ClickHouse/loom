@@ -452,6 +452,22 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 540.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_seconds": 540.0,
+   "name": "org_usage_recount",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.identity.workers.org_usage_recount:run_pass"
+   }
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 21600.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -1627,6 +1643,22 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 540.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_seconds": 540.0,
+   "name": "org_usage_recount",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.identity.workers.org_usage_recount:run_pass"
+   }
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 21600.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -2522,6 +2554,22 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.identity.workers.org_usage_measure:run_pass"
+   }
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 540.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_seconds": 540.0,
+   "name": "org_usage_recount",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.identity.workers.org_usage_recount:run_pass"
    }
   },
   {

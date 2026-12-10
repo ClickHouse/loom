@@ -9,7 +9,8 @@ holds a document written for no one user and mirrors no document source, and an 
 to one is drafted only while fewer drafted answers than the cap wait for review. The
 worker's tick and pass, the model step, the question walk, the draft step and
 `curator.status` read each through the function here, so the `setup` list of the answer
-says what the worker reads. Each
+says what the worker reads. `curator.opinions_request` refuses on the first of a pass's
+and its opinions' that is not met (`first_unmet`). Each
 takes the namespace it is asked about, and one that reads the deployment alone ignores
 it. A prerequisite that cannot be read is not met (docs/architecture/curator.md).
 """
@@ -165,11 +166,23 @@ GATES: dict[str, Callable[[str, str], Awaitable[object]]] = {
 }
 
 
-async def _met(code: str, org: str, namespace: str) -> bool:
-    """Whether the prerequisite holds. A read that raises is not met, and the answer's
-    `degraded` names the prerequisite, which tells it from one read as unmet."""
+async def assist_on(org: str, namespace: str) -> bool:
+    """The namespace's registry row holds the mode `assist`: the one a model is asked
+    in."""
+    return await store.pass_mode(org, namespace) == codes.MODE_ASSIST
+
+
+async def _met(
+    code: str,
+    org: str,
+    namespace: str,
+    read: Callable[[str, str], Awaitable[object]] | None = None,
+) -> bool:
+    """Whether the prerequisite holds, by `read` or by its entry of `GATES`. A read that
+    raises is not met, and the answer's `degraded` names the prerequisite, which tells
+    it from one read as unmet."""
     try:
-        return bool(await GATES[code](org, namespace))
+        return bool(await (read or GATES[code])(org, namespace))
     except Exception as e:  # noqa: BLE001 — a prerequisite that cannot be read is not met
         log.warning("curator: prerequisite %s could not be read: %s", code, type(e).__name__)
         degradations.partial("curator.status", "prerequisite_unread", code)
@@ -186,3 +199,15 @@ async def setup(org: str, namespace: str) -> list[CuratorSetup]:
         )
         for p, ok in zip(codes.SETUP, met, strict=True)
     ]
+
+
+async def first_unmet(org: str, namespace: str) -> codes.Prerequisite | None:
+    """The first prerequisite of a request for opinions that is not met now, in the
+    order of `codes.SETUP`; None when all hold. They are those of a pass and of its
+    opinions, read side by side as `setup` reads them, with one difference: `mode` is
+    met only by `assist`, the mode a model is asked in."""
+    needed = [p for p in codes.SETUP if p.needed_for in (codes.NEEDED_PASS, codes.NEEDED_OPINIONS)]
+    met = await asyncio.gather(
+        *(_met(p.code, org, namespace, assist_on if p.code == "mode" else None) for p in needed)
+    )
+    return next((p for p, ok in zip(needed, met, strict=True) if not ok), None)

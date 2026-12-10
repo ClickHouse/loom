@@ -1125,6 +1125,8 @@
  "org_registry_required": false,
  "org_reserved_names": "",
  "org_usage_measure_interval_s": 300,
+ "org_usage_recount_interval_s": 604800,
+ "org_usage_recount_timeout_s": 120,
  "org_usage_refresh_s": 30,
  "orphan_vector_reconcile_enabled": true,
  "orphan_vector_reconcile_grace_seconds": 600,

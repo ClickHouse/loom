@@ -54,6 +54,10 @@ MISSING = {
     # A forked revision's provenance; a missing skill is no fork.
     "forked": False,
     "forked_from": None,
+    # Filled by a read that asks for evidence alone; a missing skill names none.
+    "evidence_count": 0,
+    "evidence": [],
+    "evidence_withheld": False,
     # Filled by a read at a record time alone.
     "recorded_at": None,
     "since": "",

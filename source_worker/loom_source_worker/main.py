@@ -44,6 +44,7 @@ from .http_service import create_app
 from .mcp_client import (
     MCPDataPolicy,
     MCPLimits,
+    MCPSearchMapping,
     MCPSourceConfig,
     MCPSourceError,
     MCPToolMapping,
@@ -113,8 +114,9 @@ def _parse_settings(raw: bytes) -> _Settings:
             for name, model in (("limits", MCPLimits), ("data_policy", MCPDataPolicy)):
                 if name in source:
                     _known_fields(source[name], model)
-            if source.get("read") is not None:
-                _known_fields(source["read"], MCPToolMapping)
+            for name, mapping in (("read", MCPToolMapping), ("search", MCPSearchMapping)):
+                if source.get(name) is not None:
+                    _known_fields(source[name], mapping)
             if "authorization" in profile:
                 _known_fields(profile["authorization"], Authorization)
         settings = _Settings.model_validate_json(json.dumps(document, allow_nan=False))

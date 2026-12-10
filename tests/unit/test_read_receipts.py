@@ -238,6 +238,7 @@ def test_a_row_holds_the_tables_columns_and_no_content() -> None:
         "user_id": "-",
         "session_id": "-",
         "consumer": "",
+        "as_of_ns": 0,
     }
     # a document is filed under the namespace that holds it, by revision and chunk
     assert [document[c] for c in ("namespace", "item_key", "version", "doc_version")] == [
@@ -1946,8 +1947,9 @@ def test_a_matched_procedure_records_the_stored_revision_of_its_body(
 
 def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, ...]]]]:
     """Per receipted op: a real input, a real answer that carries memory `k` (and, where
-    the op serves documents, a chunk of `doc://a`), the notes its read makes, and the
-    receipts it must write."""
+    the op serves documents, a chunk of `doc://a`: a hit of a document search, or a
+    passage a packed answer shows), the notes its read makes, and the receipts it must
+    write."""
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput, KnowledgeSearchOutput
     from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
     from server.memory.api.models_brief import MemoryBriefInput, MemoryBriefOutput
@@ -1979,10 +1981,14 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     lookup = SimpleNamespace(**ident)
     search = MemorySearchOutput(results=[_hit("k", version=7)], embedding_model="e")
     documents = KnowledgeSearchOutput(results=[_document_hit()], embedding_model="e")
+    passage = Item(DOCUMENT, "n", "doc://a", 3, 2)
+    ask = MemoryAskOutput(answer="", results=[_hit("k", version=7)])
+    ask._knowledge_passages = [_document_hit()]
     brief = MemoryBriefOutput()
     brief._evidence_hits = [_hit("k", version=7)]
+    brief._knowledge_passages = [_document_hit()]
     pack = ContextPackOutput(rendered="", sections={}, section_count=0, token_budget=1)
-    pack._served_items = [Item(MEMORY, "n", "k", 7)]
+    pack._served_items = [Item(MEMORY, "n", "k", 7), passage]
     for_file = MemoryForFileOutput(
         path="a.py",
         total=1,
@@ -1991,13 +1997,17 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     )
     stack = MemoryStackOutput.model_validate(
         {
-            "entries": [{"section": "pinned", "memory_key": "k", "tokens": 1}],
-            "tokens_used": 1,
+            "entries": [
+                {"section": "pinned", "memory_key": "k", "tokens": 1},
+                {"section": "knowledge", "memory_key": "doc://a", "tokens": 1},
+            ],
+            "tokens_used": 2,
             "tokens_budget": 10,
             "truncated": False,
             "section_counts": {},
         }
     )
+    stack.entries[1]._document = passage
     match = ProcedureMatchOutput.model_validate(
         {
             "matches": [
@@ -2021,19 +2031,14 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     both._memory_hits = search.results
     return {
         "memory.search": (MemorySearchInput(**ident, query="q"), search, note_row, row),
-        "memory.ask": (
-            MemoryAskInput(**ident, query="q"),
-            MemoryAskOutput(answer="", results=[_hit("k", version=7)]),
-            note_row,
-            row,
-        ),
-        "memory.brief": (MemoryBriefInput(**ident, query="q"), brief, note_row, row),
+        "memory.ask": (MemoryAskInput(**ident, query="q"), ask, note_both, row + chunk),
+        "memory.brief": (MemoryBriefInput(**ident, query="q"), brief, note_both, row + chunk),
         "search.query": (SearchInput(**ident, query="q"), both, note_both, row + chunk),
         "memory.get": (lookup, object(), note_row, row),
         "memory.get_by_id": (lookup, object(), note_row, row),
         "memory.bulk_get": (lookup, object(), note_row, row),
-        "context.pack": (ContextPackInput(**ident, query="q"), pack, note_row, row),
-        "memory.stack": (MemoryStackInput(**ident), stack, note_row, row),
+        "context.pack": (ContextPackInput(**ident, query="q"), pack, note_both, row + chunk),
+        "memory.stack": (MemoryStackInput(**ident), stack, note_both, row + chunk),
         "memory.for_file": (
             MemoryForFileInput(org="o", namespace="n", path="a.py"),
             for_file,
@@ -2105,13 +2110,9 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     assert {name for name in _LABELLED_READS if not ops[name].read_only} == set()
 
 
-@pytest.mark.parametrize("name", sorted(RECEIPTED))
-def test_each_receipted_op_writes_what_its_answer_carried(
-    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
-) -> None:
-    """Through the registered op's own handler, its read stood in: the op pairs the
-    answer's real wire model with the notes and writes the revision the read held. A
-    renamed field would make an extractor find nothing, with every stand-in test green."""
+def _serve(monkeypatch: pytest.MonkeyPatch, name: str) -> list[tuple[Any, ...]]:
+    """Run the registered op `name` with its read stood in by its answer of `_answers`,
+    check that the op returns that answer, and return the receipts it must write."""
     from server.memory.store import served
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -2138,7 +2139,83 @@ def test_each_receipted_op_writes_what_its_answer_carried(
     handler = OPERATIONS_BY_NAME[name].handler
     monkeypatch.setattr(_receipts_wrapper(handler), "__wrapped__", _read)
     assert _run(handler, input) is answer
+    return expected
+
+
+@pytest.mark.parametrize("name", sorted(RECEIPTED))
+def test_each_receipted_op_writes_what_its_answer_carried(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    """Through the registered op's own handler, its read stood in: the op pairs the
+    answer's real wire model with the notes and writes the revision the read held. A
+    renamed field would make an extractor find nothing, with every stand-in test green."""
+    expected = _serve(monkeypatch, name)
     assert _receipts(written) == expected
+
+
+# The packed answers: each shows document passages beside its memory rows.
+_PACKED = ["context.pack", "memory.stack", "memory.ask", "memory.brief"]
+
+
+@pytest.mark.parametrize("name", _PACKED[:2])
+def test_no_passage_receipt_while_a_replica_cannot_erase_receipts(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    """A live replica without the table's erasure step closes the write for a passage
+    as for a memory row: the answer is served, counted once, and nothing is queued."""
+    monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION - 1}])
+    _serve(monkeypatch, name)
+    assert written == [] and (rr._unrecorded, rr._queued) == (1, [])
+
+
+def _insert_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _down(_rows: list[dict[str, Any]], **_kw: Any) -> None:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(store, "insert", _down)
+
+
+@pytest.mark.parametrize("name", _PACKED[:2])
+def test_a_failed_receipt_insert_does_not_fail_the_pack(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    """The store raises on the insert that carries the answer's memory and passage
+    rows: the pack and the stack are answered, and the loss is counted."""
+    _insert_fails(monkeypatch)
+    _serve(monkeypatch, name)
+    assert written == [] and (rr._failed, rr._queued) == (1, [])
+
+
+@pytest.mark.parametrize("name", _PACKED[2:])
+def test_a_failed_receipt_insert_does_not_fail_the_ask(
+    monkeypatch: pytest.MonkeyPatch, written: list[list[dict[str, Any]]], name: str
+) -> None:
+    _insert_fails(monkeypatch)
+    _serve(monkeypatch, name)
+    assert written == [] and (rr._failed, rr._queued) == (1, [])
+
+
+def test_a_passage_item_names_the_namespace_that_holds_its_document() -> None:
+    """The item of one hit: a hit that names a namespace is filed there, one that names
+    none under the request's, and a hit with no address is no item."""
+    hit = _document_hit(namespace="hr")
+    assert rr.document_item(hit, "n") == Item(DOCUMENT, "hr", "doc://a", 3, 2)
+    assert rr.document_item(_document_hit(), "n") == Item(DOCUMENT, "n", "doc://a", 3, 2)
+    assert rr.document_item(hit.model_dump(), "n") == Item(DOCUMENT, "hr", "doc://a", 3, 2)
+    assert rr.document_item(SimpleNamespace(source_uri="", chunk_idx=0), "n") is None
+    assert rr.document_item(SimpleNamespace(source_uri="doc://a"), "") is None
+    assert rr.document_item(SimpleNamespace(source_uri="doc://a"), "n") == Item(
+        DOCUMENT, "n", "doc://a", 0, -1
+    )
+
+
+def test_an_answer_no_model_made_names_no_passage() -> None:
+    """An ask that ended before synthesis carries no passage: its items are its hits."""
+    from server.memory.api.models_ask import MemoryAskOutput
+
+    out = MemoryAskOutput(answer="", results=[_hit("k", version=7)])
+    assert rr.ask_items(SimpleNamespace(namespace="n"), out) == [Item(MEMORY, "n", "k", 7)]
+    assert "_knowledge_passages" not in out.model_dump()
 
 
 def test_the_served_reads_log_and_the_receipts_name_the_same_rows() -> None:

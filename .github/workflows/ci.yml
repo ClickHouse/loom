@@ -1421,6 +1421,7 @@ jobs:
           tests/integration/test_pg_authority.py
           tests/integration/test_pg_connection_budget.py
           tests/integration/test_mcp_worker_pg_fence.py
+          tests/integration/test_worker_boundary_requirements.py
           tests/integration/test_mcp_worker_pg_erasure.py
           tests/integration/test_mcp_worker_pg_member_page.py
           tests/integration/test_worker_authorize_routes.py

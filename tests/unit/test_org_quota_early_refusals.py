@@ -5,6 +5,7 @@ limit, or whose usage it cannot know."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -108,11 +109,12 @@ async def test_a_copy_rule_run_past_the_limit_proposes_nothing(
     propose.assert_not_awaited()
 
 
-def test_the_curator_drafts_only_for_an_org_with_room() -> None:
-    assert curator._memory_room("o")
+@pytest.mark.asyncio
+async def test_the_curator_drafts_only_for_an_org_with_room() -> None:
+    assert await curator._memory_room("o")
     org_quota.record("o", org_quota.MEMORIES, 2)
-    assert not curator._memory_room("o")
-    assert curator._memory_room("other-org-with-no-limit")
+    assert not await curator._memory_room("o")
+    assert await curator._memory_room("other-org-with-no-limit")
 
 
 def _decision(action: str) -> NsDecision:
@@ -132,7 +134,7 @@ def _problems(landing: dict[tuple[str, str], int]) -> list[str]:
     from collections import Counter
 
     plan: Any = SimpleNamespace(problems=[])
-    instance_import._quota_problems(plan, Counter(landing))
+    asyncio.run(instance_import._quota_problems(plan, Counter(landing)))
     return plan.problems
 
 
@@ -162,8 +164,10 @@ async def test_a_cli_process_reads_the_limits_and_the_counts_before_it_writes(
     await org_quota.load_once()
     assert org_quota.limit("o", org_quota.MEMORIES) == 5
     refresh.assert_awaited_once()
-    # Under the Postgres authority nothing is read.
+    # Under the Postgres authority the commits check: the limits are read, no count.
     monkeypatch.setattr(pg, "enabled", lambda: True)
     ro.load.reset_mock()  # type: ignore[attr-defined]
+    refresh.reset_mock()
     await org_quota.load_once()
-    ro.load.assert_not_awaited()  # type: ignore[attr-defined]
+    ro.load.assert_awaited_once()  # type: ignore[attr-defined]
+    refresh.assert_not_awaited()

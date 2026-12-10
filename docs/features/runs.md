@@ -196,10 +196,11 @@ this list from the receipts, so the two can differ.
 
 The answer holds at most 500 recorded items, over every namespace the call names
 together, and the 32 highest recorded pairs of content hash and version of each. A
-version read with and without its hash is two pairs, and a receipt that names no
-revision is one, so an item past its 32 pairs can list fewer than 32 versions, or every
-version the record holds. Past either bound `truncated` is true; every reported item of
-the run's namespace is kept, then the items served most recently.
+version read with and without its hash is two pairs, so is one read both as a current
+read and about a past time, and a receipt that names no revision is one, so an item
+past its 32 pairs can list fewer than 32 versions, or every version the record holds.
+Past either bound `truncated` is true; every reported item of the run's namespace is
+kept, then the items served most recently.
 
 Those bounds are on the answer, not on the read. The read's cost grows with the receipts
 the named namespaces keep and with the receipts that carry the run's id. An id that one
@@ -245,6 +246,17 @@ Namespace column when an item was read outside the run's namespace, and says und
 list which namespaces were read and how many were not. After a refusal it offers the
 run's namespace alone.
 
+Each memory and document row with a revision listed offers **Report a problem…**, which
+files a [problem report](knowledge.md#knowledge-reports) about the item in the namespace
+that holds it. A report of an item the run's namespace holds names the run; one filed in
+another namespace names none, since a report names a run of its own namespace. The report
+is about the item as it reads now, not the revision the run was served: the dialog reads
+the item, sends the revision it has now, and for a document says when that revision is
+not among those the run read, unless a read of it is on record without its revision. For
+a memory it says only that the report is about the item as it reads now: a recorded
+version can be its search document's or a shared copy's. A row with no revision listed
+and a skill's row offer no report, and an item that is gone files none.
+
 ### What is listed
 
 A read is listed when its receipt names the run and the item is held by the run's
@@ -269,6 +281,19 @@ A document read with the header:
 curl -sX POST "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $LOOM_API_KEY" \
   -H 'Content-Type: application/json' -H 'X-Loom-Run-Id: <id>' \
   -d '{"org":"acme","namespace":"support","query":"refund policy for annual plans"}'
+```
+
+A document a packed answer showed is listed too, once, with its revisions: a passage
+that `context.pack` or `memory.stack` printed, and a passage in the block that
+`memory.ask` or `memory.brief` gave the model
+([documents](../architecture/read-receipts.md#documents)):
+
+```bash
+loom call context.pack namespace=support query="refund policy for annual plans" \
+  include_knowledge:=true --run-id <id>
+loom call memory.ask namespace=support query="what is the refund policy for annual plans?" \
+  --run-id <id>
+loom call run.reliance run_id=<id> --namespace support
 ```
 
 A document read under a token narrowed to a user or a session whose read scope does not
@@ -318,8 +343,14 @@ answers without the session's reads while a rolling upgrade lasts
   names. A report keeps only keys of the run's namespace.
 - **A read older than the receipts' lifetime**
   ([the receipt row](../architecture/read-receipts.md#the-receipt-row)).
-- **Which passage of a document was served.** A document is listed once, with its
-  revisions.
+- **Which passage of a document was served**, unless the call asks for the text
+  ([what it was served, as it was then](#what-it-was-served-as-it-was-then)). A
+  document is listed once, with its revisions.
+- **A document no answer showed.** A passage a context pack or a stack left out to fit
+  its budget is not listed. Neither is a document of a `memory.ask` or `memory.brief`
+  in three cases: the ask ended before synthesis, so no model was given a passage; the
+  knowledge block dropped the passage at its bound; or the question went to
+  whole-document synthesis, which gives the model whole documents.
 - **Who read.** A run id on a read is client input: any caller that can read the
   namespace can label a read with a run's id, so the list can hold another caller's
   reads of the namespace's items, and it never names a reader. The label chooses which
@@ -332,6 +363,109 @@ answers without the session's reads while a rolling upgrade lasts
   list shows with "Show runs with no memory activity" while that run saved and reported
   nothing. A run the agent opens itself with `run.begin` over MCP lists them
   ([a run opened in an MCP session](#a-run-opened-in-an-mcp-session)).
+
+### What it was served, as it was then
+
+With `include_content`, each revision the run was served carries what the history holds
+of it (`served`) and how the history names it (`match`), and each item carries what it
+says today (`now`). An item edited, deleted or ingested again since the run still shows
+the text the run read.
+
+- **`served`** holds a memory's value or a skill's body in `value`, a document's
+  passages in `passages`, each whole as stored, also where a `memory.ask` gave the model
+  a cut of it, the stored version, when it was recorded, and `since`:
+  `current` when the item is unchanged, `changed`, or `deleted`.
+- **`match`** is `hash`, `version` or `nearest_version` when the history holds the
+  revision, and `none` when it does not: the revision was not retained, was removed, or
+  is withheld from this read. `served` is then absent, and nothing tells those cases
+  apart. [What the run was served, as it was then](../architecture/read-receipts.md#what-the-run-was-served-as-it-was-then)
+  gives each rung and every removal rule.
+- **`now`** says whether today's read serves the item, at which version, and its value
+  when the item changed since.
+- **`past_time`** on a revision, sent on every answer, says the run read it as recorded
+  at another time (a read with `known_as_of`, `as_of`, `version` or `revision`), so it
+  was not necessarily the current revision when the run read it.
+- **`coverage`**, sent on every answer, says what the answer covers and every reason it
+  may be incomplete ([coverage](./memory/past-time-reads.md#coverage)). A run with no
+  receipt, and a run that began before the namespace kept receipts, are never
+  `complete`: an empty list is not "nothing was served". A namespace's first run is
+  one: its own receipts are the namespace's first, so it lists
+  `before_retained_history` unless a read landed in the second it began.
+
+A redacted version returns its marker and no text. A key that held a high-sensitivity
+version returns `withheld: "high"` and no text, then or now: `memory.get` with `version`
+reads it under the role check and the audit of a sensitive read. A call with
+`include_content` keeps 200 items and names no other namespace; `keys` (at most 200)
+names the items to read, and reaches one a cut answer left out.
+
+```bash
+loom history run <run_id> --namespace <namespace> --content
+loom history run <run_id> --namespace <namespace> --content --key <memory_key> --fail-incomplete
+```
+
+```python
+answer = await agent.run.reliance(run_id, include_content=True)
+for item in answer["items"]:
+    for revision in item["revisions"]:
+        served = revision["served"]
+        print(item["key"], revision["match"], served and served["since"])
+        print("  then:", served and served["value"])
+    print("  now: ", item["now"]["value"] if item["now"]["found"] else "not served")
+print(answer["coverage"]["summary"])
+```
+
+`loom history run` prints the coverage sentence last and, with `--fail-incomplete`,
+exits 3 when the answer is not complete. The Python client and the command refuse an
+answer with no `coverage` to a call that sent `include_content`, `keys` or `request_id`
+(`PastTimeNotAnswered`): a build that does not read those fields answered it. A run id
+alone that such a build answers is printed, with a note that the answer carries no
+`coverage`, and exits 3 under `--fail-incomplete`.
+
+In the dashboard, **Show as served** in a run's "What this run read" adds two columns:
+the text of each revision as served, and what the item says now. A text that is the
+nearest retained version carries the badge **Nearest retained version**, each text
+carries **unchanged since**, **changed since** or **deleted since**, and a text a later
+deletion matches reads "The text matches a deletion and is not shown." The coverage
+sentence under the list carries **complete** or **incomplete**. An answer with no
+`coverage` to **Show as served** draws no text and says the server did not answer.
+**Search as of this run** opens the search page at the time the run completed, or
+started while the run is open.
+
+### What one request was served
+
+A call that names `request_id` in place of `run_id` lists what that one request was
+served in the namespace, with the same fields. It takes no `namespaces`. A request id
+that left no receipt in the namespace answers `found: false`.
+
+```bash
+loom history run --request-id <request_id> --namespace <namespace> --content
+```
+
+```python
+answer = await agent.run.reliance(request_id="<request_id>", include_content=True)
+```
+
+### The runs an item was served to
+
+`run.list` with `served_key` keeps the runs that were served the item in the namespace:
+a memory key, or with `served_kind` a document's source URI (`document`) or a skill's
+name (`skill`). The page's other filters apply, the newest 1,000 such runs are read, and
+the answer carries a `coverage` block. A run opened in an MCP session is listed by the
+session's run when the reads were filed under it.
+
+```bash
+loom history run --served-key <memory_key> --namespace <namespace>
+loom history run --served-key <source_uri> --kind document --namespace <namespace>
+```
+
+```python
+page = await agent.run.list(served_key="<memory_key>")
+```
+
+In the dashboard, **Runs that read this** in a memory's More menu opens the Runs page on
+`/runs?namespace=<namespace>&served_key=<memory_key>`. The page then lists the runs that
+were served the memory, shows runs with no memory activity too, and names the key in a
+chip that removes the filter.
 
 ## What an item's revisions were served to
 
@@ -1047,7 +1181,16 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
 - `turns` and `cost_usd` are 0 when the run has no `session_id` or the client does not
   report turn usage. They count only the turns made while the run was open.
 - `run.reliance` takes at most 100 names in `namespaces`, and its 500 items and 32 pairs
-  an item cover every named namespace together.
+  an item cover every named namespace together. With `include_content` it keeps 200
+  items, 32 passages a document and 512 versions a key, and takes at most 200 `keys`.
+  A document with more passages, or a key with more versions, lists `cut` under its
+  kind in `coverage` and leaves `truncated` false: the list holds the item, and `keys`
+  reaches no more of it. A revision that names a version older than those 512 answers
+  `match: "none"` unless the history holds its content hash. The 32 passages are those
+  of the newest ingestions the run read, and a revision whose passages all fall past
+  them answers `match: "none"`.
+- `run.list` with `served_key` reads the newest 1,000 runs that were served the item,
+  those served in the same second in the order of their ids.
 - `run.revision_runs` lists at most 50 revisions a call, reads a window of at most 190
   days (30 by default), and reads at most 512 served pairs of version and content of
   the item, the newest first. It takes at most 100 names in `run_namespaces` and lists
