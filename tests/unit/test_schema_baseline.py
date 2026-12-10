@@ -223,6 +223,8 @@ def test_the_journal_files() -> None:
         "174_memory_vectors.sql",
         "175_local_org_directory.sql",
         "176_retention_restamp.sql",
+        "177_code_repo_embed_exclude.sql",
+        "178_code_repo_indexing_fields.sql",
     ]
 
 
