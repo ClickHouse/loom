@@ -335,8 +335,9 @@ working memory, profile, pins or a guide change.
   the pack's assembly fit in the remaining quarter; nothing bounds those two. A `decisions` section is written from
   the memories section's hits and is left out with it, and so is a `taken_up_memories` section, which
   `partial_reason` then names. The memory search of a `taken_up` pack holds its answer for the taken-up hits for
-  the smaller of 300 ms and a quarter of the deadline; a namespace with no answer by then is left out and `degraded`
-  names it. The checks a `knowledge` or `memory_stack` section runs after
+  the smaller of 300 ms and a quarter of the deadline, and for no more than half of the time the sections have left
+  when its home answer is built; a namespace with no answer by then is left out and `degraded` names it. The checks
+  a `knowledge` or `memory_stack` section runs after
   the sections are not cut. The coding plugins' per-prompt recall sends its request bound as the deadline; without
   one the pack waits for every section.
 - `mentor` and `namespace_health` render only when they have something to say

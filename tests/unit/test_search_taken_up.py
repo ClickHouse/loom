@@ -833,6 +833,32 @@ async def test_a_resolved_list_is_read_with_no_take_up_read_inside_its_bound(
     assert world.take_up_reads == 1 and out.namespaces_searched == [HOME, "elsewhere"]
 
 
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_due_answer_is_held_half_of_the_time_left_to_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search inside `resolved` with a `due` time holds its home answer for
+    the taken-up hits longer than the share of the budget that half of the time left to
+    `due` gives, or holds it at all once `due` has passed."""
+    from tests.unit.clock_fake import ManualClock, idle_time
+
+    world.namespace("t1", ("t1-key", 0.9))
+    run = _Deadline(world, monkeypatch)
+    run.stuck_namespaces = {"t1"}
+    share = (taken_up.BUDGET_S - taken_up.ROW_READ_RESERVE_S) / taken_up.BOUND_S
+
+    # `due` is read on the clock the search runs on, which the home read does not move.
+    with idle_time(run.loop, ManualClock(t=run.loop.time())):
+        with taken_up.resolved(["t1"], seconds=taken_up.BOUND_S, due=run.loop.time() + 0.06):
+            out = await _search()
+        assert out.taken_up_results == [] and out.namespaces_searched == [HOME]
+        assert run.cancelled == pytest.approx({"t1": share * 0.03})
+
+        with taken_up.resolved(["t1"], seconds=taken_up.BOUND_S, due=run.loop.time() - 1.0):
+            await _search()
+    assert run.waits == pytest.approx([share * 0.03, 0.0])
+
+
 # --- one taken-up read for a request whose home pool is read again -----------------
 
 

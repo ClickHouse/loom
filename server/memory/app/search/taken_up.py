@@ -10,7 +10,7 @@ A failed or slow read answers fewer taken-up hits: never a wider read, and never
 failed search.
 
 A caller that has read the take-up itself hands it over with `resolved`, with the time
-the scope may add to its own answer.
+the scope may add to its own answer and the time that answer is due.
 """
 
 from __future__ import annotations
@@ -65,19 +65,23 @@ class _Resolved:
 
     namespaces: list[str]
     seconds: float
+    due: float | None
 
 
 _RESOLVED: ContextVar[_Resolved | None] = ContextVar("taken_up_resolved", default=None)
 
 
 @contextmanager
-def resolved(namespaces: list[str], *, seconds: float) -> Iterator[None]:
+def resolved(namespaces: list[str], *, seconds: float, due: float | None = None) -> Iterator[None]:
     """A search inside this block reads `namespaces` as the ones the caller took up, in
     that order, with no take-up read of its own, and holds its home answer for the
-    taken-up hits `seconds` at most where it would hold it `BOUND_S`. The caller read
-    the list for this request (`taken_up_memory_namespaces`). The search keeps its own
-    cut: the first three are read and the rest are named in `namespaces_skipped`."""
-    token = _RESOLVED.set(_Resolved(list(namespaces), min(seconds, BOUND_S)))
+    taken-up hits `seconds` at most where it would hold it `BOUND_S`. `due` is the loop
+    time the caller's own answer is due: the hold is then also at most half of the time
+    left to it when the home answer is built, and the other half is the caller's, for
+    what it does with the answer. The caller read the list for this request
+    (`taken_up_memory_namespaces`). The search keeps its own cut: the first three are
+    read and the rest are named in `namespaces_skipped`."""
+    token = _RESOLVED.set(_Resolved(list(namespaces), min(seconds, BOUND_S), due))
     try:
         yield
     finally:
@@ -91,9 +95,14 @@ async def _handed_over(namespaces: list[str]) -> list[str]:
 def _budget() -> tuple[float, float]:
     """The time the home answer waits for the taken-up hits and, of it, the end kept
     for the row read: `BUDGET_S` and `ROW_READ_RESERVE_S`, each cut to the share of
-    `BOUND_S` that `resolved` gives."""
+    `BOUND_S` that `resolved` gives now, when the home answer is built."""
     given = _RESOLVED.get()
-    share = 1.0 if given is None else max(0.0, given.seconds) / BOUND_S
+    if given is None:
+        return BUDGET_S, ROW_READ_RESERVE_S
+    seconds = given.seconds
+    if given.due is not None:
+        seconds = min(seconds, (given.due - asyncio.get_running_loop().time()) / 2)
+    share = max(0.0, seconds) / BOUND_S
     return BUDGET_S * share, ROW_READ_RESERVE_S * share
 
 

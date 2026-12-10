@@ -252,6 +252,8 @@ class _PackState:
     taken_up: asyncio.Future[list[str]] | None = None
     # Whether the memories section's search is sent `namespace_scope: taken_up`.
     asked_taken_up: bool = False
+    # The loop time at which the sections stop (`_sections_until`); None without a deadline.
+    sections_until: float | None = None
 
     async def taken_up_others(self) -> list[str]:
         """The other memory namespaces of the caller's fan-out that the caller took up
@@ -1125,7 +1127,8 @@ async def _taken_up_scope(st: _PackState) -> list[str]:
 
 def _taken_up_bound(input: ContextPackInput) -> float:
     """The seconds the pack's search holds its answer for the taken-up hits at most:
-    the search's own bound, or a quarter of the request's deadline when that is less."""
+    the search's own bound, or a quarter of the request's deadline when that is less.
+    The search cuts it further by the time the sections have left (`taken_up.resolved`)."""
     return (
         min(taken_up.BOUND_S, input.deadline_ms / 4000) if input.deadline_ms else taken_up.BOUND_S
     )
@@ -1231,8 +1234,15 @@ async def _pack_memories(st: _PackState) -> None:
     # set-expansion legs. A caller that wants those or the recipe's LLM legs calls
     # memory.search.
     search_input._llm_free = True
-    # The search reads the list this pack resolved: one take-up read a pack.
-    with taken_up.resolved(others, seconds=_taken_up_bound(input)) if others else nullcontext():
+    # The search reads the list this pack resolved: one take-up read a pack. Its wait
+    # for the taken-up hits ends while the sections have time left, so a home answer
+    # that came in time is this section's whatever a taken-up namespace does.
+    scope = (
+        taken_up.resolved(others, seconds=_taken_up_bound(input), due=st.sections_until)
+        if others
+        else nullcontext()
+    )
+    with scope:
         out = await handle_memory_search(search_input)
     found = list(out.results or [])
     # read before the filter below takes the tags off the hits
@@ -1860,7 +1870,7 @@ async def run_checked_pack(input: ContextPackInput) -> CheckedPack:
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app import knowledge_search, source_access
 
-    st = _PackState(input, dict(_DEFAULT_SECTION_TOKENS[input.mode]))
+    st = _PackState(input, dict(_DEFAULT_SECTION_TOKENS[input.mode]), sections_until=until)
     request = None
     scopes: set[str] = set()
     if input.include_knowledge and st.wanted("knowledge") and input.query:

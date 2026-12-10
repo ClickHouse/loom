@@ -165,17 +165,11 @@ async def test_a_cut_memories_section_names_the_taken_up_section(
     assert out.partial_reason == "deadline 200 ms: memories, decisions not finished"
 
 
-@pytest.mark.asyncio(loop_scope="function")
-async def test_a_slow_taken_up_read_does_not_miss_the_deadline(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a taken-up namespace that never answers holds the pack past its
-    deadline, costs the pack its `memories` section, is printed, or is dropped unnamed.
-    The real search runs over fakes, on a clock that moves only while every task waits:
-    the search holds its home answer for a quarter of the deadline at most, which ends
-    before the three quarters the sections have."""
+def _stuck_team(monkeypatch: pytest.MonkeyPatch, *, home_after: float = 0.0) -> list[str]:
+    """The real search over fakes: the pack's own namespace answers one row `home_after`
+    seconds into its read, and the taken-up namespace `team` never answers. The list
+    names each read of `team` that was held."""
     import server.memory.app.retrieval as retrieval
-    from tests.unit.clock_fake import ManualClock, idle_time
     from tests.unit.memory_search_fakes import install_search_fakes
 
     def _leg_hit(key: str, text: str) -> SearchHit:
@@ -199,6 +193,7 @@ async def test_a_slow_taken_up_read_does_not_miss_the_deadline(
         if q.namespace == "team":
             held.append(q.namespace)
             await asyncio.Event().wait()
+        await asyncio.sleep(home_after)
         return await answer(q, ch=ch)
 
     async def _no_writers(*a: Any, **k: Any) -> dict[Any, Any]:
@@ -207,6 +202,21 @@ async def test_a_slow_taken_up_read_does_not_miss_the_deadline(
     monkeypatch.setattr(retrieval, "vector_search", _leg)
     monkeypatch.setattr(context_pack, "_taken_up_others", _took_up_team)
     monkeypatch.setattr("server.memory.store.actors_by_key", _no_writers)
+    return held
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_slow_taken_up_read_does_not_miss_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a taken-up namespace that never answers holds the pack past its
+    deadline, costs the pack its `memories` section, is printed, or is dropped unnamed.
+    The real search runs over fakes, on a clock that moves only while every task waits:
+    the search holds its home answer for a quarter of the deadline at most, which ends
+    before the three quarters the sections have."""
+    from tests.unit.clock_fake import ManualClock, idle_time
+
+    held = _stuck_team(monkeypatch)
     request = _request(deadline_ms=200, namespace_scope="taken_up")
     request.only_sections = ["memories"]
     loop = asyncio.get_running_loop()
@@ -222,4 +232,33 @@ async def test_a_slow_taken_up_read_does_not_miss_the_deadline(
     assert (out.partial, out.partial_reason) == (False, "")
     assert "EnumSerializer writes the name" in out.sections["memories"]
     assert "taken_up_memories" not in out.sections and "team" not in out.rendered
+    assert "memory.search: taken_up_namespace_dropped (team)" in degradations.current()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_late_home_answer_is_served_beside_a_slow_taken_up_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the pack's own namespace answers late in the sections' share of the
+    deadline and the wait for a taken-up namespace that never answers runs past that
+    share, which costs the pack the `memories` section its search had read in time."""
+    from tests.unit.clock_fake import ManualClock, idle_time
+
+    # The sections have 750 ms; the home read answers 50 ms before they stop.
+    held = _stuck_team(monkeypatch, home_after=0.7)
+    request = _request(deadline_ms=1000, namespace_scope="taken_up")
+    request.only_sections = ["memories"]
+    loop = asyncio.get_running_loop()
+    degradations.begin()
+
+    with idle_time(loop, ManualClock(t=loop.time())):
+        started = loop.time()
+        out = await handle_context_pack(request)
+        waited = loop.time() - started
+
+    assert held == ["team"], "the taken-up namespace was read, and held"
+    assert (out.partial, out.partial_reason) == (False, "")
+    assert "EnumSerializer writes the name" in out.sections["memories"]
+    assert 0.7 <= waited < 0.75, "the home answer came late, and the pack inside its share"
+    assert "taken_up_memories" not in out.sections
     assert "memory.search: taken_up_namespace_dropped (team)" in degradations.current()
