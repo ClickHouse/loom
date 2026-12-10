@@ -248,7 +248,8 @@ class _PackState:
     # still holds are what the op records as served (`served_rows`).
     item_rows: dict[str, list[tuple[str, str] | None]] = field(default_factory=dict)
     # Beside `item_rows`, what a read receipt records for each item line: the row by its
-    # key, or at the version of the search hit the line was printed from.
+    # key or at the version of the search hit the line was printed from, or the document
+    # passage of a line that is no stored row.
     item_receipts: dict[str, list[Item | None]] = field(default_factory=dict)
     # Beside `item_rows`, the use guidance of each item line that has one.
     item_guidance: dict[str, list[ContextUseGuidance | None]] = field(default_factory=dict)

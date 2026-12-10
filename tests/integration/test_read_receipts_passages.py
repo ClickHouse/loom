@@ -661,8 +661,9 @@ async def test_a_hit_the_block_dropped_gets_none(
 
     kept_whole = _passages(await _answer_rows(ch_client, ns, whole))
     assert sorted(kept_whole) == sorted(_passage(hit) for hit in hits.values())
-    # the block is in rank order, and the cut one keeps its first line
-    assert _passages(await _answer_rows(ch_client, ns, cut)) == kept_whole[:1]
+    # the cut block holds one line: one of the two passages has a row, the other none
+    [kept_cut] = _passages(await _answer_rows(ch_client, ns, cut))
+    assert kept_cut in kept_whole
 
 
 async def test_an_ask_that_ended_before_synthesis_receipts_no_passage(

@@ -531,7 +531,8 @@ def search_query_items(input: Any, out: Any) -> list[Item]:
 def pack_items(input: Any, out: Any) -> list[Item]:
     """context.pack: the rows its `rendered` answer prints (`_served_items`): one a search
     hit was printed from at that hit's version, any other by its key. With them, the
-    other definitions carried by the guidance the pack lists for those rows."""
+    other definitions carried by the guidance the pack lists for those rows, and the
+    document passages its knowledge and stack sections print."""
     return list(out._served_items)
 
 
