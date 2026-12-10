@@ -1774,6 +1774,46 @@ the date and time fields, `uri_prefix`, `session_ids`, `source_classes`, `format
 answer has no `live` key. The statuses, their reasons and what a caller may learn about
 a source are in [live-source search](../architecture/live-source-search.md#named-sources-on-knowledgesearch).
 
+`loom knowledge source search` sends that request and prints the `live` section. Each
+`--source` is `[<namespace>/]<name>`, split at its last `/`; a name alone is a source
+of `--namespace`, and every other namespace named is read by the request. It takes at
+most three sources, each once:
+
+```bash
+loom knowledge source search "deploy window" --namespace team-docs \
+  --source drive --source wiki --source ops-docs/runbooks
+```
+
+```text
+Deploy windows (team-docs/drive) https://drive.example.test/d/1
+  Deploys run Tuesday and Thursday after 14:00 UTC.
+team-docs/drive: searched, 1 hit
+team-docs/wiki: cut off, 0 hits (the hit budget was spent before it)
+ops-docs/runbooks: not found
+```
+
+A hit is one line, its title, its source and its link, with its excerpt under it. Then
+each source has one line, in the order given, with its status, the hits the server
+counted and the reason in words; `not found` says nothing else. The stored passages of
+the same answer are not printed. `--top-k` defaults to 10, the most hits a live search
+returns, and `--json` prints the `live` section as the server sent it. The command
+exits 0 whatever the outcomes. It exits 1 with "This server does not search live sources
+by name." when the answer holds no `live` section, and 1 when the call is refused: a
+call that declares no session protection is refused with 409
+`SESSION_PROTECTION_REQUIRED` while mirrored sources are on, and the command then says
+that a host that enforces session protection sets `LOOM_SESSION_PROTECTION=v1`. A call
+at a terminal declares it.
+
+In the dashboard, the Library's **Find a passage** panel lists **Live sources**: the
+person's own connected sources that keep no copy, of a kind with a search of its own
+(`gdrive`, `notion`, `linear`), in the place shown and the first nine other places the
+search reads. Up to three can be picked, and the next **Find** names them in pick order
+in its one `knowledge.search` call. Under the passages, **Live sources** shows each hit
+with its source, its excerpt and a link to it at its source, then one line per source
+in the same words as the command. A live hit opens no document, and the browser keeps
+neither the picked sources nor the hits. A search at a record time offers no live
+source.
+
 ### Filtering by date
 
 `since` and `until` on `knowledge.search` and `knowledge.list` keep the documents dated

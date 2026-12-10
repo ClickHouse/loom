@@ -4,7 +4,9 @@
  * sits (lines, a key, pages or slides, a sheet's rows). A hit opens its document, and
  * one whose document names a link at its source has that link beside it. Each hit offers
  * "Report a problem…", which files a report of the revision cited in the place that holds
- * the document.
+ * the document. With connected sources picked ("Live sources"), the same call searches
+ * them now: their hits and one line per source show under the passages, and nothing of
+ * them is stored, on the server or in the browser.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -13,9 +15,12 @@ import {
   type Coverage,
   type Identity,
   type KnowledgeHit,
+  type KnowledgeLive,
   type KnowledgeSearchResult,
+  type LiveSourceRef,
   type SyncedFrom,
   searchKnowledge,
+  searchKnowledgeLive,
 } from "../api";
 import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
 import { Alert } from "../components/ui/Alert";
@@ -31,6 +36,7 @@ import { citation } from "../lib/locator";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useRowNav } from "../lib/useRowNav";
 import { MAYBE_DELETED } from "./DocumentAtTime";
+import { LiveSourcePicker, LiveSourceResults } from "./LiveSourcePicker";
 
 // The passages a search lists first, and how many more each "Show more" adds.
 const TOP_K = 10;
@@ -172,15 +178,25 @@ export function LibraryPassages({
 }) {
   const { org, namespace: home } = identity;
   const [query, setQuery] = useState("");
-  // The answer on screen: its hits, and how their vector leg was ranked.
-  const [answer, setAnswer] = useState<KnowledgeSearchResult | null>(null);
+  // The answer on screen: its hits, how their vector leg was ranked, and what the live
+  // sources it named answered (null: it named some and holds no live section).
+  const [answer, setAnswer] = useState<(KnowledgeSearchResult & { live?: KnowledgeLive | null }) | null>(null);
   const hits = answer?.results ?? null;
   // What the hits on screen answer: the query searched, how many were asked for, and
   // whether asking for more found none (the op keeps one hit per section, so a short
   // answer is no sign that nothing is left).
   const [asked, setAsked] = useState({ query: "", topK: TOP_K, done: false });
   const [busy, setBusy] = useState(false);
+  // The search running names live sources.
+  const [liveBusy, setLiveBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The live sources picked, in the order picked; kept in no browser store.
+  const [picked, setPicked] = useState<LiveSourceRef[]>([]);
+  // A picked source whose place is no longer searched is dropped.
+  const selection = picked.filter((s) => s.namespace === home || namespaces.includes(s.namespace));
+  if (selection.length !== picked.length) setPicked(selection);
+  // A search at a record time takes no live source.
+  const live = knownAsOf ? [] : selection;
   const searching = useRef<AbortController | null>(null);
   // The places the hits on screen were searched in.
   const searchedFor = useRef("");
@@ -251,12 +267,20 @@ export function LibraryPassages({
     searchedFor.current = placesKey;
     const ctrl = new AbortController();
     searching.current = ctrl;
+    setLiveBusy(live.length > 0);
     try {
-      const found = await searchKnowledge(identity, q, topK, {
-        signal: ctrl.signal,
-        namespaces,
-        ...(knownAsOf ? { knownAsOf } : {}),
-      });
+      const found = live.length
+        ? await searchKnowledgeLive(identity, q, topK, {
+            signal: ctrl.signal,
+            // Every picked source is in a place the request reads: `selection` holds no other.
+            namespaces,
+            liveSources: live,
+          })
+        : await searchKnowledge(identity, q, topK, {
+            signal: ctrl.signal,
+            namespaces,
+            ...(knownAsOf ? { knownAsOf } : {}),
+          });
       // No block: today's passages from a server that did not read the time.
       if (knownAsOf && !found.coverage) throw new Error(NOT_ANSWERED);
       if (!ctrl.signal.aborted) {
@@ -430,10 +454,19 @@ export function LibraryPassages({
             Find
           </BusyButton>
         </form>
+        {!knownAsOf && (
+          <LiveSourcePicker
+            org={org}
+            places={[home, ...namespaces]}
+            placeLabel={placeLabel}
+            picked={selection}
+            onChange={setPicked}
+          />
+        )}
         {error && <Alert role="alert" state="danger" text={error} />}
         {/* In the page from the start, so a screen reader announces each new count. */}
         <p role="status" className="text-xs text-text-muted">
-          {method ? `${count}. ${method}` : count}
+          {busy && liveBusy ? "Searching live sources" : method ? `${count}. ${method}` : count}
         </p>
         {shown && list}
         {more && hits && (
@@ -449,6 +482,7 @@ export function LibraryPassages({
             Show more
           </BusyButton>
         )}
+        {answer?.live !== undefined && <LiveSourceResults live={answer.live} placeLabel={placeLabel} />}
       </div>
     </section>
   );
