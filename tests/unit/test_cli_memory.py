@@ -1,4 +1,7 @@
-"""`loom memory apply` (the Python SDK's command): a preview that prints how many of
+"""`loom memory` (the Python SDK's command). `loom memory consolidate` is tested in the
+last section of this file.
+
+`loom memory apply`: a preview that prints how many of
 the selected rows are pinned, verified or carry file rules and, with `--out`, saves the
 rows that would apply as a plan file; and the apply form, which sends exactly the rows of
 a plan file with `--from FILE --apply`.
@@ -27,6 +30,14 @@ from loom import cli
 from loom.cli_apply import APPLY_HINT
 
 from server.cli.login import SDK_COMMANDS
+from server.memory.api.models_admin import (
+    ConsolidateApplyResult,
+    ConsolidateMember,
+    MemoryConsolidateApplyInput,
+    MemoryConsolidateInput,
+    MemoryConsolidateOutput,
+    MemoryConsolidateResult,
+)
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
 from tests.unit.test_cli_curator import _wired
 
@@ -1038,3 +1049,583 @@ def test_a_plan_of_a_thousand_rows_round_trips(
     assert preview["dry_run"] is True and sent["dry_run"] is False
     assert sent["target"] == {"rows": rows}
     assert out.split("\n")[-2] == "applied 1000, refused 0, unchanged 0, failed 0"
+
+
+# --- `loom memory consolidate`: a preview to a file, and the clusters chosen by hash ---
+#
+# These tests fail when a preview is sent without `dry_run: true`, the file differs from
+# the answer or is readable by another user, a cluster that was not named or a member's
+# text is sent, anything is sent with no `--only`, a file or a hash that cannot be applied
+# sends a request, a cluster not reached is not sent again, and a cluster left unmerged
+# exits 0.
+
+_CLAIM_HELD = "another merge of these memories is being applied; retry shortly"
+
+
+def _hash(i: int) -> str:
+    return f"{i:064x}"
+
+
+def _cluster(i: int) -> dict[str, Any]:
+    """Cluster `i` of a preview: two memories `city/<i>/<m>` merged into `city/<i>`."""
+    keys = [f"city/{i}/{m}" for m in range(2)]
+    return MemoryConsolidateResult(
+        canonical_key=f"city/{i}",
+        canonical_value=f"Lives in city {i}.",
+        merged_keys=keys,
+        cluster_size=2,
+        cluster_hash=_hash(i),
+        members=[
+            ConsolidateMember(
+                memory_key=key,
+                memory_id=f"id-{i}-{m}",
+                content_sha256=f"{m + 1:064x}",
+                value=f"the text of {key}",
+            )
+            for m, key in enumerate(keys)
+        ],
+    ).model_dump()
+
+
+def _previewed(count: int, **counts: int) -> dict[str, Any]:
+    """A dry run's answer with clusters 1 to `count`."""
+    return MemoryConsolidateOutput(
+        consolidated=[_cluster(i) for i in range(1, count + 1)],
+        examined=40,
+        **{"clusters_found": count, **counts},
+    ).model_dump()
+
+
+def _result(sent: dict[str, Any], status: str = "applied", reason: str = "") -> dict[str, Any]:
+    """The answer to one cluster sent: applied with every member retired unless told."""
+    done = status in ("applied", "already_applied")
+    return ConsolidateApplyResult(
+        cluster_hash=sent["cluster_hash"],
+        status=status,
+        reason=reason,
+        canonical_key=sent["canonical_key"] if done else "",
+        retired_keys=[m["memory_key"] for m in sent["members"]] if status == "applied" else [],
+    ).model_dump()
+
+
+def _claim_held() -> httpx.Response:
+    """The 503 of an apply while another one holds the identity's claim."""
+    detail = {"code": "OVERLOADED", "message": _CLAIM_HELD, "retry_after_s": 5}
+    return httpx.Response(503, headers={"Retry-After": "5"}, json={"detail": detail})
+
+
+class _Merges:
+    """A server that answers `memory.consolidate` with `preview` and each
+    `memory.consolidate_apply` with what `apply` makes of the clusters sent, and keeps
+    each call's op, body and read timeout; every body is one its op's input model
+    accepts."""
+
+    def __init__(self, preview: Any = None, apply: Any = None) -> None:
+        self.preview = preview
+        self.apply = apply or (lambda clusters: [_result(c) for c in clusters])
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.timeouts: list[float] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        op = request.url.path.removeprefix("/v1/")
+        body = json.loads(request.content)
+        if op == "memory.consolidate":
+            MemoryConsolidateInput.model_validate(body)
+        else:
+            assert op == "memory.consolidate_apply"
+            MemoryConsolidateApplyInput.model_validate(body)
+        self.calls.append((op, body))
+        self.timeouts.append(request.extensions["timeout"]["read"])
+        if op == "memory.consolidate":
+            return httpx.Response(200, json=self.preview)
+        answer = self.apply(body["clusters"])
+        if isinstance(answer, httpx.Response):
+            return answer
+        return httpx.Response(200, json={"clusters": answer})
+
+    @property
+    def sent(self) -> list[list[str]]:
+        """The hashes of each apply sent, in order."""
+        return [
+            [c["cluster_hash"] for c in body["clusters"]]
+            for op, body in self.calls
+            if op == "memory.consolidate_apply"
+        ]
+
+
+def _merge(capsys: pytest.CaptureFixture[str], *args: str) -> tuple[int, str, str]:
+    """`loom memory consolidate` for the agent `bot` on `acme/team`."""
+    argv = ["memory", "consolidate", "--namespace", "team", "--org", "acme", "--agent", "bot"]
+    code = cli.main([*argv, *args])
+    printed = capsys.readouterr()
+    return code, printed.out, printed.err
+
+
+def _file(tmp_path: Path, answer: Any) -> str:
+    """A cluster file that holds `answer`; text is written as it is."""
+    path = tmp_path / "clusters.json"
+    path.write_text(answer if isinstance(answer, str) else json.dumps(answer), encoding="utf-8")
+    return str(path)
+
+
+def _only(*numbers: int) -> list[str]:
+    return [part for i in numbers for part in ("--only", _hash(i))]
+
+
+def test_the_help_line_names_both_sub_commands() -> None:
+    assert "apply a plan file" in SDK_COMMANDS["memory"]
+    assert "merge the clusters named by hash" in SDK_COMMANDS["memory"]
+
+
+def test_consolidate_out_sends_a_dry_run_and_writes_the_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One dry run with the identity and the op's defaults, under the long bound. The
+    file holds the answer as it was sent and is its owner's alone, also when a file of
+    that name was readable by everyone."""
+    answer = _previewed(2)
+    wire = _wired(monkeypatch, tmp_path, _Merges(answer))
+    out_file = tmp_path / "clusters.json"
+    out_file.write_text("an older preview", encoding="utf-8")
+    out_file.chmod(0o644)
+    code, _, _ = _merge(capsys, "--user-id", "u1", "--out", str(out_file))
+    assert code == 0
+    assert wire.calls == [
+        (
+            "memory.consolidate",
+            {
+                "org": "acme",
+                "namespace": "team",
+                "agent": "bot",
+                "user_id": "u1",
+                "session_id": "-",
+                "run_id": "-",
+                "dry_run": True,
+            },
+        )
+    ]
+    assert wire.timeouts == [600]
+    assert json.loads(out_file.read_text(encoding="utf-8")) == answer
+    assert out_file.stat().st_mode & 0o777 == 0o600
+
+
+def test_consolidate_out_says_what_the_preview_costs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _wired(monkeypatch, tmp_path, _Merges(_previewed(1)))
+    code, out, err = _merge(capsys, "--out", str(tmp_path / "clusters.json"))
+    assert code == 0
+    assert err == (
+        "Previewing: one model call for each cluster of near-duplicates found. "
+        "Nothing is written to memory.\n"
+    )
+    assert "Previewing" not in out
+
+
+@pytest.mark.parametrize(
+    ("counts", "totals"),
+    [
+        ({}, "2 clusters previewed from 40 memories; 0 could not be merged"),
+        (
+            {"clusters_found": 5, "clusters_failed": 3, "clusters_refused_lossy": 1},
+            "2 clusters previewed from 40 memories; 3 could not be merged "
+            "(1 because the merge lost a detail)",
+        ),
+        (
+            {"clusters_found": 3, "clusters_checks_required": 1},
+            "2 clusters previewed from 40 memories; 0 could not be merged; 1 left alone "
+            "because a required regression suite covers a key",
+        ),
+    ],
+)
+def test_consolidate_out_prints_one_line_for_each_cluster_and_the_totals(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    counts: dict[str, int],
+    totals: str,
+) -> None:
+    answer = _previewed(2, **counts)
+    # A key is its writer's text: a line break in it stays on the cluster's line.
+    answer["consolidated"][1]["canonical_key"] = "city/2\nb"
+    _wired(monkeypatch, tmp_path, _Merges(answer))
+    code, out, _ = _merge(capsys, "--out", str(tmp_path / "clusters.json"))
+    assert code == 0
+    assert out.split("\n") == [
+        f"{_hash(1)}  2 memories -> city/1",
+        f"{_hash(2)}  2 memories -> city/2\\nb",
+        totals,
+        "",
+    ]
+
+
+def test_a_preview_with_no_cluster_says_so_and_still_writes_the_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """No cluster found reads as no near-duplicates; clusters found that could not be
+    merged are counted, not read as none."""
+    out_file = tmp_path / "clusters.json"
+    wire = _wired(monkeypatch, tmp_path, _Merges(_previewed(0)))
+    code, out, _ = _merge(capsys, "--out", str(out_file))
+    assert (code, out) == (0, "No near-duplicates among 40 memories.\n")
+    assert json.loads(out_file.read_text(encoding="utf-8")) == _previewed(0)
+    wire.preview = _previewed(0, clusters_found=2, clusters_failed=2)
+    code, out, _ = _merge(capsys, "--out", str(out_file))
+    assert (code, out) == (0, "0 clusters previewed from 40 memories; 2 could not be merged\n")
+
+
+def test_a_preview_without_hashes_says_nothing_can_be_applied_from_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server one release behind answers clusters with no `cluster_hash`: the file is
+    written, and the command says it cannot be applied and exits 1."""
+    older = _previewed(2)
+    for cluster in older["consolidated"]:
+        del cluster["cluster_hash"], cluster["members"]
+    _wired(monkeypatch, tmp_path, _Merges(older))
+    out_file = tmp_path / "clusters.json"
+    code, out, err = _merge(capsys, "--out", str(out_file))
+    assert (code, out) == (1, "")
+    assert "This server's preview carries no hashes, so nothing can be applied from it" in err
+    assert json.loads(out_file.read_text(encoding="utf-8")) == older
+
+
+def test_apply_only_sends_the_chosen_clusters(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """One call, one attempt, under a 120 s bound: the identity and the two clusters
+    named, in the order named, each with its hash, key, text and members by key, id and
+    content hash. A cluster not named, a member's text or a hash sent twice fails."""
+    wire = _wired(monkeypatch, tmp_path, _Merges())
+    preview = _previewed(3)
+    code, out, err = _merge(
+        capsys, "--user-id", "u1", "--apply", _file(tmp_path, preview), *_only(3, 1, 3)
+    )
+    assert (code, err) == (0, "")
+    third, first = preview["consolidated"][2], preview["consolidated"][0]
+    assert wire.calls == [
+        (
+            "memory.consolidate_apply",
+            {
+                "org": "acme",
+                "namespace": "team",
+                "agent": "bot",
+                "user_id": "u1",
+                "session_id": "-",
+                "run_id": "-",
+                "clusters": [
+                    {
+                        "cluster_hash": c["cluster_hash"],
+                        "canonical_key": c["canonical_key"],
+                        "canonical_value": c["canonical_value"],
+                        "members": [
+                            {k: m[k] for k in ("memory_key", "memory_id", "content_sha256")}
+                            for m in c["members"]
+                        ],
+                    }
+                    for c in (third, first)
+                ],
+            },
+        )
+    ]
+    assert wire.timeouts == [120]
+    assert "the text of" not in json.dumps(wire.calls)
+    assert out.split("\n") == [
+        f"applied: {_hash(3)} -> city/3, 2 retired",
+        f"applied: {_hash(1)} -> city/1, 2 retired",
+        "applied 2, already applied 0, skipped 0, failed 0",
+        "",
+    ]
+
+
+def test_apply_without_only_lists_the_hashes_and_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Merges())
+    code, out, err = _merge(capsys, "--apply", _file(tmp_path, _previewed(2)))
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        f"{_hash(1)}  2 memories -> city/1",
+        f"{_hash(2)}  2 memories -> city/2",
+        "Nothing was sent; name the clusters to merge with --only <hash>",
+        "",
+    ]
+    assert wire.calls == []
+
+
+def test_a_hash_the_file_does_not_hold_is_refused_before_sending(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A hash of another preview, and a prefix of one the file holds: named, not sent."""
+    wire = _wired(monkeypatch, tmp_path, _Merges())
+    path = _file(tmp_path, _previewed(2))
+    for unknown in (_hash(9), _hash(1)[:12]):
+        code, out, err = _merge(capsys, "--apply", path, *_only(1), "--only", unknown)
+        assert (code, out) == (1, "")
+        assert f"{path} holds no cluster {unknown}" in err
+    assert wire.calls == []
+
+
+def test_out_and_apply_together_are_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Both forms and neither are usage errors; `--only` with a preview is refused."""
+    wire = _wired(monkeypatch, tmp_path, _Merges(_previewed(1)))
+    path = _file(tmp_path, _previewed(1))
+    for flags in (("--out", str(tmp_path / "other.json"), "--apply", path), ()):
+        with pytest.raises(SystemExit) as ei:
+            _merge(capsys, *flags)
+        assert ei.value.code == 2
+        capsys.readouterr()
+    code, out, err = _merge(capsys, "--out", str(tmp_path / "other.json"), *_only(1))
+    assert (code, out) == (1, "") and "--only names clusters of --apply <file>" in err
+    # A file that could not be written is refused before the model calls are paid for.
+    code, out, err = _merge(capsys, "--out", str(tmp_path / "absent" / "other.json"))
+    assert (code, out) == (1, "") and "does not exist" in err
+    assert wire.calls == [] and not (tmp_path / "other.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "line", "counts"),
+    [
+        ("already_applied", "", "already_applied: {h} -> city/2, 0 retired", (1, 1, 0, 0)),
+        ("skipped", "unsafe_merge", "skipped (unsafe_merge): {h} -> city/2, 0 retired", None),
+        ("skipped", "checks_required", "skipped (checks_required): {h} -> city/2, 0 retired", None),
+        ("failed", "key_taken", "failed (key_taken): {h} -> city/2, 0 retired", (1, 0, 0, 1)),
+    ],
+)
+def test_any_cluster_not_applied_exits_non_zero(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    status: str,
+    reason: str,
+    line: str,
+    counts: tuple[int, int, int, int] | None,
+) -> None:
+    """One cluster applied and one answered `status`: each has its line, and only
+    `applied` and `already_applied` exit 0. A cluster with no summary is named by the
+    key it was previewed under."""
+
+    def apply(clusters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [_result(clusters[0]), _result(clusters[1], status, reason)]
+
+    _wired(monkeypatch, tmp_path, _Merges(apply=apply))
+    code, out, err = _merge(capsys, "--apply", _file(tmp_path, _previewed(2)), *_only(1, 2))
+    applied, already, skipped, failed = counts or (1, 0, 1, 0)
+    assert (code, err) == (0 if status == "already_applied" else 1, "")
+    assert out.split("\n") == [
+        f"applied: {_hash(1)} -> city/1, 2 retired",
+        line.format(h=_hash(2)),
+        f"applied {applied}, already applied {already}, skipped {skipped}, failed {failed}",
+        "",
+    ]
+
+
+def test_all_changed_says_the_hash_binds_the_identity(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every chosen cluster `changed` is what another `--agent` or `--user-id` than the
+    preview's gets; one cluster `changed` beside an applied one is not."""
+    binds = (
+        "A hash binds the namespace, agent and user id of its preview: pass the same ones, "
+        "or preview again."
+    )
+    changed = _Merges(apply=lambda clusters: [_result(c, "skipped", "changed") for c in clusters])
+    _wired(monkeypatch, tmp_path, changed)
+    path = _file(tmp_path, _previewed(2))
+    code, out, _ = _merge(capsys, "--apply", path, *_only(1, 2))
+    assert code == 1
+    assert out.split("\n") == [
+        f"skipped (changed): {_hash(1)} -> city/1, 0 retired",
+        f"skipped (changed): {_hash(2)} -> city/2, 0 retired",
+        "applied 0, already applied 0, skipped 2, failed 0",
+        binds,
+        "",
+    ]
+    changed.apply = lambda clusters: [
+        _result(clusters[0]),
+        _result(clusters[1], "skipped", "changed"),
+    ]
+    code, out, _ = _merge(capsys, "--apply", path, *_only(1, 2))
+    assert code == 1 and binds not in out
+
+
+def test_consolidate_json_prints_the_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Standard output holds the op's answer alone: the preview's, with the file written,
+    and the apply's."""
+    preview = _previewed(2)
+    _wired(monkeypatch, tmp_path, _Merges(preview))
+    out_file = tmp_path / "clusters.json"
+    code, out, _ = _merge(capsys, "--out", str(out_file), "--json")
+    assert code == 0 and json.loads(out) == preview
+    assert json.loads(out_file.read_text(encoding="utf-8")) == preview
+    code, out, err = _merge(capsys, "--apply", str(out_file), *_only(2), "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out) == {"clusters": [_result(preview["consolidated"][1])]}
+
+
+def test_a_file_from_a_server_without_hashes_says_to_preview_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wire = _wired(monkeypatch, tmp_path, _Merges())
+    older = _previewed(2)
+    older["consolidated"][1]["cluster_hash"] = ""
+    path = _file(tmp_path, older)
+    for more in ([], _only(1)):
+        code, out, err = _merge(capsys, "--apply", path, *more)
+        assert (code, out) == (1, "")
+        assert "the file comes from a server without hashes: preview again" in err
+    assert wire.calls == []
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("{not json", "is not JSON"),
+        ('["a", "b"]', "is not a preview: it has no `consolidated` list"),
+        ('{"consolidated": {}}', "is not a preview: it has no `consolidated` list"),
+        ('{"consolidated": ["a"]}', "is not a preview: a cluster in it is not an object"),
+        (None, "clusters.json"),
+    ],
+)
+def test_an_unparsable_file_is_refused_before_sending(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    content: str | None,
+    message: str,
+) -> None:
+    """A file that is not JSON, not a preview's answer, or not there: with `--only` and
+    without, named and not sent."""
+    wire = _wired(monkeypatch, tmp_path, _Merges())
+    path = str(tmp_path / "clusters.json") if content is None else _file(tmp_path, content)
+    for more in ([], _only(1)):
+        code, out, err = _merge(capsys, "--apply", path, *more)
+        assert (code, out) == (1, "")
+        assert path in err and message in err
+    assert wire.calls == []
+
+
+def test_a_503_prints_the_retry_time_and_exits_non_zero(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Another apply holds the claim: one request is made, and the server's wait is
+    printed."""
+    wire = _wired(monkeypatch, tmp_path, _Merges(apply=lambda clusters: _claim_held()))
+    code, out, err = _merge(capsys, "--apply", _file(tmp_path, _previewed(2)), *_only(1, 2))
+    assert (code, out) == (1, "")
+    assert err == "loom memory: another merge of these memories is being applied; retry in 5 s\n"
+    assert len(wire.calls) == 1
+
+
+def test_fifty_chosen_clusters_are_sent_in_one_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fifty clusters go in one request, in the order named; a 51st is refused before
+    anything is sent."""
+    wire = _wired(monkeypatch, tmp_path, _Merges())
+    path = _file(tmp_path, _previewed(60))
+    code, out, err = _merge(capsys, "--apply", path, *_only(*range(1, 52)))
+    assert (code, out) == (1, "")
+    assert "at most 50 clusters in one call: run again with the rest" in err
+    assert wire.calls == []
+    code, out, err = _merge(capsys, "--apply", path, *_only(*range(50, 0, -1)))
+    assert (code, err) == (0, "")
+    assert wire.sent == [[_hash(i) for i in range(50, 0, -1)]]
+    assert out.split("\n")[-2] == "applied 50, already applied 0, skipped 0, failed 0"
+
+
+def test_clusters_not_reached_are_sent_again_until_none_is_left(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A call answers its first two clusters and the rest `not_reached`: the rest are
+    sent again, and only they, until every cluster has an answer. The lines are in the
+    order named and the counts are of the whole run."""
+
+    def apply(clusters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            _result(c) if i < 2 else _result(c, "skipped", "not_reached")
+            for i, c in enumerate(clusters)
+        ]
+
+    wire = _wired(monkeypatch, tmp_path, _Merges(apply=apply))
+    code, out, err = _merge(capsys, "--apply", _file(tmp_path, _previewed(5)), *_only(*range(1, 6)))
+    assert code == 0
+    assert wire.sent == [
+        [_hash(i) for i in (1, 2, 3, 4, 5)],
+        [_hash(i) for i in (3, 4, 5)],
+        [_hash(5)],
+    ]
+    assert out.split("\n") == [
+        *(f"applied: {_hash(i)} -> city/{i}, 2 retired" for i in range(1, 6)),
+        "applied 5, already applied 0, skipped 0, failed 0",
+        "",
+    ]
+    assert err.split("\n") == [
+        "3 clusters not reached in this call: sending them again",
+        "1 cluster not reached in this call: sending it again",
+        "",
+    ]
+
+
+def test_a_call_that_reaches_no_cluster_ends_the_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The second call reaches none of the clusters it was sent: no third call is made,
+    the clusters left read `not_reached`, and the run exits 1."""
+    calls = 0
+
+    def apply(clusters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        nonlocal calls
+        calls += 1
+        return [
+            _result(c) if calls == 1 and i == 0 else _result(c, "skipped", "not_reached")
+            for i, c in enumerate(clusters)
+        ]
+
+    wire = _wired(monkeypatch, tmp_path, _Merges(apply=apply))
+    code, out, _ = _merge(capsys, "--apply", _file(tmp_path, _previewed(3)), *_only(1, 2, 3))
+    assert code == 1
+    assert wire.sent == [[_hash(1), _hash(2), _hash(3)], [_hash(2), _hash(3)]]
+    assert out.split("\n") == [
+        f"applied: {_hash(1)} -> city/1, 2 retired",
+        f"skipped (not_reached): {_hash(2)} -> city/2, 0 retired",
+        f"skipped (not_reached): {_hash(3)} -> city/3, 0 retired",
+        "applied 1, already applied 0, skipped 2, failed 0",
+        "Run the command again with the clusters not reached.",
+        "",
+    ]
+
+
+def test_a_claim_taken_between_two_calls_keeps_the_answers_of_the_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The first call applies one cluster and the second is refused with 503: the applied
+    cluster keeps its line, and the refusal and its wait are printed."""
+
+    def apply(clusters: list[dict[str, Any]]) -> Any:
+        if len(clusters) == 1:
+            return _claim_held()
+        return [_result(clusters[0]), _result(clusters[1], "skipped", "not_reached")]
+
+    wire = _wired(monkeypatch, tmp_path, _Merges(apply=apply))
+    code, out, err = _merge(capsys, "--apply", _file(tmp_path, _previewed(2)), *_only(1, 2))
+    assert code == 1 and len(wire.calls) == 2
+    assert out.split("\n")[:2] == [
+        f"applied: {_hash(1)} -> city/1, 2 retired",
+        f"skipped (not_reached): {_hash(2)} -> city/2, 0 retired",
+    ]
+    assert "another merge of these memories is being applied; retry in 5 s" in err
+
+
+def test_the_consolidate_help_names_the_three_forms(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as ei:
+        cli.main(["memory", "consolidate", "--help"])
+    printed = " ".join(capsys.readouterr().out.split())
+    assert ei.value.code == 0
+    assert "loom memory consolidate --namespace team --agent bot --out clusters.json" in printed
+    assert "--apply clusters.json --only <hash>" in printed
+    assert "The command has no form that merges every cluster." in printed

@@ -91,7 +91,7 @@ are on `agent.account` and `agent.deployment`.
 | Corrections                       | `knowledge.corrections.open --data @open.json`; `loom corrections list`, `show`, `cancel`, `accept` ([corrections](../architecture/corrections.md))  | `agent.client.knowledge.corrections_open(...)`, `.corrections_get(...)`, `.corrections_list(...)`, `.corrections_cancel(...)`, `.corrections_apply(...)` |
 | Ask AI: the Worklist card         | `namespace.worklist namespace=<ns> kinds:='[]'`; `loom worklist` ([what waits for a decision](#what-waits-for-a-decision))                           | `agent.client.namespace.worklist(...)`                                                                                                                   |
 | Review queue (conflicts)          | `conflicts.list`, `conflicts.resolve`, `learnings.review`                                                                                            | `agent.conflicts.list()`, `.resolve(...)`                                                                                                                |
-| Review queue (merge duplicates)   | `memory.consolidate dry_run:=true`, then `memory.consolidate_apply --data @chosen.json` ([chosen clusters](#merge-chosen-near-duplicates))           | `agent.client.memory.consolidate(...)`, `.consolidate_apply(...)`                                                                                        |
+| Review queue (merge duplicates)   | `loom memory consolidate --out`, then `--apply` ([chosen clusters](#merge-chosen-near-duplicates)); `memory.consolidate`, `memory.consolidate_apply` | `agent.client.memory.consolidate(...)`, `.consolidate_apply(...)`                                                                                        |
 | Review queue (proposals)          | `loom proposals list`, `show <key>` with citations, `accept`, `reject` ([proposals](../features/memory/writing.md#deciding-proposals-from-a-script)) | `agent.client.memory.proposals(...)`, `.proposal_decide(...)`                                                                                            |
 | Review queue (definitions)        | `memory.definitions.list`, `memory.definitions.disputes`; a definition's team or product: `memory.set` with `applies_to` in its value                | `agent.client.memory.definitions_list()`, `.definitions_disputes()`                                                                                      |
 | Review queue (allow both)         | `conflicts.resolve` with `decision=allow`, both definitions' ids and both content hashes                                                             | `agent.client.conflicts.resolve(...)`                                                                                                                    |
@@ -241,7 +241,29 @@ command says to run it again and exits 1.
 `memory.consolidate` with `dry_run` previews each cluster of near-duplicates: the text
 the model merged it into, its `members` and a `cluster_hash`.
 `memory.consolidate_apply` writes the clusters chosen from that answer, each as previewed
-and with no model call:
+and with no model call.
+
+`loom memory consolidate` makes the two calls as two commands, with the preview saved
+between them:
+
+```bash
+loom memory consolidate --namespace team --agent bot --out clusters.json
+loom memory consolidate --namespace team --agent bot --apply clusters.json
+loom memory consolidate --namespace team --agent bot --apply clusters.json --only <hash>
+```
+
+`--out` writes the preview's answer to the file unchanged and prints one line for each
+cluster: its hash, how many memories it merges and the key the merged memory takes. The
+file holds memory text, so only its owner can read it. `--apply` alone prints the file's
+clusters and sends nothing. With `--only`, repeated for each cluster and at most 50, it
+merges the clusters named and prints each one's status. The command has no form that
+merges every cluster. A hash binds the namespace, the agent and the user id of its
+preview, so both commands take the same `--agent` and `--user-id`. The command sends a
+cluster answered `not_reached` again, until none is left or a call reaches none of the
+clusters it was sent. It exits 0 when every cluster named is `applied` or
+`already_applied`, and 1 otherwise.
+
+The same two calls with `loom call`:
 
 ```console
 $ loom call memory.consolidate agent=<agent> dry_run:=true > preview.json
