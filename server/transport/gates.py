@@ -674,8 +674,8 @@ def rate_limit(
     org = _rate_limit_org(auth, target)
     try:
         if target.named_namespace is None:
-            # `charge_call` drew a named org's bucket; a `*` token's org, its org
-            # host's included, is drawn here.
+            # `charge_call` drew a named org's bucket; a `*` token's (its org
+            # host's, else the target's) is drawn here.
             if auth is None or not org or caller_org(auth):
                 return None
             return get_limiter().check_caller(org, None, op.name, traffic_class=traffic)
