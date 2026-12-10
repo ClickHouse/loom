@@ -24981,6 +24981,7 @@ class RunRevisionRunsInput(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     limit: NotRequired[int]
+    run_namespaces: NotRequired[list[str]]
 
 
 class RunRevisionRunsBody(TypedDict, total=False):
@@ -24993,6 +24994,7 @@ class RunRevisionRunsBody(TypedDict, total=False):
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     limit: NotRequired[int]
+    run_namespaces: NotRequired[list[str]]
 
 
 class RunRevisionRunsOutput(TypedDict, total=False):
@@ -25017,9 +25019,34 @@ class RunRevisionRunsRevision(TypedDict, total=False):
     receipts: Required[int]
     unlabelled_receipts: Required[int]
     runs: Required[int]
+    runs_readable: NotRequired[int]
+    grades: NotRequired[dict[str, int]]
+    reported: NotRequired[Optional[int]]
+    retrieved_only: NotRequired[Optional[int]]
+    reliance_unknown: NotRequired[Optional[int]]
+    runs_elsewhere: NotRequired[int]
+    runs_ambiguous: NotRequired[int]
+    flags: NotRequired[list["RunRevisionRunsFlag"]]
+    runs_listed: NotRequired[list["RunRevisionRunsListedRun"]]
     session_runs: Required[int]
     readers: Required[int]
     statement: Required[str]
+
+
+class RunRevisionRunsFlag(TypedDict, total=False):
+    code: Required[str]
+    title: Required[str]
+
+
+class RunRevisionRunsListedRun(TypedDict, total=False):
+    namespace: Required[str]
+    run_id: Required[str]
+    status: Required[str]
+    grade: Required[str]
+    grade_source: Required[str]
+    graded_at: Required[str]
+    duration_ms: Required[int]
+    reported: NotRequired[Optional[bool]]
 
 
 class SearchQueryInput(TypedDict, total=False):

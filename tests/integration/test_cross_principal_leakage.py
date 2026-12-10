@@ -3238,6 +3238,67 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
     assert nonce not in refused.text and nonce not in json.dumps(before)
 
 
+def test_revision_runs_names_no_run_of_an_unreadable_namespace(
+    control_plane_url, ch_client, mint_test_token
+) -> None:
+    """A run that read an item can be stored in a namespace the item's reader cannot
+    read. Fails when any field of the reader's answer differs with and without that
+    run's row, or when the answer holds the run's id, grade, status or namespace."""
+    org = unique_org("revision-runs-leak")
+    nonce = _canary()
+    home, secret = f"home-{nonce}", f"secret-{nonce}"
+    ann = mint_test_token(org=org, namespaces=[home], roles=["writer"], subject=f"ann-{nonce}")
+    bob = mint_test_token(org=org, namespaces=[secret], roles=["writer"], subject=f"bob-{nonce}")
+    label = f"run-{nonce}"
+    now = datetime.now(UTC).replace(microsecond=0)
+    reader = [f"sa:other-{nonce}", f"jti-{nonce}", f"user-{nonce}", f"session-{nonce}"]
+    served = [now - timedelta(seconds=60), org, home, "memory", "own-key", 1, "memory.get", label]
+    ch_client.insert("loom.read_receipts", [[*served, *reader]], column_names=_RELIANCE_RECEIPT)
+    # A fixed window, so the two answers print the same bounds.
+    asked = {
+        "org": org,
+        "namespace": home,
+        "key": "own-key",
+        "since": (now - timedelta(hours=1)).isoformat(),
+        "until": (now - timedelta(seconds=10)).isoformat(),
+    }
+
+    def answer() -> dict[str, Any]:
+        r = _post(control_plane_url, ann, "run.revision_runs", asked)
+        assert r.status_code == 200, r.text[:300]
+        return r.json()
+
+    before = answer()
+    assert before["revisions"][0]["runs_elsewhere"] == 1
+
+    theirs = {"org": org, "namespace": secret, "run_id": label}
+    for op, body in (
+        ("run.begin", {"agent": "a", "goal": f"goal-{nonce}"}),
+        ("run.complete", {"status": "failed", "memories_used": ["own-key"]}),
+        ("run.grade", {"grade": "fail", "source": f"grader-{nonce}"}),
+    ):
+        r = _post(control_plane_url, bob, op, {**theirs, **body})
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+    stored = ch_client.query(
+        "SELECT count() FROM loom.agent_runs FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND run_id = {run:String} AND grade = 'fail'",
+        parameters={"org": org, "ns": secret, "run": label},
+    ).result_rows
+    assert stored == [(1,)]
+
+    after = answer()
+    assert after == before
+    [revision] = after["revisions"]
+    assert (revision["runs_readable"], revision["runs_listed"], revision["flags"]) == (0, [], [])
+    assert revision["grades"] == {"pass": 0, "fail": 0, "ungraded": 0}
+    assert nonce not in json.dumps(after)
+    refused = _post(
+        control_plane_url, ann, "run.revision_runs", {**asked, "run_namespaces": [secret]}
+    )
+    assert refused.status_code == 403, refused.text[:300]
+    assert label not in refused.text and "revisions" not in refused.text
+
+
 def test_two_principals_under_one_label_each_see_only_their_runs_window(
     control_plane_url, ch_client, mint_test_token
 ) -> None:

@@ -19,11 +19,13 @@ from typing import Any
 
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.leases import key_exists
+from server.core.repo_base import query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.read_receipts import MEMORY
 from server.observability import degradations
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.tasks.domain.reliance import Served
+from server.tasks.domain.revision_outcomes import RUNS_NARROW
 from server.tasks.domain.session_runs import PASS_VERSION_BASE, pass_run_id, request_run_id
 from server.tasks.store.rows import RunLedgerRow
 
@@ -130,6 +132,30 @@ async def existing_run_ids(ch: Any, org: str, pairs: list[tuple[str, str]]) -> s
         params={"org": org, "pairs": pairs},
     )
     return {(str(r["namespace"]), str(r["run_id"])) for r in rows}
+
+
+async def runs_by_id(
+    ch: Any, org: str, namespaces: Sequence[str], run_ids: Sequence[str], *, key: str
+) -> list[dict[str, Any]]:
+    """The rows that hold `run_ids` in `namespaces`: each with its `namespace`, `run_id`,
+    `status`, `grade`, `grade_source`, `graded_at`, `duration_ms` and `names_key`, whether
+    its `memories_used` names `key`. An id two namespaces hold has two rows, and one none
+    holds has none. The ids are bound a slice at a time, and each slice reads the granules
+    that hold the run rows of `namespaces`, so a cap refuses the read and says what
+    narrows it."""
+    with caller_shaped(RUNS_NARROW):
+        return await query_all_sliced(
+            ch,
+            """
+            SELECT namespace, run_id, toString(status) AS status, grade, grade_source,
+                   graded_at, duration_ms, has(memories_used, {key:String}) AS names_key
+            FROM loom.agent_runs FINAL
+            WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+              AND run_id IN {ids:Array(String)}
+            """,
+            {"org": org, "nss": list(namespaces), "key": key, "ids": list(run_ids)},
+            "ids",
+        )
 
 
 # ---------------------------------------------------------------- run id claims
@@ -775,6 +801,7 @@ __all__ = [
     "receipted_items",
     "run_cost",
     "run_row",
+    "runs_by_id",
     "runs_to_grade",
     "traced_recall_keys",
     "written_keys",
