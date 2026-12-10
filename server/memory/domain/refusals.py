@@ -167,6 +167,7 @@ EXTRACTION_PROTOCOL_FIELDS = frozenset(
         "agent_learnings",
         "defer",
         "valid_at",
+        "source_class",
     }
 )
 
