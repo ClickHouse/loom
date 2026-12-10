@@ -71,6 +71,7 @@ RULES: dict[str, Rule] = {
     "policy_unmet": lambda proposal, _, __: _graded(proposal) > 0 and proposal["ready"] == "",
     "untested": lambda proposal, _, __: _graded(proposal) == 0,
     "stale": _stale,
+    "proposal_changed": lambda proposal, _, __: int(proposal.get("graded_set_aside") or 0) > 0,
     "source_unavailable": _source_unavailable,
     "same_text_pending": lambda proposal, _, __: int(proposal.get("same_text_total") or 0) > 0,
 }

@@ -257,13 +257,20 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
     `pin`, a clone this call made then pins the ledger merges it lacks. An entry
     another Loom instance indexes is not cloned: no lock is taken and no directory made."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
-    from server.code.app.index.gitrepo import auth_env, remote_access, upload_pack_args
+    from server.code.app.index.gitrepo import (
+        auth_env,
+        job_remote,
+        remote_access,
+        upload_pack_args,
+    )
     from server.code.app.index.sandbox import SandboxRequiredError, run_job
 
     if externally_indexed(cfg):
         return INDEXED_ELSEWHERE
     git_dir = cfg.git_dir
-    tmp = partial_temp_dir(git_dir)
+    # Absolute: the macOS sandbox runs the job in its scratch directory, where a relative
+    # target would receive the clone and leave `tmp` empty.
+    tmp = await asyncio.to_thread(os.path.abspath, partial_temp_dir(git_dir))
     lock = -1
     try:
         lock = await lock_file(f"{git_dir}.clone-lock")
@@ -279,16 +286,17 @@ async def clone_mirror(cfg: Any, *, pin: bool = False) -> str:
         await asyncio.to_thread(os.makedirs, tmp, PRIVATE_DIR_MODE)
         await asyncio.to_thread(set_repo_dir_mode, tmp)
         # The clone runs as a repository job: the empty target its one writable path.
+        remote = job_remote(cfg.git_remote)
         done = await run_job(
             ["git", "clone", "-c", "gc.auto=0", "-c", "maintenance.auto=false"]
             # `--no-local`: a clone from a local path copies its loose objects as they
             # are, and a checkout shares only the mirror's packs.
-            + ["--bare", "--quiet", "--no-local", *upload_pack_args(cfg.git_remote)]
-            + [cfg.git_remote, tmp],
-            env=auth_env(cfg.github_token, cfg.git_remote),
+            + ["--bare", "--quiet", "--no-local", *upload_pack_args(remote)]
+            + [remote, tmp],
+            env=auth_env(cfg.github_token, remote),
             timeout_s=settings.code_bootstrap_clone_timeout_s,
             writable=[Path(tmp)],
-            **remote_access(cfg.git_remote, cfg.git_proxy_identity),
+            **remote_access(remote, cfg.git_proxy_identity),
         )
         if done.returncode != 0:
             # The reason reaches `/v1/health?include=mirrors` without a token: git's

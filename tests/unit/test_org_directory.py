@@ -121,6 +121,7 @@ def test_the_workers_are_registry_rows() -> None:
     rows = {w.name: w for w in _WORKERS}
     assert rows["org_directory_sync"].module == "server.identity.workers.org_directory_sync"
     assert rows["org_backfill"].module == "server.identity.workers.org_backfill"
+    assert rows["org_directory_sync"].runs_under == rows["org_backfill"].runs_under == "cell"
 
 
 async def test_the_org_ops_refuse_a_postgres_deployment_with_no_router_or_a_non_platform_admin(

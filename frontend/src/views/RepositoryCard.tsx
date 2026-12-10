@@ -65,7 +65,7 @@ import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/canCall";
 import { hasAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
-import { joinsThroughCreator } from "../lib/joinActions";
+import { creatorJoins } from "../lib/joinActions";
 
 // Loaded with an opened card: the Library loads it too, so it is a chunk of its own.
 const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m.SourcesList })));
@@ -280,17 +280,23 @@ function StandingChip({
 
 const TOKEN_SCOPE_HINT = "Restricted, and this token does not name it";
 const CREATOR_HINT = "Not joinable with this token — the account that created it joins";
+/** The summary's standing where nothing is joinable and a scope waits on the creator. */
+const CREATOR_JOINS = "not joined — the account that created this token joins";
 
-/** A delegated token is told its creator joins where its own join would admit nothing. A
- *  closed rule admits no join at all, so its chip keeps the rule's own hint. */
-function creatorJoins(joinPolicy: string | undefined, classification: string | undefined, delegated: boolean): boolean {
-  return joinPolicy !== "closed" && joinsThroughCreator(delegated, classification);
+/** A branch closed to a delegated token where its creator's join admits it; the chip and the
+ *  card's summary both ask this. */
+function branchCreatorJoins(b: CodeRepoSummary, delegated: boolean): boolean {
+  return (
+    branchState(b, delegated) === "closed" &&
+    b.unreadable_reason !== "token_scope" &&
+    creatorJoins(b.join_policy, b.classification, delegated)
+  );
 }
 
 /** Why a closed branch takes no join, where its row says more than its rule. */
 function closedHint(b: CodeRepoSummary, delegated: boolean): string | undefined {
   if (b.unreadable_reason === "token_scope") return TOKEN_SCOPE_HINT;
-  return creatorJoins(b.join_policy, b.classification, delegated) ? CREATOR_HINT : undefined;
+  return branchCreatorJoins(b, delegated) ? CREATOR_HINT : undefined;
 }
 
 /** A branch chip (the repository detail's branch switcher): member → Open, open/approval
@@ -341,12 +347,10 @@ function RecordChip({
   onRequest: () => void;
   onCancel: () => void;
 }) {
-  const delegated = useStore((s) => !!s.whoami?.delegated);
   const st = r.state;
   const onClick =
     st === "member" ? onOpen : st === "open" || st === "approval" ? onRequest : st === "pending" ? onCancel : undefined;
   const name = r.scope === "private" ? `${r.label} (restricted)` : r.label;
-  const creator = st === "closed" && creatorJoins(r.ns.join_policy, r.ns.classification, delegated);
   return (
     <StandingChip
       name={name}
@@ -354,7 +358,7 @@ function RecordChip({
       disabled={busy}
       onClick={onClick}
       extraTip={r.ns.repos.join(", ")}
-      hint={creator ? CREATOR_HINT : undefined}
+      hint={r.creator ? CREATOR_HINT : undefined}
     />
   );
 }
@@ -738,10 +742,14 @@ function requestable(card: CardModel): boolean {
 }
 
 /** Line 2: "3 branches · 31,539 files · indexed 2h ago · you read 2 of 3"; a record-only
- *  row: "22,579 issues · 65,328 PRs · not joined". */
+ *  row: "22,579 issues · 65,328 PRs · not joined". A delegated token that can join nothing
+ *  where its creator's join is what admits it is told so (`CREATOR_JOINS`). */
 export function rowSummary(card: Pick<CardModel, "code" | "record">): string {
   const parts: string[] = [];
   const c = card.code;
+  const joinable =
+    (c?.joinable.length ?? 0) > 0 ||
+    !!card.record?.namespaces.some((n) => n.state === "open" || n.state === "approval");
   if (c) {
     const n = c.branches.length;
     parts.push(`${n} branch${n === 1 ? "" : "es"}`);
@@ -750,18 +758,22 @@ export function rowSummary(card: Pick<CardModel, "code" | "record">): string {
     if (c.head.indexed_at && c.head.git_head) parts.push(`indexed ${listTime(c.head.indexed_at)}`);
     if (c.joinedCount > 0) parts.push(`you read ${c.joinedCount} of ${n}`);
     else if (c.pendingCount > 0) parts.push(`${c.pendingCount} branch${c.pendingCount === 1 ? "" : "es"} requested`);
-    // Held only when nothing is left to join, so the line never contradicts a Join.
-    else parts.push(c.joinable.length === 0 && c.branches.some(leavable) ? STATE_META.held.word : "not joined");
+    // Held is the token's own standing on the branches, so only a branch to join outranks it.
+    // The creator's words say the token has nothing to do: nothing on the card may be
+    // joinable, a tracker scope included.
+    else if (c.joinable.length === 0 && c.branches.some(leavable)) parts.push(STATE_META.held.word);
+    else if (!joinable && c.branches.some((b) => branchCreatorJoins(b, c.delegated))) parts.push(CREATOR_JOINS);
+    else parts.push("not joined");
   } else if (card.record) {
     const r = card.record;
     if (r.freshness) parts.push(`${fmtInt(r.freshness.issues)} issues`, `${fmtInt(r.freshness.prs)} PRs`);
     else if (r.unconfigured) parts.push(`${RECORD_NOUN}: no credential`);
-    const held =
-      r.namespaces.some((n) => n.state === "held") &&
-      !r.namespaces.some((n) => n.state === "open" || n.state === "approval");
-    parts.push(
-      r.joined.length > 0 ? "reading" : r.pending.length > 0 ? "requested" : held ? STATE_META.held.word : "not joined",
-    );
+    if (r.joined.length > 0) parts.push("reading");
+    else if (r.pending.length > 0) parts.push("requested");
+    else if (joinable) parts.push("not joined");
+    else if (r.namespaces.some((n) => n.state === "held")) parts.push(STATE_META.held.word);
+    else if (r.namespaces.some((n) => n.creator)) parts.push(CREATOR_JOINS);
+    else parts.push("not joined");
   }
   return parts.join(" · ");
 }

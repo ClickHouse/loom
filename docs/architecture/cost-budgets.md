@@ -47,10 +47,10 @@ before the scrub finished can still be writing their rows, so the step first run
 on any replica of a Replicated or Shared database, and then deletes once. Every later
 refresh reads the scrubbed rows. When the latest refresh failed, the wait answers
 `REFRESH_FAILED` with none running, and the step goes on. The wait needs
-`SYSTEM REFRESH VIEW` on `loom.*`. Without it the step fails on every retry, after the
-event scrub has run, and the recovery worker abandons the erasure after its five
-attempts: user erasures are abandoned until an admin grants it, and must be requested
-again after. The `n` rows stay, as the cost rollups do.
+`SYSTEM REFRESH VIEW` on `loom.*`, which the server checks at boot. A grant revoked after
+boot fails the step as `RefreshGrantMissing`, the server log names the `GRANT`, and the
+recovery worker abandons the erasure after its five attempts, to be requested again after
+the grant. The `n` rows stay, as the cost rollups do.
 
 ## Status and warnings
 

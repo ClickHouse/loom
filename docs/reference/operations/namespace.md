@@ -615,6 +615,7 @@ Aggregated read-only metadata for one namespace, for a single-shot dashboard til
 | `recent_recalls` | `int` | memory.search calls in the window |
 | `distinct_agents` | `int` | Distinct agents with a ledger row in the activity window; the dashboard's and the assistant toolset's calls are left out, as they are of the recalls above, except a change to a memory (a set, a delete, a pin). |
 | `last_activity_at` | `datetime \| None` | Time of the newest ledger row in the activity window, the same calls left out. |
+| `served_7d` | `int \| None` | Memories this namespace served to agents in the last seven days: one for each memory an agent's read returned, context packs included. |
 
 ## `namespace.taxonomy`
 

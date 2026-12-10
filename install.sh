@@ -731,10 +731,14 @@ main() {
       if ! bounded 60 claude plugin list >"$tmp_dir/claude.plugins"; then
         printf 'Claude Code: could not list its plugins (above), so it is left as it is\n'
       elif grep -Eq '(^|[[:space:]])loom@loom$' "$tmp_dir/claude.plugins"; then
-        printf 'Claude Code: the Loom plugin is installed already; `claude mcp list` shows the server it uses, and `claude plugin install loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
+        # Checked first: beside clickhouse-loom@loom, this one loads too.
+        printf 'Claude Code: loom@loom is installed already and is left as it is; beside clickhouse-loom@loom, both load. To use this server (its options do not carry over): claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"
+        kept=1
+      elif grep -Eq '(^|[[:space:]])clickhouse-loom@loom$' "$tmp_dir/claude.plugins"; then
+        printf 'Claude Code: the Loom plugin is installed already; `claude mcp list` shows the server it uses, and `claude plugin install clickhouse-loom@loom --config "server_url=%s"` points it here\n' "$claude_endpoint"
         kept=1
       elif grep -q '"loom"[[:space:]]*:' "$claude_config" 2>/dev/null; then
-        printf 'Claude Code: a loom MCP server is set up already, for every project or for one (%s), and is left as it is; to use the plugin instead: claude mcp remove loom, then claude plugin install loom@loom --config "server_url=%s"\n' "$claude_config" "$claude_endpoint"
+        printf 'Claude Code: a loom MCP server is set up already, for every project or for one (%s), and is left as it is; to use the plugin instead: claude mcp remove loom, then claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_config" "$claude_endpoint"
         kept=1
       elif ! node_ok; then
         # Its hooks and MCP header helper run the `node` on PATH, with no search.
@@ -743,12 +747,14 @@ main() {
         # A marketplace added before is no error: the install below says what fails.
         # It clones the repository: the slowest call, so it gets 5 minutes.
         bounded 300 claude plugin marketplace add ClickHouse/loom >/dev/null || true
+        # One added before is not refreshed by the add, and may not list clickhouse-loom yet.
+        bounded 300 claude plugin marketplace update loom >/dev/null || true
         # The URL is always given: the plugin's default reads LOOM_BASE_URL.
-        if bounded 60 claude plugin install loom@loom --config "server_url=$claude_endpoint" >/dev/null; then
+        if bounded 60 claude plugin install clickhouse-loom@loom --config "server_url=$claude_endpoint" >/dev/null; then
           printf 'Claude Code: connected to %s (the plugin'"'"'s other settings are optional)\n' "$server_url"
           agents="$agents, Claude Code"
         else
-          printf 'Claude Code: could not install the plugin (above); to try again: claude plugin marketplace add ClickHouse/loom; claude plugin install loom@loom --config "server_url=%s"\n' "$claude_endpoint"
+          printf 'Claude Code: could not install the plugin (above); to try again: claude plugin marketplace add ClickHouse/loom; claude plugin install clickhouse-loom@loom --config "server_url=%s"\n' "$claude_endpoint"
         fi
       fi
     fi

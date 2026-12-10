@@ -357,6 +357,8 @@ class RunGradeProposal(BaseModel):
     memory_key: str
     # Always `reject`: no policy accepts a proposal.
     decision: Literal["accept", "reject"]
+    # The graded passes and fails of the proposal's current text, as `memory.proposals`
+    # counts them: the runs that started at or after that text was first written.
     passes: int
     fails: int
 

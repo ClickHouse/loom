@@ -4351,6 +4351,15 @@ type CuratorFindings struct {
 	CitingUnavailable *string               `json:"citing_unavailable,omitempty"`
 }
 
+// CuratorFlagged is a model used by Loom operations.
+type CuratorFlagged struct {
+	Items             *[]CuratorFinding        `json:"items,omitempty"`
+	Unavailable       *string                  `json:"unavailable,omitempty"`
+	Partial           Optional[CuratorCode]    `json:"partial,omitempty"`
+	CitingUnavailable *string                  `json:"citing_unavailable,omitempty"`
+	Reports           Optional[CuratorReports] `json:"reports,omitempty"`
+}
+
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass struct {
 	RunID      string                  `json:"run_id"`
@@ -4453,6 +4462,24 @@ type CuratorQuestionCount struct {
 	Count int64  `json:"count"`
 }
 
+// CuratorReportedDocument is a model used by Loom operations.
+type CuratorReportedDocument struct {
+	SourceURI string `json:"source_uri"`
+	Count     int64  `json:"count"`
+	Ref       string `json:"ref"`
+}
+
+// CuratorReports is a model used by Loom operations.
+type CuratorReports struct {
+	Missing     *int64                     `json:"missing,omitempty"`
+	Incorrect   *int64                     `json:"incorrect,omitempty"`
+	Outdated    *int64                     `json:"outdated,omitempty"`
+	OldestAt    Optional[string]           `json:"oldest_at,omitempty"`
+	Documents   *[]CuratorReportedDocument `json:"documents,omitempty"`
+	NotListed   *int64                     `json:"not_listed,omitempty"`
+	Unavailable *string                    `json:"unavailable,omitempty"`
+}
+
 // CuratorRequest is a model used by Loom operations.
 type CuratorRequest struct {
 	RequestID  string            `json:"request_id"`
@@ -4497,7 +4524,7 @@ type CuratorStatusOutput struct {
 	LastPass    Optional[CuratorLastPass]    `json:"last_pass,omitempty"`
 	Setup       *[]CuratorSetup              `json:"setup,omitempty"`
 	Proposals   Optional[CuratorProposals]   `json:"proposals,omitempty"`
-	Flagged     Optional[CuratorFindings]    `json:"flagged,omitempty"`
+	Flagged     Optional[CuratorFlagged]     `json:"flagged,omitempty"`
 	Stale       Optional[CuratorFindings]    `json:"stale,omitempty"`
 	Primer      Optional[CuratorPrimer]      `json:"primer,omitempty"`
 	Pin         Optional[CuratorFindings]    `json:"pin,omitempty"`
@@ -10175,32 +10202,33 @@ type MemoryPromoteOutput struct {
 
 // MemoryProposal is a model used by Loom operations.
 type MemoryProposal struct {
-	MemoryKey     string                          `json:"memory_key"`
-	MemoryID      string                          `json:"memory_id"`
-	ContentSHA256 *string                         `json:"content_sha256,omitempty"`
-	Agent         *string                         `json:"agent,omitempty"`
-	Actor         *string                         `json:"actor,omitempty"`
-	MemoryType    *string                         `json:"memory_type,omitempty"`
-	ValuePreview  *string                         `json:"value_preview,omitempty"`
-	Sensitivity   *string                         `json:"sensitivity,omitempty"`
-	Tags          *[]string                       `json:"tags,omitempty"`
-	CreatedAt     *string                         `json:"created_at,omitempty"`
-	GradedPasses  *int64                          `json:"graded_passes,omitempty"`
-	GradedFails   *int64                          `json:"graded_fails,omitempty"`
-	LastGradedAt  *string                         `json:"last_graded_at,omitempty"`
-	UsedCount     *int64                          `json:"used_count,omitempty"`
-	HarmCount     *int64                          `json:"harm_count,omitempty"`
-	Ready         *string                         `json:"ready,omitempty"`
-	ConflictWith  *[]string                       `json:"conflict_with,omitempty"`
-	Advice        *string                         `json:"advice,omitempty"`
-	AdviceReasons *[]ProposalAdviceReason         `json:"advice_reasons,omitempty"`
-	Checks        Optional[ProposalChecks]        `json:"checks,omitempty"`
-	CopiedFrom    *string                         `json:"copied_from,omitempty"`
-	CopyRule      *string                         `json:"copy_rule,omitempty"`
-	CitationCheck Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
-	Source        Optional[ProposalSource]        `json:"source,omitempty"`
-	SameTextKeys  *[]string                       `json:"same_text_keys,omitempty"`
-	SameTextTotal *int64                          `json:"same_text_total,omitempty"`
+	MemoryKey      string                          `json:"memory_key"`
+	MemoryID       string                          `json:"memory_id"`
+	ContentSHA256  *string                         `json:"content_sha256,omitempty"`
+	Agent          *string                         `json:"agent,omitempty"`
+	Actor          *string                         `json:"actor,omitempty"`
+	MemoryType     *string                         `json:"memory_type,omitempty"`
+	ValuePreview   *string                         `json:"value_preview,omitempty"`
+	Sensitivity    *string                         `json:"sensitivity,omitempty"`
+	Tags           *[]string                       `json:"tags,omitempty"`
+	CreatedAt      *string                         `json:"created_at,omitempty"`
+	GradedPasses   *int64                          `json:"graded_passes,omitempty"`
+	GradedFails    *int64                          `json:"graded_fails,omitempty"`
+	LastGradedAt   *string                         `json:"last_graded_at,omitempty"`
+	GradedSetAside *int64                          `json:"graded_set_aside,omitempty"`
+	UsedCount      *int64                          `json:"used_count,omitempty"`
+	HarmCount      *int64                          `json:"harm_count,omitempty"`
+	Ready          *string                         `json:"ready,omitempty"`
+	ConflictWith   *[]string                       `json:"conflict_with,omitempty"`
+	Advice         *string                         `json:"advice,omitempty"`
+	AdviceReasons  *[]ProposalAdviceReason         `json:"advice_reasons,omitempty"`
+	Checks         Optional[ProposalChecks]        `json:"checks,omitempty"`
+	CopiedFrom     *string                         `json:"copied_from,omitempty"`
+	CopyRule       *string                         `json:"copy_rule,omitempty"`
+	CitationCheck  Optional[ProposalCitationCheck] `json:"citation_check,omitempty"`
+	Source         Optional[ProposalSource]        `json:"source,omitempty"`
+	SameTextKeys   *[]string                       `json:"same_text_keys,omitempty"`
+	SameTextTotal  *int64                          `json:"same_text_total,omitempty"`
 }
 
 // MemoryProposalDecideInput is the request to memory.proposal_decide.
@@ -12319,6 +12347,7 @@ type NamespaceSummaryOutput struct {
 	RecentRecalls  int64                `json:"recent_recalls"`
 	DistinctAgents int64                `json:"distinct_agents"`
 	LastActivityAt *string              `json:"last_activity_at"`
+	Served7D       Optional[int64]      `json:"served_7d,omitempty"`
 }
 
 // NamespaceTaxonomyInput is the request to namespace.taxonomy.

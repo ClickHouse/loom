@@ -42,7 +42,7 @@ from tests.integration._eventually import (
     overrides_adopted_sync,
     wait_until,
 )
-from tests.integration._resources import unique_org
+from tests.integration._resources import past_rate_limit_sync, unique_org
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -1158,14 +1158,10 @@ def seed(control_plane_url: str, mint_test_token, ch_client) -> _Seed:
 
 
 def _past_own_pace(base: str, token: str, op: str, payload: dict[str, Any]) -> httpx.Response:
-    """`_post`; a 429 is the caller's own pace on the namespace's bucket, so it waits the
-    time the refusal names and sends again, twenty sends in all."""
-    for _ in range(19):
-        r = _post(base, token, op, payload)
-        if r.status_code != 429:
-            return r
-        time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
-    return _post(base, token, op, payload)
+    """`_post`; a 429 is the caller's own pace on a bucket it draws, the namespace's, the
+    org's or its credential's, so it waits the time the refusal names and sends again,
+    twenty sends in all (`past_rate_limit_sync`)."""
+    return past_rate_limit_sync(lambda: _post(base, token, op, payload))
 
 
 _CITED_QUOTE = "every canary of the handbook stays under lock"
@@ -1608,7 +1604,8 @@ def test_every_read_op_against_namespace_a_leaks_nothing(
             label = (
                 f"{op.name}/{body.get('user_id', '-')}/{'then' if 'known_as_of' in body else 'now'}"
             )
-            r = _post(control_plane_url, tokens[who], op.name, body)
+            # A call refused at authorization still draws the credential's bucket.
+            r = _past_own_pace(control_plane_url, tokens[who], op.name, body)
             if body is payload and r.status_code == 422:
                 unbuildable.append(op.name)
                 break
@@ -4330,7 +4327,7 @@ def test_positive_control_the_owner_reads_the_saved_canary_with_the_walks_body(
 def test_every_read_op_against_a_collection_leaks_nothing(
     control_plane_url, shared, mint_test_token, who
 ) -> None:
-    def post(op: str, payload: dict[str, Any]) -> httpx.Response:
+    def send(op: str, payload: dict[str, Any]) -> httpx.Response:
         if who == "other_tenant":
             return _post_as(control_plane_url, shared.other_org, "owner", op, payload)
         if who in ("org_admin", "b_writer"):
@@ -4339,6 +4336,11 @@ def test_every_read_op_against_a_collection_leaks_nothing(
             token = mint_test_token(org=shared.org, namespaces=names, roles=roles, subject=who)
             return _post(control_plane_url, token, op, payload)
         return _post_as(control_plane_url, shared.org, who, op, payload)
+
+    def post(op: str, payload: dict[str, Any]) -> httpx.Response:
+        """`send`, past the walk's own pace: a refused call still draws its credential's
+        bucket and, once authorized, the namespace's."""
+        return past_rate_limit_sync(lambda: send(op, payload))
 
     leaks: dict[str, list[str]] = {}
     bad_status: dict[str, int] = {}

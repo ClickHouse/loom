@@ -11364,7 +11364,7 @@ class CuratorStatusOutput(TypedDict, total=False):
     last_pass: NotRequired[Optional["CuratorLastPass"]]
     setup: NotRequired[list["CuratorSetup"]]
     proposals: NotRequired[Optional["CuratorProposals"]]
-    flagged: NotRequired[Optional["CuratorFindings"]]
+    flagged: NotRequired[Optional["CuratorFlagged"]]
     stale: NotRequired[Optional["CuratorFindings"]]
     primer: NotRequired[Optional["CuratorPrimer"]]
     pin: NotRequired[Optional["CuratorFindings"]]
@@ -11422,13 +11422,14 @@ class CuratorProposals(TypedDict, total=False):
     unavailable: NotRequired[str]
 
 
-class CuratorFindings(TypedDict, total=False):
-    "One section's findings, or why it has none to show."
+class CuratorFlagged(TypedDict, total=False):
+    "The `flagged` section: its findings, and the namespace's open problem reports."
 
     items: NotRequired[list["CuratorFinding"]]
     unavailable: NotRequired[str]
     partial: NotRequired[Optional["CuratorCode"]]
     citing_unavailable: NotRequired[str]
+    reports: NotRequired[Optional["CuratorReports"]]
 
 
 class CuratorFinding(TypedDict, total=False):
@@ -11461,6 +11462,35 @@ class CuratorCode(TypedDict, total=False):
 
     code: Required[str]
     title: Required[str]
+
+
+class CuratorReports(TypedDict, total=False):
+    "The namespace's open problem reports in counts, and the documents they are about."
+
+    missing: NotRequired[int]
+    incorrect: NotRequired[int]
+    outdated: NotRequired[int]
+    oldest_at: NotRequired[Optional[str]]
+    documents: NotRequired[list["CuratorReportedDocument"]]
+    not_listed: NotRequired[int]
+    unavailable: NotRequired[str]
+
+
+class CuratorReportedDocument(TypedDict, total=False):
+    "A document of the namespace with an open `incorrect` or `outdated` report."
+
+    source_uri: Required[str]
+    count: Required[int]
+    ref: Required[str]
+
+
+class CuratorFindings(TypedDict, total=False):
+    "One section's findings, or why it has none to show."
+
+    items: NotRequired[list["CuratorFinding"]]
+    unavailable: NotRequired[str]
+    partial: NotRequired[Optional["CuratorCode"]]
+    citing_unavailable: NotRequired[str]
 
 
 class CuratorPrimer(TypedDict, total=False):
@@ -20494,6 +20524,7 @@ class MemoryProposal(TypedDict, total=False):
     graded_passes: NotRequired[int]
     graded_fails: NotRequired[int]
     last_graded_at: NotRequired[str]
+    graded_set_aside: NotRequired[int]
     used_count: NotRequired[int]
     harm_count: NotRequired[int]
     ready: NotRequired[Literal["", "accept", "reject"]]
@@ -23274,6 +23305,7 @@ class NamespaceSummaryOutput(TypedDict, total=False):
     recent_recalls: Required[int]
     distinct_agents: Required[int]
     last_activity_at: Required[Optional[str]]
+    served_7d: NotRequired[Optional[int]]
 
 
 class NamespaceTypeCount(TypedDict, total=False):

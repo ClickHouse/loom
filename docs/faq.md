@@ -201,7 +201,7 @@ namespace. See [tokens and grants](guides/tokens-and-grants.md).
 
 ### Something is wrong. Where do I start?
 
-`loom doctor` on the server, `/loom:loom-status` in Claude Code, and `/v1/health`. Then
+`loom doctor` on the server, `/clickhouse-loom:loom-status` in Claude Code, and `/v1/health`. Then
 [troubleshooting](operations/troubleshooting.md), which is organised by symptom.
 
 ## The project

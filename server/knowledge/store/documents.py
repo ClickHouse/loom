@@ -7,6 +7,7 @@ collapses to the latest version of each doc.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence, Set
@@ -27,6 +28,8 @@ from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.observability.store.event_reads import MASKED_EVENTS
+
+log = logging.getLogger(__name__)
 
 
 class DocumentRow(BaseModel):
@@ -600,6 +603,44 @@ async def publications_owed(
     return await pg_documents.owed_ending(org, namespace, uri_suffix)
 
 
+async def copies_owed(
+    org: str,
+    namespace: str,
+    prefix: str,
+    actor: str,
+    after: str,
+    limit: int,
+    *,
+    tombstones: bool = False,
+) -> list[str]:
+    """The addresses under `prefix` whose newest commit, written by `actor`, still waits
+    on its publication to ClickHouse under the Postgres authority, live ones only unless
+    `tombstones` (`pg_documents.owed_heads`); none under the ClickHouse authority, where
+    a write lands before it answers."""
+    from server.core import pg
+
+    if not pg.enabled():
+        return []
+    from server.knowledge.store import pg_documents
+
+    return await pg_documents.owed_heads(
+        org, namespace, prefix, actor, after, limit, tombstones=tombstones
+    )
+
+
+async def copies_owed_at(org: str, namespace: str, uris: list[str], actor: str) -> list[str]:
+    """Which of `uris`, in address order, have a live newest commit written by `actor`
+    that still waits on its publication to ClickHouse under the Postgres authority
+    (`pg_documents.owed_heads_at`); none under the ClickHouse authority."""
+    from server.core import pg
+
+    if not pg.enabled() or not uris:
+        return []
+    from server.knowledge.store import pg_documents
+
+    return await pg_documents.owed_heads_at(org, namespace, uris, actor)
+
+
 class DocumentListRow(TypedDict):
     """One `knowledge.list` row: the document's listing columns and its live
     chunk count."""
@@ -1031,6 +1072,54 @@ async def drop_committed(org: str, namespace: str, source_uri: str, version: int
         from server.knowledge.store import pg_documents
 
         await pg.wait_out(await pg_documents.drop_version(org, namespace, source_uri, version))
+
+
+async def head_is_counted(org: str, namespace: str, source_uri: str, version: int) -> bool:
+    """Whether the source's head is `version`, the row whose insert counted it on the org's
+    tally (`insert_many`'s take), live or since stamped superseded in place. A write that
+    takes that row back calls this before deleting it, then `count_off` after; under the
+    Postgres authority, or with no documents limit, there is nothing to correct and nothing
+    is read (`drop_committed`'s commit counts it there).
+
+    The tally can still end one source low: a text write or a delete that read `version`
+    as the live head and lands after `count_off`'s read (neither takes a claim under the
+    ClickHouse authority), or a limit set for the org between the insert and its take-back.
+    Each costs at most one source, and the next count corrects it. A head that cannot be
+    read answers False: the source stays counted, an early refusal until the next count."""
+    if org_quota.headroom(org, org_quota.DOCUMENTS) is None:
+        return False
+    try:
+        head = await get_one(org, namespace, source_uri, include_superseded=True)
+    except Exception as e:  # the take-back must run: an unread head stays counted
+        log.warning(
+            "documents tally: head of %s/%s %s unread before the take-back's delete; stays counted",
+            org,
+            namespace,
+            source_uri,
+            exc_info=e,
+        )
+        return False
+    return version_of(head) == version
+
+
+async def count_off(org: str, namespace: str, source_uri: str, version: int) -> None:
+    """Count a source off the org's tally once the row at `version`, which `head_is_counted`
+    found counted, is deleted. Records -1 when the head after the delete is none or a
+    tombstone below `version`; a live head or a later tombstone is a write that kept or
+    counted the source itself. A head that cannot be read counts nothing."""
+    try:
+        head = await get_one(org, namespace, source_uri, include_superseded=True)
+    except Exception as e:  # the take-back has run: an unread head stays counted
+        log.warning(
+            "documents tally: head of %s/%s %s unread after the take-back's delete; stays counted",
+            org,
+            namespace,
+            source_uri,
+            exc_info=e,
+        )
+        return
+    if head is None or (head.superseded_at is not None and head.version < version):
+        org_quota.record(org, org_quota.DOCUMENTS, -1)
 
 
 async def publication_may_land(org: str, namespace: str, source_uri: str) -> bool:

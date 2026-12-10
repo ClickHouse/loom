@@ -184,7 +184,7 @@ _PLUGIN_ONLY: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"hook", re.IGNORECASE), "a hook"),
     (re.compile(r"plugin", re.IGNORECASE), "the plugin"),
     (re.compile(r"LOCAL-FIRST"), "the plugin's local-first mode"),
-    (re.compile(r"/loom[-:]"), "a slash command"),
+    (re.compile(r"/clickhouse-loom:|/loom[-:]"), "a slash command"),
     (re.compile(r"\b(?:LOOM|CLAUDE)_[A-Z]"), "a client environment variable"),
     (re.compile(r"!`"), "a `!` command"),
     (re.compile(r"(?<![\w`<])@[\w./~]"), "an `@` file reference"),

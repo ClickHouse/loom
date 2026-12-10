@@ -66,6 +66,21 @@ def test_chdb_takes_one_user_with_or_without_sign_in(
     assert s.effective_identity_provider() == identity
 
 
+def test_lite_keeps_the_copy_rule_schedule_at_its_interval() -> None:
+    """A pass with due rules left comes back after the worker's 900 seconds under chDB,
+    where requests and workers share one process; the variable still wins."""
+
+    def behind(**over: Any) -> int:
+        return Settings(_env_file=None, **over).copy_rule_runs_behind_interval_seconds  # type: ignore[call-arg]
+
+    assert behind() == 60
+    assert behind(storage="chdb") == 900
+    assert behind(storage="chdb", copy_rule_runs_behind_interval_seconds=120) == 120
+    # Above the worker's interval a behind mark would lengthen the wait.
+    with pytest.raises(ValidationError):
+        behind(copy_rule_runs_behind_interval_seconds=901)
+
+
 def test_prepare_persists_the_system_database_once(tmp_path: Path) -> None:
     options = chdb.prepare(tmp_path)
     system_sql = tmp_path / "metadata" / "system.sql"
