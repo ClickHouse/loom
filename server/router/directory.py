@@ -107,12 +107,11 @@ REFUSAL_READ_MAX_S = _bound_s(REFUSAL_READ_STATEMENTS)
 # `serving` (begin, lock, row, other row, WAL, update, audit, read-back, commit); the first
 # cell's batch (begin, name and placement locks, lock, row, other row, WAL, insert,
 # placements elsewhere, count, audit, commit) and a later cell's (the placements and
-# spellings read in place of the one elsewhere, then the hosts read and the directory rows
-# after the count); removal adds other-row and WAL reads before deleting hosts/row and
-# auditing.
+# spellings read in place of the one elsewhere, then the directory rows after the count);
+# removal adds other-row and WAL reads before deleting hosts/row and auditing.
 OPERATOR_READ_STATEMENTS, ATTACH_READ_STATEMENTS = 3, 2
 ATTACH_CHANGE_STATEMENTS, ATTACH_PLACE_STATEMENTS, REMOVE_STATEMENTS = 9, 11, 9
-LATER_PLACE_STATEMENTS = 13
+LATER_PLACE_STATEMENTS = 12
 OPERATOR_READ_MAX_S = _bound_s(OPERATOR_READ_STATEMENTS)  # not a setting: derived
 RESTORE_READ_STATEMENTS = 7  # begin, index, cell lock, other, placements, audit, commit
 RESTORE_READ_MAX_S = _bound_s(RESTORE_READ_STATEMENTS)  # not a setting: derived
@@ -2079,7 +2078,7 @@ async def _later_batch(conn: Any, row: Cell, batch: list[str]) -> list[str]:
             raise OperatorRefused(f"configured org {org!r} is another spelling of org {variant!r}")
     extra = _placeable(row, _closed_refusal, unplaced, end_users - configured - held, variants)
     new = await _insert_placements(conn, row.cell, sorted({*unplaced, *extra}.intersection(batch)))
-    await register_orgs(conn, row.cell, batch, "config", await reserved_names(conn))
+    await register_orgs(conn, row.cell, batch, "config")
     return new
 
 
