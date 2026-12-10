@@ -88,9 +88,7 @@ async def select() -> dict[str, int]:
     all_sizes = await repo.sizes(min_rows=min_rows)
     with own_write_reads():
         states = await index_state.build_states(MEMORY_INDEX)
-    # Each org is admitted once, after both reads: a suspension applied between them
-    # must not leave an org's sizes without its states, which would reset or drop its
-    # built indexes.
+    # Admit each org once, after both reads, so its sizes and its states agree.
     orgs = {s.org for s in all_sizes} | {s.org for s in states}
     admitted = {org for org in orgs if org_registry.takes_work(org, refused)}
     sizes = [s for s in all_sizes if s.org in admitted]
