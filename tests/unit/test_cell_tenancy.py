@@ -1816,7 +1816,7 @@ def test_the_gate_provisions_a_personal_namespace_only_in_a_held_org(
         "server.auth.personal_namespace.ensure_personal_namespace_cached", _provision
     )
     monkeypatch.setattr("server.code.app.member_writes.authorize_op", _nothing)
-    monkeypatch.setattr(gates, "_admitted", _nothing)
+    monkeypatch.setattr(gates, "admitted", _nothing)
     op = OPERATIONS_BY_NAME["memory.set"]
     target = gates.Target(org="acme", namespace="ns", named_namespace="ns", register_namespace="ns")
     asyncio.run(gates.authorize(op, _auth(*principal), target, transport="http"))

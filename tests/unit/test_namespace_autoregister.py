@@ -325,15 +325,22 @@ async def test_hook_requires_an_authenticated_subject(monkeypatch: pytest.Monkey
 
 
 def test_both_transports_call_the_hook_after_authorization() -> None:
-    """Both transports run the shared gate (`gates.authorize`), which calls
-    the post-gate step (`_admitted`) after `authorize_op` (which runs
-    `check_authorized`), and that step is what calls the hook."""
-    for rel in ("server/transport/http.py", "server/transport/mcp_call.py"):
+    """Both transports run the shared gate (`gates.authorize`, which runs
+    `check_authorized` through `authorize_op`), then the namespace rate tier, then the
+    post-gate step (`gates.admitted`), which is what calls the hook: a call the limiter
+    refuses registers nothing."""
+    tiers = {
+        "server/transport/http.py": "_rate_limit(op, response, call, target)",
+        "server/transport/mcp_call.py": "await _namespace_tier_refusal(call, traffic_class)",
+    }
+    for rel, tier in tiers.items():
         src = (ROOT / rel).read_text()
         assert "await gates.authorize(" in src, rel
+        assert src.index(tier) < src.index("await gates.admitted("), rel
     gate = (ROOT / "server/transport/gates.py").read_text()
-    assert gate.index("await authorize_op(") < gate.index("await _admitted(")
-    body = gate.split("async def _admitted(", 1)[1]
+    authorize = gate.split("async def authorize(", 1)[1].split("\nasync def ", 1)[0]
+    assert "await authorize_op(" in authorize and "await admitted(" not in authorize
+    body = gate.split("async def admitted(", 1)[1]
     assert "maybe_autoregister(" in body
     assert body.index("note_restricted_access(") < body.index("maybe_autoregister(")
 
