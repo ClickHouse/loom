@@ -3,7 +3,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
     thread::{self, JoinHandle},
@@ -31,6 +31,8 @@ enum Reply {
     Disconnect,
     StoreRun(String),
     CancelStoredRun,
+    LostBegin(String),
+    ReplayBegin,
 }
 
 struct Server {
@@ -38,6 +40,7 @@ struct Server {
     requests: Mutex<mpsc::UnboundedReceiver<Request>>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    creations: Arc<AtomicUsize>,
 }
 
 impl Server {
@@ -52,9 +55,12 @@ impl Server {
         let (sender, receiver) = mpsc::unbounded_channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
+        let creations = Arc::new(AtomicUsize::new(0));
+        let created = creations.clone();
         let worker = thread::spawn(move || {
             let mut held = Vec::new();
             let mut stored_run = None;
+            let mut lost_begin = None;
             for reply in replies {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 let mut socket = loop {
@@ -78,6 +84,27 @@ impl Server {
                     .unwrap();
                 let request = read_request(&mut socket);
                 let reply = match reply {
+                    Reply::LostBegin(id) => {
+                        assert_eq!(request.path, "/v1/run.begin");
+                        created.fetch_add(1, Ordering::Relaxed);
+                        lost_begin = Some((
+                            id,
+                            request.headers["idempotency-key"].clone(),
+                            request.body.clone(),
+                        ));
+                        Reply::Disconnect
+                    }
+                    Reply::ReplayBegin => {
+                        let (id, key, body) = lost_begin.take().expect("lost begin");
+                        assert_eq!(request.path, "/v1/run.begin");
+                        begin(if request.headers["idempotency-key"] == key {
+                            assert_eq!(request.body, body);
+                            &id
+                        } else {
+                            created.fetch_add(1, Ordering::Relaxed);
+                            "duplicate-run"
+                        })
+                    }
                     Reply::StoreRun(id) => {
                         assert_eq!(request.path, "/v1/run.begin");
                         stored_run = Some((id.clone(), request.body.clone()));
@@ -122,7 +149,10 @@ impl Server {
                         .unwrap();
                     }
                     Reply::Disconnect => drop(socket),
-                    Reply::StoreRun(_) | Reply::CancelStoredRun => unreachable!(),
+                    Reply::StoreRun(_)
+                    | Reply::CancelStoredRun
+                    | Reply::LostBegin(_)
+                    | Reply::ReplayBegin => unreachable!(),
                 }
                 let _ = sender.send(request);
             }
@@ -136,6 +166,7 @@ impl Server {
             requests: Mutex::new(receiver),
             stop,
             worker: Some(worker),
+            creations,
         }
     }
 
@@ -356,11 +387,18 @@ async fn malformed_returned_run_ids_preserve_response_and_failure_metadata() {
             .client()
             .start_run_with_options(
                 RunBeginInput::new("private-goal").run_id("requested"),
-                CallOptions::default(),
+                CallOptions::default()
+                    .idempotency_key("recovery-key")
+                    .request_id("recovery-rid"),
             )
             .await
             .unwrap_err();
-        server.request().await;
+        assert_eq!(
+            server.request().await.headers["idempotency-key"],
+            "recovery-key"
+        );
+        assert_eq!(error.call.idempotency_key.as_deref(), Some("recovery-key"));
+        assert_eq!(error.call.request_id.as_deref(), Some("recovery-rid"));
         assert_eq!(error.requested_run_id, "requested");
         assert_eq!(error.input.run_id.as_deref(), Some("requested"));
         let started = error.started.as_ref().unwrap();
@@ -379,6 +417,10 @@ async fn malformed_returned_run_ids_preserve_response_and_failure_metadata() {
         assert!(!error.failure.error.retryable());
         assert!(error.to_string().contains("returned an unusable ID"));
         assert!(!format!("{error:?}").contains("private-goal"));
+        for text in [format!("{error:?}"), error.to_string()] {
+            assert!(!text.contains("recovery-key"));
+            assert!(!text.contains("recovery-rid"));
+        }
         assert!(server.requests.lock().await.try_recv().is_err());
     }
 }
@@ -386,8 +428,22 @@ async fn malformed_returned_run_ids_preserve_response_and_failure_metadata() {
 #[tokio::test]
 async fn invalid_begin_json_does_not_fabricate_a_started_response() {
     let server = Server::new(vec![Reply::Json(200, json!({"run_id":7}))]);
-    let error = server.client().start_run("goal").await.unwrap_err();
-    server.request().await;
+    let error = server
+        .client()
+        .start_run_with_options(
+            RunBeginInput::new("goal"),
+            CallOptions::default()
+                .idempotency_key("recovery-key")
+                .request_id("recovery-rid"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        server.request().await.headers["idempotency-key"],
+        "recovery-key"
+    );
+    assert_eq!(error.call.idempotency_key.as_deref(), Some("recovery-key"));
+    assert_eq!(error.call.request_id.as_deref(), Some("recovery-rid"));
     assert!(error.started.is_none());
     assert!(matches!(error.failure.error, Error::Protocol { .. }));
     assert_eq!(
@@ -505,12 +561,13 @@ async fn non_ascii_run_id_is_refused_before_begin() {
             .client()
             .start_run_with_options(
                 RunBeginInput::new("goal").run_id(id),
-                CallOptions::default(),
+                CallOptions::default().idempotency_key("recovery-key"),
             )
             .await
             .unwrap_err();
         assert!(matches!(error.failure.error, Error::Input(_)));
         assert_eq!(error.requested_run_id, id);
+        assert_eq!(error.call.idempotency_key.as_deref(), Some("recovery-key"));
         assert!(error.started.is_none());
         assert!(server.requests.lock().await.try_recv().is_err());
     }
@@ -877,7 +934,7 @@ async fn retrying_a_lost_begin_preserves_server_duration() {
         .unwrap_err();
     let first = server.request().await;
     let mut run = client
-        .start_run_with_options(*error.input, CallOptions::default())
+        .start_run_with_options(*error.input, *error.call)
         .await
         .unwrap();
     assert_eq!(server.request().await.body, first.body);
@@ -885,6 +942,119 @@ async fn retrying_a_lost_begin_preserves_server_duration() {
     let done = run.complete("done").await.unwrap();
     assert!(server.request().await.body.get("duration_ms").is_none());
     assert_eq!(done.result.data.duration_ms, 12.into());
+}
+
+#[tokio::test]
+async fn lost_replacement_begin_reuses_the_original_replay_key() {
+    for explicit in [false, true] {
+        let server = Server::new(vec![
+            Reply::LostBegin("replacement-run".into()),
+            Reply::ReplayBegin,
+        ]);
+        let client = server.client().with_retry(RetryPolicy::disabled()).unwrap();
+        let mut options = CallOptions::default()
+            .timeout(Duration::from_secs(3))
+            .retry(RetryPolicy::disabled())
+            .request_id("recovery-rid");
+        if explicit {
+            options = options.idempotency_key("recovery-key");
+        }
+        let error = client
+            .start_run_with_options(RunBeginInput::new("goal").run_id("occupied-run"), options)
+            .await
+            .unwrap_err();
+        let first = server.request().await;
+        assert_eq!(error.call.timeout, Some(Duration::from_secs(3)));
+        assert_eq!(error.call.request_id.as_deref(), Some("recovery-rid"));
+        assert_eq!(error.call.retry.as_ref().unwrap().max_attempts, 1);
+        assert_eq!(
+            error.call.idempotency_key.as_deref(),
+            Some(first.headers["idempotency-key"].as_str())
+        );
+        if explicit {
+            assert_eq!(first.headers["idempotency-key"], "recovery-key");
+            assert_eq!(error.call.idempotency_key.as_deref(), Some("recovery-key"));
+        }
+        for text in [format!("{error:?}"), error.to_string()] {
+            assert!(!text.contains(&first.headers["idempotency-key"]));
+            assert!(!text.contains("recovery-rid"));
+        }
+        let run = client
+            .start_run_with_options(*error.input, *error.call)
+            .await
+            .unwrap();
+        let replay = server.request().await;
+        assert_eq!(run.id(), "replacement-run");
+        assert_eq!(run.started().data.started_at, "start");
+        assert_eq!(first.body, replay.body);
+        assert_eq!(
+            first.headers["idempotency-key"],
+            replay.headers["idempotency-key"]
+        );
+        assert_eq!(server.creations.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[tokio::test]
+async fn locally_refused_begin_preserves_supplied_options_without_dispatch() {
+    let server = Server::new(vec![]);
+    let mut invalid_retry = RetryPolicy::disabled();
+    invalid_retry.max_attempts = 0;
+    let options = CallOptions::default()
+        .idempotency_key("recovery-key")
+        .request_id("recovery-rid");
+    for call in [
+        options.clone().idempotency_key(""),
+        options.clone().idempotency_key("bad key"),
+        options.clone().timeout(Duration::ZERO),
+        options.clone().request_id("bad request"),
+        options.clone().retry(invalid_retry),
+    ] {
+        let error = server
+            .client()
+            .start_run_with_options(RunBeginInput::new("goal").run_id("requested"), call.clone())
+            .await
+            .unwrap_err();
+        if call.retry.is_some() {
+            assert!(matches!(error.failure.error, Error::Configuration(_)));
+        } else {
+            assert!(matches!(error.failure.error, Error::Input(_)));
+        }
+        assert!(error.started.is_none());
+        assert!(error.failure.metadata.is_none());
+        assert_eq!(error.call.idempotency_key, call.idempotency_key);
+        assert_eq!(error.call.request_id, call.request_id);
+        assert_eq!(error.call.timeout, call.timeout);
+        assert_eq!(
+            error.call.retry.as_ref().map(|r| r.max_attempts),
+            call.retry.as_ref().map(|r| r.max_attempts)
+        );
+        assert!(server.requests.lock().await.try_recv().is_err());
+    }
+}
+
+#[tokio::test]
+async fn abandoned_parent_begin_preserves_prepared_recovery_without_dispatch() {
+    let server = Server::new(vec![begin("parent")]);
+    let parent = server.client().start_run("goal").await.unwrap();
+    server.request().await;
+    let client = parent.client().clone();
+    drop(parent);
+    let error = client
+        .start_run_with_options(
+            RunBeginInput::new("child"),
+            CallOptions::default()
+                .idempotency_key("recovery-key")
+                .request_id("recovery-rid"),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error.failure.error, Error::Input(_)));
+    assert_eq!(error.call.idempotency_key.as_deref(), Some("recovery-key"));
+    assert_eq!(error.call.request_id.as_deref(), Some("recovery-rid"));
+    assert!(error.started.is_none());
+    assert!(error.failure.metadata.is_none());
+    assert!(server.requests.lock().await.try_recv().is_err());
 }
 
 #[tokio::test]

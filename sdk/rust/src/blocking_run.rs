@@ -25,10 +25,13 @@ impl Client {
     pub fn start_run_with_options(
         &self,
         mut input: RunBeginInput,
-        call: CallOptions,
+        mut call: CallOptions,
     ) -> Result<RunHandle, RunStartError> {
         crate::run::prepare_run_id(&mut input);
+        call.idempotency_key
+            .get_or_insert_with(crate::client::request_id);
         let recovery = input.clone();
+        let recovery_call = call.clone();
         let inner = self
             .submit(
                 move |client| async move { Ok(client.start_run_with_options(input, call).await) },
@@ -36,6 +39,7 @@ impl Client {
             .map_err(|failure| RunStartError {
                 requested_run_id: recovery.run_id.clone().expect("prepared run ID"),
                 input: Box::new(recovery),
+                call: Box::new(recovery_call),
                 started: None,
                 failure,
             })??;
@@ -410,6 +414,22 @@ mod tests {
             error.unwrap_err().error,
             crate::Error::Configuration(_)
         ));
+        let error = rejected
+            .start_run_with_options(
+                RunBeginInput::new("nested"),
+                CallOptions::default()
+                    .idempotency_key("recovery-key")
+                    .request_id("recovery-rid"),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error.failure.error,
+            crate::Error::Configuration(_)
+        ));
+        assert_eq!(error.call.idempotency_key.as_deref(), Some("recovery-key"));
+        assert_eq!(error.call.request_id.as_deref(), Some("recovery-rid"));
+        assert!(error.started.is_none());
+        assert!(error.failure.metadata.is_none());
         idle(&mut run);
     }
 

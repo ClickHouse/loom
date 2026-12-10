@@ -4,7 +4,11 @@ use std::{
     collections::HashMap,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    sync::mpsc::{self, Receiver},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver},
+        Arc,
+    },
     thread,
     time::Duration,
 };
@@ -32,12 +36,15 @@ enum Response {
     Disconnect,
     StoreRun(String),
     CancelStoredRun,
+    LostBegin(String),
+    ReplayBegin,
 }
 
 struct Server {
     url: String,
     requests: Receiver<Request>,
     thread: thread::JoinHandle<()>,
+    creations: Arc<AtomicUsize>,
 }
 
 fn read_request(socket: &mut TcpStream) -> Request {
@@ -88,12 +95,36 @@ impl Server {
     fn with_listener(listener: TcpListener, responses: Vec<Response>) -> Self {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (sent, requests) = mpsc::channel();
+        let creations = Arc::new(AtomicUsize::new(0));
+        let created = creations.clone();
         let thread = thread::spawn(move || {
             let mut stored_run = None;
+            let mut lost_begin = None;
             for response in responses {
                 let (mut socket, _) = listener.accept().unwrap();
                 let request = read_request(&mut socket);
                 let response = match response {
+                    Response::LostBegin(id) => {
+                        assert_eq!(request.path, "/v1/run.begin");
+                        created.fetch_add(1, Ordering::Relaxed);
+                        lost_begin = Some((
+                            id,
+                            request.headers["idempotency-key"].clone(),
+                            request.body.clone(),
+                        ));
+                        Response::Disconnect
+                    }
+                    Response::ReplayBegin => {
+                        let (id, key, body) = lost_begin.take().expect("lost begin");
+                        assert_eq!(request.path, "/v1/run.begin");
+                        begin(if request.headers["idempotency-key"] == key {
+                            assert_eq!(request.body, body);
+                            &id
+                        } else {
+                            created.fetch_add(1, Ordering::Relaxed);
+                            "duplicate-run"
+                        })
+                    }
                     Response::StoreRun(id) => {
                         assert_eq!(request.path, "/v1/run.begin");
                         stored_run = Some((id.clone(), request.body.clone()));
@@ -122,7 +153,10 @@ impl Server {
                     }
                     Response::Stream(body) => (200, body, "text/event-stream", None),
                     Response::Disconnect => continue,
-                    Response::StoreRun(_) | Response::CancelStoredRun => unreachable!(),
+                    Response::StoreRun(_)
+                    | Response::CancelStoredRun
+                    | Response::LostBegin(_)
+                    | Response::ReplayBegin => unreachable!(),
                 };
                 write!(
                     socket,
@@ -141,6 +175,7 @@ impl Server {
             url,
             requests,
             thread,
+            creations,
         }
     }
 
@@ -248,7 +283,19 @@ fn nested_begin_is_parent_work_and_closed_clones_cannot_start_again() {
     let clone = parent.client().clone();
     parent.complete("done").unwrap();
     server.request("/v1/run.complete");
-    assert!(clone.start_run("after close").is_err());
+    let error = clone
+        .start_run_with_options(
+            RunBeginInput::new("after close"),
+            CallOptions::default()
+                .idempotency_key("recovery-key")
+                .request_id("recovery-rid"),
+        )
+        .unwrap_err();
+    assert!(matches!(error.failure.error, Error::Input(_)));
+    assert_eq!(error.call.idempotency_key.as_deref(), Some("recovery-key"));
+    assert_eq!(error.call.request_id.as_deref(), Some("recovery-rid"));
+    assert!(error.started.is_none());
+    assert!(server.requests.try_recv().is_err());
     server.finish();
 }
 
@@ -607,7 +654,20 @@ fn runtime_refusal_keeps_run_active_and_failure_has_failed_status() {
             })
         ));
         assert_eq!(run.state(), RunState::Active);
-        assert!(run.client().start_run("nested").is_err());
+        let error = run
+            .client()
+            .start_run_with_options(
+                RunBeginInput::new("nested"),
+                CallOptions::default()
+                    .idempotency_key("recovery-key")
+                    .request_id("recovery-rid"),
+            )
+            .unwrap_err();
+        assert!(matches!(error.failure.error, Error::Configuration(_)));
+        assert_eq!(error.call.idempotency_key.as_deref(), Some("recovery-key"));
+        assert_eq!(error.call.request_id.as_deref(), Some("recovery-rid"));
+        assert!(error.started.is_none());
+        assert!(server.requests.try_recv().is_err());
     });
     run.fail().unwrap();
     let finish = server.request("/v1/run.complete");
@@ -810,10 +870,17 @@ fn rejected_returned_ids_preserve_begin_response_for_explicit_recovery() {
             .client()
             .start_run_with_options(
                 RunBeginInput::new("private-goal").run_id("requested"),
-                CallOptions::default(),
+                CallOptions::default()
+                    .idempotency_key("recovery-key")
+                    .request_id("recovery-rid"),
             )
             .unwrap_err();
-        server.request("/v1/run.begin");
+        assert_eq!(
+            server.request("/v1/run.begin").headers["idempotency-key"],
+            "recovery-key"
+        );
+        assert_eq!(error.call.idempotency_key.as_deref(), Some("recovery-key"));
+        assert_eq!(error.call.request_id.as_deref(), Some("recovery-rid"));
         assert_eq!(error.requested_run_id, "requested");
         assert_eq!(error.started.as_ref().unwrap().data.run_id, id);
         assert_eq!(
@@ -831,6 +898,10 @@ fn rejected_returned_ids_preserve_begin_response_for_explicit_recovery() {
         assert!(!error.failure.error.retryable());
         assert!(error.to_string().contains("returned an unusable ID"));
         assert!(!format!("{error:?}").contains("private-goal"));
+        for text in [format!("{error:?}"), error.to_string()] {
+            assert!(!text.contains("recovery-key"));
+            assert!(!text.contains("recovery-rid"));
+        }
         assert!(server.requests.try_recv().is_err());
         server.finish();
     }
@@ -866,8 +937,21 @@ fn rejected_returned_ids_preserve_begin_response_for_explicit_recovery() {
     server.finish();
 
     let server = Server::new(vec![Response::Json(json!({"run_id":7}))]);
-    let error = server.client().start_run("task").unwrap_err();
-    server.request("/v1/run.begin");
+    let error = server
+        .client()
+        .start_run_with_options(
+            RunBeginInput::new("task"),
+            CallOptions::default()
+                .idempotency_key("recovery-key")
+                .request_id("recovery-rid"),
+        )
+        .unwrap_err();
+    assert_eq!(
+        server.request("/v1/run.begin").headers["idempotency-key"],
+        "recovery-key"
+    );
+    assert_eq!(error.call.idempotency_key.as_deref(), Some("recovery-key"));
+    assert_eq!(error.call.request_id.as_deref(), Some("recovery-rid"));
     assert!(error.started.is_none());
     assert!(matches!(error.failure.error, Error::Protocol { .. }));
     assert_eq!(
@@ -884,13 +968,102 @@ fn non_ascii_run_id_is_refused_before_begin() {
         .client()
         .start_run_with_options(
             RunBeginInput::new("goal").run_id("tâche"),
-            CallOptions::default(),
+            CallOptions::default().idempotency_key("recovery-key"),
         )
         .unwrap_err();
     assert!(matches!(error.failure.error, Error::Input(_)));
     assert_eq!(error.requested_run_id, "tâche");
+    assert_eq!(error.call.idempotency_key.as_deref(), Some("recovery-key"));
     assert!(error.started.is_none());
     assert!(server.requests.try_recv().is_err());
+    server.finish();
+}
+
+#[test]
+fn lost_replacement_begin_reuses_the_original_replay_key() {
+    for explicit in [false, true] {
+        let server = Server::new(vec![
+            Response::LostBegin("replacement-run".into()),
+            Response::ReplayBegin,
+        ]);
+        let client = server.client();
+        let mut options = CallOptions::default()
+            .timeout(Duration::from_secs(3))
+            .retry(RetryPolicy::disabled())
+            .request_id("recovery-rid");
+        if explicit {
+            options = options.idempotency_key("recovery-key");
+        }
+        let error = client
+            .start_run_with_options(RunBeginInput::new("goal").run_id("occupied-run"), options)
+            .unwrap_err();
+        let first = server.request("/v1/run.begin");
+        assert_eq!(error.call.timeout, Some(Duration::from_secs(3)));
+        assert_eq!(error.call.request_id.as_deref(), Some("recovery-rid"));
+        assert_eq!(error.call.retry.as_ref().unwrap().max_attempts, 1);
+        assert_eq!(
+            error.call.idempotency_key.as_deref(),
+            Some(first.headers["idempotency-key"].as_str())
+        );
+        if explicit {
+            assert_eq!(first.headers["idempotency-key"], "recovery-key");
+            assert_eq!(error.call.idempotency_key.as_deref(), Some("recovery-key"));
+        }
+        for text in [format!("{error:?}"), error.to_string()] {
+            assert!(!text.contains(&first.headers["idempotency-key"]));
+            assert!(!text.contains("recovery-rid"));
+        }
+        let run = client
+            .start_run_with_options(*error.input, *error.call)
+            .unwrap();
+        let replay = server.request("/v1/run.begin");
+        assert_eq!(run.id(), "replacement-run");
+        assert_eq!(run.started().data.started_at, "started");
+        assert_eq!(first.body, replay.body);
+        assert_eq!(
+            first.headers["idempotency-key"],
+            replay.headers["idempotency-key"]
+        );
+        assert_eq!(server.creations.load(Ordering::Relaxed), 1);
+        server.finish();
+    }
+}
+
+#[test]
+fn locally_refused_begin_preserves_supplied_options_without_dispatch() {
+    let server = Server::new(vec![]);
+    let mut invalid_retry = RetryPolicy::disabled();
+    invalid_retry.max_attempts = 0;
+    let options = CallOptions::default()
+        .idempotency_key("recovery-key")
+        .request_id("recovery-rid");
+    for call in [
+        options.clone().idempotency_key(""),
+        options.clone().idempotency_key("bad key"),
+        options.clone().timeout(Duration::ZERO),
+        options.clone().request_id("bad request"),
+        options.clone().retry(invalid_retry),
+    ] {
+        let error = server
+            .client()
+            .start_run_with_options(RunBeginInput::new("goal").run_id("requested"), call.clone())
+            .unwrap_err();
+        if call.retry.is_some() {
+            assert!(matches!(error.failure.error, Error::Configuration(_)));
+        } else {
+            assert!(matches!(error.failure.error, Error::Input(_)));
+        }
+        assert!(error.started.is_none());
+        assert!(error.failure.metadata.is_none());
+        assert_eq!(error.call.idempotency_key, call.idempotency_key);
+        assert_eq!(error.call.request_id, call.request_id);
+        assert_eq!(error.call.timeout, call.timeout);
+        assert_eq!(
+            error.call.retry.as_ref().map(|r| r.max_attempts),
+            call.retry.as_ref().map(|r| r.max_attempts)
+        );
+        assert!(server.requests.try_recv().is_err());
+    }
     server.finish();
 }
 

@@ -240,6 +240,8 @@ impl fmt::Debug for RunCompletion {
 pub struct RunStartError {
     pub requested_run_id: String,
     pub input: Box<RunBeginInput>,
+    /// Retry the saved input with these options to preserve the original replay key.
+    pub call: Box<CallOptions>,
     /// Decoded begin response when the server answered but its ID cannot bind a handle.
     /// `None` does not prove that the server did not create the run.
     pub started: Option<Box<CallResult<RunBeginOutput>>>,
@@ -375,7 +377,7 @@ impl Client {
     pub async fn start_run_with_options(
         &self,
         mut input: RunBeginInput,
-        call: CallOptions,
+        mut call: CallOptions,
     ) -> Result<RunHandle, RunStartError> {
         let lifecycle = self.lifecycle_client(&input);
         let identity = lifecycle.effective_identity();
@@ -388,10 +390,13 @@ impl Client {
         input.session_id =
             Some(effective_string(identity, "session_id").unwrap_or_else(|| "-".into()));
         prepare_run_id(&mut input);
+        call.idempotency_key
+            .get_or_insert_with(crate::client::request_id);
         let requested_run_id = input.run_id.clone().expect("prepared run ID");
         let fail = |failure| RunStartError {
             requested_run_id: requested_run_id.clone(),
             input: Box::new(input.clone()),
+            call: Box::new(call.clone()),
             started: None,
             failure,
         };
@@ -405,13 +410,14 @@ impl Client {
         }
         let _permit = self.run_permit().map_err(fail)?;
         let started = lifecycle
-            .run_begin_with_options(input.clone(), call)
+            .run_begin_with_options(input.clone(), call.clone())
             .await
             .map_err(fail)?;
         if !valid_run_id(&started.data.run_id) {
             return Err(RunStartError {
                 requested_run_id,
                 input: Box::new(input),
+                call: Box::new(call),
                 failure: CallFailure {
                     error: Error::Protocol {
                         status: started.metadata.status.expect("begin response status"),
