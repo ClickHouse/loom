@@ -269,7 +269,7 @@ def test_taken_up_under_an_all_mine_default_reads_no_less(
 
 
 def test_memory_ask_refuses_the_value(shared: Shared) -> None:
-    """Fails when an op other than memory.search takes the value."""
+    """Fails when `memory.ask`, `search.query` or `memory.search_trace` takes the value."""
     body = {"namespace": shared.home, "agent": "a", "query": ASKED, "namespace_scope": "taken_up"}
     assert shared.post(shared.member, "memory.ask", body).status_code == 422
     assert shared.post(shared.member, "search.query", body).status_code == 422

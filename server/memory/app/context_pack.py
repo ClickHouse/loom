@@ -14,7 +14,7 @@ import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -40,6 +40,7 @@ from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app.provenance import writer_actor
 from server.memory.app.read_receipts import hit_item, note_row, other_claims
 from server.memory.app.search import taken_up
+from server.memory.app.search.payload import _get_call
 from server.memory.app.stack import recall_guidance_for_rows
 from server.memory.domain import code_change, session_change
 from server.memory.domain.context_layout import (
@@ -68,7 +69,12 @@ from server.memory.domain.context_layout import (
 )
 from server.memory.domain.cut_mark import rest_call
 from server.memory.domain.decision_statement import memory_value, states_reason
-from server.memory.domain.evidence_pack import EvidenceItem, PackedEvidence, pack_evidence
+from server.memory.domain.evidence_pack import (
+    EvidenceItem,
+    PackedEvidence,
+    cut_to_fit,
+    pack_evidence,
+)
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.memory.domain.search_types import SHARED_AGENT, hit_row, hit_row_key, names_row
@@ -1140,9 +1146,15 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
     row included): none of them is in the `memories` section, where a line with no `by=`
     is the reader's own. A decision-typed hit stays a line here; the `decisions` section
     holds the pack's own namespace's. A taken-up hit is never an abstained one, so each
-    printed row is named as served, under the namespace that holds it."""
+    printed row is named as served, under the namespace that holds it. A hit's text is
+    its excerpt, which alone can be as long as the section: every hit has a line, and one
+    longer than its share of the section is cut and ends with the `memory.get` that reads
+    the row (`cut_to_fit`)."""
     input = st.input
-    evidence = [
+    budget = _section_budget(
+        input, "taken_up_memories", st.default_section_tokens["taken_up_memories"]
+    )
+    whole = [
         _hit_evidence(
             h,
             input.namespace,
@@ -1152,12 +1164,13 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
         )
         for h in taken
     ]
-    packed = pack_evidence(
-        evidence,
-        char_budget=_section_budget(
-            input, "taken_up_memories", st.default_section_tokens["taken_up_memories"]
-        ),
+    evidence = cut_to_fit(
+        # Escaped as `put` stores it, so a line is measured at its stored length.
+        [replace(item, text=escape_data(item.text)) for item in whole],
+        [_get_call(h, input) for h in taken],
+        char_budget=budget,
     )
+    packed = pack_evidence(evidence, char_budget=budget)
     hit_behind = {id(item): h for item, h in zip(evidence, taken, strict=True)}
     printed = [hit_behind[id(item)] for item in packed.kept]
     st.put(
@@ -1171,7 +1184,8 @@ def _put_taken_up(st: _PackState, taken: list[Any], out: Any) -> None:
         extra_meta={
             "namespaces": list(dict.fromkeys(str(h.namespace) for h in printed)),
             "namespaces_skipped": list(out.namespaces_skipped),
-            "evidence_truncated": packed.truncated,
+            # also when a hit's share held no text beside its label and its cut mark
+            "evidence_truncated": packed.truncated or not all(item.text for item in evidence),
         },
     )
 
@@ -1248,10 +1262,6 @@ async def _pack_memories(st: _PackState) -> None:
     # read before the filter below takes the tags off the hits
     tags_of = {id(h): tuple(getattr(h, "tags", None) or ()) for h in found}
     hits = _without_transcript_rows(found)
-    # Put whatever the home search found: a taken-up row is the answer exactly when
-    # the pack's own namespace has none.
-    if taken := _without_transcript_rows(list(getattr(out, "taken_up_results", None) or [])):
-        _put_taken_up(st, taken, out)
     actors = await _hit_actors(input, hits) if hits else {}
     if input.include_decisions and st.wanted("decisions"):
         decision_hits = [h for h in hits if str(getattr(h, "memory_type", "") or "") == "decision"]
@@ -1259,6 +1269,11 @@ async def _pack_memories(st: _PackState) -> None:
             dec_ids = {id(h) for h in decision_hits}
             hits = [h for h in hits if id(h) not in dec_ids]
             await _pack_decisions_from_hits(st, decision_hits, actors, abstained=out.abstain)
+    # Put whatever the home search found: a taken-up row is the answer exactly when
+    # the pack's own namespace has none. No await from here to the `memories` put, so
+    # a deadline that stops this section leaves the taken-up one out with it.
+    if taken := _without_transcript_rows(list(getattr(out, "taken_up_results", None) or [])):
+        _put_taken_up(st, taken, out)
     if hits:
         evidence: list[EvidenceItem] = []
         row_of: dict[str, tuple[str, str]] = {}

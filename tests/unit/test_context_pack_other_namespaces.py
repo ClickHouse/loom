@@ -22,6 +22,7 @@ from server.memory.app.context_pack import handle_context_pack
 from server.memory.app.provenance import writer_actor
 from server.memory.app.search import taken_up
 from server.memory.domain.context_layout import _DEFAULT_SECTION_ORDER, DATA_NOTE
+from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
 from server.memory.domain.read_receipts import MEMORY, Item
 from server.observability import degradations
 from tests.unit.checked_pack_fakes import install_pack_target
@@ -760,6 +761,55 @@ def test_a_section_budget_above_300_tokens_is_spent_from_the_token_budget(world:
     out = world.pack(**_SCOPED, section_token_budgets={"taken_up_memories": 900})
     assert len(out.sections["taken_up_memories"]) > 2000
     assert out.section_meta["taken_up_memories"]["added_chars"] == 300 * 4 + _TAGS
+
+
+def test_a_taken_up_row_as_long_as_the_section_is_cut_and_every_hit_has_a_line(
+    world: _World,
+) -> None:
+    """Fails when a taken-up row whose excerpt fills the section hides it, or the hits
+    ranked after it: its text is cut to what the shorter lines leave of the section and
+    ends with the call that reads the whole row."""
+    world.take_up("team")
+    long = _hit("team", "rules/deploys", "Deploys go out on Tuesday. " * 60, sim=0.9)
+    long.content_excerpt = build_excerpt(long.content_excerpt, memory_key=long.memory_key)
+    assert len(long.content_excerpt) == EXCERPT_LIMIT
+    short = _hit("team", "rules/freeze", "No deploy on a Friday.", sim=0.8)
+    world.search_answers(taken=[long, short])
+    out = world.pack(**_SCOPED)
+    body = out.sections["taken_up_memories"]
+    first, second = body.splitlines()
+    assert first.startswith(
+        "- [memory:team/rules/deploys by=human:lee date=2026-01-02] Deploys go out on Tuesday. "
+    )
+    assert first.endswith(
+        ' [cut here: memory.get(namespace="team", memory_key="rules/deploys")'
+        " reads the whole record]"
+    )
+    assert second == (
+        "- [memory:team/rules/freeze by=human:lee date=2026-01-02] No deploy on a Friday."
+    )
+    # The long line has all that the short one leaves of the 300 tokens.
+    assert 300 * 4 - 1 <= len(body) <= 300 * 4
+    assert out._served_rows == [("team", "rules/deploys"), ("team", "rules/freeze")]
+    assert out.section_meta["taken_up_memories"]["truncated"] is False
+
+    # Three rows that long: each line has a third of the section and names its own call.
+    world.search_answers(
+        taken=[
+            long.model_copy(update={"memory_key": f"rules/{n}", "similarity": 0.9 - n / 10})
+            for n in range(3)
+        ]
+    )
+    out = world.pack(**_SCOPED)
+    lines = out.sections["taken_up_memories"].splitlines()
+    assert [line.split("]")[0] for line in lines] == [
+        f"- [memory:team/rules/{n} by=human:lee date=2026-01-02" for n in range(3)
+    ]
+    assert [line.rsplit("memory_key=", 1)[1] for line in lines] == [
+        f'"rules/{n}") reads the whole record]' for n in range(3)
+    ]
+    assert 300 * 4 - 3 <= len(out.sections["taken_up_memories"]) <= 300 * 4
+    assert [key for _, key in out._served_rows] == ["rules/0", "rules/1", "rules/2"]
 
 
 def test_the_stable_other_namespaces_section_is_unchanged(world: _World) -> None:

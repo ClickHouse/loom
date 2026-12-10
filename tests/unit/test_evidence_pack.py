@@ -1,4 +1,4 @@
-from server.memory.domain.evidence_pack import EvidenceItem, pack_evidence
+from server.memory.domain.evidence_pack import EvidenceItem, cut_to_fit, pack_evidence
 
 
 def test_pack_evidence_dedupes_citations_and_groups_sources() -> None:
@@ -107,3 +107,35 @@ def test_a_line_carries_only_the_labels_a_reader_acts_on() -> None:
             "- [memory:ns/a] a",
             f"- [memory:ns/d code_state={label} rev=ba5eba5eba5e written=2026-04-01] d",
         ]
+
+
+def test_cut_to_fit_gives_every_item_a_line_inside_the_budget() -> None:
+    """Fails when a line longer than the budget hides the lines after it, when the lines
+    and the sentence the list opens with are longer than the budget, when a short line's
+    unused share is lost, or when an item with no room for any text keeps a line."""
+    long = EvidenceItem("memory:ns/long", "word " * 200, score=0.9, code_state="moved")
+    short = EvidenceItem("memory:ns/short", "A short line.", score=0.8)
+    assert pack_evidence([long, short], char_budget=600).rendered == ""  # the defect
+
+    fitted = cut_to_fit([long, short], ["memory.get(long)", "memory.get(short)"], char_budget=600)
+    packed = pack_evidence(fitted, char_budget=600)
+    opening, first, second = packed.rendered.splitlines()
+    assert opening == "code_state and rev describe the repository as indexed, not your checkout."
+    assert first.startswith("- [memory:ns/long code_state=moved] word word ")
+    assert first.endswith(" word [cut here: memory.get(long) reads the whole record]")
+    assert second == "- [memory:ns/short] A short line."
+    assert fitted[1] is short and packed.truncated is False
+    assert len(packed.rendered) == 600
+
+    # No call reads the whole record: the cut line ends with the bare mark.
+    bare = pack_evidence(cut_to_fit([long, short], ["", ""], char_budget=600), char_budget=600)
+    assert bare.rendered.splitlines()[1].endswith(" word [cut here]")
+    assert len(bare.rendered) == 599  # the cut fell after a space, which is given up
+
+    # Lines that fit are the items as given.
+    assert cut_to_fit([long, short], ["", ""], char_budget=4000) == [long, short]
+
+    # A share that holds no text beside the label and the mark: the item is left out.
+    tight = cut_to_fit([long, long], ["memory.get(long)"] * 2, char_budget=200)
+    assert [item.text for item in tight] == ["", ""]
+    assert pack_evidence(tight, char_budget=200).rendered == ""

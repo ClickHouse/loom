@@ -284,14 +284,17 @@ working memory, profile, pins or a guide change.
   ([filters and scope](./memory/search-and-ask.md#filters-and-scope)), at most three accepted rows of the first
   three namespaces the caller took up, pinned or not, in the search's order. A line is
   `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`: it names the namespace that holds the row and
-  its writer, the caller's own row included, and `by=unknown` a row with no recorded writer. The section is printed
-  whatever the pack's own namespace found, also when its search abstains or has no hit; a decision-typed row stays a
-  line here, and `decisions` holds the pack's own namespace's. `only_sections` has no value for it: it is printed
-  whenever `memories` is wanted. `section_meta.taken_up_memories` names the `namespaces` of its lines and
-  `namespaces_skipped`, the taken-up namespaces after the third. The pack resolves the taken-up namespaces once
-  for this section, `other_namespaces` and `skills`. No section is printed for a token narrowed to one user or
-  session, for a caller who took no namespace up, or where the deployment's default scope is `all_mine`: the search
-  then reads every namespace of the caller and its hits are in `memories`.
+  its writer, the caller's own row included; a row with no recorded writer reads `by=unknown`. Every hit has a
+  line: the section's budget is shared between them, a line shorter than its share leaves the rest to the longer
+  ones, and a line longer than its share is cut and ends with `[cut here: memory.get(...) reads the whole record]`,
+  the call that reads that row. The section is printed whatever the pack's own namespace found, also when its
+  search abstains or has no hit; a decision-typed row stays a line here, and `decisions` holds the pack's own
+  namespace's. `only_sections` has no value for it: it is printed whenever `memories` is wanted.
+  `section_meta.taken_up_memories` names the `namespaces` of its lines and `namespaces_skipped`, the taken-up
+  namespaces after the third. The pack resolves the taken-up namespaces once for this section, `other_namespaces`
+  and `skills`. No section is printed for a token narrowed to one user or session, for a caller who took no
+  namespace up, or where the deployment's default scope is `all_mine`: the search then reads every namespace of
+  the caller and its hits are in `memories`.
 - `taken_up_memories` is served on top of `token_budget` too, by at most its default budget of 300 tokens in every
   mode and its tags (`section_meta.taken_up_memories.added_chars`); `section_token_budgets` can raise it, and what
   it holds past 300 tokens is spent from `token_budget`. It follows `memories`, so every section before it is the
