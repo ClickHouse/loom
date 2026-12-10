@@ -721,7 +721,9 @@ async def test_an_idp_redeem_makes_a_new_email_an_sso_account_and_its_org_admin(
     assert cell_writes.admins == {("acme", _base()): True}
 
 
-@pytest.mark.parametrize("reach", ["other_org", "linked_password", "two_owners", "two_accounts"])
+@pytest.mark.parametrize(
+    "reach", ["other_org", "linked_password", "two_owners", "two_accounts", "other_subject"]
+)
 async def test_an_idp_redeem_refuses_an_email_reaching_another_account_and_spends_nothing(
     directory: _Directory, cell_writes: _Cell, identities: _Accounts, reach: str
 ) -> None:
@@ -738,6 +740,9 @@ async def test_an_idp_redeem_refuses_an_email_reaching_another_account_and_spend
         # tells there are two.
         identities.add("acme", _base(), email)
         identities.add("acme", f"{_base()}-2", email, owner=_base())
+    if reach == "other_subject":
+        # The email's sign-in signs in as "someone", not as the account's name.
+        identities.add("acme", _base(), email, owner="someone")
     page = await _idp_redeem(directory)
     assert page.status_code == 409 and b"already has a Loom account" in page.body
     assert "/claimed" not in directory.calls
@@ -845,8 +850,8 @@ async def test_an_idp_redeem_racing_a_jit_sign_in_spends_nothing_and_its_retry_b
 
     walk = jit.free_name
 
-    async def _jit_lands_after_the_walk(org: str, ident: str, base: str) -> Any:
-        found, name = await walk(org, ident, base)
+    async def _jit_lands_after_the_walk(org: str, ident: str, base: str, **kw: Any) -> Any:
+        found, name = await walk(org, ident, base, **kw)
         identities.add(org, f"{base}-0a1b2c3d", ident)  # a random name, not the walked one
         return found, name
 
@@ -890,27 +895,60 @@ async def test_an_idp_redeem_a_jit_sign_in_overtakes_spends_nothing_and_its_retr
     assert cell_writes.admins == {("acme", _base()): True}
 
 
-@pytest.mark.parametrize("taken", ["every_name", "since_the_walk"])
 async def test_an_idp_redeem_with_no_free_name_spends_nothing(
+    directory: _Directory,
+    cell_writes: _Cell,
+    identities: _Accounts,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import jit
+
+    monkeypatch.setattr(jit, "_JIT_RANDOM_TRIES", 0)
+    for n in ["", *(f"-{i}" for i in range(2, jit._JIT_SUFFIX_TRIES + 2))]:
+        identities.add("acme", _base() + n, "someone@x.com")
+    page = await _idp_redeem(directory)
+    assert page.status_code == 409 and b"No account name is free" in page.body
+    assert b"Nothing was spent" in page.body
+    assert "/claimed" not in directory.calls and cell_writes.accounts == []
+
+
+async def test_an_idp_redeem_walks_past_a_name_holding_data_with_no_account(
+    directory: _Directory, cell_writes: _Cell, identities: _Accounts, names: _Names
+) -> None:
+    names.taken.add(("acme", _base()))
+    page = await _idp_redeem(directory)
+    assert page.status_code == 200, page.body
+    [account] = cell_writes.accounts
+    assert account["subject"] == f"{_base()}-2"
+    assert cell_writes.admins == {("acme", f"{_base()}-2"): True}
+
+
+async def test_an_idp_redeem_whose_name_is_taken_after_the_walk_spends_nothing(
     directory: _Directory,
     cell_writes: _Cell,
     identities: _Accounts,
     names: _Names,
     monkeypatch: pytest.MonkeyPatch,
-    taken: str,
 ) -> None:
     from server.auth import jit
 
-    if taken == "every_name":
-        monkeypatch.setattr(jit, "_JIT_RANDOM_TRIES", 0)
-        for n in ["", *(f"-{i}" for i in range(2, jit._JIT_SUFFIX_TRIES + 2))]:
-            identities.add("acme", _base() + n, "someone@x.com")
-    else:
-        names.taken.add(("acme", _base()))  # in use with no registry row: the walk passes it
-    page = await _idp_redeem(directory)
-    assert page.status_code == 409 and b"No account name is free" in page.body
-    assert b"Nothing was spent" in page.body
+    walk = jit.free_name
+
+    async def _taken_after_the_walk(org: str, ident: str, base: str, **kw: Any) -> Any:
+        found, name = await walk(org, ident, base, **kw)
+        names.taken.add((org, name))
+        return found, name
+
+    monkeypatch.setattr(jit, "free_name", _taken_after_the_walk)
+    pending = {"org": "acme", "claim": await _made(directory), "claim_email": ""}
+    page = await org_claims.finish_oidc(pending, "owner@x.com", "")
+    assert page.status_code == 503 and b"Nothing was spent" in page.body
     assert "/claimed" not in directory.calls and cell_writes.accounts == []
+    monkeypatch.setattr(jit, "free_name", walk)
+    page = await org_claims.finish_oidc(pending, "owner@x.com", "")
+    assert page.status_code == 200, page.body
+    [account] = cell_writes.accounts
+    assert account["subject"] == f"{_base()}-2"
 
 
 async def test_jit_never_takes_a_name_holding_a_live_admin_row(

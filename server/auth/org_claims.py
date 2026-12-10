@@ -14,6 +14,7 @@ deployment's one sign-in method: the platform identity provider under
 
 from __future__ import annotations
 
+import functools
 import html
 import logging
 import time
@@ -509,7 +510,8 @@ async def _redeem_new_account(
                 return _try_again(nothing_spent=True)
             if await _account_exists(org, namespace):
                 if not password_hash:
-                    return _no_free_name()
+                    # Taken since the walk, which passes it on the retry.
+                    return _try_again(nothing_spent=True)
                 return _page('<p class="error">That name is taken.</p>', 409)
             if password_hash and await email_in_use(ch, org, contact_email):
                 return _page('<p class="error">That email already has an account here.</p>', 409)
@@ -673,9 +675,8 @@ async def _redeem_for_email(
     from server.core.ch import own_write_reads
 
     org = found.org
-    # The reach first: an account a JIT sign-in writes after this read shows in the later
-    # reads, or under the email's claim `_redeem_new_account` holds, and the retry binds it.
-    # The identity is the subject a sign-in with the email resolves to.
+    # Reach first: a JIT account written after this read shows in a later read, and the
+    # retry binds it.
     with own_write_reads():
         reached = await sso_links.reaching(ident)
         identity = await resolve_identity_for_email(ident) if reached else None
@@ -713,7 +714,9 @@ async def _redeem_for_email(
             "another email. Nothing was spent: the claim still works.</p>",
             409,
         )
-    walked, name = await jit.free_name(org, ident, jit.account_name(ident))
+    # `_redeem_new_account` refuses a name holding data with no registry row too.
+    held = functools.partial(_account_exists, org)
+    walked, name = await jit.free_name(org, ident, jit.account_name(ident), held=held)
     if walked is jit.Name.THEIRS:
         return _try_again(nothing_spent=True)  # as above, written since the accounts read
     if walked is jit.Name.NONE_FREE:

@@ -10,6 +10,7 @@ import itertools
 import logging
 import secrets
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.auth import login
@@ -234,18 +235,21 @@ async def refuses_new_account(org: str, ident: str, accounts: list[dict[str, Any
     return False
 
 
-async def free_name(org: str, ident: str, base: str) -> tuple[Name, str]:
+async def free_name(
+    org: str, ident: str, base: str, *, held: Callable[[str], Awaitable[bool]] | None = None
+) -> tuple[Name, str]:
     """The first name free for a new account: `base`, `base-2` and on, then
     random suffixes, so taking every predictable name cannot lock the person
     out. A taken name is never rebuilt: that would hand back its data and an
     admin grant. Nor is a name holding a live org admin row taken: its account
-    would sign in as that org's admin."""
+    would sign in as that org's admin, nor one with no registry row that
+    `held` answers True for."""
     predictable = [base, *(f"{base}-{n}" for n in range(2, _JIT_SUFFIX_TRIES + 2))]
     random_names = (f"{base}-{secrets.token_hex(4)}" for _ in range(_JIT_RANDOM_TRIES))
     for ns in itertools.chain(predictable, random_names):
         row = await registry_row(org, ns)
         if row is None:
-            if not await _admin_row_live(org, ns):
+            if not await _admin_row_live(org, ns) and not (held and await held(ns)):
                 return Name.FREE, ns
         elif is_their_account(row, ident):
             return Name.THEIRS, ns
