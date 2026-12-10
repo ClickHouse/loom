@@ -190,12 +190,16 @@ export function LibraryPassages({
   // The search running names live sources.
   const [liveBusy, setLiveBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // The live sources picked, in the order picked; kept in no browser store.
-  const [picked, setPicked] = useState<LiveSourceRef[]>([]);
-  // A picked source whose place is no longer searched is dropped.
-  const selection = picked.filter((s) => s.namespace === home || namespaces.includes(s.namespace));
-  if (selection.length !== picked.length) setPicked(selection);
-  // A search at a record time takes no live source.
+  // The live sources picked, in the order picked, and the org they were picked in; kept
+  // in no browser store.
+  const [picked, setPicked] = useState<{ org: string; sources: LiveSourceRef[] }>({ org, sources: [] });
+  // The picks of another org are none of this one's.
+  const here = picked.org === org ? picked.sources : [];
+  const selection = here.filter((s) => s.namespace === home || namespaces.includes(s.namespace));
+  // A picked source whose place is no longer searched is dropped. A search at a record
+  // time reads one place and takes no live source: the picks wait for the time to clear.
+  const kept = knownAsOf ? here : selection;
+  if (picked.org !== org || kept.length !== picked.sources.length) setPicked({ org, sources: kept });
   const live = knownAsOf ? [] : selection;
   const searching = useRef<AbortController | null>(null);
   // The places the hits on screen were searched in.
@@ -252,6 +256,8 @@ export function LibraryPassages({
     // other places would read as these places' answer, so they go.
     parked.current = waiting || !!unavailable;
     setBusy(!unavailable);
+    // A parked search sends nothing yet.
+    setLiveBusy(!parked.current && live.length > 0);
     setError(unavailable ?? null);
     if (parked.current) {
       setAnswer(null);
@@ -267,7 +273,6 @@ export function LibraryPassages({
     searchedFor.current = placesKey;
     const ctrl = new AbortController();
     searching.current = ctrl;
-    setLiveBusy(live.length > 0);
     try {
       const found = live.length
         ? await searchKnowledgeLive(identity, q, topK, {
@@ -460,7 +465,7 @@ export function LibraryPassages({
             places={[home, ...namespaces]}
             placeLabel={placeLabel}
             picked={selection}
-            onChange={setPicked}
+            onChange={(sources) => setPicked({ org, sources })}
           />
         )}
         {error && <Alert role="alert" state="danger" text={error} />}

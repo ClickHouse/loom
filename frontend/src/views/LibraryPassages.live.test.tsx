@@ -367,6 +367,55 @@ describe("LibraryPassages live sources", () => {
     expect(outcomes()).toEqual(["wiki in docs: searched, 0 hits"]);
   });
 
+  // Fails when a search parked until its places are read keeps the line of the live
+  // search before it: no live request is out.
+  it("a search waiting for its places does not say it is searching live sources", async () => {
+    sourcesIn({ docs: [source("wiki")] });
+    vi.mocked(searchKnowledgeLive).mockResolvedValue({ results: [], live: live([outcome("wiki", "searched")]) });
+    const { user, again } = open();
+    await user.click(await box("wiki in docs"));
+    await find(user);
+    await screen.findByRole("region", { name: "Live sources" });
+    again({ namespaces: ["team"], everywhere: true, waiting: true });
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Live sources" })).toBeNull());
+    expect(screen.getByRole("button", { name: "Find" })).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).not.toHaveTextContent("Searching live sources");
+    expect(searchKnowledgeLive).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when the sources picked in one org are sent with the search that runs again in
+  // another org whose place has the same name.
+  it("sends no source picked in another org", async () => {
+    sourcesIn({ docs: [source("wiki")] });
+    const { user, again } = open();
+    await user.click(await box("wiki in docs"));
+    await find(user);
+    await waitFor(() => expect(searchKnowledgeLive).toHaveBeenCalledTimes(1));
+    again({ identity: { org: "other", namespace: "docs" } });
+    await waitFor(() => expect(searchKnowledge).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(searchKnowledge).mock.calls[0][0]).toEqual({ org: "other", namespace: "docs" });
+    expect(searchKnowledgeLive).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(vi.mocked(listKnowledgeSources).mock.calls.at(-1)?.[0].org).toBe("other"));
+    expect(await box("wiki in docs")).not.toBeChecked();
+  });
+
+  // Fails when setting a record time deletes the sources picked in other places: the
+  // search at that time reads one place, and the picks return with the places.
+  it("keeps the picks while a record time is set", async () => {
+    sourcesIn({ docs: [source("wiki")], team: [source("drive", { kind: "gdrive" })] });
+    const { user, again } = open({ namespaces: ["team"], everywhere: true });
+    await user.click(await box("drive in team"));
+    await user.click(await box("wiki in docs"));
+    again({ namespaces: [], everywhere: false, knownAsOf: "2031-01-01T00:00:00Z" });
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    again({ namespaces: ["team"], everywhere: true, knownAsOf: null });
+    expect(await box("drive in team")).toBeChecked();
+    expect(await box("wiki in docs")).toBeChecked();
+    await find(user);
+    await waitFor(() => expect(searchKnowledgeLive).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(searchKnowledgeLive).mock.calls[0][3].liveSources.map((s) => s.name)).toEqual(["drive", "wiki"]);
+  });
+
   it("offers no live source for a search at a record time", async () => {
     sourcesIn({ docs: [source("wiki")] });
     const { user, again } = open();
