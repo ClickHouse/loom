@@ -926,24 +926,27 @@ async def test_an_idp_redeem_walks_past_a_name_holding_data_with_no_account(
     assert cell_writes.admins == {("acme", f"{_base()}-2"): True}
 
 
-async def test_an_idp_redeem_walks_past_a_name_a_sign_up_refuses(
+async def test_an_idp_redeem_takes_a_name_a_sign_up_refuses_as_jit_does(
     directory: _Directory, cell_writes: _Cell, identities: _Accounts, names: _Names
 ) -> None:
-    # A grant to the email's future SSO subject, made before it ever signed in.
+    # A grant to the email's future SSO subject, made before it ever signed in: JIT
+    # takes the name with it, and so does the redeem, at the walk and under the claims.
     names.empowered.add(("acme", _base()))
     page = await _idp_redeem(directory)
     assert page.status_code == 200, page.body
     [account] = cell_writes.accounts
-    assert account["subject"] == f"{_base()}-2"
-    assert cell_writes.admins == {("acme", f"{_base()}-2"): True}
+    assert account["subject"] == _base()
+    assert cell_writes.admins == {("acme", _base()): True}
 
 
+@pytest.mark.parametrize("taken_by", ["data", "admin_row"])
 async def test_an_idp_redeem_whose_name_is_taken_after_the_walk_spends_nothing(
     directory: _Directory,
     cell_writes: _Cell,
     identities: _Accounts,
     names: _Names,
     monkeypatch: pytest.MonkeyPatch,
+    taken_by: str,
 ) -> None:
     from server.auth import jit
 
@@ -951,7 +954,10 @@ async def test_an_idp_redeem_whose_name_is_taken_after_the_walk_spends_nothing(
 
     async def _taken_after_the_walk(org: str, ident: str, base: str, **kw: Any) -> Any:
         found, name = await walk(org, ident, base, **kw)
-        names.taken.add((org, name))
+        if taken_by == "data":
+            names.taken.add((org, name))
+        else:
+            cell_writes.admins[(org, name)] = True
         return found, name
 
     monkeypatch.setattr(jit, "free_name", _taken_after_the_walk)

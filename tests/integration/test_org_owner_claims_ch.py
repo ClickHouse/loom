@@ -281,9 +281,9 @@ async def test_jit_and_an_idp_redeem_walk_past_a_live_admin_row_with_no_account(
     assert roles == ["org_admin"]
 
 
-async def test_an_idp_redeem_walks_past_a_name_holding_a_grant(ch: Any) -> None:
+async def test_an_idp_redeem_takes_a_name_holding_a_grant_as_jit_does(ch: Any) -> None:
     """A grant made to the email's SSO subject before it ever signed in: a sign-up refuses
-    the name, so the redeem makes the next one."""
+    the name, but JIT takes it with the grant, and so does the redeem."""
     org = unique_org("granted")
     email = f"ann-{uuid.uuid4().hex[:8]}@example.test"
     base = jit.account_name(email)
@@ -297,5 +297,5 @@ async def test_an_idp_redeem_walks_past_a_name_holding_a_grant(ch: Any) -> None:
     pending = {"org": org, "claim": made.owner_claim, "claim_email": ""}
     page = await org_claims.finish_oidc(pending, email, "")
     assert page.status_code == 200, page.body
-    assert await org_admins.is_admin(org, f"{base}-2")
-    assert await jit.registry_row(org, base) is None
+    assert await org_admins.is_admin(org, base)
+    assert jit.is_their_account(await jit.registry_row(org, base), email)

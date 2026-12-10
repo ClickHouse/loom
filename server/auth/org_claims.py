@@ -466,19 +466,6 @@ async def _account_exists(org: str, namespace: str) -> bool:
         return row is not None or await directory().in_use(org, namespace, ch=ch)
 
 
-async def _name_refused(org: str, namespace: str) -> bool:
-    """Whether an IdP redeem refuses `namespace` for a new account: a name that
-    `refuse_empowered` refuses or that holds data."""
-    from server.auth.self_signup import refuse_empowered
-    from server.core.ch import get_client
-
-    try:
-        await refuse_empowered(get_client(), org, namespace)
-    except HTTPException:
-        return True
-    return await _account_exists(org, namespace)
-
-
 def _no_free_name() -> Response:
     """An IdP redeem's refusal when the names JIT would give the email are in use."""
     return _page(
@@ -506,7 +493,7 @@ async def _redeem_new_account(
     under the claims self-signup holds on the name, the account and the email, so a sign-up
     or a JIT sign-in of the same name or email cannot pass the same checks meanwhile.
     Nothing is spent when a check refuses."""
-    from server.auth.jit import accounts_naming
+    from server.auth.jit import accounts_naming, admin_row_live
     from server.auth.self_signup import email_in_use, refuse_empowered, signup_claims
     from server.core.ch import get_client
 
@@ -518,8 +505,9 @@ async def _redeem_new_account(
                 # since `finish_oidc` read shows here, and the retry binds it.
                 if any(a["active"] for a in await accounts_naming(org, contact_email)):
                     return _try_again(nothing_spent=True)
-                if await _name_refused(org, namespace):
-                    # Taken since the walk, which passes it on the retry.
+                # Taken since the walk, which passes it on the retry. No `refuse_empowered`:
+                # as under JIT, a grant on the email's own name is the person's.
+                if await admin_row_live(org, namespace) or await _account_exists(org, namespace):
                     return _try_again(nothing_spent=True)
                 return await _redeem(found, claim, email, namespace, contact_email, "")
             ch = get_client()
@@ -652,9 +640,9 @@ async def _ungrant(org: str, subject: str) -> None:
 async def finish_oidc(pending: dict[str, Any], email: str, upstream: str) -> Response:
     """The IdP vouched for `email` in a redeem the claim landing started. The email's one SSO
     account in the claim's org becomes an org admin; an email with no account in the org
-    gets a new SSO account there, named as JIT names one but past any name a sign-up would
-    refuse; an email that reaches anything else is refused (one email signs in to one
-    account). The IdP's refresh token is not kept."""
+    gets a new SSO account there, named as JIT names one; an email that reaches anything
+    else is refused (one email signs in to one account). The IdP's refresh token is not
+    kept."""
     from server.auth import oidc
     from server.auth.login import SignInUnavailable
 
@@ -727,8 +715,8 @@ async def _redeem_for_email(
             "another email. Nothing was spent: the claim still works.</p>",
             409,
         )
-    # The walk passes every name `_redeem_new_account` would refuse.
-    held = functools.partial(_name_refused, org)
+    # `_redeem_new_account` refuses a name holding data with no registry row too.
+    held = functools.partial(_account_exists, org)
     walked, name = await jit.free_name(org, ident, jit.account_name(ident), held=held)
     if walked is jit.Name.THEIRS:
         return _try_again(nothing_spent=True)  # as above, written since the accounts read

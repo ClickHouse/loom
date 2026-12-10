@@ -249,7 +249,7 @@ async def free_name(
     for ns in itertools.chain(predictable, random_names):
         row = await registry_row(org, ns)
         if row is None:
-            if not await _admin_row_live(org, ns) and not (held and await held(ns)):
+            if not await admin_row_live(org, ns) and not (held and await held(ns)):
                 return Name.FREE, ns
         elif is_their_account(row, ident):
             return Name.THEIRS, ns
@@ -262,7 +262,7 @@ def is_their_account(row: dict[str, Any] | None, ident: str) -> bool:
     return row is not None and bool(row["active"] and row["sso"]) and row["contact_email"] == ident
 
 
-async def _admin_row_live(org: str, namespace: str) -> bool:
+async def admin_row_live(org: str, namespace: str) -> bool:
     """Whether a live org admin row names `namespace`, read as of every write
     that landed. A redeem whose account write failed can leave one with no
     account (`org_claims._ungrant`)."""
