@@ -44,7 +44,7 @@ async def main():
     ch = get_client()
     await ch.connect()
     set_query_tag(sys.argv[1])
-    rows = await find_embedding_stubs(batch_size=100, max_attempts=5, ch=ch)
+    rows = await find_embedding_stubs(batch_size=100, max_attempts=5, exclude_orgs=(), ch=ch)
     print(json.dumps(sorted(r["memory_key"] for r in rows)))
 
 asyncio.run(main())
@@ -120,7 +120,7 @@ def _stubs(ch: Any, env: dict[str, str], tag: str) -> list[str]:
 
 def _stub_rows_read(ch: Any, tag: str) -> int:
     """read_rows of the stub read's first, whole-table statement."""
-    ch.command("SYSTEM FLUSH LOGS")
+    ch.command("SYSTEM FLUSH LOGS query_log")
     rows = ch.query(
         "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' "
         "AND startsWith(log_comment, {t:String}) AND query LIKE '%PREWHERE embedding_dim = 0%'",
