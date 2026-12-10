@@ -1546,9 +1546,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
     to a run). The gate covers the roll forward only: after a rollback the rules stay stored, nothing reads
     them, and a namespace erasure N-1 runs leaves the rules stored in the erased
     namespace or reading from it (names, typed conditions and the owner's subject, no
-    memory value) until the erasure is run again on N. A condition a later build adds
-    makes a rule unreadable on this build, never wider: `list` serves it with
-    `readable: false` and `run` answers 422 before it reads a memory
+    memory value) until the erasure is run again on N. A condition a later build adds,
+    such as `served_to`, makes a rule unreadable on this build, never wider: `list`
+    serves it with `readable: false` and `run` answers 422 before it reads a memory
     ([copy rules](copy-rules.md#rolling-upgrades)).
     `tests/unit/test_copy_rule_ops.py` checks N's side, and the mixed-version gate does
     not check this rule.
