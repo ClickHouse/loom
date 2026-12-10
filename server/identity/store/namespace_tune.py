@@ -1,10 +1,11 @@
 """The reads behind `namespace.tune`: which agents write a namespace and which of them
-through extraction, how its keys are laid out, which plain tags it uses and their
-spellings, and the rows a draft cites.
+through extraction, how its keys are laid out, which plain tags and relation verbs it
+uses and their spellings, its most connected entities, and the rows a draft cites.
 
-Every statement filters on (org, namespace), the prefix of `loom.memory`'s sort key,
-takes the caller's read `scope`, and reads no value. A tag or key the caller names is
-bound, never formatted into SQL.
+Every statement filters on (org, namespace), the prefix of each table's sort key, and
+reads no value. A read of `loom.memory` takes the caller's read `scope`; the entity
+graph's tables have none, and `namespace.tune` runs only on a token for the whole
+namespace. A tag, key or entity the caller names is bound, never formatted into SQL.
 """
 
 from __future__ import annotations
@@ -227,3 +228,89 @@ async def tagged_in_other_categories(
         params=params,
     )
     return int(row["rows"]) if row else 0
+
+
+async def relation_verbs(
+    org: str,
+    namespace: str,
+    *,
+    scope: ReadFilters,
+    min_rows: int,
+    name_pattern: str,
+    per: int,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """(relation, memories, triples, samples): the relations extraction stated in the live
+    revisions of the namespace's rows, each on at least `min_rows` memories and `min_rows`
+    distinct (subject, object) pairs and matching `name_pattern`, most memories first, with
+    up to `per` of its rows by identity. Inferred triples are not counted."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "min": int(min_rows),
+        "pattern": name_pattern,
+        "per": int(per),
+        "lim": int(limit),
+    }
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT t.relation AS relation, uniqExact(t.memory_id) AS memories,
+               uniqExact(t.subject, t.object) AS triples,
+               groupUniqArray({{per:UInt32}})(
+                   tuple(m.agent, m.user_id, m.session_id, m.memory_key)) AS samples
+        FROM loom.entity_triple_rows AS t
+        INNER JOIN (SELECT memory_id, content_sha256, {_IDENTITY}
+                    {_LIVE}{scope_and(scope, params)}) AS m
+            ON t.memory_id = m.memory_id AND t.content_sha256 = m.content_sha256
+        WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}} AND NOT t.inferred
+        GROUP BY relation
+        HAVING memories >= {{min:UInt32}} AND triples >= {{min:UInt32}}
+           AND match(relation, {{pattern:String}})
+        ORDER BY memories DESC, relation LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+
+
+async def untyped_entities(
+    org: str, namespace: str, types: Sequence[str], *, limit: int, ch: _CHClient | None = None
+) -> list[str]:
+    """The namespace's most connected entities (by co-occurrence degree) that no row
+    labels with one of `types`, up to `limit`."""
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT entity, sum(degree) AS degree
+        FROM loom.entity_degree
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND entity NOT IN (
+              SELECT entity FROM loom.entity_type_rows
+              WHERE org = {org:String} AND namespace = {ns:String}
+                AND entity_type IN {types:Array(String)})
+        GROUP BY entity ORDER BY degree DESC, entity LIMIT {lim:UInt32}
+        """,
+        params={"org": org, "ns": namespace, "types": list(types), "lim": int(limit)},
+    )
+    return [str(r["entity"]) for r in rows]
+
+
+async def relation_profiles(
+    org: str, namespace: str, entities: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """(entity, relation, role, n): the three relations each of `entities` takes part in
+    most often in stated triples, `role` being `subject` or `object`."""
+    return await (ch or _default_client()).query_all(
+        """
+        SELECT entity, relation, role, count() AS n FROM (
+            SELECT subject AS entity, relation, 'subject' AS role FROM loom.entity_triple_rows
+            WHERE org = {org:String} AND namespace = {ns:String} AND NOT inferred
+              AND subject IN {ents:Array(String)}
+            UNION ALL
+            SELECT object AS entity, relation, 'object' AS role FROM loom.entity_triple_rows
+            WHERE org = {org:String} AND namespace = {ns:String} AND NOT inferred
+              AND object IN {ents:Array(String)})
+        GROUP BY entity, relation, role
+        ORDER BY entity, n DESC, relation, role LIMIT 3 BY entity
+        """,
+        params={"org": org, "ns": namespace, "ents": list(entities)},
+    )

@@ -14,6 +14,7 @@ const TARGET_LABEL: Record<TuneTarget, string> = {
   "extraction_instructions.request": "Extraction instructions (per request)",
   "namespace.category": "Category",
   "namespace.guide": "Namespace guide",
+  "namespace.ontology": "Ontology (entity type or relation verb)",
   "settings.knowledge_chunking": "Chunk size and stride (deployment setting)",
   "settings.document_extractors_json": "Extractor routes (deployment setting)",
 };

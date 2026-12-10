@@ -10,7 +10,9 @@ keep working for, the agents whose future memories it shapes, and the ordinary w
 that would apply it with the guard that write has. Nothing is applied, and every draft
 is built here from fixed templates: a tag or key prefix from the rows is used only when
 it is a plain name (`_NAME`), so stored text can never choose a target, an op or an
-argument other than the name it is. No model is called.
+argument other than the name it is. No model is called, except for the entity types an
+admin asks for (`server.identity.app.namespace_tune_ontology`, which also drafts the
+relation verbs).
 
 The document drafts (the chunk size and stride, an extractor route per format) come from
 `server.knowledge.app.tune`, which cuts a sample of the documents again in process.
@@ -784,6 +786,10 @@ async def _tune(input: NamespaceTuneInput, run: TuneRun) -> NamespaceTuneOutput:
     out.proposals += drafts.categories
     if drafts.guide is not None:
         out.proposals.append(drafts.guide)
+    # Imported here: the ontology drafts build on this module's run and names.
+    from server.identity.app.namespace_tune_ontology import ontology_drafts
+
+    out.proposals += await ontology_drafts(run, out, (agents, agents_total))
     documents = await run.guarded(
         "documents",
         lambda: document_drafts(input, run.guarded, run.skipped),

@@ -144,6 +144,7 @@ export type TuneTarget =
   | "extraction_instructions.request"
   | "namespace.category"
   | "namespace.guide"
+  | "namespace.ontology"
   | "settings.knowledge_chunking"
   | "settings.document_extractors_json";
 
@@ -193,6 +194,9 @@ export interface TuneProposal {
   apply: TuneApply;
   /** Further writes the change needs, in order after `apply`. */
   apply_also?: TuneApply[];
+  /** For an ontology draft, the write that declines it: the name registered as tombstoned,
+   *  which no later draft proposes again; absent or null for other drafts. */
+  reject?: TuneApply | null;
   /** The deterministic before/after a chunking draft rests on; null for other drafts. */
   preview?: { before: ChunkStats; after: ChunkStats } | null;
   limits: string;
@@ -272,6 +276,12 @@ export async function tuneNamespace(scope: Scope, opts: RequestOpts = {}): Promi
     { org: scope.org, namespace: scope.namespace, ...TUNE_INPUTS },
     opts.signal,
   );
+}
+
+/** An ontology draft's own write, its `apply` (accepted) or its `reject` (tombstoned), sent
+ *  as namespace.tune drafted it to POST /v1/namespace.register_ontology, an admin's op. */
+export async function decideOntologyDraft(write: TuneApply): Promise<{ registered: boolean }> {
+  return post("/v1/namespace.register_ontology", write.args);
 }
 
 // ===== namespace.tune_apply (server/identity/api/models_namespace_tune.py) =====

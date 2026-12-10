@@ -364,7 +364,7 @@ module ClickHouse
         "namespace.snapshot" => OpSpec.new("namespace.snapshot", "namespace", "snapshot", true, false, "admin", "experimental", %w[org namespace include_embeddings include_audit_tail_n].freeze, %w[org namespace].freeze),
         "namespace.summary" => OpSpec.new("namespace.summary", "namespace", "summary", true, true, "viewer", "stable", %w[org namespace top_entities_limit activity_seconds].freeze, %w[org namespace].freeze),
         "namespace.taxonomy" => OpSpec.new("namespace.taxonomy", "namespace", "taxonomy", true, true, "viewer", "stable", %w[org namespace top_n_tags top_n_entities top_n_communities].freeze, %w[org namespace].freeze),
-        "namespace.tune" => OpSpec.new("namespace.tune", "namespace", "tune", true, true, "viewer", "experimental", %w[org namespace window_seconds sample_limit min_rows max_category_proposals].freeze, %w[org namespace].freeze),
+        "namespace.tune" => OpSpec.new("namespace.tune", "namespace", "tune", true, true, "viewer", "experimental", %w[org namespace window_seconds sample_limit min_rows max_category_proposals max_ontology_proposals draft_entity_types].freeze, %w[org namespace].freeze),
         "namespace.tune_apply" => OpSpec.new("namespace.tune_apply", "namespace", "tune_apply", true, false, "writer", "experimental", %w[org namespace proposals min_rows max_category_proposals].freeze, %w[org namespace proposals].freeze),
         "namespace.validate" => OpSpec.new("namespace.validate", "namespace", "validate", true, true, "viewer", "stable", %w[org namespace sample_limit conflict_age_seconds confidence_floor embed_grace_seconds strict keys].freeze, %w[org namespace].freeze),
         "namespace.worklist" => OpSpec.new("namespace.worklist", "namespace", "worklist", true, true, "viewer", "experimental", %w[org namespace window_days limit kinds].freeze, %w[org namespace].freeze),
@@ -2931,7 +2931,7 @@ module ClickHouse
         end
 
         # `namespace.tune` (viewer, read-only, experimental).
-        # Draft changes to a namespace's extraction rules, categories and guide from what
+        # Draft changes to a namespace's extraction rules, categories, guide and ontology
         # Required: org, namespace.
         def tune(body = nil, request_options: nil, **fields)
           call_op("namespace.tune", body, fields, request_options)

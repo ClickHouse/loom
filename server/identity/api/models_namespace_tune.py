@@ -19,21 +19,23 @@ from server.identity.api.models_findings import FindingEvidence
 # overrides every other instruction and turns off extraction's recovery passes, so it is
 # never a draft's target. Documents are cut and routed by deployment settings, the only
 # place either lives: the chunk size and stride (live, set by a platform admin) and the
-# extractor routes (read at startup).
+# extractor routes (read at startup). The entity types and relation verbs extraction
+# offers are the namespace's accepted ontology entries.
 TuneTarget = Literal[
     "extraction_instructions.request",
     "namespace.category",
     "namespace.guide",
+    "namespace.ontology",
     "settings.knowledge_chunking",
     "settings.document_extractors_json",
 ]
 
 
 class NamespaceTuneInput(BaseModel):
-    """Draft changes to a namespace's extraction rules, categories and guide from what
-    its rows and the audit show, and to the chunking and extractor settings from what its
-    documents show. Read-only: nothing is changed, and each draft names the write that
-    would apply it for a person to approve."""
+    """Draft changes to a namespace's extraction rules, categories, guide and ontology
+    from what its rows, its entity graph and the audit show, and to the chunking and
+    extractor settings from what its documents show. Read-only: nothing is changed, and
+    each draft names the write that would apply it for a person to approve."""
 
     org: str
     namespace: str
@@ -44,10 +46,17 @@ class NamespaceTuneInput(BaseModel):
     sample_limit: int = Field(default=5, ge=1, le=20)
     # A tag or key prefix on at least this many live rows is drafted: a tag with no
     # category of its name as a category, a prefix the guide does not name into the
-    # guide (default 5).
+    # guide. So is a relation verb on this many memories and distinct facts, and an
+    # entity type the model gives this many members (default 5).
     min_rows: int = Field(default=5, ge=2, le=10_000)
     # Category drafts returned, most used tags first, 0 to 20 (default 5).
     max_category_proposals: int = Field(default=5, ge=0, le=20)
+    # Ontology drafts returned of each kind, relation verbs on the most memories first,
+    # 0 to 10 (default 5).
+    max_ontology_proposals: int = Field(default=5, ge=0, le=10)
+    # Also draft entity types: one model call over the namespace's most connected
+    # entities, for an admin of the namespace, under its spend cap (default false).
+    draft_entity_types: bool = False
 
 
 class TuneApply(BaseModel):
@@ -183,6 +192,9 @@ class TuneProposal(BaseModel):
     apply: TuneApply
     # Further writes the change needs, in order after `apply`.
     apply_also: list[TuneApply] = Field(default_factory=list)
+    # The write that declines the draft, for an ontology draft: the same name registered
+    # as tombstoned, which no later draft proposes again; null for other drafts.
+    reject: TuneApply | None = None
     # The deterministic before/after a chunking draft rests on; null for other drafts.
     preview: ChunkingPreview | None = None
     # What the proposal does not account for.
@@ -196,8 +208,8 @@ class NamespaceTuneOutput(BaseModel):
     namespace: str
     # When the drafts were read (UTC).
     computed_at: datetime
-    # The drafts, extraction instructions first, then categories, the guide, chunking and
-    # extractor routes.
+    # The drafts, extraction instructions first, then categories, the guide, ontology
+    # entries, chunking and extractor routes.
     proposals: list[TuneProposal] = Field(default_factory=list)
     # The guide's current revision (0: none written), which a guide draft's
     # `expected_revision` carries; None when the guide could not be read.
@@ -217,8 +229,8 @@ class NamespaceTuneOutput(BaseModel):
     # Sections that drafted nothing, as "section: reason": a read that failed, or evidence
     # that rules the draft out. A skipped section is not the same as nothing to draft.
     skipped: list[str] = Field(default_factory=list)
-    # Proposals use no model: every draft is built from the rows, the documents, the
-    # audit and the current settings.
+    # True when `draft_entity_types` called the model. Every other draft is built from
+    # the rows, the documents, the audit and the current settings, with no model.
     model_used: bool = False
 
 

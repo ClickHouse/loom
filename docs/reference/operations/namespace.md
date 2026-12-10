@@ -649,7 +649,7 @@ The de-facto taxonomy of a namespace — tags + entities across its memories.
 
 ## `namespace.tune`
 
-Draft changes to a namespace's extraction rules, categories and guide from what its rows and the audit show, and to the chunking and extractor settings from what its documents show.
+Draft changes to a namespace's extraction rules, categories, guide and ontology from what its rows, its entity graph and the audit show, and to the chunking and extractor settings from what its…
 
 `POST /v1/namespace.tune` · MCP `loom_namespace_tune` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -659,22 +659,24 @@ Draft changes to a namespace's extraction rules, categories and guide from what 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `window_seconds` | `int` | `604800` | Ledger window the audit's usage checks cover, in seconds (default 7 days, 1 hour to 90 days). |
 | `sample_limit` | `int` | `5` | Supporting rows cited per proposal, 1 to 20 (default 5). |
-| `min_rows` | `int` | `5` | A tag or key prefix on at least this many live rows is drafted: a tag with no category of its name as a category, a prefix the guide does not name into the guide (default 5). |
+| `min_rows` | `int` | `5` | A tag or key prefix on at least this many live rows is drafted: a tag with no category of its name as a category, a prefix the guide does not name into the guide. |
 | `max_category_proposals` | `int` | `5` | Category drafts returned, most used tags first, 0 to 20 (default 5). |
+| `max_ontology_proposals` | `int` | `5` | Ontology drafts returned of each kind, relation verbs on the most memories first, 0 to 10 (default 5). |
+| `draft_entity_types` | `bool` | `False` | Also draft entity types: one model call over the namespace's most connected entities, for an admin of the namespace, under its spend cap (default false). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
 | `computed_at` | `datetime` | When the drafts were read (UTC). |
-| `proposals` | `list[TuneProposal]` | The drafts, extraction instructions first, then categories, the guide, chunking and extractor routes. |
+| `proposals` | `list[TuneProposal]` | The drafts, extraction instructions first, then categories, the guide, ontology entries, chunking and extractor routes. |
 | `guide_revision` | `int \| None` | The guide's current revision (0: none written), which a guide draft's `expected_revision` carries; None when the guide could not be read. |
 | `categories_registered` | `int \| None` | Categories registered in the namespace now; None when they could not be read. |
 | `extraction_policy` | `str \| None` | The operator extraction policy the namespace's extractions run under (the org's, then the namespace's), for the org's admin or an admin of the namespace; None otherwise. |
 | `extraction_policy_unavailable` | `str` | Why `extraction_policy` is None, or "". |
 | `chunking` | `ChunkingSample \| None` | The namespace's documents re-chunked at the current values, the evidence a chunking draft is judged on; null when the namespace has no live document or the sample could not be read. |
 | `skipped` | `list[str]` | Sections that drafted nothing, as "section: reason": a read that failed, or evidence that rules the draft out. |
-| `model_used` | `bool` | Proposals use no model: every draft is built from the rows, the documents, the audit and the current settings. |
+| `model_used` | `bool` | True when `draft_entity_types` called the model. |
 
 ## `namespace.tune_apply`
 

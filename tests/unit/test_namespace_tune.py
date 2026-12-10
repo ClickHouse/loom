@@ -236,6 +236,15 @@ class World:
 
         # The document drafts are test_namespace_tune_documents.py's.
         monkeypatch.setattr(tune, "document_drafts", no_documents)
+        # And the ontology drafts test_namespace_tune_ontology.py's: none here.
+        from server.identity.app import namespace_tune_ontology
+
+        monkeypatch.setattr(
+            namespace_tune_ontology,
+            "handle_namespace_list_ontology",
+            reader("ontology", lambda: SimpleNamespace(entries=[])),
+        )
+        monkeypatch.setattr(tune.store, "relation_verbs", reader("ontology.verbs", []))
 
 
 @pytest.fixture

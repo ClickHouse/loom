@@ -508,3 +508,75 @@ describe("the tune card's apply", () => {
     expect(sentTo(APPLY)[1].key).not.toBe(sentTo(APPLY)[0].key);
   });
 });
+
+describe("the tune card's ontology drafts", () => {
+  const register = (status: string) => ({
+    op: "namespace.register_ontology",
+    via: "op" as const,
+    args: { org: "dev", namespace: "team", kind: "relation_verb", name: "depends_on", description: "", status },
+    args_complete: true,
+    required_role: "admin",
+    guard: "None.",
+  });
+  const VERB = draft({
+    id: "eeeeeeeeeeeeeee1",
+    target: "namespace.ontology",
+    title: "Accept the relation verb depends_on",
+    proposed: "depends_on",
+    apply: register("accepted"),
+    reject: register("tombstoned"),
+  });
+  const REGISTER = "/v1/namespace.register_ontology";
+
+  beforeEach(() => {
+    serve["/v1/namespace.tune"] = () => ({ ...TUNE, proposals: [VERB] });
+    serve[REGISTER] = () => ({ registered: true });
+    useStore.setState({ myNamespaces: [row("admin")] });
+    resetNamespaceRoleCache();
+  });
+
+  it("accepts a draft with its own write, and has no tick box", async () => {
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    expect(within(item).queryByRole("checkbox")).toBeNull();
+    await userEvent.click(within(item).getByRole("button", { name: "Accept depends_on" }));
+    expect(await within(item).findByText("Accepted")).toBeInTheDocument();
+    expect(sentTo(REGISTER).map((c) => c.body)).toEqual([{ ...VERB.apply.args, consumer: "loom-ui" }]);
+    expect(within(item).queryByRole("button", { name: "Reject depends_on" })).toBeNull();
+    expect(await axeViolations(card)).toEqual([]);
+  });
+
+  it("rejects a draft with its tombstone write", async () => {
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    await userEvent.click(within(item).getByRole("button", { name: "Reject depends_on" }));
+    expect(await within(item).findByText("Rejected")).toBeInTheDocument();
+    expect(sentTo(REGISTER).map((c) => c.body)).toEqual([{ ...VERB.reject?.args, consumer: "loom-ui" }]);
+  });
+
+  it("keeps both buttons when the write fails", async () => {
+    serve[REGISTER] = () => {
+      throw new Error("connection lost");
+    };
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    await userEvent.click(within(item).getByRole("button", { name: "Accept depends_on" }));
+    expect(await screen.findByText(/^Accepting the draft failed/)).toBeInTheDocument();
+    expect(within(item).getByRole("button", { name: "Accept depends_on" })).toBeEnabled();
+    expect(within(item).queryByText("Accepted")).toBeNull();
+  });
+
+  it("a caller below admin can neither accept nor reject", async () => {
+    useStore.setState({ myNamespaces: [row("writer")] });
+    resetNamespaceRoleCache();
+    const card = await openTune();
+    const item = draftOf(card, VERB);
+    for (const name of ["Accept depends_on", "Reject depends_on"]) {
+      const button = within(item).getByRole("button", { name });
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).toHaveAccessibleDescription(/^Needs admin on .+/);
+      await userEvent.click(button);
+    }
+    expect(sentTo(REGISTER)).toEqual([]);
+  });
+});

@@ -723,7 +723,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                                                                       |
 | `namespace.audit`                                                                              | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn, more vector rows than the scan ceiling. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
 | `memory.inspect`                                                                               | One user, agent or session: its own rows apart from the rest of the namespace, its calls in a window, and the guide, categories and extraction policy that create its memories ([below](#inspecting-one-user-agent-or-session)).                                                                                                                                                                                                                                                                                   |
-| `namespace.tune`                                                                               | Drafts of changes to the extraction rules, categories and guide that create the namespace's memories and to the chunking and extractor settings for its documents, each with its evidence and the write that would apply it; nothing is applied ([below](#drafting-changes-to-how-memories-are-made)).                                                                                                                                                                                                             |
+| `namespace.tune`                                                                               | Drafts of changes to the extraction rules, categories, guide and ontology that create the namespace's memories and to the chunking and extractor settings for its documents, each with its evidence and the write that would apply it; nothing is applied ([below](#drafting-changes-to-how-memories-are-made)).                                                                                                                                                                                                   |
 | `namespace.taxonomy`                                                                           | The live vocabulary: top tags, entities, memory types and communities.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `agents.connected`                                                                             | The agents active in a window (default 24 hours): last and first seen, ops, namespaces touched and cost per agent. Answers "is my client actually talking to Loom?"                                                                                                                                                                                                                                                                                                                                                |
 
@@ -1242,14 +1242,17 @@ are refused. It changes nothing it reads and gives no recall credit. Like
 ## Drafting changes to how memories are made
 
 `namespace.tune` (viewer) reads the namespace's audit, its tags and key layout, its
-registered categories, its guide and, for the org's admin or an admin of the namespace,
-the operator extraction policy in force, and drafts changes to the settings that create its memories. It reads the whole
-namespace, not one user, agent or session (`memory.inspect` shows one), applies nothing
-and calls no model. Each proposal names:
+registered categories, its guide, its ontology and entity graph and, for the org's admin
+or an admin of the namespace, the operator extraction policy in force, and drafts changes
+to the settings that create its memories. It reads the whole namespace, not one user,
+agent or session (`memory.inspect` shows one), and applies nothing. It calls no model,
+except for the entity types an admin asks for ([ontology drafts](#ontology-drafts)), and
+`model_used` says when it did. Each proposal names:
 
 - **`target`**: the setting it changes. `extraction_instructions.request` (the
   instructions a `memory.set_from_messages` request sends; no user, agent or session
-  setting stores them), `namespace.category`, `namespace.guide`, or for documents
+  setting stores them), `namespace.category`, `namespace.guide`, `namespace.ontology`
+  ([below](#ontology-drafts)), or for documents
   `settings.knowledge_chunking` and `settings.document_extractors_json`
   ([below](#document-drafts)). Extraction rules are
   never drafted as the operator extraction policy: a policy in force overrides every
@@ -1320,14 +1323,14 @@ still proposes, through the draft's own op (`namespace.guide_set`,
 `namespace.register_category`) with the arguments and the guard it computed. `results`
 holds one entry per proposal, in the order sent:
 
-| `status`         | Meaning                                                                                                                                                                                                           |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied`        | The draft's write ran. A guide draft answers the new `revision` and its `undo`.                                                                                                                                   |
-| `noop`           | The namespace already holds what the draft sets.                                                                                                                                                                  |
-| `refused`        | `code` is `PRECONDITION_FAILED`: the guide is at another revision than the draft was read at, or a category of that name was registered after the drafts were read. Read the drafts again.                        |
-| `not_proposed`   | No draft of this target has this id now: the guide, the tags or the key layout changed, or the draft is applied already.                                                                                          |
-| `not_applicable` | The target is not applied here, and no read is made for it: extraction instructions go with each writer's own requests, and the two deployment settings keep their own route. `detail` says where it is applied.  |
-| `failed`         | A read the target's drafts depend on failed (`detail` names it as `skipped` does), or the write raised (`code` and `detail` carry its error code and message, or the error's kind and the request id to look up). |
+| `status`         | Meaning                                                                                                                                                                                                                                                                                            |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`        | The draft's write ran. A guide draft answers the new `revision` and its `undo`.                                                                                                                                                                                                                    |
+| `noop`           | The namespace already holds what the draft sets.                                                                                                                                                                                                                                                   |
+| `refused`        | `code` is `PRECONDITION_FAILED`: the guide is at another revision than the draft was read at, or a category of that name was registered after the drafts were read. Read the drafts again.                                                                                                         |
+| `not_proposed`   | No draft of this target has this id now: the guide, the tags or the key layout changed, or the draft is applied already.                                                                                                                                                                           |
+| `not_applicable` | The target is not applied here, and no read is made for it: extraction instructions go with each writer's own requests, an admin accepts or rejects an ontology draft with `namespace.register_ontology`, and the two deployment settings keep their own route. `detail` says where it is applied. |
+| `failed`         | A read the target's drafts depend on failed (`detail` names it as `skipped` does), or the write raised (`code` and `detail` carry its error code and message, or the error's kind and the request id to look up).                                                                                  |
 
 One proposal's status never stops the next, nothing is rolled back, and the answer counts
 each status. `revision` is the guide's revision after the proposal whenever the guide's
@@ -1349,6 +1352,37 @@ removed.
 A repeat under the same `Idempotency-Key` answers the stored answer and writes nothing. A
 repeat without one finds each applied draft no longer proposed, or refused by its guard,
 and writes nothing either.
+
+### Ontology drafts
+
+The entity types and relation verbs extraction is offered are the namespace's accepted
+ontology entries ([entity types](entity-graph.md#entity-types)). `namespace.tune` drafts
+them as `namespace.ontology` proposals, at most `max_ontology_proposals` of each kind
+(default 5). A drafted name is one no entry of the namespace holds at any status, so a name
+an admin rejected is not drafted again.
+
+- **Relation verbs**, with no model: each relation that extraction stated in the live
+  revision of at least `min_rows` rows, across at least `min_rows` distinct subject and
+  object pairs, most rows first. Inferred facts are not counted. The evidence cites the
+  rows.
+- **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
+  admin of the namespace: one model call over the namespace's 200 most connected entities
+  that no accepted type labels and whose name has no identifier shape (a path, a URL, a
+  commit, an error code, a version), each with the three relations it takes part in most.
+  The call runs under the namespace's daily spend cap and its customer policy, and waits at
+  most `namespace_tune_types_timeout_s` (default 20). The server keeps a type whose name is
+  lower case (letters, digits and `_`, at most 32 characters) and that groups at least
+  `min_rows` of the sampled entities; its `rationale` lists them. A definition is cut to 160
+  characters and dropped when it names a sampled entity, so accepting a draft stores no
+  memory text in the ontology. A caller who is not an admin, an over-cap namespace, a reply
+  that stopped early or did not parse, and a call past the timeout each draft nothing and
+  are listed in `skipped` under `ontology.entity_types`.
+
+A draft's `apply` is `namespace.register_ontology` with `status: "accepted"` and its
+`reject` the same write with `status: "tombstoned"`, both an admin's. Neither has a guard:
+registering a name again replaces its entry. Accepting changes no stored row; memories
+written after it are extracted with the new entry. `namespace.tune_apply` answers
+`not_applicable` for these drafts.
 
 ### Document drafts
 

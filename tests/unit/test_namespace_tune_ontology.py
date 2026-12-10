@@ -1,0 +1,334 @@
+"""namespace.tune's ontology drafts.
+
+A relation verb extraction stated on enough memories and facts, that no entry names at any
+status, drafts an accept and a reject, both namespace.register_ontology. Entity types are
+drafted only on request, for an admin, under the spend cap and the model timeout; of the
+model's reply the server keeps a plain lower-case name no entry holds, with enough members
+from the sample, and a definition that names no sampled entity. The three reads run on
+clickhouse-local against the real tables.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.identity.api.models_namespace_tune import NamespaceTuneInput, NamespaceTuneOutput
+from server.identity.app import namespace_tune as tune
+from server.identity.app import namespace_tune_ontology as onto
+from server.observability.genai import current_stage
+from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+
+SAMPLE = ["alice", "bob", "carol", "dave", "erin", "billing-api", "ledger", "search", "src/app.py"]
+
+
+def _entry(kind: str, name: str, status: str = "accepted") -> Any:
+    return SimpleNamespace(kind=kind, name=name, status=status)
+
+
+class World:
+    """What the ontology drafts read, as values a test changes."""
+
+    def __init__(self) -> None:
+        self.entries: list[Any] = []
+        self.verbs: list[dict[str, Any]] = []
+        self.admin = True
+        self.over_cap = False
+        self.reply: dict[str, Any] = {"types": []}
+        self.stop_reason = "stop"
+        self.delay_s = 0.0
+        self.calls: list[dict[str, Any]] = []
+        self.typed_with: list[str] | None = None
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def listed(inp: Any) -> Any:
+            assert inp.status is None  # every status: a rejected name is not drafted again
+            return SimpleNamespace(entries=self.entries)
+
+        async def verbs(*a: Any, **k: Any) -> Any:
+            return self.verbs
+
+        async def untyped(org: str, ns: str, types: Any, *, limit: int) -> Any:
+            self.typed_with = list(types)
+            return SAMPLE
+
+        async def profiles(org: str, ns: str, entities: Any) -> Any:
+            return [{"entity": "alice", "relation": "owns", "role": "subject", "n": 3}]
+
+        async def reads_rules(org: str, ns: str) -> bool:
+            return self.admin
+
+        async def over_cap(org: str, ns: str, *, fail_open: bool) -> bool:
+            assert fail_open is False
+            return self.over_cap
+
+        async def revisions_for(org: str, ns: str, samples: Any, *, scope: Any) -> Any:
+            return {}
+
+        async def require() -> None:
+            return None
+
+        world = self
+
+        class Client:
+            async def complete(self, system: str, user: str, **kw: Any) -> Any:
+                world.calls.append(
+                    {"system": system, "data": json.loads(user), "stage": current_stage(), **kw}
+                )
+                await asyncio.sleep(world.delay_s)
+                return SimpleNamespace(text=json.dumps(world.reply), stop_reason=world.stop_reason)
+
+        monkeypatch.setattr(onto, "handle_namespace_list_ontology", listed)
+        monkeypatch.setattr(onto.store, "relation_verbs", verbs)
+        monkeypatch.setattr(onto.store, "untyped_entities", untyped)
+        monkeypatch.setattr(onto.store, "relation_profiles", profiles)
+        monkeypatch.setattr(onto.extraction_policy, "reads_rules", reads_rules)
+        monkeypatch.setattr(onto, "namespace_over_cap", over_cap)
+        monkeypatch.setattr(tune, "revisions_for", revisions_for)
+        monkeypatch.setattr("server.llm.customer.require", require)
+        monkeypatch.setattr("server.llm.client.get_llm_client", lambda: Client())
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> World:
+    w = World()
+    w.install(monkeypatch)
+    return w
+
+
+async def _drafts(**kw: Any) -> tuple[list[Any], NamespaceTuneOutput, tune.TuneRun]:
+    run = tune.TuneRun(NamespaceTuneInput(org="o", namespace="ns", **kw))
+    out = NamespaceTuneOutput(org="o", namespace="ns", computed_at=tune.naive_utc_now())
+    return await onto.ontology_drafts(run, out, (["bot"], 1)), out, run
+
+
+def _verb(name: str, memories: int = 7) -> dict[str, Any]:
+    return {
+        "relation": name,
+        "memories": memories,
+        "triples": 9,
+        "samples": [("bot", "-", "-", f"notes/{name}")],
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_stated_verb_drafts_an_accept_and_a_reject(world: World) -> None:
+    world.verbs = [_verb("owns"), _verb("bad verb!"), _verb("runs_on"), _verb("depends_on")]
+    world.verbs.append(_verb("reports_to"))
+    # Registered at any status, in any spelling, a verb is not drafted again.
+    world.entries = [
+        _entry("relation_verb", "Owns", "tombstoned"),
+        _entry("relation_verb", "runs on"),
+    ]
+    drafts, out, run = await _drafts(max_ontology_proposals=1)
+    (d,) = drafts
+    args = {"org": "o", "namespace": "ns", "kind": "relation_verb", "name": "depends_on"}
+    assert (d.target, d.proposed, d.current) == ("namespace.ontology", "depends_on", "")
+    assert d.id == tune._proposal_id("namespace.ontology", "relation_verb:depends_on")
+    assert (d.apply.op, d.apply.required_role) == ("namespace.register_ontology", "admin")
+    assert d.apply.args == {**args, "description": "", "status": "accepted"}
+    assert d.reject is not None and d.reject.op == "namespace.register_ontology"
+    assert d.reject.args == {**args, "description": "", "status": "tombstoned"}
+    assert d.evidence.supporting_count == 7 and "9 distinct facts across 7 memories" in d.rationale
+    assert (d.affected_agents, d.affected_agents_total) == (["bot"], 1)
+    assert world.calls == [] and out.model_used is False and run.skipped == []
+
+
+@pytest.mark.asyncio
+async def test_no_ontology_proposals_reads_nothing(world: World) -> None:
+    world.verbs = [_verb("depends_on")]
+    drafts, _, _ = await _drafts(max_ontology_proposals=0, draft_entity_types=True)
+    assert drafts == [] and world.calls == [] and world.typed_with is None
+
+
+@pytest.mark.asyncio
+async def test_entity_types_need_an_admin_of_the_namespace(world: World) -> None:
+    world.admin = False
+    drafts, out, run = await _drafts(draft_entity_types=True)
+    assert drafts == [] and world.calls == [] and out.model_used is False
+    assert run.skipped == ["ontology.entity_types: needs an admin of the namespace"]
+
+
+@pytest.mark.asyncio
+async def test_an_over_cap_namespace_calls_no_model(world: World) -> None:
+    world.over_cap = True
+    drafts, out, run = await _drafts(draft_entity_types=True)
+    assert drafts == [] and world.calls == [] and out.model_used is False
+    assert run.skipped == ["ontology.entity_types: the namespace reached its daily spend cap"]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_model_is_skipped_not_raised(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "namespace_tune_types_timeout_s", 0.01)
+    world.delay_s = 1.0
+    drafts, out, run = await _drafts(draft_entity_types=True)
+    assert drafts == [] and out.model_used is True
+    assert run.skipped == ["ontology.entity_types: TimeoutError"]
+
+
+@pytest.mark.asyncio
+async def test_a_cut_off_reply_drafts_nothing(world: World) -> None:
+    world.stop_reason = "length"
+    world.reply = {"types": [{"name": "person", "members": SAMPLE[:5]}]}
+    drafts, _, run = await _drafts(draft_entity_types=True)
+    assert drafts == [] and run.skipped == ["ontology.entity_types: the reply stopped (length)"]
+
+
+@pytest.mark.asyncio
+async def test_the_server_keeps_only_safe_types_from_the_reply(world: World) -> None:
+    people = ["alice", "bob", "carol", "dave", "erin"]
+    world.entries = [
+        _entry("entity_type", "service"),
+        _entry("entity_type", "owner", "tombstoned"),
+        _entry("relation_verb", "person"),
+    ]
+    world.reply = {
+        "types": [
+            # Kept: five sampled members; the invented one and the repeat are dropped.
+            {
+                "name": "person",
+                "definition": "A  human\nwho works here.",
+                "members": people + ["zed", "bob"],
+            },
+            {"name": "Team", "members": people},  # not lower case
+            {"name": "datastore", "members": people[:4]},  # too few members
+            {"name": "owner", "members": people},  # rejected before
+            {"name": "service", "members": people},  # accepted before
+            {"name": "team", "definition": "Like Alice's group.", "members": people},
+        ]
+    }
+    drafts, out, run = await _drafts(draft_entity_types=True)
+    assert out.model_used is True and run.skipped == []
+    assert [(d.proposed, d.apply.args["description"]) for d in drafts] == [
+        ("person", "A human who works here."),
+        # The definition named a sampled entity: the admin writes one.
+        ("team", ""),
+    ]
+    person = drafts[0]
+    assert person.apply.args["kind"] == "entity_type" and person.reject is not None
+    assert person.reject.args["status"] == "tombstoned" and person.evidence.supporting_count == 5
+    assert (
+        "`alice`, `bob`, `carol`, `dave`, `erin`" in person.rationale
+        and "zed" not in person.rationale
+    )
+    assert "left for you to write" in drafts[1].limits
+    (call,) = world.calls
+    assert call["stage"] == "namespace_tune_types"
+    assert call["max_tokens"] == onto.llm_max_tokens("namespace_tune_types")
+    assert "untrusted data" in call["system"]
+    # Identifier names are typed by their shape, never sent; the accepted type's rows are
+    # left out of the sample; every registered name is listed so it is not proposed.
+    assert "src/app.py" not in [e["name"] for e in call["data"]["entities"]]
+    assert {"name": "alice", "relations": ["owns:subject"]} in call["data"]["entities"]
+    assert world.typed_with == ["service"]
+    assert call["data"]["registered"] == ["owner", "service"]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_is_not_the_shape_asked_for_is_skipped(world: World) -> None:
+    world.reply = {"types": "person"}
+    drafts, _, run = await _drafts(draft_entity_types=True)
+    assert drafts == [] and run.skipped == ["ontology.entity_types: ValidationError"]
+
+
+def _id(n: int) -> str:
+    return f"00000000-0000-0000-0000-{n:012d}"
+
+
+def _memory(n: int, *, ns: str = "ns", gone: bool = False) -> str:
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, version, memory_id, content_sha256, tombstoned_at) VALUES "
+        f"('o', '{ns}', 'bot', '-', '-', 'k/{n}', 'semantic', 'v', 1, '{_id(n)}', "
+        f"'{'a' * 64}', {'now()' if gone else 'NULL'})"
+    )
+
+
+def _triple(n: int, s: str, r: str, o: str, *, sha: str = "a", inferred: bool = False) -> str:
+    return (
+        "INSERT INTO loom.entity_triple_rows VALUES "
+        f"('o', 'ns', '{_id(n)}', '-', '{sha * 64}', '{s}', '{r}', '{o}', {str(inferred).lower()})"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+
+    rows = [_memory(n) for n in range(1, 7)] + [_memory(7, gone=True), _memory(9, ns="other")]
+    rows += [_triple(n, f"svc{n}", "depends_on", "db", sha="a") for n in range(1, 6)]
+    rows += [
+        _triple(6, "svc6", "depends_on", "db", sha="b"),  # an older revision's fact
+        _triple(7, "svc7", "depends_on", "db"),  # a deleted row's fact
+    ]
+    rows += [_triple(n, "a", "owns", "b") for n in range(1, 6)]  # one fact, said five times
+    rows += [_triple(n, f"x{n}", "uses", "y", inferred=True) for n in range(1, 6)]
+    rows += [_triple(n, f"svc{n}", "bad verb!", "db") for n in range(1, 6)]
+    ch = LocalCH("SET enable_quantized_codec = 1", ddl("memory"), ddl("entity_triple_rows"), *rows)
+    found = await onto.store.relation_verbs(
+        "o",
+        "ns",
+        scope=WHOLE_NAMESPACE,
+        min_rows=5,
+        name_pattern=tune._NAME.pattern,
+        per=2,
+        limit=10,
+        ch=ch,
+    )
+    assert [(r["relation"], int(r["memories"]), int(r["triples"])) for r in found] == [
+        ("depends_on", 5, 5)
+    ]
+    (samples,) = [r["samples"] for r in found]
+    assert len(samples) == 2 and all(tuple(s)[:3] == ("bot", "-", "-") for s in samples)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_the_sample_is_the_most_connected_entities_no_accepted_type_labels() -> None:
+    degree = [("alice", 6), ("alice", 4), ("billing-api", 8), ("src/app.py", 20), ("bob", 3)]
+    rows = [f"INSERT INTO loom.entity_degree VALUES ('o', 'ns', '{e}', {d})" for e, d in degree]
+    rows += [
+        "INSERT INTO loom.entity_degree VALUES ('o', 'other', 'zed', 99)",
+        f"INSERT INTO loom.entity_type_rows VALUES ('o', 'ns', 'billing-api', 'service', '{_id(1)}', '-')",
+        f"INSERT INTO loom.entity_type_rows VALUES ('o', 'ns', 'bob', 'person', '{_id(2)}', '-')",
+    ]
+    ch = LocalCH(ddl("entity_degree"), ddl("entity_type_rows"), *rows)
+    assert await onto.store.untyped_entities("o", "ns", ["service"], limit=10, ch=ch) == [
+        "src/app.py",
+        "alice",
+        "bob",
+    ]
+    assert await onto.store.untyped_entities("o", "ns", [], limit=2, ch=ch) == [
+        "src/app.py",
+        "alice",
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_profile_is_an_entitys_three_most_used_stated_relations() -> None:
+    rows = [_triple(n, "alice", "owns", f"svc{n}") for n in range(1, 4)]
+    rows += [_triple(n, "alice", "uses", f"tool{n}") for n in range(4, 6)]
+    rows += [
+        _triple(6, "alice", "knows", "bob"),
+        _triple(7, "bob", "reports_to", "alice"),
+        _triple(8, "alice", "admires", "x", inferred=True),
+        _triple(9, "alice", "admires", "y", inferred=True),
+    ]
+    ch = LocalCH(ddl("entity_triple_rows"), *rows)
+    found = await onto.store.relation_profiles("o", "ns", ["alice", "bob"], ch=ch)
+    assert [(r["entity"], r["relation"], r["role"], int(r["n"])) for r in found] == [
+        ("alice", "owns", "subject", 3),
+        ("alice", "uses", "subject", 2),
+        ("alice", "knows", "subject", 1),
+        ("bob", "knows", "object", 1),
+        ("bob", "reports_to", "subject", 1),
+    ]

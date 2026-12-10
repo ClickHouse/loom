@@ -52,6 +52,10 @@ _NOT_APPLIED_HERE: dict[str, str] = {
     "extraction_instructions.request": (
         "Not applied here: each writer sends these instructions with its own extraction requests."
     ),
+    "namespace.ontology": (
+        "Not applied here: an admin of the namespace accepts or rejects it with "
+        "namespace.register_ontology, the draft's own write."
+    ),
     "settings.knowledge_chunking": (
         "Not applied here: a platform admin changes this deployment setting on the settings route."
     ),

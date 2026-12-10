@@ -387,6 +387,7 @@
  "namespace_scan_size_ttl_s",
  "namespace_taxonomy_ttl_s",
  "namespace_tune_document_sample",
+ "namespace_tune_types_timeout_s",
  "observe_extract_buffer_chars",
  "observe_extract_buffer_min_observations",
  "observe_extract_max_events_per_session",
