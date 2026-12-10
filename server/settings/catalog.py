@@ -427,9 +427,11 @@ class AuthSettings(BaseModel):
     # cells' own host labels, that only a platform admin's org.create may take; read by
     # the router. "" = the built-in list alone.
     org_reserved_names: Annotated[str, LIVE] = ""
-    # The parent host of org hosts (`orgs.example.com`): the router sends
-    # `<org>.orgs.example.com` to the cell the org is placed on, once that cell's
-    # fingerprint carries the same suffix; read by the router. "" = no org hosts.
+    # The parent host of org hosts (`orgs.example.com`): a request to `<org>.orgs.example.com`
+    # acts in that org alone. The router sends it to the cell the org is placed on, once that
+    # cell's fingerprint carries the same suffix; a server with no router takes the org from
+    # the host. Needs auth on every transport and LOOM_PUBLIC_BASE_URL outside the suffix.
+    # "" = no org hosts.
     org_host_suffix: str = ""
     # The router's directory, its own Postgres database (`loom router serve` and
     # `loom router migrate`); "" = none. Never a cell's memory authority database.
@@ -4187,8 +4189,8 @@ class MemorySearchSettings(BaseModel):
     # Upper bound on the first-stage pool size; a caller's top_k above it raises the bound to
     # top_k.
     memory_search_max_pool_top_k: Annotated[int, LIVE] = 150
-    # Pool widening factor for a quality-filtered search (loom_search,
-    # context.pack), applied before junk is dropped.
+    # Pool widening factor for a quality-filtered search (loom_search, context.pack) and
+    # for a `reviewed_only` search, applied before junk or unreviewed rows are dropped.
     memory_search_quality_pool_multiplier: Annotated[int, LIVE] = 3
 
     # Boost for any preference-typed/tagged row on any query; 0.0 makes it
@@ -5891,6 +5893,12 @@ class RateLimitSettings(BaseModel):
     # fraction of the namespace limit. 1.0 = no actor bucket; 0.6 leaves a
     # second credential budget while one sweeps.
     ratelimit_actor_fraction: float = 1.0
+    # Per-credential rate-limit bucket, keyed (org, the token's own subject or its
+    # end-user issuer), as a fraction of the org limit, drawn before any gate work with
+    # the org bucket. A refused call gets its org token back but not this one, so a
+    # token that earns only refusals empties its own bucket, not its org's. 1.0 = the
+    # org bucket's size; a trusted caller draws none.
+    ratelimit_subject_fraction: Annotated[float, LIVE] = Field(default=1.0, gt=0, le=1)
     # Share rate buckets across one server's web workers via a memory-mapped
     # file, so a keep-alive client pinned to one worker sees the full cap.
     # auto = when web_workers > 1; on = always; off = per-process buckets
@@ -5909,9 +5917,19 @@ class RateLimitSettings(BaseModel):
     # hint, else interactive. Absent class = 1.0 (base bucket).
     ratelimit_class_fractions: Annotated[str, JsonObject] = '{"bench": 0.5}'
     # Requests one org may have in flight at once, deployment-wide. Each
-    # process holds its share (divided by replicas × web workers, at least 1);
-    # a call over it gets 429 RATE_LIMITED. 0 = no cap.
+    # process holds its share (divided by replicas × web workers), never below
+    # tenant_min_in_flight_per_process; a call over it gets 429 RATE_LIMITED.
+    # 0 = no cap.
     tenant_max_concurrent_requests: int = Field(default=256, ge=0)
+    # The fewest requests one org may have in flight in each process, whatever
+    # the share of tenant_max_concurrent_requests comes to.
+    tenant_min_in_flight_per_process: Annotated[int, LIVE] = Field(default=16, ge=1)
+    # Held calls (task.watch, knowledge.download, assistant answers and moved
+    # task.pull / task.updates long-polls) one org may have in flight at once,
+    # deployment-wide; each process holds its share, at least 1. A long-poll or a
+    # watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a
+    # request and a stream gets 429 RATE_LIMITED. 0 = no cap.
+    tenant_max_concurrent_held: Annotated[int, LIVE] = Field(default=256, ge=0)
 
 
 # ===== Runtime ================================================================
@@ -6158,7 +6176,9 @@ class StorageSettings(BaseModel):
 
     # Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a retention_*_days setting deletes a table's
-    # rows older than that many days.
+    # rows older than that many days, at the first TTL merge of their partition after
+    # they expire. A partition takes one at most every merge_with_ttl_timeout: a day on
+    # agent_events and agent_events_private, 4 hours by default elsewhere.
     # ---- retention ----
     # Days `loom.audit_log` rows are kept; 0 = forever, independent of namespace retention.
     # A person's Undo of a retirement holds by its record there: one aged out stops

@@ -8,7 +8,11 @@ from typing import Any
 from server.core.tag_sql import tag_predicate
 from server.memory.app.search_tag_filter import request_hard_tags as _request_hard_tags
 from server.memory.app.served_superseded import served_flags as _served
-from server.memory.domain.search_sql import agent_filter, agent_or_shared_predicate
+from server.memory.domain.search_sql import (
+    agent_filter,
+    agent_or_shared_predicate,
+    attested_copy_sql,
+)
 from server.memory.domain.temporal_sql import served_status_sql
 
 # A memory key's parts as the key-match arm stems them: split at `_` and at the six ASCII
@@ -49,6 +53,14 @@ def _live_window_where(input: Any, alias: str = "e") -> list[str]:
     ]
 
 
+def _attested_where(input: Any, alias: str = "e") -> list[str]:
+    """The fact leg's `reviewed_only` narrowing (`memory/domain/search_sql._build_where`),
+    on an additive arm: none without the field."""
+    if not getattr(input, "reviewed_only", False):
+        return []
+    return [attested_copy_sql(alias)]
+
+
 def _anchor_pool_where(input: Any, params: dict[str, Any]) -> list[str]:
     """Identity predicates of the entity/temporal anchor pool: the fact leg's identity, the
     query's embedding model, the served statuses, the agent (own rows plus shared), the run and
@@ -78,7 +90,12 @@ def _anchor_pool_where(input: Any, params: dict[str, Any]) -> list[str]:
     if hard_tags:
         parts.append(tag_predicate("e"))
         params["tags"] = hard_tags
-    return parts + _live_window_where(input) + _read_scope_where(input, params)
+    return (
+        parts
+        + _attested_where(input)
+        + _live_window_where(input)
+        + _read_scope_where(input, params)
+    )
 
 
 def anchor_pool_sql(where_sql: str) -> str:
@@ -235,6 +252,8 @@ def key_match_component_sql(where_sql: str) -> str:
                    user_id, session_id, created_at, valid_at, temporal_anchor, invalid_at,
                    -- liveness window (`_live_window_where`)
                    expires_at, valid_to,
+                   -- `reviewed_only` narrowing (`_attested_where`)
+                   verified,
                    arrayMap(t -> stem(t, 'en'),
                             {KEY_PARTS}) AS key_stems,
                    arrayCount(t -> has({{stems:Array(String)}}, t), key_stems) AS matched,
@@ -276,7 +295,12 @@ def _key_match_where(input: Any, params: dict[str, Any]) -> list[str]:
     if hard_tags:
         where.append(tag_predicate("e"))
         params["tags"] = hard_tags
-    return where + _live_window_where(input) + _read_scope_where(input, params)
+    return (
+        where
+        + _attested_where(input)
+        + _live_window_where(input)
+        + _read_scope_where(input, params)
+    )
 
 
 def _digest_descent_where(input: Any, params: dict[str, Any]) -> list[str]:
@@ -308,7 +332,12 @@ def _digest_descent_where(input: Any, params: dict[str, Any]) -> list[str]:
     if hard_tags:
         where.append(tag_predicate(""))
         params["tags"] = hard_tags
-    return where + _live_window_where(input, alias="") + _read_scope_where(input, params, alias="")
+    return (
+        where
+        + _attested_where(input, alias="")
+        + _live_window_where(input, alias="")
+        + _read_scope_where(input, params, alias="")
+    )
 
 
 def digest_descent_sql(where_sql: str) -> str:

@@ -6071,6 +6071,8 @@ export interface KnowledgeSourceSync {
   unconverted_reasons?: Record<string, number>;
   skipped?: number;
   error?: string;
+  /** Which bound cut the last turn short: documents (the pass's document limit), time (the pass's time limit), rate_limited (the source limited the requests) or read */
+  cut_reason?: string;
   pending_extract?: number;
   last_extracted_at?: string;
   extracted?: number;
@@ -10098,6 +10100,7 @@ export interface MemorySearchInput {
   exclude_keys?: string[];
   kinds_first?: string[];
   quality_filter?: boolean;
+  reviewed_only?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
   entity_filter?: string[];
@@ -10233,6 +10236,7 @@ export interface MemorySearchTraceInput {
   exclude_keys?: string[];
   kinds_first?: string[];
   quality_filter?: boolean;
+  reviewed_only?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
   entity_filter?: string[];
@@ -12900,11 +12904,19 @@ export interface RunRevisionRunsInput {
   org: string;
   namespace: string;
   kind?: "memory" | "document" | "skill";
-  key: string;
+  key?: string;
+  report_id?: string;
   since?: string | null;
   until?: string | null;
   limit?: number;
   run_namespaces?: string[];
+}
+
+export interface RunRevisionRunsReport {
+  report_id: string;
+  state: string;
+  target_version?: string;
+  resolution_revision?: string;
 }
 
 export interface RunRevisionRunsRevision {
@@ -12924,11 +12936,19 @@ export interface RunRevisionRunsRevision {
   reliance_unknown?: number | null;
   runs_elsewhere?: number;
   runs_ambiguous?: number;
+  reports?: RunRevisionRunsReports | null;
+  resolved_reports?: string[] | null;
   flags?: RunRevisionRunsFlag[];
   runs_listed?: RunRevisionRunsListedRun[];
   session_runs: number;
   readers: number;
   statement: string;
+}
+
+export interface RunRevisionRunsReports {
+  open: number;
+  closed: number;
+  ids?: string[];
 }
 
 export interface RunRevisionRunsFlag {
@@ -12951,11 +12971,15 @@ export interface RunRevisionRunsOutput {
   found: boolean;
   kind: string;
   key: string;
+  report?: RunRevisionRunsReport | null;
+  reason?: string;
   since: string;
   until: string;
   revisions?: RunRevisionRunsRevision[];
   revisions_total?: number | null;
   truncated?: boolean;
+  reports_on_other_revisions?: number | null;
+  reports_truncated?: boolean;
   statement: string;
 }
 

@@ -67,6 +67,10 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
     }
     if args.namespace_scope:
         body["namespace_scope"] = args.namespace_scope
+    if args.reviewed_only:
+        # A namespace's default body tier may be one the filter refuses; the command
+        # prints memory rows.
+        body |= {"reviewed_only": True, "bodies": "full"}
 
     async def _go() -> int:
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -96,6 +100,8 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
                     file=sys.stderr,
                 )
                 return 1
+            if _filter_not_applied(args, data):
+                return 1
             results = [h for h in data.get("results") or [] if isinstance(h, dict)]
             taken_up = [h for h in data.get("taken_up_results") or [] if isinstance(h, dict)]
             if args.json_agent:
@@ -113,22 +119,50 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
             if not results and not taken_up:
                 print("  (no hits)")
                 return 0
-            if results:
-                print(f"  {len(results)} hit(s) for {args.query!r}:")
-            else:
-                print(f"  (no hits in {_one_line(args.namespace)})")
-            for i, h in enumerate(results, 1):
-                src = h.get("source", "fact")
-                src_tag = "" if src == "fact" else f"[{src}] "
-                key = h.get("memory_key", "")
-                excerpt = (h.get("content_excerpt") or "").replace("\n", " ")[:160]
-                sim = h.get("similarity", 0.0)
-                print(f"  {i:2d}. {src_tag}{key}  (sim={sim:.3f})")
-                print(f"      {excerpt}")
+            _print_home(results, args)
             _print_taken_up(taken_up)
             return 0
 
     return asyncio.run(_go())
+
+
+def _filter_not_applied(args: argparse.Namespace, data: dict[str, Any]) -> bool:
+    """Whether the server ignored `--reviewed-only`, and so answered unfiltered hits:
+    says so on stderr, and in the `--json-agent` envelope, so that none is printed."""
+    import json
+    import sys
+
+    if not args.reviewed_only or "reviewed_only" not in (data.get("ignored_args") or []):
+        return False
+    error = "this server did not apply --reviewed-only"
+    if args.json_agent:
+        envelope = {
+            "command": "search",
+            "query": args.query,
+            "namespace": args.namespace,
+            "results": [],
+            "taken_up_results": [],
+            "error": error,
+        }
+        print(json.dumps(envelope, indent=2))
+    print(error, file=sys.stderr)
+    return True
+
+
+def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None:
+    """The hits of the addressed namespace, numbered, each with its excerpt."""
+    if results:
+        print(f"  {len(results)} hit(s) for {args.query!r}:")
+    else:
+        print(f"  (no hits in {_one_line(args.namespace)})")
+    for i, h in enumerate(results, 1):
+        src = h.get("source", "fact")
+        src_tag = "" if src == "fact" else f"[{src}] "
+        key = h.get("memory_key", "")
+        excerpt = (h.get("content_excerpt") or "").replace("\n", " ")[:160]
+        sim = h.get("similarity", 0.0)
+        print(f"  {i:2d}. {src_tag}{key}  (sim={sim:.3f})")
+        print(f"      {excerpt}")
 
 
 def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:
@@ -1387,6 +1421,72 @@ def _cmd_set_host(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_memory_search_parser(sub: Any) -> None:
+    """`loom memory-search` and its flags."""
+    p_msearch = sub.add_parser(
+        "memory-search",
+        help=(
+            "Run a memory.search from the shell. Default human output; "
+            "--json-agent emits a structured envelope agents can pipe "
+            "through (a `{command, results}` JSON shape)."
+        ),
+    )
+    p_msearch.add_argument(
+        "--server-url",
+        default=default_base_url(),
+        help=f"Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else "
+        f"{DEFAULT_BASE_URL}).",
+    )
+    p_msearch.add_argument(
+        "--token",
+        default=None,
+        help="JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then "
+        "~/.loom/config.json token, else ~/.loom/token; for an agent, LOOM_CLIENT_ID with "
+        "a workload token, only this flag or LOOM_API_KEY).",
+    )
+    p_msearch.add_argument("--org", default="", help="default: the token's org, else dev")
+    p_msearch.add_argument("--namespace", required=True, help="Namespace to search.")
+    p_msearch.add_argument(
+        "--agent", default="cli", help="Agent identifier sent with the search (default cli)."
+    )
+    p_msearch.add_argument(
+        "--user-id",
+        default="-",
+        help="User to filter the search by (default '-' leaves the user filter unset, "
+        "so rows written for any user can match).",
+    )
+    p_msearch.add_argument("--query", required=True, help="Text to search for.")
+    p_msearch.add_argument(
+        "--top-k", type=int, default=10, help="Number of results to print (default 10)."
+    )
+    p_msearch.add_argument(
+        "--search-mode",
+        default="bm25_hybrid",
+        help="semantic, lexical, hybrid, bm25_hybrid, related, graph, rrf or temporal "
+        "(default bm25_hybrid).",
+    )
+    p_msearch.add_argument(
+        "--namespace-scope",
+        choices=["this", "all_mine", "taken_up"],
+        default=None,
+        help="Namespaces to read: this (the addressed one), all_mine (also your own "
+        "namespaces) or taken_up (the addressed one, and up to three hits from the "
+        "namespaces you took up, printed after it). Default: the deployment's.",
+    )
+    p_msearch.add_argument(
+        "--reviewed-only",
+        action="store_true",
+        help="only rows a person other than the writer verified at their current text",
+    )
+    p_msearch.add_argument(
+        "--json-agent",
+        action="store_true",
+        help="Emit `{command, query, results, taken_up_results}` JSON envelope on stdout "
+        "for agent pipelines (Aider, Continue, OpenCode, etc.).",
+    )
+    p_msearch.set_defaults(func=_cmd_memory_search)
+
+
 def _add_shell_client_parsers(sub: Any) -> None:
     """The shell clients of a running server: `ingest-transcript`, `memory-search`
     and `set-host`."""
@@ -1494,63 +1594,7 @@ def _add_shell_client_parsers(sub: Any) -> None:
     )
     p_ingest.set_defaults(func=_cmd_ingest_transcript)
 
-    p_msearch = sub.add_parser(
-        "memory-search",
-        help=(
-            "Run a memory.search from the shell. Default human output; "
-            "--json-agent emits a structured envelope agents can pipe "
-            "through (a `{command, results}` JSON shape)."
-        ),
-    )
-    p_msearch.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else "
-        f"{DEFAULT_BASE_URL}).",
-    )
-    p_msearch.add_argument(
-        "--token",
-        default=None,
-        help="JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then "
-        "~/.loom/config.json token, else ~/.loom/token; for an agent, LOOM_CLIENT_ID with "
-        "a workload token, only this flag or LOOM_API_KEY).",
-    )
-    p_msearch.add_argument("--org", default="", help="default: the token's org, else dev")
-    p_msearch.add_argument("--namespace", required=True, help="Namespace to search.")
-    p_msearch.add_argument(
-        "--agent", default="cli", help="Agent identifier sent with the search (default cli)."
-    )
-    p_msearch.add_argument(
-        "--user-id",
-        default="-",
-        help="User to filter the search by (default '-' leaves the user filter unset, "
-        "so rows written for any user can match).",
-    )
-    p_msearch.add_argument("--query", required=True, help="Text to search for.")
-    p_msearch.add_argument(
-        "--top-k", type=int, default=10, help="Number of results to print (default 10)."
-    )
-    p_msearch.add_argument(
-        "--search-mode",
-        default="bm25_hybrid",
-        help="semantic, lexical, hybrid, bm25_hybrid, related, graph, rrf or temporal "
-        "(default bm25_hybrid).",
-    )
-    p_msearch.add_argument(
-        "--namespace-scope",
-        choices=["this", "all_mine", "taken_up"],
-        default=None,
-        help="Namespaces to read: this (the addressed one), all_mine (also your own "
-        "namespaces) or taken_up (the addressed one, and up to three hits from the "
-        "namespaces you took up, printed after it). Default: the deployment's.",
-    )
-    p_msearch.add_argument(
-        "--json-agent",
-        action="store_true",
-        help="Emit `{command, query, results, taken_up_results}` JSON envelope on stdout "
-        "for agent pipelines (Aider, Continue, OpenCode, etc.).",
-    )
-    p_msearch.set_defaults(func=_cmd_memory_search)
+    _add_memory_search_parser(sub)
 
     p_host = sub.add_parser(
         "set-host",

@@ -15442,6 +15442,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     unconverted_reasons: NotRequired[dict[str, int]]
     skipped: NotRequired[int]
     error: NotRequired[str]
+    cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
     last_extracted_at: NotRequired[str]
     extracted: NotRequired[int]
@@ -20985,6 +20986,7 @@ class MemorySearchInput(TypedDict, total=False):
     exclude_keys: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
     category: NotRequired[str]
@@ -21077,6 +21079,7 @@ class MemorySearchBody(TypedDict, total=False):
     exclude_keys: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
     category: NotRequired[str]
@@ -21227,6 +21230,7 @@ class MemorySearchTraceInput(TypedDict, total=False):
     exclude_keys: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
     category: NotRequired[str]
@@ -21319,6 +21323,7 @@ class MemorySearchTraceBody(TypedDict, total=False):
     exclude_keys: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
     category: NotRequired[str]
@@ -25079,7 +25084,8 @@ class RunRevisionRunsInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
     kind: NotRequired[Literal["memory", "document", "skill"]]
-    key: Required[str]
+    key: NotRequired[str]
+    report_id: NotRequired[str]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     limit: NotRequired[int]
@@ -25092,7 +25098,8 @@ class RunRevisionRunsBody(TypedDict, total=False):
     org: NotRequired[str]
     namespace: NotRequired[str]
     kind: NotRequired[Literal["memory", "document", "skill"]]
-    key: Required[str]
+    key: NotRequired[str]
+    report_id: NotRequired[str]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
     limit: NotRequired[int]
@@ -25103,12 +25110,23 @@ class RunRevisionRunsOutput(TypedDict, total=False):
     found: Required[bool]
     kind: Required[str]
     key: Required[str]
+    report: NotRequired[Optional["RunRevisionRunsReport"]]
+    reason: NotRequired[str]
     since: Required[str]
     until: Required[str]
     revisions: NotRequired[list["RunRevisionRunsRevision"]]
     revisions_total: NotRequired[Optional[int]]
     truncated: NotRequired[bool]
+    reports_on_other_revisions: NotRequired[Optional[int]]
+    reports_truncated: NotRequired[bool]
     statement: Required[str]
+
+
+class RunRevisionRunsReport(TypedDict, total=False):
+    report_id: Required[str]
+    state: Required[str]
+    target_version: NotRequired[str]
+    resolution_revision: NotRequired[str]
 
 
 class RunRevisionRunsRevision(TypedDict, total=False):
@@ -25128,11 +25146,19 @@ class RunRevisionRunsRevision(TypedDict, total=False):
     reliance_unknown: NotRequired[Optional[int]]
     runs_elsewhere: NotRequired[int]
     runs_ambiguous: NotRequired[int]
+    reports: NotRequired[Optional["RunRevisionRunsReports"]]
+    resolved_reports: NotRequired[Optional[list[str]]]
     flags: NotRequired[list["RunRevisionRunsFlag"]]
     runs_listed: NotRequired[list["RunRevisionRunsListedRun"]]
     session_runs: Required[int]
     readers: Required[int]
     statement: Required[str]
+
+
+class RunRevisionRunsReports(TypedDict, total=False):
+    open: Required[int]
+    closed: Required[int]
+    ids: NotRequired[list[str]]
 
 
 class RunRevisionRunsFlag(TypedDict, total=False):

@@ -88,6 +88,7 @@ UNBOUNDED: dict[str, str] = {
     "server/auth/oidc.py::_discovery_cache": _CODE_KEYED,
     "server/auth/oidc.py::_jwk_clients": _CODE_KEYED,
     "server/auth/tenancy.py::_held": _PER_ORG,
+    "server/core/org_registry.py::_legacy": "per-org: the cell's live orgs marked legacy_name",
     "server/boot.py::_BOOT_TASKS": _IN_FLIGHT,
     "server/boot.py::_WARM": _CODE_KEYED,
     "server/clients/_http.py::_ca_clients": _CODE_KEYED,
@@ -237,9 +238,7 @@ UNBOUNDED: dict[str, str] = {
 
 # Census 4.
 HAND_WRITTEN_LRU: dict[str, str] = {
-    "server/core/ratelimit.py::self._actor_buckets": "limiter: per-key state of a rate limiter",
-    "server/core/ratelimit.py::self._ns_buckets": "limiter: per-key state of a rate limiter",
-    "server/core/ratelimit.py::self._org_buckets": "limiter: per-key state of a rate limiter",
+    "server/core/ratelimit.py::buckets": "limiter: per-key state of a rate limiter",
     "server/router/limits.py::self._calls": "limiter: per-key state of a rate limiter",
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
     "server/memory/app/code_link_pass.py::self": "a parsed-file map built per link pass",

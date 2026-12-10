@@ -86,7 +86,9 @@ def _require_platform_admin() -> None:
             "only platform admins add repositories or branches on this deployment "
             "(LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY); ask the operator"
         )
-        raise AuthInsufficientError(authz.unwielded_note(message, authz.wielding_admits(auth)))
+        raise AuthInsufficientError(
+            authz.unwielded_note(message, authz.wielding_admits(auth), auth)
+        )
 
 
 async def _require_sandbox() -> None:
@@ -139,7 +141,9 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
     says. Anyone else is refused with `refusal`, before any remote job."""
     auth = current_auth()
     if identity and not _is_platform_admin(auth):
-        raise AuthInsufficientError(authz.unwielded_note(refusal, authz.wielding_admits(auth)))
+        raise AuthInsufficientError(
+            authz.unwielded_note(refusal, authz.wielding_admits(auth), auth)
+        )
 
 
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"

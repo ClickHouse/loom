@@ -152,38 +152,49 @@ impl StoredLogin {
             Ok(meta) => meta,
             Err(_) => return unavailable(&stored, rejected),
         };
-        if !meta.status().is_success() {
-            if meta.status().as_u16() == 404
-                || meta.status().as_u16() == 429
-                || meta.status().is_server_error()
-            {
-                return unavailable(&stored, rejected);
-            }
+        let status = meta.status();
+        if status.as_u16() == 429 || status.is_server_error() {
+            return unavailable(&stored, rejected);
+        }
+        if !status.is_success() && status.as_u16() != 404 {
             return Err(login_required());
         }
         let meta: Value = match meta.json() {
             Ok(meta) => meta,
             Err(_) => return unavailable(&stored, rejected),
         };
-        let base = validate_server(&self.server)?;
-        for key in ["device_authorization_endpoint", "token_endpoint"] {
-            let Some(endpoint) = meta[key].as_str() else {
+        let endpoint = if status.as_u16() == 404 {
+            // An org host that hands sign-in to its deployment's own host names that host
+            // in a 404 and still serves its token endpoint, so a session signed in here
+            // keeps refreshing here. Any other 404 is a build without sign-in: retry later.
+            if !meta["authorization_server"].is_string() {
                 return unavailable(&stored, rejected);
-            };
-            let endpoint = validate_server(endpoint)?;
-            if endpoint.origin() != base.origin() {
-                return Err(Error::Configuration(
-                    "OAuth endpoint belongs to another server".into(),
-                ));
             }
-        }
-        let endpoint = meta["token_endpoint"].as_str().ok_or_else(refresh_failed)?;
+            format!("{}/oauth/token", self.server)
+        } else {
+            let base = validate_server(&self.server)?;
+            for key in ["device_authorization_endpoint", "token_endpoint"] {
+                let Some(endpoint) = meta[key].as_str() else {
+                    return unavailable(&stored, rejected);
+                };
+                let endpoint = validate_server(endpoint)?;
+                if endpoint.origin() != base.origin() {
+                    return Err(Error::Configuration(
+                        "OAuth endpoint belongs to another server".into(),
+                    ));
+                }
+            }
+            meta["token_endpoint"]
+                .as_str()
+                .ok_or_else(refresh_failed)?
+                .to_owned()
+        };
         let timeout = match left(deadline, 60) {
             Ok(timeout) => timeout,
             Err(_) => return unavailable(&stored, rejected),
         };
         let response = http
-            .post(endpoint)
+            .post(&endpoint)
             .timeout(timeout)
             .form(&[
                 ("grant_type", "refresh_token"),

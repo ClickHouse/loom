@@ -148,9 +148,8 @@ export const PAGE_OP_MIN_ROLE = {
   // The memory drawer's History: Correct a past period.
   "memory.amend": "writer",
   "memory.delete": "writer",
-  // The Memories list's Delete tombstones the listed revision of the row's own writer.
-  "memory.delete_version": "writer",
-  // The Memories page's Expire by filter.
+  // The Memories page's Expire by filter, and its review of a delete or an expiry of the
+  // rows ticked on it.
   "memory.apply": "writer",
   "memory.verify": "writer",
   "memory.import_curated": "writer",

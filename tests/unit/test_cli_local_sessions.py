@@ -669,7 +669,7 @@ def test_a_session_past_retention_is_not_extracted(
     _claude_fixture(tmp_path)
     server.import_reason = "deleted"
     assert _run(monkeypatch, "--yes") == 0
-    assert "1 turns skipped" in capsys.readouterr().out
+    assert "2 turns skipped" in capsys.readouterr().out
     assert server.extracts == []
 
 

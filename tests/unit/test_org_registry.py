@@ -46,8 +46,8 @@ def _auth(org: str, *roles: Role) -> AuthInfo:
     )
 
 
-def _row(org: str, state: str, seq: int = 0) -> dict[str, Any]:
-    return {"org": org, "state": state, "change_seq": seq}
+def _row(org: str, state: str, seq: int = 0, legacy: bool = False) -> dict[str, Any]:
+    return {"org": org, "state": state, "legacy_name": legacy, "change_seq": seq}
 
 
 class _Orgs:
@@ -72,9 +72,9 @@ class _Orgs:
         self.before_delta: asyncio.Event | None = None
         self.clock = ManualClock(t=1000.0)  # the early read's
 
-    def write(self, org: str, state: str) -> None:
+    def write(self, org: str, state: str, legacy: bool = False) -> None:
         self.seq += 1
-        self.rows[org] = _row(org, state, self.seq)
+        self.rows[org] = _row(org, state, self.seq, legacy)
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         if sql == org_registry._MAX_SEQ:
@@ -198,6 +198,31 @@ async def test_the_first_read_loads_the_map_and_acknowledges_the_cursor(orgs: _O
     assert await cell.refresh()
     assert orgs.seqs_acknowledged() == [3, 4, 4]
     assert len({participant for participant, _seq in orgs.acks}) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_load_and_the_delta_carry_the_legacy_mark(orgs: _Orgs) -> None:
+    """An org host is served only for a held org outside the legacy mark; the mark comes
+    with the load and every delta, and the states `lookup` answers do not change."""
+    orgs.write("acme", "active")
+    orgs.write("old", "active", legacy=True)
+    orgs.write("hold", "suspended")
+    assert not org_registry.org_host_org("acme")  # nothing loaded yet
+    assert await cell.refresh()
+    assert [org_registry.org_host_org(o) for o in ("acme", "old", "hold", "none")] == [
+        True,
+        False,
+        True,
+        False,
+    ]
+    orgs.write("acme", "active", legacy=True)
+    orgs.write("old", "active")
+    assert await cell.refresh()
+    assert not org_registry.org_host_org("acme") and org_registry.org_host_org("old")
+    assert [await _state(o) for o in ("acme", "old", "hold")] == ["active", "active", "suspended"]
+    orgs.write("old", "deleted")
+    assert await cell.refresh()
+    assert not org_registry.org_host_org("old")
 
 
 @pytest.mark.asyncio
@@ -875,7 +900,7 @@ async def test_a_cross_org_caller_provisions_nothing_in_a_refused_home_org(
         "server.auth.personal_namespace.ensure_personal_namespace_cached", _provision
     )
     monkeypatch.setattr("server.code.app.member_writes.authorize_op", AsyncMock())
-    monkeypatch.setattr(gates, "_admitted", AsyncMock())
+    monkeypatch.setattr(gates, "admitted", AsyncMock())
     held_cell.required = True
     held_cell.write("acme", "active")
     if home is not None:
