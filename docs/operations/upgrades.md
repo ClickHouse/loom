@@ -294,8 +294,10 @@ Without it, the new pods stop at their preflight:
    did not swap and the new colour's containers restart and retry until stopped. The
    four `waited too long for a lock` lines before that error are retries: a boot whose
    wait clears on a later try is a normal boot. A concurrent build waits without a limit
-   and logs nothing until the startup probe stops the pod; the next boot drops the
-   invalid index it left and builds it again. The old pods keep serving meanwhile.
+   and logs nothing until the startup probe stops the pod; the next boot waits until
+   Postgres has ended the stopped boot's session (its dead-client checks,
+   [Postgres](./postgres.md)), then drops the invalid index it left and builds it again. The
+   old pods keep serving meanwhile.
 
    Deploy the new image. The first container to boot applies the migrations; the others
    wait for it and then find nothing pending.

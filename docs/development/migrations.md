@@ -287,6 +287,8 @@ every file is recorded, a build carrying an online file validates its index and
 acknowledges a fresh WAL fence: a primary-visible ledger row after a cancelled
 synchronous COMMIT is insufficient. An interrupted build, drop or ledger write
 is retried from catalogs and the existing ledger, without a separate job table.
+The session of a killed migrator, a cell's boot or `loom router migrate`, ends through its
+dead-client startup parameters, so the next run takes the online key within about a minute.
 Cancellation terminates the migration session before asyncpg can wait
 indefinitely on rollback.
 

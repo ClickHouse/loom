@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sys
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -290,6 +291,77 @@ async def test_a_build_waits_out_an_old_snapshot_past_lock_timeout(database, tmp
         finally:
             await tx.rollback()
     assert await asyncio.wait_for(migrating, 20) == _after_prefix()
+    index = pg_online_index.parse(
+        (ROUTER_MIGRATIONS_DIR / "004_placements_by_cell_org.sql").read_text()
+    )
+    assert index is not None and await pg_online_index.ready(conn, index) is True
+
+
+async def test_a_killed_router_migrator_ends_its_build_and_the_next_run_rebuilds(
+    database, tmp_path
+) -> None:
+    conn, connect = database
+    await pg_migrate.migrate(
+        _prefix(tmp_path),
+        connect=directory._dedicated,
+        schema="loom_router",
+        lock_key=directory._LOCK_KEY,
+    )
+    async with connect() as snapshot:
+        tx = snapshot.transaction(isolation="repeatable_read")
+        await tx.start()
+        await snapshot.fetchval("SELECT count(*) FROM loom_router.placements")
+        with (tmp_path / "migrate.log").open("wb") as log:
+            migrator = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-m",
+                "server.cli",
+                "router",
+                "migrate",
+                env={**os.environ, "LOOM_ROUTER_PG_DSN": settings.router_pg_dsn},
+                stdout=log,
+                stderr=log,
+            )
+        try:
+            pid = None
+            async with asyncio.timeout(30):
+                while pid is None:
+                    assert migrator.returncode is None, (tmp_path / "migrate.log").read_text()
+                    pid = await conn.fetchval(
+                        "SELECT pid FROM pg_stat_progress_create_index "
+                        "WHERE datname = current_database() "
+                        "AND phase = 'waiting for old snapshots'"
+                    )
+                    await asyncio.sleep(0.05)
+            migrator.kill()
+            await migrator.wait()
+            # The old snapshot is still open: only the dead-client checks end the build.
+            for _ in range(125):
+                if not await conn.fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid = $1) "
+                    "OR EXISTS(SELECT 1 FROM pg_locks WHERE locktype = 'advisory' "
+                    "AND database = (SELECT oid FROM pg_database "
+                    "WHERE datname = current_database()))",
+                    pid,
+                ):
+                    break
+                await asyncio.sleep(0.2)
+            else:
+                pytest.fail("the killed migrator's session still runs 25 s later")
+        finally:
+            if migrator.returncode is None:
+                migrator.kill()
+                await migrator.wait()
+            await tx.rollback()
+    assert await conn.fetchval(
+        "SELECT NOT indisvalid FROM pg_index "
+        "WHERE indexrelid = 'loom_router.placements_by_cell_org'::regclass"
+    )
+    assert not await conn.fetchval(
+        "SELECT EXISTS(SELECT 1 FROM loom_router.pg_migrations "
+        "WHERE filename = '004_placements_by_cell_org.sql')"
+    )
+    assert await directory.migrate() == _after_prefix()
     index = pg_online_index.parse(
         (ROUTER_MIGRATIONS_DIR / "004_placements_by_cell_org.sql").read_text()
     )

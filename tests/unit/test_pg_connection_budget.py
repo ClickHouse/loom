@@ -411,9 +411,42 @@ async def test_every_session_sends_the_dead_client_checks(monkeypatch) -> None:
     assert not await pg.retirement_settled(pg.UUID(int=1), recorded, legacy=False, end=end)
     assert len(sent) == 3
     for startup in sent:
-        assert pg._DEAD_CLIENT_CHECKS.items() <= startup.items(), startup
+        assert pg.DEAD_CLIENT_CHECKS.items() <= startup.items(), startup
         assert startup["client_connection_check_interval"] == "10s"
         assert startup["tcp_keepalives_idle"] == "30"
+
+
+@pytest.mark.asyncio
+async def test_the_router_directory_sessions_send_the_dead_client_checks(monkeypatch) -> None:
+    """The router's pool and its `loom router migrate` session end with a killed or
+    vanished process too, so a stopped index build frees its lock for the next run."""
+    from server.router import directory
+
+    sent: list[dict[str, str]] = []
+
+    class _Stop(Exception):
+        pass
+
+    async def create_pool(_dsn: str, **kw: Any) -> FakePool:
+        sent.append(kw["server_settings"])
+        return FakePool()
+
+    async def connect(_dsn: str, **kw: Any) -> Any:
+        sent.append(kw["server_settings"])
+        raise _Stop
+
+    monkeypatch.setattr(asyncpg, "create_pool", create_pool)
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    monkeypatch.setattr(settings, "router_pg_dsn", "postgres://u@h/router")
+    monkeypatch.setattr(directory, "_pool", None)
+    await directory.pool()
+    with pytest.raises(_Stop):
+        async with directory._dedicated():
+            pass
+    assert len(sent) == 2
+    for startup in sent:
+        assert pg.DEAD_CLIENT_CHECKS.items() <= startup.items(), startup
+        assert startup["application_name"] == "loom-router"
 
 
 def test_the_readings_carry_no_tenant() -> None:
