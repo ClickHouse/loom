@@ -1,7 +1,7 @@
 """The event ledgers' retention, as a cell sets it (`retention_agent_events_days: 90` in
 `deploy/helm/loom/values-cell.yaml`), against a live ClickHouse: one reconcile pass puts
 the TTL on `agent_events` and `agent_events_private`, a merge removes the rows past it and
-no other, and both tables take at most one TTL merge a day (177_ttl_merge_interval.sql).
+no other, and both tables take at most one TTL merge a day (178_ttl_merge_interval.sql).
 
 The TTL goes on tables every tenant shares, and the test runs `OPTIMIZE` on them: it needs
 a ClickHouse no deployment serves from. It removes the TTL it set.

@@ -63,11 +63,11 @@ CLEARING_SETTINGS = {
     "pg_payload_clear_enabled": True,
     "ch_backup_interval_minutes": 1440,
 }
+# The event ledgers' retention, in both modes; every other deployment keeps them forever.
+RETENTION_SETTINGS = {"retention_agent_events_days": 90}
 CLEAR_SWITCH = "LOOM_PG_PAYLOAD_CLEAR_ENABLED"
 # `helm test`'s pod: it probes health and runs no Loom process.
 HEALTH_TEST = "Pod/loom-test-health"
-# The event ledgers' retention, in both modes; every other deployment keeps them forever.
-RETENTION_SETTINGS = {"retention_agent_events_days": 90}
 
 
 def pod_env(pod: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:

@@ -1,6 +1,6 @@
 """`retention_applies_by`, the estimate namespace.register and org.set_retention answer for
 a lowering: it waits for the TTL merge of each table the lowering reaches, within that
-table's own `merge_with_ttl_timeout` (a day on the event ledgers, 177_ttl_merge_interval.sql),
+table's own `merge_with_ttl_timeout` (a day on the event ledgers, 178_ttl_merge_interval.sql),
 not the server's default alone."""
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ pytestmark = [
 ]
 
 NOW = datetime(2026, 3, 1, 12, 0)
-# The event ledgers' merge_with_ttl_timeout (177_ttl_merge_interval.sql).
+# The event ledgers' merge_with_ttl_timeout (178_ttl_merge_interval.sql).
 DAY = timedelta(days=1)
 PASS = timedelta(seconds=settings.retention_reconcile_interval_seconds)
 RESTAMP = timedelta(seconds=settings.retention_restamp_interval_s)
@@ -32,7 +32,7 @@ LEDGERS = ("agent_events", "agent_events_private", "memory_usage_events")
 def ch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     monkeypatch.setattr(retention_admission, "naive_utc_now", lambda: NOW)
     kept = KeptCH(tmp_path, *(ddl(t) for t in (*LEDGERS, "conversations")))
-    kept.create(*migration("177_ttl_merge_interval.sql"))
+    kept.create(*migration("178_ttl_merge_interval.sql"))
     return kept
 
 
