@@ -128,8 +128,8 @@ async def _tick() -> dict[str, int]:
         opted = opted[:_OPTED_IN_CAP]
     if not opted:
         return done
-    # Still checked: a deleted org's rows are not in `refused`, and a process holding
-    # the map refuses an org suspended since the list was read.
+    # The read leaves out only suspended orgs. In a process that holds the map, this
+    # also refuses a deleted org's leftover rows and an org suspended since the read.
     opted = [r for r in opted if org_registry.takes_work(r["org"], refused)]
     await _serve_requests(opted, began, done)
     due = await _due(opted, int(time.time()))

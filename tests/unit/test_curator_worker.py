@@ -290,7 +290,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def opted_in(*, limit: int, refused: list[str], **_: Any) -> list[dict[str, str]]:
         assert w.fleet, "a namespace was read before the fleet was ready"
-        # Off a cell nothing is refused: the tick sends today's statement.
+        # Off a cell nothing is refused, so the selection binds no list.
         assert settings.cell or refused == []
         w.selections.append(list(refused))
         rows = [
@@ -422,7 +422,7 @@ async def test_a_tick_with_no_namespace_opted_in_reads_no_pass(
 
 @pytest.mark.asyncio
 async def test_the_selection_leaves_out_the_refused_orgs_before_its_limit() -> None:
-    """Off a cell the list is empty, and the statement is the one every mode sent before."""
+    """Off a cell the list is empty and the statement has no term for refused orgs."""
     ch = RecordingCH(strict=False)
     await store.opted_in(limit=5001, refused=["x", "held"], ch=ch)
     await store.opted_in(limit=5001, refused=[], ch=ch)
