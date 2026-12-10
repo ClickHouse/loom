@@ -312,6 +312,8 @@ class CuratorOpinionsRequestOutput(BaseModel):
     asked: list[CuratorAsked] = Field(default_factory=list)
     # The ids it does not ask about, each with why.
     passed_over: list[CuratorPassedOver] = Field(default_factory=list)
+    # What the calls for the proposals asked about are estimated to cost: `calls`, `usd`
+    # (null for a model with no listed price) and `priced`.
     estimate: CuratorEstimate = Field(default_factory=CuratorEstimate)
     # The longest the request waits before the curator's worker reads it, in seconds.
     starts_within_s: int

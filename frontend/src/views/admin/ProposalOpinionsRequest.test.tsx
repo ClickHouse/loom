@@ -141,6 +141,20 @@ describe("The Get opinions dialog", () => {
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
+  it("a namespace outside assist mode reads which mode opinions are asked for in", async () => {
+    // Fails when a namespace whose curator mode is on, in another mode than assist, reads
+    // that its curator mode is not on.
+    vi.mocked(curatorOpinionsRequest).mockRejectedValue(
+      refused(409, { gate: "mode", title: "The namespace's curator mode is on", changed_by: "namespace_admin" }),
+    );
+    const { dialog } = await open();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "Opinions are asked for in assist mode. A namespace admin can change the namespace's curator mode.",
+    );
+    expect(within(dialog).queryByRole("button", { name: "Ask the model" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
   it("an open request says so", async () => {
     // Fails when a second request while one is open reads as a fault.
     vi.mocked(curatorOpinionsRequest).mockRejectedValue(

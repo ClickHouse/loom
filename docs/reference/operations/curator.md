@@ -26,7 +26,7 @@ Ask the deployment's model whether each named pending proposal fits the namespac
 | `dry_run` | `bool` | As sent. |
 | `asked` | `list[CuratorAsked]` | The proposals the request asks about, in the order sent, each id once. |
 | `passed_over` | `list[CuratorPassedOver]` | The ids it does not ask about, each with why. |
-| `estimate` | `CuratorEstimate` |  |
+| `estimate` | `CuratorEstimate` | What the calls for the proposals asked about are estimated to cost: `calls`, `usd` (null for a model with no listed price) and `priced`. |
 | `starts_within_s` | `int` | The longest the request waits before the curator's worker reads it, in seconds. |
 | `request_id` | `str` | The id of the request filed, which `curator.status` reports under `opinions.request`; "" for a plan and when nothing was asked. |
 | `state` | `str` | `queued` when the request was filed; `nothing_to_ask` when every id was passed over, which files nothing; "" for a plan. |

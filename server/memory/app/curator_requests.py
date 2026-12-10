@@ -143,9 +143,15 @@ def _prerequisite(code: str) -> codes.Prerequisite:
 
 async def _unmet(org: str, namespace: str, unmet: codes.Prerequisite) -> PreconditionFailedError:
     """The refusal for a prerequisite that does not hold: its code, title and who can
-    change it, as `curator.status` lists it under `setup`."""
+    change it, as `curator.status` lists it under `setup`. An unmet mode that reads as
+    another than `assist` is named in the message."""
     if unmet.code == "mode":
-        return _not_assist(await store.pass_mode(org, namespace))
+        try:
+            mode = await store.pass_mode(org, namespace)
+        except Exception:  # noqa: BLE001 — a mode that cannot be read refuses as any unread prerequisite
+            mode = ""
+        if mode and mode != codes.MODE_ASSIST:
+            return _not_assist(mode)
     return PreconditionFailedError(
         f"`{unmet.title}` does not hold; {_WHO[unmet.changed_by]} can change it",
         gate=unmet.code,

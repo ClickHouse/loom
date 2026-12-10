@@ -1598,9 +1598,9 @@ deployment's model provider); and that the request starts at the curator's next 
 within 5 minutes, and cannot be withdrawn once sent. **Cancel** holds the focus when the
 dialog opens. **Ask the model** files the request and closes the dialog; it is unavailable
 when every selected row was passed over. A prerequisite of the curator that is not met is
-shown with its title and who can change it, a request that is already queued or running
-is said, and a busy curator offers **Retry**. The rows stay selected when the dialog
-closes.
+shown with its title and who can change it, a namespace outside `assist` mode reads that
+opinions are asked for in that mode, a request that is already queued or running is said,
+and a busy curator offers **Retry**. The rows stay selected when the dialog closes.
 
 The **Learnings** tab (`?tab=learnings`) shows a namespace admin each
 [answer the curator drafted](memory/writing.md#a-drafted-answer-to-a-repeated-question)

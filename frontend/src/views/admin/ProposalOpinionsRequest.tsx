@@ -30,6 +30,13 @@ function refusalOf(err: unknown): Refusal {
     const { gate, title, changed_by, request_id, state } = err.detail;
     if (typeof gate === "string" && typeof title === "string") {
       const who = CHANGED_BY[String(changed_by)] ?? String(changed_by);
+      // The gate's title says the mode is on, which it is in a mode other than assist.
+      if (gate === "mode") {
+        return {
+          text: `Opinions are asked for in assist mode. ${who} can change the namespace's curator mode.`,
+          retry: false,
+        };
+      }
       return { text: `Not met yet: ${title}. ${who} can change this.`, retry: false };
     }
     if (typeof request_id === "string" && request_id) {

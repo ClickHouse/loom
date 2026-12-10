@@ -328,7 +328,7 @@ async def test_a_request_over_the_cap_says_why(world: _World) -> None:
 
 async def test_an_unread_gate_refuses(world: _World) -> None:
     """Fails when a prerequisite whose read raises counts as met."""
-    for code in ("fleet_ready", "under_cap", "guide"):
+    for code in ("fleet_ready", "mode", "under_cap", "guide"):
         world.unread = {code}
         assert (await _refused([_id(1)])).extra == _gate_of(code)
     assert world.bound == []
@@ -422,7 +422,7 @@ async def test_a_malformed_id_reads_not_pending_and_is_not_bound(world: _World) 
 
 
 async def test_a_proposal_filed_under_a_user_or_marked_high_is_passed_over(
-    world: _World,
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a proposal of a user's or a session's scope, or one marked `high`, is
     asked about, or when a row marked `high` has its text read."""
@@ -440,11 +440,8 @@ async def test_a_proposal_filed_under_a_user_or_marked_high_is_passed_over(
         read.extend(r["id"] for r in rows)
         return await cut(org, namespace, rows, chars=chars)
 
-    store.opinion_texts = texts  # type: ignore[assignment]
-    try:
-        plan = await _call([_id(n) for n in (1, 2, 3, 4)])
-    finally:
-        store.opinion_texts = cut  # type: ignore[assignment]
+    monkeypatch.setattr(store, "opinion_texts", texts)
+    plan = await _call([_id(n) for n in (1, 2, 3, 4)])
     assert _passed(plan) == [
         (_id(1), "deploy/fact-1", "scoped", "Filed under a user or a session"),
         (_id(2), "deploy/fact-2", "sensitive", "Marked or read as sensitive"),
