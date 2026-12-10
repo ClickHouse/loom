@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import server.memory.store as memory_repo
+from server.core import org_registry
 from server.core.datetimes import utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import query_all_sliced
@@ -555,6 +556,52 @@ async def _insert(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return inserted
 
 
+async def _reconcile(
+    cfg: EmbeddingWorkerConfig, embedder: Any, refused: list[str], result: EmbeddingWorkerResult
+) -> None:
+    """Queue a stub for each memory whose key holds no live embedding row, so the stub
+    drain picks it up. `find_embedding_stubs` only sees `embedding_dim = 0` rows; a
+    memory with no sibling row is invisible to it, so nothing would ever embed it and it
+    would stay unsearchable while the embed gauge reads 0. Never raises."""
+    # This is the repair, not the path: a writer that stores a memory without its
+    # vector queues the stub itself (`queue_for_embedding`), and this scan covers a
+    # write that failed between its memory insert and its stub and left the key with
+    # no live embedding row or, on a windowed pass, with a served row of other text.
+    # It takes a head only once it is older than the grace (`in_flight_cutoff`): a
+    # younger one may be a write between its two inserts, and a stub over that
+    # writer's vector is filled without its conflict mark. Under the Postgres
+    # authority a head whose search document a delivery still owes is left to that
+    # delivery at any age (`keys_owed_document`). The stub is the one a
+    # writer queues, under the model this embedder fills it with, and the writer's
+    # rule decides each key (`queue_heads_for_embedding`): a head the scan returned
+    # whose served slot holds its text by now gets none.
+    try:
+        orphans = await memory_repo.find_memories_without_embedding_rows(
+            batch_size=cfg.batch_size,
+            embedding_model=embedder.model_name,
+            org_filter=cfg.org_filter,
+            namespace_filter=cfg.namespace_filter,
+            since_seconds=_orphan_scan_window(),
+        )
+        orphans = [o for o in orphans if org_registry.takes_work(o["org"], refused)]
+        reconciled = await memory_repo.queue_heads_for_embedding(
+            orphans, embedding_model=embedder.model_name
+        )
+        if reconciled:
+            result.reconciled = [
+                {"namespace": o["namespace"], "memory_key": o["memory_key"]} for o in reconciled
+            ]
+            log.warning(
+                "embedding worker: reconciled %d memories that had NO embedding "
+                "row of their text (unsearchable by it until now)",
+                len(reconciled),
+            )
+    except Exception as e:  # noqa: BLE001 — repair is additive; never break the pass
+        # The pass goes on, the supervisor hears about it.
+        log.warning("embedding worker: reconciliation pass failed: %s", e)
+        pass_context.note_failure(e, "reconciliation")
+
+
 async def run_pass(
     cfg: EmbeddingWorkerConfig | None = None,
 ) -> EmbeddingWorkerResult:
@@ -570,56 +617,20 @@ async def run_pass(
         # and the drain fills them), so the vector value is irrelevant. Empty:
         # the insert pads it to the width a coded column takes.
         stub_embedding: list[float] = []
+        refused = await org_registry.work_refused()
+        if refused is None:  # a shut cell gate: nothing may be taken
+            return result
 
-        # Reconcile memories whose key holds no live embedding row, so the stub drain
-        # below picks them up. `find_embedding_stubs` only sees `embedding_dim = 0`
-        # rows; a memory with no sibling row is invisible to it, so nothing would
-        # ever embed it and it would stay unsearchable while the embed gauge reads 0.
-        #
-        # This is the repair, not the path: a writer that stores a memory without its
-        # vector queues the stub itself (`queue_for_embedding`), and this scan covers a
-        # write that failed between its memory insert and its stub and left the key with
-        # no live embedding row or, on a windowed pass, with a served row of other text.
-        # It takes a head only once it is older than the grace (`in_flight_cutoff`): a
-        # younger one may be a write between its two inserts, and a stub over that
-        # writer's vector is filled without its conflict mark. Under the Postgres
-        # authority a head whose search document a delivery still owes is left to that
-        # delivery at any age (`keys_owed_document`). The stub is the one a
-        # writer queues, under the model this embedder fills it with, and the writer's
-        # rule decides each key (`queue_heads_for_embedding`): a head the scan returned
-        # whose served slot holds its text by now gets none.
-        try:
-            orphans = await memory_repo.find_memories_without_embedding_rows(
-                batch_size=cfg.batch_size,
-                embedding_model=embedder.model_name,
-                org_filter=cfg.org_filter,
-                namespace_filter=cfg.namespace_filter,
-                since_seconds=_orphan_scan_window(),
-            )
-            reconciled = await memory_repo.queue_heads_for_embedding(
-                orphans, embedding_model=embedder.model_name
-            )
-            if reconciled:
-                result.reconciled = [
-                    {"namespace": o["namespace"], "memory_key": o["memory_key"]} for o in reconciled
-                ]
-                log.warning(
-                    "embedding worker: reconciled %d memories that had NO embedding "
-                    "row of their text (unsearchable by it until now)",
-                    len(reconciled),
-                )
-        except Exception as e:  # noqa: BLE001 — repair is additive; never break the pass
-            # The pass goes on, the supervisor hears about it.
-            log.warning("embedding worker: reconciliation pass failed: %s", e)
-            pass_context.note_failure(e, "reconciliation")
+        await _reconcile(cfg, embedder, refused, result)
 
         rows = await memory_repo.find_embedding_stubs(
             batch_size=cfg.batch_size,
             max_attempts=cfg.max_attempts,
             org_filter=cfg.org_filter,
             namespace_filter=cfg.namespace_filter,
-            exclude_orgs=await customer.switched_off_orgs(),
+            exclude_orgs=await customer.switched_off_orgs() | set(refused),
         )
+        rows = [r for r in rows if org_registry.takes_work(r["org"], refused)]
 
         replacements: list[dict[str, Any]] = []
         retries: list[dict[str, Any]] = []

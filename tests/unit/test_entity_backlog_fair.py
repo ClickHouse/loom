@@ -52,7 +52,9 @@ class _CH:
 @pytest.mark.asyncio
 async def test_the_backlog_read_is_oldest_first_and_capped_per_namespace() -> None:
     ch = _CH()
-    await memory_repo.find_unentitied_keys(batch_size=5000, per_namespace=500, ch=ch)
+    await memory_repo.find_unentitied_keys(
+        batch_size=5000, per_namespace=500, ch=ch, exclude_orgs=frozenset()
+    )
     assert "ORDER BY argMax(m.created_at, version) ASC" in ch.sql
     assert "LIMIT {per_ns:UInt32} BY org, namespace" in ch.sql and ch.params["per_ns"] == 500
 
@@ -60,7 +62,9 @@ async def test_the_backlog_read_is_oldest_first_and_capped_per_namespace() -> No
 @pytest.mark.asyncio
 async def test_the_windowed_read_is_unchanged() -> None:
     ch = _CH()
-    await memory_repo.find_unentitied_keys(batch_size=25, since_seconds=7200, ch=ch)
+    await memory_repo.find_unentitied_keys(
+        batch_size=25, since_seconds=7200, ch=ch, exclude_orgs=frozenset()
+    )
     assert (
         "ORDER BY argMax(m.created_at, version) DESC" in ch.sql
         and "LIMIT {per_ns:UInt32} BY" not in ch.sql

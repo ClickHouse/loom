@@ -6,6 +6,7 @@ import time
 import uuid
 from typing import Any
 
+from server.core import org_registry
 from server.knowledge.app.gaps import erasure_since
 from server.knowledge.store import query_history as repo
 from server.knowledge.store.query_history_remote import read_groups
@@ -55,13 +56,20 @@ async def run_pass() -> dict[str, int]:
         return result
     await require_draft_fleet()
     deadline = time.monotonic() + settings.knowledge_query_history_max_pass_seconds / 2
-    sources = await repo.active_after(_cursor(), settings.knowledge_query_history_max_sources)
+    refused = await org_registry.work_refused()
+    if refused is None:  # a shut cell gate: nothing may be taken
+        return result
+    sources = await repo.active_after(
+        _cursor(), settings.knowledge_query_history_max_sources, refused=refused
+    )
     with record_pass("query_history") as rec:
         for source in sources:
             pass_context.check_stop()
             if time.monotonic() >= deadline:
                 break
             pass_context.set_cursor(str(source["source_id"]))
+            if not org_registry.takes_work(str(source["org"]), refused):
+                continue  # its org is not active on this cell: the rotation comes back
             pass_context.set_namespace(f"{source['org']}/{source['namespace']}")
             try:
                 result["attempted"] += await _source(source, deadline)

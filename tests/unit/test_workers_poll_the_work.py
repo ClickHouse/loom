@@ -1056,7 +1056,7 @@ def test_a_redacted_head_is_no_entity_candidate() -> None:
     from server.memory import store as mr
 
     ch = _CH(answers=[[{**_item("k1", []), "memory_type": "semantic", "value": "x"}]])
-    asyncio.run(mr.find_unentitied_memories(batch_size=5, ch=ch))
+    asyncio.run(mr.find_unentitied_memories(batch_size=5, ch=ch, exclude_orgs=frozenset()))
     keys, rows = ch.queries
     assert "argMax(m.redacted_at IS NULL, version) = 1" in keys
     assert "AND redacted_at IS NULL" in rows

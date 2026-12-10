@@ -8,6 +8,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -17,7 +18,7 @@ from server.code.app.spans import (
     set_code_span_attributes,
 )
 from server.core.background import create_deferred_task
-from server.core.errors import PreconditionFailedError, caller_text
+from server.core.errors import PreconditionFailedError, ValidationError, caller_text
 from server.core.relative_paths import without_dot_slashes
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
@@ -124,6 +125,44 @@ def gate_default_refused() -> Exception | None:
     return _GATE_DEFAULT_REFUSED.get()
 
 
+# The most code namespaces a refusal names; `code.repos` lists the rest.
+NAMESPACES_NAMED = 20
+
+
+def name_a_namespace(readable: Sequence[str] | None = None) -> str:
+    """What a code call that names no namespace is told to do: name one of `readable`,
+    the code namespaces its caller reads (the first `NAMESPACES_NAMED`, then how many
+    more), or, with none or where they were not read (None), find one in `code.repos`."""
+    if not readable:
+        return "name the code namespace to read (code.repos lists them)"
+    more = len(readable) - NAMESPACES_NAMED
+    rest = f" and {more} more; code.repos lists them" if more > 0 else ""
+    named = ", ".join(readable[:NAMESPACES_NAMED])
+    return f"name one of the code namespaces you can read: {named}{rest}"
+
+
+def namespaces_field(readable: Sequence[str] | None) -> dict[str, list[str]]:
+    """The `namespaces` the body of such a refusal carries: the names its message gives,
+    possibly none. No field where the names were not read (None): an empty list would
+    say the caller reads none."""
+    return {} if readable is None else {"namespaces": list(readable[:NAMESPACES_NAMED])}
+
+
+class NoCodeNamespaceError(ValidationError):
+    """A code call in `org` names no namespace and the deployment sets no default. Its
+    body lists as `namespaces` the code namespaces the caller reads there, where they
+    were read. A handler does not know them and raises it without: the transport that
+    answers it reads them, within the caller's budget (`gates.handler_refusal`)."""
+
+    def __init__(self, org: str, readable: Sequence[str] | None = None) -> None:
+        super().__init__(
+            "no code namespace given and this deployment sets no default "
+            f"(LOOM_CODE_NAMESPACE); {name_a_namespace(readable)}",
+            **namespaces_field(readable),
+        )
+        self.org = org
+
+
 def resolve_code_identity(org: str, namespace: str) -> tuple[str, str]:
     """Default empty org/namespace to the deployment's code namespace so a
     caller on a personal namespace lands on the indexed repo without knowing
@@ -131,18 +170,18 @@ def resolve_code_identity(org: str, namespace: str) -> tuple[str, str]:
     deployment that sets no default (LOOM_CODE_ORG / LOOM_CODE_NAMESPACE empty)
     refuses a request naming none: a read of namespace "" answers nothing."""
     from server.code.domain.index.repos import default_code_namespace
-    from server.core.errors import ValidationError
 
     org = org or settings.code_org
     if not namespace and (refused := gate_default_refused()) is not None:
         raise refused  # the gate checked no namespace: a registry read since changes nothing
     namespace = namespace or default_code_namespace(org)
-    if not org or not namespace:
-        missing = " and ".join(n for n, v in (("org", org), ("namespace", namespace)) if not v)
+    if org and not namespace:
+        raise NoCodeNamespaceError(org)
+    if not org:
+        missing = "org" if namespace else "org and namespace"
         raise ValidationError(
-            f"no code {missing} given and this deployment sets no default "
-            f"(LOOM_CODE_{'ORG' if not org else 'NAMESPACE'}); name the code namespace "
-            "to read (code.repos lists them)"
+            f"no code {missing} given and this deployment sets no default (LOOM_CODE_ORG); "
+            f"{name_a_namespace()}"
         )
     return org, namespace
 

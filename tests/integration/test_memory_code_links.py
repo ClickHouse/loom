@@ -245,7 +245,7 @@ async def _pass() -> Any:
     cursor = QUEUE_START
     while True:
         read = result.queued
-        cursor = await code_links.link_queued(cursor, 10_000, result)
+        cursor = await code_links.link_queued(cursor, 10_000, result, refused=[])
         if result.queued - read < 10_000:
             break
     await code_link_recheck.recheck_all(result)
@@ -1144,14 +1144,14 @@ async def test_a_write_landing_after_later_ones_is_still_linked(env) -> None:
     early_version = memory_repo.next_version()  # a writer takes its version, then embeds
     await _remember(MEM, "later", "an unrelated later write")
     first = code_link_pass.PassResult()
-    cursor = await code_links.link_queued(QUEUE_START, 10_000, first)  # past both
+    cursor = await code_links.link_queued(QUEUE_START, 10_000, first, refused=[])  # past both
     head = await _row(mid)
     row = memory_repo.build_memory_version_row(
         head, value='"`late_value` is nine"', content_sha256="late", version=early_version
     )
     await memory_repo.insert_memory_versions([row])  # lands now, with an older version
     second = code_link_pass.PassResult()
-    await code_links.link_queued(cursor, 10_000, second)
+    await code_links.link_queued(cursor, 10_000, second, refused=[])
     assert [link["symbol"].rsplit("::", 1)[-1] for link in await _links(mid)] == ["late_value"]
 
 
@@ -1270,7 +1270,7 @@ async def test_a_bulk_write_larger_than_a_page_is_linked_whole(env) -> None:
     )
     result = code_link_pass.PassResult()
     for _ in range(10):
-        nxt = await code_links.link_queued(cursor, 5, result)
+        nxt = await code_links.link_queued(cursor, 5, result, refused=[])
         if nxt == cursor:
             break
         cursor = nxt
@@ -1563,7 +1563,7 @@ async def test_the_backfill_drops_links_of_a_memory_that_no_longer_names_a_repos
     ch_client.command("OPTIMIZE TABLE loom.memory FINAL")  # and the tagged version merged away
     cursor: tuple[str, ...] | None = None
     while True:
-        cursor = await code_links.backfill(cursor, 500, code_link_pass.PassResult())
+        cursor = await code_links.backfill(cursor, 500, code_link_pass.PassResult(), refused=[])
         if cursor is None:
             break
     assert await _links(mid) == []
@@ -2308,7 +2308,7 @@ async def test_a_memory_whose_file_does_not_parse_holds_back_no_other(env, monke
     for _ in range(2):  # the first link, then the retry of the one left waiting
         result = code_link_pass.PassResult()
         cursor = QUEUE_START
-        cursor = await code_links.link_queued(cursor, 10_000, result)
+        cursor = await code_links.link_queued(cursor, 10_000, result, refused=[])
         await code_link_recheck.recheck_all(result)
     assert [x["state"] for x in await _links(alpha)] == ["fresh"]
     assert await _links(beta) == []
@@ -2331,7 +2331,7 @@ async def test_a_late_link_of_an_older_value_is_relinked_to_the_newest(env) -> N
     assert await _remember(MEM, "late", "`fetch_rows` returns one, always") == mid
     await _pass()
     # a worker that read the older value before the rewrite writes its links last
-    await code_links.link_memories([older], code_link_pass.PassResult())
+    await code_links.link_memories([older], code_link_pass.PassResult(), refused=[])
     got = await handle_memory_get(
         MemoryGetInput(org=ORG, namespace=MEM, agent="claude-code", memory_key="late")
     )
@@ -3171,7 +3171,7 @@ async def test_a_pass_that_fails_after_a_repository_is_configured_still_backfill
     c1 = env.commit({"src/k.py": "def fetch_rows():\n    return 1\n"})
     await _index(TRUNK, env, c1, ["src/k.py"])
 
-    async def down(*args: Any) -> Any:
+    async def down(*args: Any, **kwargs: Any) -> Any:
         raise RuntimeError("queue read failed")
 
     with monkeypatch.context() as m:

@@ -603,7 +603,7 @@ async def _embedding_stubs(ch: RecordingCH, c: dict[str, Any]) -> None:
     the stubs it picked are one keyed read."""
     from server.memory import store as M
 
-    await M.find_embedding_stubs(batch_size=10, max_attempts=3, ch=ch)
+    await M.find_embedding_stubs(batch_size=10, max_attempts=3, ch=ch, exclude_orgs=frozenset())
     await M.stub_heads([(ORG, NS, AGENT, "-", "s1", "k1")], ch=ch)
 
 
@@ -711,7 +711,12 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     ns = NS if c["filters"] else None
     since = 3600 if c["filters"] else None
     await M.find_embedding_stubs(
-        batch_size=10, max_attempts=3, org_filter=org, namespace_filter=ns, ch=ch
+        batch_size=10,
+        max_attempts=3,
+        org_filter=org,
+        namespace_filter=ns,
+        ch=ch,
+        exclude_orgs=frozenset(),
     )
     # whom a job's call over a session is for: its newest live version's writer
     await M.session_writers([(ORG, NS, AGENT, "-", "s1")], ch=ch)
@@ -730,12 +735,22 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, NS, embedding_model="m", force=not c["filters"], limit=10, ch=ch
     )
     await M.find_unentitied_keys(
-        batch_size=10, org_filter=org, namespace_filter=ns, since_seconds=since, ch=ch
+        batch_size=10,
+        org_filter=org,
+        namespace_filter=ns,
+        since_seconds=since,
+        ch=ch,
+        exclude_orgs=frozenset(),
     )
     await M.find_unentitied_memories(
-        batch_size=10, org_filter=org, namespace_filter=ns, since_seconds=since, ch=ch
+        batch_size=10,
+        org_filter=org,
+        namespace_filter=ns,
+        since_seconds=since,
+        ch=ch,
+        exclude_orgs=frozenset(),
     )
-    await M.find_expired_candidates(org_filter=org, namespace_filter=ns, ch=ch)
+    await M.find_expired_candidates(org_filter=org, namespace_filter=ns, ch=ch, refused=())
     await M.reconcile_embedding_status(ORG, NS, dry_run=not c["filters"], ch=ch)
     await M.heal_divergent_entities(ch=ch)
     # The entity extractor's batched write and its exact-key read

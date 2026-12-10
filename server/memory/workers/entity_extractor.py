@@ -19,6 +19,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
+from server.core import org_registry
 from server.llm import customer
 from server.memory.app.drops import record_drop
 from server.memory.domain.entity_sentinels import NONE_SENTINEL, PARSE_FAILED_SENTINEL
@@ -242,7 +243,7 @@ def _entity_update(r: dict[str, Any], entities: list[str]) -> dict[str, Any]:
     return read | {"entities": entities}
 
 
-async def _next_candidates(cfg: EntityExtractorConfig) -> list[dict[str, Any]]:
+async def _next_candidates(cfg: EntityExtractorConfig, refused: list[str]) -> list[dict[str, Any]]:
     """The rows this pass works on: fresh rows first (the windowed one-shot
     read), then backlog keys from the queue, read in one phase-two call. Under Postgres
     only the rows the authority still serves at the version read (`served_rows`), so a
@@ -253,8 +254,8 @@ async def _next_candidates(cfg: EntityExtractorConfig) -> list[dict[str, Any]]:
     import server.memory.store as memory_repo
 
     full_every, recent, full_keys = _scan_settings()
-    # An org whose model calls are switched off keeps its rows for later.
-    off = await customer.switched_off_orgs()
+    # An org whose model calls are switched off, or that is not active, keeps its rows.
+    off = await customer.switched_off_orgs() | set(refused)
     if full_every <= 0 or recent <= 0:
         return await memory_repo.served_rows(
             await memory_repo.find_unentitied_memories(
@@ -314,7 +315,11 @@ async def run_pass(
     from server.observability import cost_accumulator
 
     with record_pass("entity_extractor") as rec:
-        rows = await _next_candidates(cfg)
+        refused = await org_registry.work_refused()
+        # None: a shut cell gate, nothing may be taken. Each row is checked again after
+        # the read: an org suspended since then waits.
+        rows = [] if refused is None else await _next_candidates(cfg, refused)
+        rows = [r for r in rows if org_registry.takes_work(r["org"], refused)]
         if not rows:
             # Nothing to extract — the supervisor sleeps the
             # idle interval; the first pass with a row brings the interval back.

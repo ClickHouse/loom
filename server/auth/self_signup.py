@@ -180,8 +180,8 @@ async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOut
     set_query_tag("auth.self_signup")  # these routes are not under the transports
     _signup_gate()
     org = signup_org(input.org)
-    namespace = _claimable_namespace(input.namespace)
-    if not await _human_signups.allow(client_address(request)):
+    namespace = claimable_namespace(input.namespace)
+    if not await human_signups.allow(client_address(request)):
         raise _rate_limited(f"at most {HUMAN_SIGNUPS_PER_HOUR} sign-ups per address per hour")
     # A cell signs up only into an org it holds (no principal yet: nothing places one),
     # checked after the per-address limit so a refused sign-up costs a counted attempt.
@@ -189,11 +189,7 @@ async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOut
     # The name's claim, then the email's: each check-then-insert runs under its
     # deployment-wide claim, so a second sign-up on any replica is refused.
     # The account claim too, which namespace.register holds (order: `grant_claims`).
-    async with (
-        _claimed(name_claim(org, namespace)),
-        _account_claimed(org, namespace),
-        _claimed(email_claim(org, input.email)),
-    ):
+    async with signup_claims(org, namespace, input.email):
         return await _claim_account(input, org, namespace)
 
 
@@ -258,20 +254,7 @@ async def _claim_checked(
                 "message": "email must be a valid address",
             },
         )
-    # One email = one human. Sharing contact_email across namespaces lets
-    # login pick one arbitrarily — an account-takeover surface.
-    existing = await ch.query_one(
-        """
-        SELECT count() AS n
-        FROM loom.namespaces FINAL
-        WHERE org = {org:String}
-          AND lower(contact_email) = {ce:String}
-          AND active = 1
-          AND password_hash != ''
-        """,
-        params={"org": org, "ce": contact_email},
-    )
-    if existing and int(existing.get("n") or 0) > 0:
+    if await email_in_use(ch, org, contact_email):
         raise HTTPException(
             status_code=409,
             detail={
@@ -318,6 +301,24 @@ async def _claim_checked(
     )
 
 
+async def email_in_use(ch: Any, org: str, contact_email: str) -> bool:
+    """Whether an active password account of `org` already has `contact_email`. One email
+    is one human: sharing it across accounts lets login pick one arbitrarily, an
+    account-takeover surface."""
+    existing = await ch.query_one(
+        """
+        SELECT count() AS n
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String}
+          AND lower(contact_email) = {ce:String}
+          AND active = 1
+          AND password_hash != ''
+        """,
+        params={"org": org, "ce": contact_email},
+    )
+    return bool(existing and int(existing.get("n") or 0) > 0)
+
+
 def _name_claimed(namespace: str) -> HTTPException:
     """409 for a name that is taken; a reserved name answers the same, so the
     refusal names no setting."""
@@ -346,7 +347,7 @@ def signup_org(requested: str | None) -> str:
     return org
 
 
-def _claimable_namespace(name: str) -> str:
+def claimable_namespace(name: str) -> str:
     """The namespace name, which is also the account's token subject, in the
     shared namespace shape — so it can never spell an email, a service-account
     `sa:` subject or a wildcard that grants under that subject would honour.
@@ -381,14 +382,30 @@ def _claimable_namespace(name: str) -> str:
     return namespace
 
 
+_LIVE_ORG_ADMIN = """
+        UNION ALL
+        SELECT 1 AS held
+        FROM loom.org_admins FINAL
+        WHERE org = {org:String} AND lower(subject) = {name:String} AND revoked_at IS NULL
+        LIMIT 1
+"""
+
+
 async def refuse_empowered(ch: Any, org: str, name: str) -> None:
     """Refuse, as a taken name, a name a setting empowers, or one holding an unrevoked
     grant, a namespace, an unrevoked token, a task inbox's owner or poster, a poster
     rule or a task it posted in the org, read case-folded as grants are;
     docs/architecture/security.md has why."""
+    from server.core import org_admins
+
     trusted = {s.lower() for s in settings.trusted_callers_set}
     if name in trusted or name in settings.platform_admins_set:
         raise _name_claimed(name)
+    # A live org admin row with no account left: on a cell a Postgres read, and with no
+    # router one more branch of the read below.
+    if settings.cell and await org_admins.is_admin(org, name):
+        raise _name_claimed(name)
+    admins = _LIVE_ORG_ADMIN if org_admins.local() else ""
     reserved = await ch.query_one(
         """
         SELECT 1 AS held
@@ -422,7 +439,8 @@ async def refuse_empowered(ch: Any, org: str, name: str) -> None:
         FROM loom.tasks
         WHERE org = {org:String} AND lower(from_subject) = {name:String}
         LIMIT 1
-        """,
+        """
+        + admins,
         params={"org": org, "name": name},
     )
     if reserved is not None:
@@ -450,7 +468,7 @@ _AGENT_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,55}$")
 # Sign-ups per address per hour; the trust boundary is reachability, and a
 # hardened deployment fronts this with a gateway, as the module docstring says.
 _agent_signups = Attempts("signup.agent", AGENT_SIGNUPS_PER_HOUR, 3600)
-_human_signups = Attempts("signup.human", HUMAN_SIGNUPS_PER_HOUR, 3600)
+human_signups = Attempts("signup.human", HUMAN_SIGNUPS_PER_HOUR, 3600)
 # A claim outlives the check, the password hash and the inserts with room to spare;
 # a holder that dies is taken over after it.
 CLAIM_TTL_S = 60
@@ -504,6 +522,19 @@ async def _claimed(name: str) -> AsyncIterator[None]:
             detail={"code": "SIGNUP_UNAVAILABLE", "message": "sign-up timed out; retry"},
             headers={"Retry-After": "5"},
         ) from e
+
+
+@asynccontextmanager
+async def signup_claims(org: str, namespace: str, email: str) -> AsyncIterator[None]:
+    """The claims a new account holds from its existence checks to its insert, so a second
+    sign-up of the name or the email on any replica is refused: the name's, the account's
+    (which namespace.register holds; order: `grant_claims`), then the email's."""
+    async with (
+        _claimed(name_claim(org, namespace)),
+        _account_claimed(org, namespace),
+        _claimed(email_claim(org, email)),
+    ):
+        yield
 
 
 @asynccontextmanager

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 
-from server.core import ch_errors, pg_lease
+from server.core import ch_errors, org_registry, pg_lease
 from server.core.error_summary import error_summary
 from server.core.pg_lease import PublicationPending
 from server.knowledge.store import documents as documents_repo
@@ -32,10 +32,17 @@ async def publish_due(limit: int) -> tuple[int, int, int]:
     before a publish starts (`pg_lease.leased` refuses on entry, before any send),
     refuses nothing: the pass stops and releases what it did not publish, counting no
     attempt. A send the lease's end cut off is refused by its start guard as a late send
-    while ClickHouse answers, and counts, so one that always outlasts the lease parks."""
-    claims, deadline = await pg_documents.claim_due(limit)
+    while ClickHouse answers, and counts, so one that always outlasts the lease parks.
+    An org that is not active (`org_registry.work_refused`, read once per call) gets
+    nothing: none claimed, or one suspended since the claim left as claimed."""
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return 0, 0, 0
+    claims, deadline = await pg_documents.claim_due(limit, refused=refused)
     published = failed = 0
     for i, d in enumerate(claims):
+        if not org_registry.takes_work(d.org, refused):
+            continue
         try:
             older = {d.source_uri} if d.targets & pg_documents.RETIRE_OLDER else frozenset()
             with pg_lease.leased(deadline):
@@ -46,7 +53,8 @@ async def publish_due(limit: int) -> tuple[int, int, int]:
                 cause, probe=True
             ):
                 log.warning("knowledge_pg_delivery: pass stopped (%s)", error_summary(cause))
-                await pg_documents.release(claims[i:])
+                rest = [c for c in claims[i:] if org_registry.takes_work(c.org, refused)]
+                await pg_documents.release(rest)
                 break
             failed += 1
             await _count_failure(d, cause)
