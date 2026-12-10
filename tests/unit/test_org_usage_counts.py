@@ -465,28 +465,44 @@ async def test_the_older_build_is_read_from_the_client_it_is_given(
     assert reads == [(client, usage_counts.GATE_MIGRATION)]
 
 
-@pytest.mark.parametrize("age_s", [1.0, 8.0])
-def test_the_recount_command_refuses_while_an_older_build_runs_or_may_drain(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    age_s: float,
-) -> None:
+def _run_recount_command(monkeypatch: pytest.MonkeyPatch, age_s: float) -> tuple[int, list[str]]:
     import argparse
     import asyncio
 
     from server.cli import org_usage
 
+    recounted: list[str] = []
+
     async def _age(_ch: Any) -> float:
         return age_s
 
-    async def _never(*_a: Any, **_k: Any) -> Any:
-        raise AssertionError("no recount while an older build runs")
+    async def _recount(org: str, unit: str, *, timeout_s: float) -> int:
+        recounted.append(unit)
+        return 0
 
     monkeypatch.setattr(usage_counts, "older_build", _age)
-    monkeypatch.setattr(usage_counts, "recount", _never)
+    monkeypatch.setattr(usage_counts, "recount", _recount)
     monkeypatch.setattr(org_usage, "run_connected", lambda run, orgs: asyncio.run(run(None)))
-    assert org_usage._cmd_recount(argparse.Namespace(org="o")) == 1
+    return org_usage._cmd_recount(argparse.Namespace(org="o")), recounted
+
+
+# 1 s: the older build is live. Past the live window: it may still be draining.
+@pytest.mark.parametrize("age_s", [1.0, instances.live_window_s() + 1])
+def test_the_recount_command_refuses_while_an_older_build_runs_or_may_drain(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    age_s: float,
+) -> None:
+    assert age_s < usage_counts.older_build_margin_s()
+    assert _run_recount_command(monkeypatch, age_s) == (1, [])
     assert "keeps no usage counts" in capsys.readouterr().err
+
+
+def test_the_recount_command_counts_once_the_older_build_is_past_its_drains(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    age_s = usage_counts.older_build_margin_s() + 1
+    assert _run_recount_command(monkeypatch, age_s) == (0, list(org_quota.COUNTED_UNITS))
 
 
 @pytest.mark.asyncio
