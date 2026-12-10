@@ -80,10 +80,11 @@ killed without running its exit handlers (SIGKILL, out of memory) loses what it 
 since its last landed flush, at most one interval. A final flush waits at most 5 s, and
 one cut there first logs the WARNING `usage_meter: final flush timed out after 5 s`. A
 final flush that fails or runs out of that time counts what it held in
-`loom.meter.lost_total` and writes one ERROR line per org,
-`usage_meter: final flush failed: process <uuid>, org <org>, running totals {...}`, with the
-running total of each `<day> <meter>` holding increments the process had not landed; a
-`loom` command exports no metrics, so for it those lines are the record.
+`loom.meter.lost_total` and writes one ERROR line per org, the prefix
+`usage_meter: final flush failed:` and a JSON object after it,
+`{"org": "<org>", "process": "<uuid>", "totals": {"<day> <meter>": <total>, ...}}`, with the
+running total of each key holding increments the process had not landed. A `loom` command
+exports no metrics, so for it those lines are the record.
 
 A flush that timed out, was cancelled or failed after sending its rows may still have
 landed: ClickHouse keeps an insert it received when the client stops waiting. A logged

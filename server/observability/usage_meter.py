@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import json
 import logging
 import math
 import os
@@ -367,10 +368,10 @@ def flush_final() -> None:
 
 def _give_up() -> None:
     """Count every increment no flush landed as lost, and log one ERROR line per org with
-    the running total of each of its keys that holds one: from a process with no metric
-    exporter, the lines are the only record. A flush cut or failed after it sent its rows
-    may land anyway, so billing adds only what a logged total exceeds the process's rows
-    by (docs/operations/billing.md)."""
+    the running total of each of its keys that holds one, as JSON after the prefix: from a
+    process with no metric exporter, the lines are the only record. A flush cut or failed
+    after it sent its rows may land anyway, so billing adds only what a logged total
+    exceeds the process's rows by (docs/operations/billing.md)."""
     pending: dict[str, dict[str, int]] = {}
     increments = 0
     with _lock:
@@ -384,12 +385,8 @@ def _give_up() -> None:
     metrics.record_meter_lost(FINAL_FLUSH, increments)
     process = _process()
     for org, totals in pending.items():
-        log.error(
-            "usage_meter: final flush failed: process %s, org %s, running totals %s",
-            process,
-            org,
-            totals,
-        )
+        record = {"process": process, "org": org, "totals": totals}
+        log.error("usage_meter: final flush failed: %s", json.dumps(record, sort_keys=True))
 
 
 os.register_at_fork(after_in_child=reset)

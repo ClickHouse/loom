@@ -331,6 +331,9 @@ async def test_the_shutdown_drain_flushes(today: list[date]) -> None:
     assert ch.landed() == {("acme", DAY, "requests.read"): 1}
 
 
+_LOST_PREFIX = "usage_meter: final flush failed: "
+
+
 async def test_a_failed_final_flush_counts_its_increments_lost(
     today: list[date], counts: _Counts, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -343,25 +346,25 @@ async def test_a_failed_final_flush_counts_its_increments_lost(
         await usage_meter.drain(ch)
     assert counts.lost == [("final_flush", 3)]
     (line,) = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
-    assert line.startswith("usage_meter: final flush failed")
-    assert "org acme," in line
-    assert f"'{DAY} requests.read': 2" in line and f"'{DAY} provider.cost_nano_usd': 700" in line
+    assert line.startswith(_LOST_PREFIX)
+    record = json.loads(line.removeprefix(_LOST_PREFIX))
+    assert record["org"] == "acme" and uuid.UUID(record["process"])
+    assert record["totals"] == {f"{DAY} requests.read": 2, f"{DAY} provider.cost_nano_usd": 700}
     # Counted once: a second final flush finds nothing pending.
     await usage_meter.drain(ch)
     assert counts.lost == [("final_flush", 3)]
 
 
 def _logged(caplog: pytest.LogCaptureFixture) -> dict[tuple[str, date, str], int]:
-    """The largest running total the ERROR lines logged per key, as billing reads them."""
+    """The largest running total the ERROR lines logged per key, parsed from their text as
+    billing reads them."""
     logged: dict[tuple[str, date, str], int] = {}
     for r in caplog.records:
         if r.levelno == logging.ERROR:
-            assert isinstance(r.args, tuple)
-            _, org, totals = r.args
-            assert isinstance(org, str) and isinstance(totals, dict)
-            for day_meter, value in totals.items():
+            record = json.loads(r.getMessage().removeprefix(_LOST_PREFIX))
+            for day_meter, value in record["totals"].items():
                 day, meter = day_meter.split(" ")
-                key = (org, date.fromisoformat(day), meter)
+                key = (record["org"], date.fromisoformat(day), meter)
                 logged[key] = max(logged.get(key, 0), value)
     return logged
 
