@@ -266,6 +266,29 @@ def test_a_search_after_another_replicas_write_reads_sequentially(
     assert got is True and seen == [namespace_write_marks.KEYS_TABLE]
 
 
+def test_a_zero_window_skips_the_write_key_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.memory.app.search import consistency
+    from server.observability import degradations
+
+    seen: list[str] = []
+
+    class _Marks:
+        async def query_one(self, sql: str, params: Any = None) -> Any:
+            seen.append(sql.split("FROM ")[1].split()[0])
+            return {"engine": "KeeperMap"} if "system.tables" in sql else {"n": 1}
+
+    monkeypatch.setattr(namespace_write_marks, "_default_client", _Marks)
+    namespace_write_marks._reset_for_tests()
+    with degradations.scoped():
+        got = asyncio.run(
+            consistency._written_within_window(
+                "o", "n", already_sequential=False, enabled=True, window_s=0.0
+            )
+        )
+        notes = degradations.current()
+    assert got is False and seen == [] and notes == []
+
+
 # ---- key lock and cursor ----------------------------------------------------
 
 
