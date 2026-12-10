@@ -67,7 +67,8 @@ _UNBUILDABLE = {
 # folder's files, a worker source's resources, an assigned source's selection word and
 # its host ids, a copy rule's conditions, a review's content hash, a worker upload's
 # text hash and type, a report's evidence references, a change list's earlier bound,
-# a schema check's declared columns, an amended period's two ends).
+# a schema check's declared columns, an amended period's two ends, a consolidation's
+# previewed clusters, a tune's selected drafts).
 _SHAPED_HINTS: dict[str, dict[type, Any]] = {
     "fields": {list: [{"name": "canary"}]},
     "actions": {list: ["memory.set"]},
@@ -325,10 +326,18 @@ def tokens(seed: _Seed) -> dict[str, str]:
     }
 
 
-def _takes(annotation: Any, word: str) -> bool:
-    """Whether a field of literal words, optional or not, takes `word`."""
-    args = typing.get_args(annotation)
-    return word in args or any(word in typing.get_args(a) for a in args)
+def _literal_without(annotation: Any, word: str) -> bool:
+    """Whether a field is a Literal, optional or not, also inside `Annotated`, that does
+    not list `word`. Any other annotation is sent the word, so a wrong body is a 422."""
+    origin = typing.get_origin(annotation)
+    if origin is typing.Annotated:
+        return _literal_without(typing.get_args(annotation)[0], word)
+    if origin is typing.Literal:
+        return word not in typing.get_args(annotation)
+    if origin is typing.Union:
+        members = [a for a in typing.get_args(annotation) if a is not type(None)]
+        return all(_literal_without(a, word) for a in members)
+    return False
 
 
 def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
@@ -398,8 +407,10 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
     for name, f in fields.items():
         if name == "memory_keys" and "memory_key" in fields:
             continue  # an op taking either names one key
-        if name == "namespace_scope" and not _takes(f.annotation, hints[name]):
-            continue  # context.pack names only a wider scope: unset, it reads this namespace
+        if name == "namespace_scope" and _literal_without(f.annotation, hints[name]):
+            # context.pack names only a wider scope: unset, it reads the deployment's
+            # default scope
+            continue
         if name in hints:
             out[name] = hints[name]
         elif f.is_required() and name in _SHAPED_HINTS:
