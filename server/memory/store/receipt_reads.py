@@ -39,7 +39,7 @@ _NARROW = "a shorter window"
 
 # The bounds of `broad_readers`, which reads every memory receipt a namespace wrote in
 # the months of its window. A read past either is refused.
-# not a setting: the op's p99 budget is 1,500 ms, and the read answers inside it at this size
+# not a setting: the op's p99 budget is 1,500 ms
 BREADTH_MAX_ROWS = 4_000_000
 # not a setting: the op's p99 budget is 1,500 ms, and this read is one part of the answer
 BREADTH_MAX_SECONDS = 1

@@ -473,23 +473,20 @@ async def _pin(org: str, ns: str, limit: int) -> _Section:
         return _Section(unavailable=codes.TOO_LARGE)
     counted = None if broad is None else await _counted_rows(org, ns, broad, cap)
     days = {str(s["id"]): int(s["days"]) for s in served}
-    wide = [i for i, (readers, _) in (counted or {}).items() if readers >= codes.PIN_MIN_READERS]
+    by_row = counted or {}
+    wide = [i for i, (readers, _) in by_row.items() if readers >= codes.PIN_MIN_READERS]
     candidates = await store.unpinned_ids(org, ns, sorted({*days, *wide}), statuses=SERVED_STATUSES)
     # A fact that qualifies by its readers alone was served on fewer days than the day
     # rule reads, or on none the log holds.
     days |= await store.served_days_of(
         org, ns, sorted(candidates - set(days)), window_days=codes.PIN_WINDOW_DAYS
     )
-    listed = [
-        _Listed(
-            i,
-            codes.SERVED_OFTEN,
-            count=days.get(i, 0),
-            readers=counted[i][0] if counted and i in counted else None,
-            sessions=counted[i][1] if counted and i in counted else None,
+    listed = []
+    for i in candidates:
+        readers, sessions = by_row.get(i, (None, None))
+        listed.append(
+            _Listed(i, codes.SERVED_OFTEN, count=days.get(i, 0), readers=readers, sessions=sessions)
         )
-        for i in candidates
-    ]
     listed.sort(key=lambda f: (-f.count, -(f.readers or 0), f.memory_id))
     return _Section(
         tuple(listed[:limit]), partial="" if counted is not None else codes.BREADTH_UNREAD
