@@ -6995,6 +6995,19 @@
           "type": "integer",
           "description": "Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it."
         },
+        "retention_hold_pairs_per_org": {
+          "default": 500,
+          "maximum": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Lengthened namespaces of one org a table's hold list carries at once; a lengthening past it answers 503 with a Retry-After until the next hold restamp."
+        },
+        "retention_hold_restamp_interval_s": {
+          "default": 21600,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between the hold restamps of a table, which restamp the namespaces whose retention was lengthened and empty its hold list. One starts early, never within an hour of the last, once the list is half full or an org reaches its share."
+        },
         "retention_memory_days": {
           "default": 0,
           "type": "integer",
@@ -7005,15 +7018,46 @@
           "type": "integer",
           "description": "Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are kept; 0 = forever. The Postgres authority refuses it."
         },
+        "retention_patch_fold_age_s": {
+          "default": 604800,
+          "minimum": 86400,
+          "type": "integer",
+          "description": "Seconds a lightweight update's patch part may stay unfolded before the restamp worker recalculates its partition, which folds it into the parts."
+        },
         "retention_reconcile_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "The supervisor re-applies table TTLs from settings + namespace rows on this timer as metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL recalculates each part's recorded expiry (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge. Also runs the retention_recalc worker."
+          "description": "The supervisor re-applies table TTLs from settings + namespace rows on this timer as metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL recalculates each part's recorded expiry (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge. Also runs the retention_recalc, retention_restamp and retention_backfill workers."
         },
         "retention_reconcile_interval_seconds": {
           "default": 300,
           "type": "integer",
-          "description": "Seconds between TTL re-apply passes, and between retention_recalc passes."
+          "description": "Seconds between TTL re-apply passes, and between the passes of those workers."
+        },
+        "retention_restamp_interval_s": {
+          "default": 86400,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds between the daily restamp runs of one table, which write a retention change onto the rows written before it."
+        },
+        "retention_restamp_pairs_per_org": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Namespaces (an org's default counts as one) of one org a daily restamp run takes, so one org's backlog delays only itself."
+        },
+        "retention_restamp_rewrite_interval_s": {
+          "default": 604800,
+          "minimum": 86400,
+          "type": "integer",
+          "description": "Seconds between the restamp runs of a table restamped by rewriting its parts (memory_embeddings and chunks, or every table without lightweight updates); one such run does the daily and the hold work together."
+        },
+        "retention_restamp_statements_per_run": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Statements one restamp run of a table sends; past them its changes wait for the next run."
         },
         "retrieval_judge_model": {
           "default": "gpt-6.1-sol",

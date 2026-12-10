@@ -208,23 +208,23 @@ async def test_a_ledger_row_carries_every_column_of_the_ledger() -> None:
 async def test_a_table_that_fails_does_not_stop_the_others(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    tables = [
-        t.table
-        for t in retention_overrides.TARGETS
-        if retention_overrides.namespace_retention_applies(t.table)
-    ]
+    tables = [t.table for t in retention_overrides.TARGETS]
     reached: list[str] = []
 
     async def due(names: list[str], *, ch: Any = None) -> dict[str, list[Entry]]:
         return {name: [Entry("o", "a", NOW)] for name in names}
 
-    async def recalculate_table(ch: Any, table: str, rows: list[Entry]) -> dict[str, int]:
+    async def recalculate_table(ch: Any, table: str, rows: list[Entry], **_: Any) -> dict[str, int]:
         reached.append(table)
         if table == tables[0]:
             raise RuntimeError("Code: 241. Memory limit exceeded")
         return {"recalc_running": 1}
 
+    async def no_states(ch: Any) -> dict[str, Any]:
+        return {}
+
     monkeypatch.setattr(worker, "get_client", lambda: None)
+    monkeypatch.setattr(worker.retention_state, "table_states", no_states)
     monkeypatch.setattr(store, "due", due)
     monkeypatch.setattr(worker, "recalculate_table", recalculate_table)
     with pytest.raises(RuntimeError, match="Memory limit"):

@@ -10,6 +10,7 @@ in server/identity/api/ops_namespace.py.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -65,6 +66,8 @@ from server.operations.base import Role, grant_rank
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
+
+log = logging.getLogger(__name__)
 
 
 def resolve_subject(input_subject: str | None = None) -> str:
@@ -140,6 +143,7 @@ def registry_row(
     now: datetime,
     *,
     retention_lowered: bool = False,
+    retention_lengthened: bool = False,
 ) -> dict[str, Any]:
     """The loom.namespaces row `namespace.register` writes for `input`.
 
@@ -242,7 +246,7 @@ def registry_row(
         "conflict_threshold": _sent_or_stored(input, existing, "conflict_threshold"),
         "retention_days": _set_or_stored(input.retention_days, existing, "retention_days", 0),
         "warm_days": _set_or_stored(input.warm_days, existing, "warm_days", 0),
-        **_retention_change(input, existing, now, retention_lowered),
+        **_retention_change(input, existing, now, retention_lowered, retention_lengthened),
         "requires_approval": _set_or_stored(
             input.requires_approval, existing, "requires_approval", False
         ),
@@ -289,11 +293,13 @@ def _retention_change(
     existing: dict[str, Any] | None,
     now: datetime,
     retention_lowered: bool,
+    retention_lengthened: bool = False,
 ) -> dict[str, Any]:
     """When the namespace's own retention or tiering last changed, and when a change last
-    shortened what its rows keep (`retention_lowered`, which the caller judges): the
-    `retention_recalc` worker follows a lowering. Carried forward when the call changes
-    neither."""
+    shortened (`retention_lowered`) or lengthened (`retention_lengthened`) what its rows
+    keep, both judged by the caller: the `retention_recalc` worker follows a lowering,
+    and the TTL clauses hold a lengthening until its restamp. Carried forward when the
+    call changes neither."""
     old = existing or {}
     before = (int(old.get("retention_days") or 0), int(old.get("warm_days") or 0))
     after = (
@@ -302,11 +308,18 @@ def _retention_change(
     )
     changed = old.get("retention_changed_at") or EPOCH
     lowered_at = old.get("retention_lowered_at") or EPOCH
+    lengthened_at = old.get("retention_lengthened_at") or EPOCH
     if after != before:
         changed = now
         if retention_lowered:
             lowered_at = now
-    return {"retention_changed_at": changed, "retention_lowered_at": lowered_at}
+        if retention_lengthened:
+            lengthened_at = now
+    return {
+        "retention_changed_at": changed,
+        "retention_lowered_at": lowered_at,
+        "retention_lengthened_at": lengthened_at,
+    }
 
 
 def _set_or_stored(value: Any, existing: dict[str, Any] | None, column: str, fresh: Any) -> Any:
@@ -477,19 +490,40 @@ async def _refuse_warm_days_without_a_volume(input: NamespaceRegisterInput, ch: 
         )
 
 
-async def _shortens_retention(
+async def _judge_retention(
     input: NamespaceRegisterInput, existing: dict[str, Any] | None, ch: Any
-) -> bool:
-    """Whether the call's `retention_days` shortens what the namespace's rows keep on
-    some table, which depends on its org's default."""
+) -> tuple[bool, bool]:
+    """Whether the call's `retention_days` shortens, and whether it lengthens, what the
+    namespace's rows keep on some table, which depends on its org's default. A
+    lengthening a full hold list cannot take is refused here, before the write."""
     old_days = int((existing or {}).get("retention_days") or 0)
     if input.retention_days in (None, old_days):
-        return False
+        return False, False
     from server.settings import settings
-    from server.storage.retention_overrides import lowers_retention
+    from server.storage import retention_admission
+    from server.storage.retention_overrides import lengthens_retention, lowers_retention
 
-    org_days = (await retention_repo.org_days([input.org], ch=ch)).get(input.org, 0)
-    return lowers_retention(settings, old_days, int(input.retention_days), org_days)
+    new_days = int(input.retention_days)
+    try:
+        org_days = (await retention_repo.org_days([input.org], ch=ch)).get(input.org, 0)
+        lengthens = lengthens_retention(settings, old_days, new_days, org_days)
+        if lengthens:
+            await retention_admission.admit(ch, input.org, input.namespace)
+    except (ClickHouseError, OSError) as e:
+        raise BackendUnavailableError("the retention state could not be read") from e
+    return lowers_retention(settings, old_days, new_days, org_days), lengthens
+
+
+async def _applies_by(ch: Any, org: str, lowers: bool, lengthens: bool) -> datetime | None:
+    """The estimate `retention_applies_by` answers; None when it cannot be read, since
+    the change itself is written."""
+    from server.storage import retention_admission
+
+    try:
+        return await retention_admission.applies_by(ch, org, lowers=lowers, lengthens=lengthens)
+    except (ClickHouseError, OSError):
+        log.warning("namespace.register: the retention estimate for %s could not be read", org)
+        return None
 
 
 async def handle_namespace_register(
@@ -530,8 +564,10 @@ async def handle_namespace_register(
         await _refuse_foreign_inboxes(input)
         await _refuse_warm_days_without_a_volume(input, ch)
         now = naive_utc_now_seconds()
-        shortens = await _shortens_retention(input, existing, ch)
-        row = registry_row(input, existing, now, retention_lowered=shortens)
+        lowers, lengthens = await _judge_retention(input, existing, ch)
+        row = registry_row(
+            input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
+        )
         refuse_curator_mode(row)
         with identity_write(input.org):
             await ch.insert("loom.namespaces", [row])
@@ -602,6 +638,7 @@ async def handle_namespace_register(
         namespace=input.namespace,
         updated_at=now,
         visibility=row["visibility"],
+        retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
     )
 
 

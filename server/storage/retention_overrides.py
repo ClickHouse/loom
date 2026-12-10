@@ -15,6 +15,11 @@ means no TTL: a table that still carries one from an earlier pass gets
 Namespace retention never expires audit rows; their retention comes only from
 the audit setting. Namespace tiering may still move them to warm storage.
 
+Once a table's backfill has set every row's retention stamps (`retention_state`), its
+clause reads the stamps instead (`_fixed_ttl`): the same size for any number of
+namespaces, with a hold list of hashed namespaces and orgs whose retention was
+lengthened and whose rows still carry the shorter stamp.
+
 The memory window reaches `loom.memory_versions`: a key's versions leave
 `created_at + N days` after the key's first write, the instant a read at another
 time stops serving them (`server/memory/app/past_time.py::aged_out`). The
@@ -27,6 +32,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -34,8 +40,11 @@ from typing import Any
 from server.core.ch_errors import error_code
 from server.core.ch_names import split_table
 from server.core.ch_params import FIELD_BYTES
+from server.core.retention_stamps import FOREVER_DAYS, STATEMENT_BYTES
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
+from server.storage import retention_state
+from server.storage.retention_state import HOLD_ORGS_CAP, HOLD_PAIRS_CAP, RETENTION, WARM, Hold
 
 log = logging.getLogger(__name__)
 
@@ -227,6 +236,99 @@ def _tiering_clause(
     return None if expr is None else f"{expr} TO VOLUME '{warm_volume}'"
 
 
+def _fixed_retention(target: RetentionTarget, global_days: int, hold: Hold) -> str:
+    """DELETE side that reads the row's stamps: its namespace's own days, else its org's
+    default, else the table's (`FOREVER_DAYS` when none), held at the days a lengthening
+    asked until its restamp. The time is widened to DateTime64 so 36,500 days stays
+    below DateTime's 2106 ceiling."""
+    fallback = global_days or FOREVER_DAYS
+    days = (
+        "if(retention_days > 0, retention_days, "
+        f"if(org_retention_days > 0, org_retention_days, {fallback}))"
+    )
+    held = _held(hold, fallback)
+    if held:
+        days = f"greatest({days}, {held})"
+    d = _DAYS_PARAM
+    if target.table == "loom.memory":
+        # A caller's expires_at wins where some retention applies; with none, the row
+        # is the expiry sweep's (its on_expire post-action).
+        expiry = f"coalesce(expires_at, toDateTime64(created_at, 3) + toIntervalDay({d}))"
+    else:
+        expiry = f"toDateTime64({target.ttl_column_expr}, 3) + toIntervalDay({d})"
+    # The days are read twice, and a TTL takes no alias: a one-element arrayMap binds
+    # them once, so the hold list renders once in the clause.
+    return (
+        f"arrayElement(arrayMap({d} -> if({d} = {FOREVER_DAYS}, {_NEVER}, {expiry}),"
+        f" [{days}]), 1) DELETE"
+    )
+
+
+# The lambda parameter that holds a row's retention days; no managed table has the column.
+_DAYS_PARAM = "retention_ttl_days"
+
+
+def _held(hold: Hold, fallback: int) -> str:
+    """The held days of a row, or '' with nothing held. A pair entry holds every row of
+    its namespace; an org entry only rows without a value of their own. A hash collision
+    can only keep a row longer, never shorter."""
+    parts = []
+    if hold.pairs:
+        by_hash: dict[int, int] = {}
+        for p in hold.pairs[:HOLD_PAIRS_CAP]:
+            days = p.own_days or p.org_days or fallback
+            by_hash[p.hash] = max(days, by_hash.get(p.hash, 0))
+        parts.append(f"transform(cityHash64(org, namespace), {_lists(by_hash)}, 0)")
+    if hold.orgs:
+        by_org: dict[int, int] = {}
+        for o in hold.orgs[:HOLD_ORGS_CAP]:
+            by_org[o.hash] = max(o.org_days or fallback, by_org.get(o.hash, 0))
+        parts.append(f"if(retention_days = 0, transform(cityHash64(org), {_lists(by_org)}, 0), 0)")
+    if len(parts) == 2:
+        return f"greatest({parts[0]}, {parts[1]})"
+    return parts[0] if parts else ""
+
+
+def _lists(days_by_hash: dict[int, int]) -> str:
+    keys = sorted(days_by_hash)
+    return f"[{', '.join(map(str, keys))}], [{', '.join(str(days_by_hash[k]) for k in keys)}]"
+
+
+def _fixed_tiering(target: RetentionTarget, global_days: int, warm_volume: str) -> str:
+    """TO VOLUME side that reads the row's warm_days, else the table's default. With no
+    default a row stays where it is: `T + 0` would move it at once."""
+    t = target.ttl_column_expr
+    default = f"{t} + toIntervalDay({global_days})" if global_days > 0 else _NEVER
+    return f"if(warm_days > 0, {t} + toIntervalDay(warm_days), {default}) TO VOLUME '{warm_volume}'"
+
+
+def _fixed_ttl(
+    target: RetentionTarget,
+    stamps: frozenset[str],
+    *,
+    retention_days: int,
+    tiering_days: int,
+    warm_volume: str,
+    hold: Hold,
+) -> str | None:
+    """The clause of a table whose TTL reads `stamps`; a side without its stamp keeps
+    the table default alone."""
+    if RETENTION in stamps:
+        retention_part: str | None = _fixed_retention(target, retention_days, hold)
+    else:
+        retention_part = _retention_clause(
+            target, global_days=retention_days, namespace_overrides=[]
+        )
+    if WARM in stamps:
+        tiering_part: str | None = _fixed_tiering(target, tiering_days, warm_volume)
+    else:
+        tiering_part = _tiering_clause(
+            target, global_days=tiering_days, namespace_overrides=[], warm_volume=warm_volume
+        )
+    parts = [p for p in (tiering_part, retention_part) if p]
+    return "TTL " + ", ".join(parts) if parts else None
+
+
 def _compose_ttl(
     target: RetentionTarget,
     *,
@@ -278,9 +380,12 @@ def compute_alters(
     settings_obj: Any,
     *,
     namespace_overrides: list[dict[str, Any]] | None = None,
+    stamps: dict[str, frozenset[str]] | None = None,
+    holds: dict[str, Hold] | None = None,
 ) -> list[tuple[RetentionTarget, str, dict[str, Any]]]:
     """Return (target, alter_sql, debug_params) tuples. Pure function —
-    tests pass an explicit namespace_overrides list."""
+    tests pass an explicit namespace_overrides list. A table named in `stamps` gets the
+    clause that reads those stamps, holding its entry of `holds`."""
     ovr_all = namespace_overrides or []
     warm_volume = _warm_volume_name(settings_obj)
     out: list[tuple[RetentionTarget, str, dict[str, Any]]] = []
@@ -308,13 +413,24 @@ def compute_alters(
             if target.table in _PG_HELD:
                 r_days = 0
 
-        ttl_clause = _compose_ttl(
-            target,
-            retention_days=r_days,
-            tiering_days=t_days,
-            warm_volume=warm_volume,
-            namespace_overrides=overrides,
-        )
+        read = (stamps or {}).get(target.table)
+        if read:
+            ttl_clause = _fixed_ttl(
+                target,
+                read,
+                retention_days=r_days,
+                tiering_days=t_days,
+                warm_volume=warm_volume,
+                hold=(holds or {}).get(target.table, Hold()),
+            )
+        else:
+            ttl_clause = _compose_ttl(
+                target,
+                retention_days=r_days,
+                tiering_days=t_days,
+                warm_volume=warm_volume,
+                namespace_overrides=overrides,
+            )
         if ttl_clause is None:
             continue
         alter_sql = f"ALTER TABLE {target.table} MODIFY {ttl_clause}"
@@ -346,20 +462,55 @@ def namespace_retention_applies(table: str) -> bool:
     return table != "loom.audit_log" and not (table in _CH_ONLY_RETENTION and pg.enabled())
 
 
+def _shortens(settings_obj: Any, before: tuple[int, int], after: tuple[int, int]) -> bool:
+    """Whether rows whose (own, org default) retention goes from `before` to `after` keep
+    less on any table where a namespace's retention applies, given each table's own
+    default (0 at every level is forever)."""
+
+    def effective(own_org: tuple[int, int], table_days: int) -> float:
+        return own_org[0] or own_org[1] or table_days or float("inf")
+
+    return any(
+        effective(after, t.retention_days(settings_obj) or 0)
+        < effective(before, t.retention_days(settings_obj) or 0)
+        for t in TARGETS
+        if namespace_retention_applies(t.table)
+    )
+
+
 def lowers_retention(settings_obj: Any, old_days: int, new_days: int, org_days: int) -> bool:
     """Whether a namespace's own retention going from `old_days` to `new_days` shortens
     what its rows keep on any table where it applies, given its org's default and each
     table's own default (0 at every level is forever)."""
+    return _shortens(settings_obj, (old_days, org_days), (new_days, org_days))
 
-    def effective(own: int, table_days: int) -> float:
-        return own or org_days or table_days or float("inf")
 
-    return any(
-        effective(new_days, t.retention_days(settings_obj) or 0)
-        < effective(old_days, t.retention_days(settings_obj) or 0)
-        for t in TARGETS
-        if namespace_retention_applies(t.table)
-    )
+def lengthens_retention(settings_obj: Any, old_days: int, new_days: int, org_days: int) -> bool:
+    """Whether that change keeps its rows longer on any table: the rows still stamped
+    with the old value are held at the new one until their restamp."""
+    return _shortens(settings_obj, (new_days, org_days), (old_days, org_days))
+
+
+def org_lowers_retention(settings_obj: Any, old_days: int, new_days: int) -> bool:
+    """Whether an org default going from `old_days` to `new_days` shortens what the rows
+    of its namespaces without their own value keep on any table."""
+    return _shortens(settings_obj, (0, old_days), (0, new_days))
+
+
+def org_lengthens_retention(settings_obj: Any, old_days: int, new_days: int) -> bool:
+    return _shortens(settings_obj, (0, new_days), (0, old_days))
+
+
+def stamp_targets(table: str, warm_tables: frozenset[str]) -> frozenset[str]:
+    """The stamps `table`'s fixed clause reads: `retention` where a namespace's retention
+    applies (`namespace_retention_applies`), `warm` where the table's storage policy has
+    the warm volume, never on the history."""
+    out = set()
+    if namespace_retention_applies(table):
+        out.add(RETENTION)
+    if table in warm_tables and table != "loom.memory_versions":
+        out.add(WARM)
+    return frozenset(out)
 
 
 # The managed tables with the warm volume, per volume name; each process reads its own.
@@ -394,24 +545,55 @@ async def warm_volume_tables(ch: Any, settings_obj: Any) -> frozenset[str]:
     return found
 
 
+async def reading_stamps(
+    settings_obj: Any, ch: Any, *, fresh: bool = False
+) -> dict[str, frozenset[str]]:
+    """The tables whose clause reads their stamps, with the stamps it reads: every
+    stamp of the table is backfilled (`retention_state.reads_stamps`). None on a
+    ClickHouse-only deployment (`retention_state.stamped_clauses`), which reads nothing
+    here. Raises when the warm volume or the backfill markers cannot be read."""
+    if not retention_state.stamped_clauses():
+        return {}
+    warm = await warm_volume_tables(ch, settings_obj)
+    done = await retention_state.backfilled(ch, fresh=fresh)
+    out = {}
+    for target in TARGETS:
+        targets = stamp_targets(target.table, warm)
+        if retention_state.reads_stamps(targets, done, target.table):
+            out[target.table] = targets
+    return out
+
+
+@dataclass(frozen=True)
+class Plan:
+    """The MODIFY TTL each managed table should carry now and its debug params, the
+    stamps each fixed clause reads, and what each one holds."""
+
+    alters: dict[str, tuple[str, dict[str, Any]]]
+    stamps: dict[str, frozenset[str]]
+    holds: dict[str, Hold]
+
+
 async def _plan(
     settings_obj: Any, ch: Any, namespace_overrides: list[dict[str, Any]] | None = None
-) -> dict[str, tuple[str, dict[str, Any]]]:
-    """The MODIFY TTL each managed table should carry now and its debug params, by
-    table. The reconcile pass and the recalculation worker both plan here."""
+) -> Plan:
+    """The reconcile pass and the recalculation worker both plan here."""
     if namespace_overrides is None:
         namespace_overrides = await _fetch_namespace_overrides(ch)
-    return {
+    stamps = await reading_stamps(settings_obj, ch, fresh=True)
+    holds = await retention_state.holds(ch, [t for t, s in stamps.items() if RETENTION in s])
+    alters = {
         target.table: (sql, params)
         for target, sql, params in compute_alters(
-            settings_obj, namespace_overrides=namespace_overrides
+            settings_obj, namespace_overrides=namespace_overrides, stamps=stamps, holds=holds
         )
     }
+    return Plan(alters, stamps, holds)
 
 
 async def planned_alters(settings_obj: Any, ch: Any) -> dict[str, str]:
     """The MODIFY TTL each managed table should carry now, by table."""
-    return {table: sql for table, (sql, _) in (await _plan(settings_obj, ch)).items()}
+    return {table: sql for table, (sql, _) in (await _plan(settings_obj, ch)).alters.items()}
 
 
 async def _formatted(ch: Any, sql: str) -> str:
@@ -525,7 +707,18 @@ async def apply(
 
         ch = get_client()
 
-    planned = await _plan(settings_obj, ch, namespace_overrides)
+    plan = await _plan(settings_obj, ch, namespace_overrides)
+    planned = plan.alters
+    try:
+        await retention_state.note_defaults(
+            ch,
+            {
+                t.table: planned[t.table][1]["retention_global"] if t.table in planned else 0
+                for t in TARGETS
+            },
+        )
+    except Exception:
+        log.exception("retention/tiering: the table defaults could not be recorded")
 
     issued = 0
     for target in TARGETS:
@@ -535,6 +728,14 @@ async def apply(
                 log.info("retention/tiering: %s TTL unchanged; no ALTER", target.table)
                 continue
             statement = alter_statement(alter_sql)
+            if len(statement.encode()) > STATEMENT_BYTES:
+                # Admission keeps the hold lists below this; the installed clause stays.
+                log.error(
+                    "retention/tiering: %s TTL renders past %d bytes; not sent",
+                    target.table,
+                    STATEMENT_BYTES,
+                )
+                continue
             change = (
                 f"global_retention={params['retention_global']}, "
                 f"global_warm={params['tiering_global']}, "
@@ -574,7 +775,28 @@ async def apply(
                 "retention/tiering: ALTER failed for %s; continuing",
                 target.table,
             )
+    await _publish_holds(ch, plan.holds)
     return issued
+
+
+async def _publish_holds(ch: Any, holds: dict[str, Hold]) -> None:
+    """The hold gauges: entries per table and kind, and how many of them the table's
+    installed clause lacks (an ALTER refused, failed or not assigned yet)."""
+    entries: dict[tuple[tuple[str, str], ...], float] = {}
+    unapplied: dict[tuple[tuple[str, str], ...], float] = {}
+    for table, hold in holds.items():
+        entries[(("table", table), ("kind", "pair"))] = len(hold.pairs)
+        entries[(("table", table), ("kind", "org"))] = len(hold.orgs)
+        try:
+            installed = await current_ttl(ch, table)
+        except Exception:  # noqa: BLE001 — the gauge keeps its last reading
+            log.warning("retention/tiering: TTL lookup failed for %s", table)
+            continue
+        numbers = set(re.findall(r"\d+", installed))
+        hashes = [p.hash for p in hold.pairs] + [o.hash for o in hold.orgs]
+        unapplied[(("table", table),)] = sum(str(h) not in numbers for h in hashes)
+    retention_state.publish("retention_reconcile", "hold_entries", entries)
+    retention_state.publish("retention_reconcile", "hold_unapplied_namespaces", unapplied)
 
 
 __all__ = [
@@ -586,8 +808,13 @@ __all__ = [
     "compute_alters",
     "current_ttl",
     "current_ttl_matches",
+    "lengthens_retention",
     "lowers_retention",
     "namespace_retention_applies",
+    "org_lengthens_retention",
+    "org_lowers_retention",
     "planned_alters",
+    "reading_stamps",
+    "stamp_targets",
     "warm_volume_tables",
 ]

@@ -5945,16 +5945,47 @@ settings:
   # The supervisor re-applies table TTLs from settings + namespace rows on this timer as
   # metadata changes (materialize_ttl_after_modify = 0). A manual MATERIALIZE TTL
   # recalculates each part's recorded expiry (materialize_ttl_recalculate_only = 1), and
-  # rows past it leave at the next TTL merge. Also runs the retention_recalc worker.
-  # [restart]
+  # rows past it leave at the next TTL merge. Also runs the retention_recalc,
+  # retention_restamp and retention_backfill workers. [restart]
   # retention_reconcile_enabled: true
 
-  # Seconds between TTL re-apply passes, and between retention_recalc passes. [restart]
+  # Seconds between TTL re-apply passes, and between the passes of those workers.
+  # [restart]
   # retention_reconcile_interval_seconds: 300
 
   # Seconds a writer keeps a namespace's and its org's retention for the stamps it
   # writes on each row; a change reaches new rows within this time. [live]
   # namespace_retention_cache_ttl_s: 60
+
+  # Seconds between the daily restamp runs of one table, which write a retention change
+  # onto the rows written before it. [live]
+  # retention_restamp_interval_s: 86400
+
+  # Statements one restamp run of a table sends; past them its changes wait for the next
+  # run. [live]
+  # retention_restamp_statements_per_run: 50
+
+  # Namespaces (an org's default counts as one) of one org a daily restamp run takes, so
+  # one org's backlog delays only itself. [live]
+  # retention_restamp_pairs_per_org: 10000
+
+  # Seconds between the restamp runs of a table restamped by rewriting its parts
+  # (memory_embeddings and chunks, or every table without lightweight updates); one such
+  # run does the daily and the hold work together. [live]
+  # retention_restamp_rewrite_interval_s: 604800
+
+  # Seconds between the hold restamps of a table, which restamp the namespaces whose
+  # retention was lengthened and empty its hold list. One starts early, never within an
+  # hour of the last, once the list is half full or an org reaches its share. [live]
+  # retention_hold_restamp_interval_s: 21600
+
+  # Lengthened namespaces of one org a table's hold list carries at once; a lengthening
+  # past it answers 503 with a Retry-After until the next hold restamp. [live]
+  # retention_hold_pairs_per_org: 500
+
+  # Seconds a lightweight update's patch part may stay unfolded before the restamp
+  # worker recalculates its partition, which folds it into the parts. [live]
+  # retention_patch_fold_age_s: 604800
 
   # --- storage tiering ---
   # Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by

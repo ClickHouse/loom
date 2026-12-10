@@ -163,6 +163,12 @@ def model_calls_change(org: str) -> AbstractAsyncContextManager[None]:
     return _claimed("model_calls:" + json.dumps(org), f"the model-call switch of {org}")
 
 
+def org_retention_change(org: str) -> AbstractAsyncContextManager[None]:
+    """Hold the org's default retention from its read to its write: the change times a
+    write records follow the value it replaces."""
+    return _claimed("org_retention:" + json.dumps(org), f"the default retention of {org}")
+
+
 def trusts_change() -> AbstractAsyncContextManager[None]:
     """Hold every workload trust while one is created: its checks against the
     others (names, tokens both could take) and its save are one step."""

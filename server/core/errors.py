@@ -247,7 +247,11 @@ class PreconditionFailedError(LoomServerError):
     account's `memory.copy_rule.run` answers it for a rule that is not due, with
     `next_due` (UTC): call again then; and where scheduled and requested runs are
     turned off (`copy_rule_runs_enabled`), which an operator changes. A category
-    register's refusal carries no hash: list the categories again.
+    register's refusal carries no hash: list the categories again. `org.set_retention`
+    answers it, with no hash, on a ClickHouse-only deployment (set each namespace's
+    `retention_days`), and until every table under namespace retention reads its
+    retention stamps and every live process runs the release that added it: retry once
+    the backfill and the rollout are done.
     `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
@@ -687,7 +691,9 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30) or while another open of the same inputs by the same opener holds
     their claim, and a checkpoint, a close or a cancel of a correction likewise; a service
     account's `memory.copy_rule.run` while a live replica lacks the copy rule run table
-    (`retry_after_s` 30), or while another run of the rule is writing. Safe to resend on an
+    (`retry_after_s` 30), or while another run of the rule is writing; a retention
+    lengthening (`namespace.register`, `org.set_retention`) a table's full hold list cannot
+    take, until its next hold restamp. Safe to resend on an
     idempotent op, or when it came before the handler ran; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"

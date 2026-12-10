@@ -32,6 +32,9 @@ class Stamp:
     retention_days: int = 0
     org_retention_days: int = 0
     warm_days: int = 0
+    # When the read that filled it started (monotonic): `ch.insert` sends no attempt
+    # later than this plus the catalog's cap on the cache TTL.
+    read_at: float = 0.0
 
 
 _CACHE: TtlCache[Key, Stamp] = TtlCache(
@@ -50,7 +53,7 @@ async def _read(keys: list[Key], ch: _CHClient | None) -> dict[Key, Stamp]:
     out = {}
     for key in keys:
         days, warm = own.get(key, (0, 0))
-        out[key] = Stamp(days, orgs.get(key[0], 0), warm)
+        out[key] = Stamp(days, orgs.get(key[0], 0), warm, started)
     left = settings.namespace_retention_cache_ttl_s - (time.monotonic() - started)
     if left > 0:
         for key, stamp in out.items():
@@ -112,14 +115,16 @@ async def _lead(keys: list[Key], ch: _CHClient | None) -> dict[Key, Stamp]:
     return read
 
 
-async def stamp_rows(ch: Any, table: str, rows: list[dict[str, Any]]) -> None:
+async def stamp_rows(ch: Any, table: str, rows: list[dict[str, Any]]) -> float:
     """The row stamper `ch.insert` calls (`server.wiring.wire`): sets the stamps of every
-    row from its own (org, namespace)."""
+    row from its own (org, namespace), and answers when the oldest read it used
+    started."""
     found = await stamps({_key(row) for row in rows}, ch=ch)
     for row in rows:
         stamp = found[_key(row)]
         values = (stamp.retention_days, stamp.org_retention_days, stamp.warm_days)
         row.update(zip(STAMP_COLUMNS, values, strict=True))
+    return min(stamp.read_at for stamp in found.values())
 
 
 def _key(row: dict[str, Any]) -> Key:
@@ -129,3 +134,9 @@ def _key(row: dict[str, Any]) -> Key:
 def forget(org: str, namespace: str) -> None:
     """Drop this process's entry for a namespace, after its own change of it."""
     _CACHE.pop((org, namespace))
+
+
+def forget_org(org: str) -> None:
+    """Drop this process's entries for every namespace of an org, after its own change
+    of the org's default."""
+    _CACHE.pop_where(lambda key, _stamp: key[0] == org)

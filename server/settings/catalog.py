@@ -6149,13 +6149,36 @@ class StorageSettings(BaseModel):
     # this timer as metadata changes (materialize_ttl_after_modify = 0). A manual
     # MATERIALIZE TTL recalculates each part's recorded expiry
     # (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge.
-    # Also runs the retention_recalc worker.
+    # Also runs the retention_recalc, retention_restamp and retention_backfill workers.
     retention_reconcile_enabled: bool = True
-    # Seconds between TTL re-apply passes, and between retention_recalc passes.
+    # Seconds between TTL re-apply passes, and between the passes of those workers.
     retention_reconcile_interval_seconds: int = 300
     # Seconds a writer keeps a namespace's and its org's retention for the stamps it
     # writes on each row; a change reaches new rows within this time.
     namespace_retention_cache_ttl_s: Annotated[int, LIVE] = Field(default=60, ge=1, le=300)
+    # Seconds between the daily restamp runs of one table, which write a retention
+    # change onto the rows written before it.
+    retention_restamp_interval_s: Annotated[int, LIVE] = Field(default=86_400, ge=3_600)
+    # Statements one restamp run of a table sends; past them its changes wait for the
+    # next run.
+    retention_restamp_statements_per_run: Annotated[int, LIVE] = Field(default=50, ge=1, le=500)
+    # Namespaces (an org's default counts as one) of one org a daily restamp run takes,
+    # so one org's backlog delays only itself.
+    retention_restamp_pairs_per_org: Annotated[int, LIVE] = Field(default=10_000, ge=1)
+    # Seconds between the restamp runs of a table restamped by rewriting its parts
+    # (memory_embeddings and chunks, or every table without lightweight updates); one
+    # such run does the daily and the hold work together.
+    retention_restamp_rewrite_interval_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
+    # Seconds between the hold restamps of a table, which restamp the namespaces whose
+    # retention was lengthened and empty its hold list. One starts early, never within
+    # an hour of the last, once the list is half full or an org reaches its share.
+    retention_hold_restamp_interval_s: Annotated[int, LIVE] = Field(default=21_600, ge=3_600)
+    # Lengthened namespaces of one org a table's hold list carries at once; a
+    # lengthening past it answers 503 with a Retry-After until the next hold restamp.
+    retention_hold_pairs_per_org: Annotated[int, LIVE] = Field(default=500, ge=1, le=2_000)
+    # Seconds a lightweight update's patch part may stay unfolded before the restamp
+    # worker recalculates its partition, which folds it into the parts.
+    retention_patch_fold_age_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
 
     # Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a tiering_*_warm_days setting moves a table's
@@ -6373,6 +6396,17 @@ class StorageSettings(BaseModel):
         if v == 1:
             raise ValueError("LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE must be 0 or at least 2")
         return v
+
+
+def retention_cache_cap_s() -> int:
+    """The longest a writer may keep a retention stamp it read: the upper bound of
+    `namespace_retention_cache_ttl_s`, whatever its value now. A restamp's eligibility
+    delay counts on it."""
+    from annotated_types import Le
+
+    field = StorageSettings.model_fields["namespace_retention_cache_ttl_s"]
+    bound: Any = next(m.le for m in field.metadata if isinstance(m, Le))
+    return int(bound)
 
 
 # ===== Task ===================================================================
@@ -7430,7 +7464,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.list": 200,
     "org.update": 300,
     "org.model_calls": 50,
+    "org.retention": 50,
     "org.set_model_calls": 100,
+    # The backfill markers, the live builds, a claim on the org's row, its read and
+    # insert, and on a change the hold lists and the restamp estimate's reads.
+    "org.set_retention": 400,
     "policy.check": 500,
     "policy.decisions": 300,
     "policy.delete": 400,

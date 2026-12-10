@@ -280,6 +280,8 @@ deployment, since it depends on the embedder.
 | `clickhouse_parts` in `ops.health`, or error 252              | `fail`                                                            | merges failing                                                                                                          | [troubleshooting](./troubleshooting.md#writes-fail-with-too_many_parts-or-merges-are-failing)                                                                                                                                                                                     |
 | `loom.audit.checkpoint_lag_windows`                           | growing                                                           | the audit checkpoint chain is behind                                                                                    | the `audit_verifier` worker's passes                                                                                                                                                                                                                                              |
 | `loom.audit.verify_lag_seconds`                               | above 14400 for 30 minutes (`LoomAuditVerifyBehind`)              | closed audit windows wait to be verified                                                                                | [below](#audit-verifier-behind)                                                                                                                                                                                                                                                   |
+| `time() - loom.retention.restamp_oldest_change_time_seconds`  | above 172800 for 30 minutes (`LoomRetentionRestampBehind`)        | a retention change is not on the rows written before it                                                   | [below](#retention-restamp-behind)                                                                                                                                                                                                                                                |
+| `loom.retention.hold_unapplied_namespaces`                    | above 0 for 10 minutes (`LoomRetentionHoldUnapplied`)             | a lengthened retention is missing from a table's TTL                                                      | [below](#retention-restamp-behind)                                                                                                                                                                                                                                                |
 | `loom.auth.agents_provisioned{outcome=made}` per `loom.trust` | above the control plane's normal rate (start at 50 in 10 minutes) | a trust names new agents faster than its fleet grows: a leaked issuer key or a runaway control plane                    | compare the trust's `auth.agent_provisioned` audit rows (`audit.list`) with the agents its control plane started; if they differ, `loom bot disable --name <trust>` and rotate the issuer's key                                                                                   |
 | `loom.auth.trust_agents_used_ratio`                           | above 0.8                                                         | the trust nears `--max-agents`, counted over its live agents (a released one gives its place back)                      | if `outcome=made` also rose faster than the fleet grows, follow the `outcome=made` row (disable the trust, rotate the key); otherwise raise it: `loom bot create --replace` with the trust's flags and a larger `--max-agents` (it ends the agents' tokens; each exchanges again) |
 | `loom.auth.agents_provisioned{outcome=at_cap}`                | increase above 0 over 10 minutes                                  | new agents of the trust are refused                                                                                     | if `outcome=made` also rose faster than the fleet grows, follow the `outcome=made` row (disable the trust, rotate the key); otherwise raise it: `loom bot create --replace` with the trust's flags and a larger `--max-agents` (it ends the agents' tokens; each exchanges again) |
@@ -313,6 +315,27 @@ by default). Above four hours:
    outbox row Postgres still owes: `loom.pg.*` backlog gauges and `parked_deliveries` in
    `/v1/health?include=postgres` name it. The verifier waits for that row; once it is
    published or parked, the lag falls.
+
+### Retention restamp behind
+
+Under the Postgres memory authority the lease holder's `retention_restamp` worker reports,
+per table, `loom.retention.restamp_oldest_change_time_seconds`, when the oldest retention
+change the table has not restamped was made (0 with none), and the
+`retention_reconcile` pass reports `loom.retention.hold_unapplied_namespaces`, the
+lengthened namespaces and org defaults the table's installed TTL lacks. A ClickHouse-only
+deployment reports neither. `LoomRetentionRestampBehind` fires when a change is two days
+old, `LoomRetentionHoldUnapplied` when an entry stays out of the TTL for two passes:
+
+1. In `/v1/admin/workers.status`, the last passes of `retention_restamp`,
+   `retention_backfill` and `retention_reconcile`. `waiting` means a live process runs an
+   older build; a failing pass names the table and the ClickHouse error.
+2. `loom.retention.backfill_pending_tables` above 0: a table still has the clause that
+   names each namespace, and nothing is restamped there yet.
+3. `restamp_running` or `folding` on the pass outcome for days: a restamp mutation or a
+   recalculation does not finish; `system.mutations` for the table names it and its
+   `latest_fail_reason`.
+4. A hold that is not applied: the reconcile pass logs the ALTER it could not send (a
+   clause past the statement bound, or ClickHouse refusing it).
 
 ### Server-fault SLO
 

@@ -215,12 +215,39 @@ wins. The ALTER is a metadata change, sent at the next pass whatever mutations t
 is running, so a lengthened window holds within `retention_reconcile_interval_seconds`.
 
 Every row of these tables (but `audit_log`) also records the retention in force when it
-was written: its namespace's `retention_days` and `warm_days`, and its org's default, which
-no operation sets yet. Writers read them per batch from a cache that follows a change
-within `LOOM_NAMESPACE_RETENTION_CACHE_TTL_S`, and a write fails rather than store a row
-whose stamps could not be read. A copy into another namespace, `knowledge.move` included,
-takes its target's. The table TTLs do not read these stamps yet. After a namespace's
-window is shortened and its TTL is on the table, the `retention_recalc` worker runs
+was written: its namespace's `retention_days` and `warm_days`, and its org's default.
+Writers read them per batch from a cache that follows a change within
+`LOOM_NAMESPACE_RETENTION_CACHE_TTL_S`, and a write fails rather than store a row whose
+stamps could not be read. A copy into another namespace, `knowledge.move` included, takes
+its target's.
+
+On a ClickHouse-only deployment, the default, the TTLs keep naming each namespace, so a
+change reaches existing rows at the next pass. Under the Postgres memory authority, the
+mode for many tenants, a table's TTL reads the stamps instead, once the
+`retention_backfill` worker has set every row's stamps from the directory; the clause
+then has the same size for any number of namespaces. There:
+
+- **An org default.** `org.set_retention` (an org admin) sets the retention of every
+  namespace of the org without its own `retention_days`; `org.retention` reads it. It
+  answers 409 on a ClickHouse-only deployment and until the backfill and the rollout are
+  done.
+- **A lengthening holds at the next pass.** The TTL holds the rows of a lengthened
+  namespace, or of a lengthened org default's namespaces, at the new value until their
+  restamp. The hold list is bounded: past `LOOM_RETENTION_HOLD_PAIRS_PER_ORG` namespaces
+  of one org, or past 2,000 namespaces or 2,000 org defaults on a table, a lengthening
+  answers 503 with a Retry-After until the next hold restamp. An org that lengthens many
+  namespaces at once sets its default instead.
+- **A lowering reaches existing rows within about a day.** The `retention_restamp` worker
+  writes a change onto the rows written before it: a lightweight `UPDATE` at most once
+  per `LOOM_RETENTION_RESTAMP_INTERVAL_S` per table, taking at most
+  `LOOM_RETENTION_RESTAMP_PAIRS_PER_ORG` namespaces of one org per run, after a delay
+  that lets every row stamped from the old value land. The recalculation below follows
+  it, and the rows leave at the TTL merge it schedules: about 29 hours at the defaults.
+  `namespace.register` and `org.set_retention` answer the estimate as
+  `retention_applies_by`. Rows written after the change follow it within the cache TTL.
+
+After a namespace's window is shortened and its TTL is on the table, the
+`retention_recalc` worker runs
 `ALTER TABLE … MATERIALIZE TTL IN PARTITION` on each partition holding the namespace's
 rows. A part's recorded expiry otherwise stays the one from before the change, and
 automatic TTL merges would not pick those rows until the part merged for another reason.

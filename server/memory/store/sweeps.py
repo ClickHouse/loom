@@ -20,6 +20,29 @@ _NOT_TTL_MANAGED = (
     " AND (org, namespace) NOT IN"
     " (SELECT org, namespace FROM loom.namespaces FINAL WHERE retention_days > 0)"
 )
+# Once loom.memory's clause reads the stamps, an org's default deletes too.
+_NOT_ORG_TTL_MANAGED = (
+    " AND org NOT IN (SELECT org FROM loom.org_retention FINAL WHERE retention_days > 0)"
+)
+
+
+async def _not_ttl_managed(ch: _CHClient) -> str:
+    """The rows loom.memory's installed TTL deletes, left out of the sweep. Under the
+    Postgres authority loom.memory has no retention TTL: every row is the sweep's.
+    Under the ClickHouse authority the multiIf clause deletes the namespaces with their
+    own retention_days; the clause that reads the stamps also deletes the namespaces of
+    an org with a default (`storage.retention_overrides`)."""
+    if pg.enabled():
+        return ""
+    from server.settings import settings
+    from server.storage import retention_overrides
+    from server.storage.retention_state import RETENTION
+
+    stamped = await retention_overrides.reading_stamps(settings, ch)
+    if RETENTION in stamped.get("loom.memory", frozenset()):
+        return _NOT_TTL_MANAGED + _NOT_ORG_TTL_MANAGED
+    return _NOT_TTL_MANAGED
+
 
 # A lock in force that refuses the row's post-action (memory_lock.REFUSES:
 # read_only refuses every action, no_delete the tombstone — the action for
@@ -51,13 +74,10 @@ async def find_expired_candidates(
     The `refused` orgs' rows (`org_registry.work_refused`) wait, taking no slot.
     """
     ch = ch or _default_client()
-    # Under the ClickHouse authority a namespace with `retention_days` is deleted by its
-    # own table TTL (`storage.retention_overrides`, keyed on
-    # coalesce(expires_at, created_at + N)); a version row the sweep writes
-    # there is already past that TTL and the next merge drops it, so the live
-    # row stays and every pass rewrites it. Those rows are the TTL's. Under the
-    # Postgres authority loom.memory has no retention TTL: every row is the sweep's.
-    extra = ("" if pg.enabled() else _NOT_TTL_MANAGED) + _NOT_LOCKED_AGAINST_EXPIRY
+    # A row the table TTL deletes (keyed on coalesce(expires_at, created_at + N)) is the
+    # TTL's: a version row the sweep writes there is already past that TTL and the next
+    # merge drops it, so the live row stays and every pass rewrites it.
+    extra = await _not_ttl_managed(ch) + _NOT_LOCKED_AGAINST_EXPIRY
     params: dict[str, Any] = {"lim": int(batch_size)}
     if org_filter:
         extra += " AND org = {org_filter:String}"

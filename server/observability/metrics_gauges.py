@@ -1108,6 +1108,50 @@ def _register_health_gauges(meter: Any) -> None:
         unit="1",
     )
 
+    def _retention(name: str) -> Callable[[Any], Any]:
+        def observe(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            from server.storage.retention_state import readings
+
+            return [Observation(v, attributes=dict(k)) for k, v in readings(name).items()]
+
+        return observe
+
+    # Read from the retention workers' last passes in the lease holder; untenanted, per
+    # table. A process that stops running them stops reporting after three passes.
+    for name, description, unit in (
+        ("restamp_pending_pairs", "Retention changes a table has not restamped yet", "1"),
+        (
+            "restamp_oldest_change_time_seconds",
+            "When the oldest retention change a table has not restamped was made "
+            "(Unix seconds; 0 with none pending)",
+            "s",
+        ),
+        ("restamp_orgs_waiting", "Orgs with a retention change a table has not restamped", "1"),
+        ("recalc_pending_pairs", "Retention lowerings a table has not recalculated yet", "1"),
+        ("patch_bytes", "Uncompressed bytes of a table's lightweight-update patch parts", "By"),
+        ("hold_entries", "Lengthened namespaces and orgs a table's TTL holds, by kind", "1"),
+        (
+            "hold_unapplied_namespaces",
+            "Lengthened namespaces and orgs missing from a table's installed TTL",
+            "1",
+        ),
+        ("backfill_pending_tables", "Retention stamps whose backfill has not finished", "1"),
+    ):
+        meter.create_observable_gauge(
+            name=f"loom.retention.{name}",
+            callbacks=[_retention(name)],
+            description=description,
+            unit=unit,
+        )
+    meter.create_observable_counter(
+        name="loom.retention.patch_refusals",
+        callbacks=[_retention("patch_refusals")],
+        description="Lightweight restamps ClickHouse refused for patch size since start",
+        unit="1",
+    )
+
     def _audit_dropped(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
 
