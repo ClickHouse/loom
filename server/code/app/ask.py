@@ -57,7 +57,8 @@ async def _head_before(repo: CodeRepo, org: str, ns: str) -> tuple[AsOfAcross, d
     block is the 30 s per-namespace one the output carries, read here, and the head is
     its commit. For an entry another Loom instance indexes the head is that of the marks
     read here, before the answer, and the block is made after the answer, across it;
-    while those marks name an unfinished shipment no head keys the cache."""
+    while those marks name an unfinished shipment no head keys the cache. The abstain of
+    such an entry is kept under the shipment of those marks too (`ask`, `watch`)."""
     across = await as_of_watch(index_as_of, repo, org, ns)
     if across.watch is None:
         as_of = await across.after()
@@ -110,6 +111,7 @@ async def handle_code_ask(input: CodeAskInput) -> CodeAskOutput:
         allow_synthesis=input.synthesize,
         no_cache=input.no_cache,
         index_head=head,
+        watch=across.watch,
     )
     if across.watch is not None:
         as_of = await across.after()

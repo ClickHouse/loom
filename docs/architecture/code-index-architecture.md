@@ -773,7 +773,9 @@ complete snapshot of the head's own commit. Every handler that carries the block
 through `as_of_watch`, `as_of_beside` or `as_of_across`, which a test holds the tree to.
 What a search keeps for a later call is kept under `index_shipment` as the marks read
 it: the memo's key holds it, and a ranked pool carries it for its later pages
-(`page_stale`).
+(`page_stale`). `code.ask` keeps its abstain under the head and that `index_shipment`,
+as one digest in the row's `indexed_commit`, and reads the marks once more before it
+stores an answer: one whose files were read while a shipment was applied is not stored.
 `git_head` and the published tip still name the commit before while the row names a
 batch, so a reader that would call the index settled or caught up from those two asks
 the row too (`shipment_unfinished` in `server/code/domain/index/state.py`): discovery of

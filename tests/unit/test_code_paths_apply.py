@@ -3020,6 +3020,134 @@ async def test_code_ask_keys_its_abstain_cache_by_a_settled_head_alone(
     assert await across.after() == early
 
 
+def _asking(env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements) -> SimpleNamespace:
+    """`code.ask` over the in-memory store, which holds its answer cache too. The
+    retrieval finds nothing, so an ask that reaches it abstains. `meanwhile` is what an
+    apply on another process does while the next retrieval reads; `retrievals` counts
+    the asks that were not answered from the cache."""
+    from server.code.api.models_search import CodeAskInput
+    from server.code.app import ask, search
+
+    class Embedder(_Embedder):
+        async def embed(self, text: str) -> list[float]:
+            return [1.0, 0.0]
+
+    asking = SimpleNamespace(retrievals=0, meanwhile=[])
+
+    async def retrieval(repo: Any, org: str, ns: str, **kw: Any) -> Any:
+        asking.retrievals += 1
+        while asking.meanwhile:
+            await asking.meanwhile.pop(0)()
+        return SimpleNamespace(
+            abstain=True,
+            abstain_reason="no strong match in the code index",
+            units=[],
+            history={},
+            retrieval_confidence=0.0,
+            retrieval_risk="abstain",
+        )
+
+    async def negative_answer(org: str, ns: str, model: str, question_id: str) -> Any:
+        kept = env.store.live(
+            "code_answers", org, ns, question_id=question_id, entry_kind="negative"
+        )
+        return {**kept[0], "age_s": 0} if kept else None
+
+    async def nearest_answers(org: str, ns: str, model: str, qvec: Any, *, k: int) -> list[Any]:
+        return []
+
+    async def thresholds(org: str, ns: str) -> tuple[float, float, float]:
+        return (0.0, 0.0, 0.0)
+
+    async def no_erasure(org: str, since_s: int, margin_s: int, **kw: Any) -> list[Any]:
+        return []
+
+    async def of(ns: str = NS) -> Any:
+        question = "how does the server encrypt data at rest?"
+        return await ask.handle_code_ask(
+            CodeAskInput(org=ORG, namespace=ns, question=question, synthesize=False)
+        )
+
+    asking.of = of
+    monkeypatch.setitem(kit._KEYS, "code_answers", ("embedding_model", "question_id"))
+    env.store.tables["code_answers"] = {}
+    env.store.negative_answer = negative_answer
+    env.store.nearest_answers = nearest_answers
+    monkeypatch.setattr(ask, "CodeRepo", lambda: answers)
+    monkeypatch.setattr(ask, "schedule_code_trace", lambda **row: None)
+    monkeypatch.setattr(ask, "resolve_code_thresholds", thresholds)
+    monkeypatch.setattr(search, "search", retrieval)
+    monkeypatch.setattr("server.embedding.embedder.get_embedder", lambda: Embedder())
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_since", no_erasure)
+    for name, value in {
+        "code_ask_memory_namespace": "",
+        "code_ask_negative_cache_ttl_s": 3600,
+        "code_ask_llm_cache": False,
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+    return asking
+
+
+async def test_an_abstain_kept_across_a_shipment_is_not_found_after_its_end(
+    env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements
+) -> None:
+    """`code.ask` keeps an abstain for its exact question, under the indexed head. A
+    complete snapshot of the head's own commit begins while an ask retrieves, so that
+    ask abstains over a half-applied index and keeps the abstain under the marks it took
+    before: the head, and the shipment applied last then. The snapshot ends with the
+    head where it was. The ask after its end takes other marks, does not get the kept
+    abstain and retrieves; the one after that, with no shipment between the two, is
+    answered from the abstain the second kept."""
+    asking = _asking(env, monkeypatch, answers)
+    at_a = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A, remote_head=A, ahead=0)
+    assert await _apply(env, at_a) == "applied"
+    again = [_file("src/a.py", "f", commit=A), _file("src/h.py", "h", commit=A)]
+    snapshot = _ship(env, 2, again, commit_sha=A, remote_head=A, ahead=0)
+
+    async def begins() -> None:
+        await _half(env, snapshot)
+
+    asking.meanwhile.append(begins)
+    first = await asking.of()
+    assert (first.abstain, first.cache, asking.retrievals) == (True, "miss", 1)
+    assert {k: first.as_of[k] for k in _STALE} == _STALE and first.as_of["commit"] == A
+    [kept] = env.store.live("code_answers", ORG, NS)
+    assert kept["entry_kind"] == "negative"
+
+    during = await asking.of()  # the marks name the snapshot: no key, nothing kept
+    assert (during.cache, asking.retrievals) == ("miss", 2)
+    assert env.store.live("code_answers", ORG, NS) == [kept]
+
+    await _whole(env, snapshot)
+    answers.issued.clear()
+    after = await asking.of()
+    assert (after.abstain, after.cache, asking.retrievals) == (True, "miss", 3)
+    assert (after.as_of["commit"], after.as_of["status"]) == (A, "fresh")
+    # the marks, the two cache reads and the abstain's row; then the block's own read
+    kept_in = ["state_rows", "nearest_answers", "negative_answer", "insert_rows"]
+    assert answers.issued[:4] == kept_in and set(answers.issued[4:]) <= {"state_rows", "all_state"}
+    shared = await asking.of()
+    assert (shared.abstain, shared.cache, asking.retrievals) == (True, "negative", 3)
+
+
+async def test_an_abstain_of_an_entry_indexed_here_is_kept_under_its_head_alone(
+    env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements
+) -> None:
+    """An entry this deployment indexes itself hands `code.ask` no marks: its abstain is
+    kept under the head, in the statements it took, and the next ask finds it."""
+    asking = _asking(env, monkeypatch, answers)
+    here = "code-here"
+    await env.store.set_state(ORG, here, "git_head", A)
+    first = await asking.of(here)
+    assert (first.abstain, first.cache, first.as_of["commit"]) == (True, "miss", A)
+    [kept] = env.store.live("code_answers", ORG, here)
+    assert (kept["entry_kind"], kept["indexed_commit"]) == ("negative", A)
+    assert answers.issued == ["all_state", "nearest_answers", "negative_answer", "insert_rows"]
+    assert (await asking.of(here)).cache == "negative" and asking.retrievals == 1
+    assert answers.issued[4:] == ["nearest_answers", "negative_answer"]
+    assert answers.consistent == []
+
+
 async def test_an_answer_at_the_indexed_head_is_refused_when_a_shipment_begins_under_it(
     env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements
 ) -> None:
