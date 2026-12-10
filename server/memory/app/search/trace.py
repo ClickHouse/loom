@@ -23,7 +23,7 @@ from server.memory.api.models_search import (
 )
 from server.memory.app import scan_ceiling
 from server.memory.app.search import pg_validation
-from server.memory.app.search.embed import _bounded_query_embed
+from server.memory.app.search.embed import _bounded_embed
 from server.memory.app.search.filters import read_filters
 from server.memory.app.search.query_spelling import embed_query
 from server.memory.app.search.shared_definitions import without_withheld_definitions
@@ -63,7 +63,7 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
     embedder = get_embedder()
     with traced("embed.compute.query", model=embedder.model_name):
         query_vec, spellings = await embed_query(
-            lambda text: _bounded_query_embed(embedder, text),
+            lambda text: _bounded_embed(embedder, text),
             input.query,
             input,
             embedder.model_name,
