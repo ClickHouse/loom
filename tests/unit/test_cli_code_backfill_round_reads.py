@@ -144,4 +144,4 @@ def test_an_oversize_record_moves_the_counter_an_ingest_would() -> None:
     for recorded in (FileIngestStats(path="a.png", excluded="binary"), False):
         code_backfill._count_record(counters, recorded)
     code_backfill._count_record(counters, FileIngestStats(path="a.json", error="skipped: …"))
-    assert counters == {"files": 1, "errors": 1, "excluded": 1}
+    assert counters == {"files": 1, "errors": 1, "excluded": 1, "retryable": 1}

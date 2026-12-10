@@ -161,7 +161,11 @@ async def _py_class_bases(
                 edge_kinds=["inherits"],
                 limit=2000,
             )
-        except Exception as e:  # noqa: BLE001 — a missing hierarchy costs recall, not the file
+        except Exception as e:  # A repair must retry; ordinary ingest may lose recall.
+            from server.code.app.index.rechunk_inputs import capture_token
+
+            if capture_token():
+                raise  # A repair cannot retire calls using incomplete ancestry.
             logger.debug("code ingest: inherits read failed for %s: %s", pf.path, e)
             break
         ids = []

@@ -304,6 +304,7 @@ async def test_a_failed_write_stops_either_pass_with_its_rows_counted(
         "symbols": 0,
         "edges": 0,
         "errors": 1,
+        "retryable": 1,
         "moved": 0,
         "embed_reused": 0,
         "unwritten:code_edges": 4,

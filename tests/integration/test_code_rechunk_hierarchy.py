@@ -24,6 +24,45 @@ TARGET = "src.z_base::Compiled::process"
 
 
 @pytest.mark.parametrize("round_files", [0, 2])
+async def test_keyed_ancestry_read_failure_keeps_receipt_pending(env, monkeypatch, round_files):
+    from server.code.app.index import rechunk_dependents as repair
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    head = _commit(work, FILES)
+    with git_text_source(cfg.git_dir, head):
+        await _index(
+            repo, cfg, embedder, head, ["src/z_base.py", "src/m_other.py", "src/a_leaf.py"]
+        )
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 3)
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    revision = await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace)
+    read = repo.edges_for_symbols
+    failed = True
+
+    async def ancestry(*args, **kwargs):
+        if failed:
+            raise ConnectionError("ancestry unavailable")
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(repo, "edges_for_symbols", ancestry)
+    detail = {"target": "next", "phase": "edges", "through": ""}
+    with git_text_source(cfg.git_dir, head):
+        with pytest.raises(RuntimeError, match="dependency repair failed"):
+            await repair.repair(repo, cfg, head, detail, CodeIngestResult(), None)
+    assert detail["through"] == "" and not detail.get("completed")
+    rows = await repo.live_edges_for_path(cfg.org, cfg.namespace, "src/a_leaf.py", "treesitter")
+    assert [r["to_qualified_name"] for r in rows if r["edge_kind"] == "calls"] == [TARGET]
+    assert await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace) == revision
+    failed = False
+    with git_text_source(cfg.git_dir, head):
+        assert await repair.repair(repo, cfg, head, detail, CodeIngestResult(), None)
+    rows = await repo.live_edges_for_path(cfg.org, cfg.namespace, "src/a_leaf.py", "treesitter")
+    assert [r["to_qualified_name"] for r in rows if r["edge_kind"] == "calls"] == [TARGET]
+
+
+@pytest.mark.parametrize("round_files", [0, 2])
 async def test_leaf_before_base_replays_before_receipt_completes(env, monkeypatch, round_files):
     from server.code.app.index import ingest_pass, rechunk_dependents
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source

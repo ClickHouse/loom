@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.code.app.index import rechunk_dependents as repair
+from server.code.app.index import rechunk_inputs
 from server.code.app.index.ingest_edges import _py_class_bases
 from server.code.app.index.ingest_parse import parse_file
 from server.code.app.index.ingest_reconcile import write_edge_diff
@@ -248,3 +249,66 @@ async def test_hierarchy_revision_reads_only_live_ancestry_inputs():
     assert "tombstoned_at IS NULL" in statement.sql
     assert "indexed_commit" not in statement.sql
     assert "version" not in statement.sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batching", [0, 2])
+async def test_keyed_ancestry_failure_preserves_calls_and_retries(hierarchy, monkeypatch, batching):
+    repo, cfg = hierarchy
+    monkeypatch.setattr(settings, "code_ingest_round_files", batching)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 3)
+    read = repo.edges_for_symbols
+    failed = True
+
+    async def ancestry(*args, **kwargs):
+        if failed:
+            raise ConnectionError("ancestry unavailable")
+        return await read(*args, **kwargs)
+
+    async def ingest(reads, org, ns, *, path, **kwargs):
+        stats = FileIngestStats(path=path, edges_only=True)
+        try:
+            edges = await repo.derive(path)
+        except ConnectionError:
+            stats.error = "edges: ConnectionError"
+            return stats
+        await write_edge_diff(reads, org, ns, path, edges, "a" * 40, stats)
+        return stats
+
+    monkeypatch.setattr(repo, "edges_for_symbols", ancestry)
+    monkeypatch.setattr("server.code.app.index.ingest.ingest_file", ingest)
+    revision = await repo.hierarchy_resolution_revision("o", "n")
+    detail = {"target": "next", "phase": "edges", "through": ""}
+    with pytest.raises(RuntimeError, match="dependency repair failed"):
+        await _step(repo, cfg, detail)
+    assert repo.leaf_calls() == [TARGET]
+    assert detail["through"] == ""
+    assert await repo.hierarchy_resolution_revision("o", "n") == revision
+    failed = False
+    assert await _step(repo, cfg, detail)
+    assert repo.leaf_calls() == [TARGET]
+
+
+@pytest.mark.asyncio
+async def test_production_derivation_reports_keyed_ancestry_failure(hierarchy, monkeypatch):
+    from server.code.app.index import ingest_edges
+
+    repo, _cfg = hierarchy
+    path = "src/a_leaf.py"
+    pf = parse_file(path, FILES[path])
+    pf.includes = resolve_imports(path, pf.includes, set(FILES))
+    monkeypatch.setattr(ingest_edges, "_resolve_lane_includes", AsyncMock())
+    monkeypatch.setattr(
+        ingest_edges,
+        "_edge_names",
+        AsyncMock(return_value=SimpleNamespace(calls=repo.names, chains={}, member_sites=[])),
+    )
+    monkeypatch.setattr(ingest_edges, "_live_paths", AsyncMock(return_value=set(FILES)))
+    monkeypatch.setattr(ingest_edges, "_py_roots_for", AsyncMock(return_value=[]))
+    monkeypatch.setattr(ingest_edges, "_package_json_text", AsyncMock(return_value=""))
+    monkeypatch.setattr(repo, "edges_for_symbols", AsyncMock(side_effect=ConnectionError()))
+    stats = FileIngestStats(path=path, edges_only=True)
+    with rechunk_inputs.capture():
+        edges, _misses = await ingest_edges._derive_edges(repo, "o", "n", pf, path, stats)
+    assert stats.error.startswith("edges: ConnectionError")
+    assert edges == []
