@@ -5,6 +5,8 @@ namespaces have gone idle.
 
 from __future__ import annotations
 
+from server.core import ch_names
+from server.core.cell_ch import LOG_TABLES, databases
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.census import BenchGcCandidate, UnregisteredNamespace
@@ -133,14 +135,35 @@ async def in_use(
     return row is not None
 
 
-async def org_in_use(org: str, tables: list[str], *, ch: _CHClient | None = None) -> bool:
-    """Whether `org` holds any row, live or not, in `loom.memory`, `loom.namespaces`,
-    `STATE_TABLES` or `tables`, registered or not: an org with no router exists only as the
-    claim its tokens carry, so its rows are what say it is taken. One statement, each
-    branch stopping at one row."""
+# With no router, the tables whose rows say an org is taken: every MergeTree or KeeperMap
+# table of Loom's databases with an `org` column, a refreshable view's exchange table left
+# out. Less `LOG_TABLES`, it is the set the first cell attach scans
+# (server/cli/cell_scan.py).
+_ORG_TABLES_SQL = """
+SELECT database, name FROM system.tables
+WHERE database IN {dbs:Array(String)}
+  AND (endsWith(engine, 'MergeTree') OR engine = 'KeeperMap')
+  AND NOT startsWith(name, '.')
+  AND (database, name) IN (
+      SELECT database, table FROM system.columns
+      WHERE database IN {dbs:Array(String)} AND name = 'org')
+"""
+
+
+async def org_in_use(org: str, *, ch: _CHClient | None = None) -> bool:
+    """Whether `org` holds any row, live or not, in a table `_ORG_TABLES_SQL` lists but the
+    log tables: an org with no router exists only as the claim its tokens carry, so its
+    rows are what say it is taken. Two statements: the listing, then one probe whose
+    branches each stop at one row."""
     ch = ch or _default_client()
-    names = dict.fromkeys(["loom.memory", "loom.namespaces", *STATE_TABLES, *tables])
-    branches = [f"(SELECT 1 FROM {t} WHERE org = {{org:String}} LIMIT 1)" for t in names]
+    listed = await ch.query_all(_ORG_TABLES_SQL, {"dbs": databases()})
+    names = [f"{ch_names.logical(r['database'])}.{r['name']}" for r in listed]
+    # The table names come from system.tables, never from a request.
+    branches = [
+        f"(SELECT 1 FROM {t} WHERE org = {{org:String}} LIMIT 1)"
+        for t in names
+        if t not in LOG_TABLES
+    ]
     row = await ch.query_one(
         f"SELECT 1 AS in_use FROM ({' UNION ALL '.join(branches)}) LIMIT 1",
         params={"org": org},

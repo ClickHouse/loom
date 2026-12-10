@@ -112,8 +112,8 @@ class NamespaceDirectory(Protocol):
         ...
 
     async def org_in_use(self, org: str) -> bool:
-        """Whether `org` holds any row, live or not, in a table keyed by org and namespace
-        that `in_use` reads, or a registry row. Raises when it cannot be read."""
+        """Whether `org` holds any row, live or not, in a table with an `org` column but
+        the log tables the first cell attach leaves out. Raises when it cannot be read."""
         ...
 
 

@@ -165,7 +165,7 @@ async def handle_list(inp: OrgListInput) -> OrgListOutput:
         inp.cursor,
         inp.limit,
         state=inp.state,
-        cell=inp.cell,
+        on_cell=inp.cell,
         origin=inp.origin,
         unclaimed_before=at,
     )

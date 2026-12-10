@@ -2,8 +2,8 @@
 authority, ClickHouse migration 173): org.create writes the org's `loom.org_directory` row,
 a redeem spends its claim once under the org's lease and makes the owner's account and
 `loom.org_admins` row, sign-in reads that row, a reissue makes the claimed org claimable
-again, a sign-up refuses a name already in use (a namespace or memory holds it), and
-removing an org admin ends only that org's org_admin tokens of the subject. Needs
+again, a sign-up refuses a name already in use (a table the first attach scans holds it),
+and removing an org admin ends only that org's org_admin tokens of the subject. Needs
 LOOM_CH_HOST."""
 
 from __future__ import annotations
@@ -180,6 +180,22 @@ async def test_an_org_holding_memory_with_no_registry_row_is_refused_to_a_sign_u
         await org_claims.create(
             org, org, "self_service", "self-service sign-up", email="a@example.test", nonce="n1"
         )
+
+
+async def test_an_org_setting_takes_its_name_and_a_log_row_does_not(
+    ch: Any,
+) -> None:
+    """An org setting written before any memory (here its retention) takes the name, as the
+    first cell attach would place it; a log row, which keeps whatever org a caller typed,
+    does not."""
+    org = unique_org("retention")
+    await ch.insert(
+        "loom.agent_events",
+        [{"org": org, "namespace": "ann", "agent": "a", "operation": "memory.set"}],
+    )
+    assert not await local_orgs.in_use(org)
+    await ch.insert("loom.org_retention", [{"org": org, "retention_days": 30, "version": 1}])
+    assert await local_orgs.in_use(org)
 
 
 async def test_a_live_org_admin_row_with_no_account_refuses_its_name_to_a_sign_up(

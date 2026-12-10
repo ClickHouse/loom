@@ -13,11 +13,11 @@ The scan reads, one statement per table and no long transaction:
   `clusterAllReplicas`, which must agree, and each replicated table synced on every replica
   before it is read.
 
-Log tables (`LOG_TABLES`) are listed and judged but never scanned: a log row keeps the org a
-caller typed, before any check, so placing a log-only org would let anyone pin an org name
-to this cell. Every refusal is a `Refusal`, returned by the listing (but for a host that
-answers outside the cluster's names, which raises `Refused`) and raised in `Refused` by the
-scan, so attach and doctor print the same names and reasons."""
+Log tables (`cell_ch.LOG_TABLES`) are listed and judged but never scanned: a log row keeps
+the org a caller typed, before any check, so placing a log-only org would let anyone pin an
+org name to this cell. Every refusal is a `Refusal`, returned by the listing (but for a host
+that answers outside the cluster's names, which raises `Refused`) and raised in `Refused` by
+the scan, so attach and doctor print the same names and reasons."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from typing import Any
 from server.core import cell_sync, ch_errors, ch_names, pg
 from server.core.cell import ORG_FREE, named_org, org_name_refusal
 from server.core.cell_ch import (
+    LOG_TABLES,
     TAG,
     WHOLE,
     WHOLE_SQL,
@@ -47,31 +48,6 @@ from server.core.ch_errors import error_code, error_line
 from server.erasure.store.census import classified_tables
 from server.erasure.store.steps_pg import PG_CENSUS, PG_NO_MEMORY_CONTENT
 from server.insights.store.cell_catalog import own_refusals
-
-# Tables whose orgs are never placed: rows written before any check (a refused or
-# unauthenticated request's log row keeps the org it named), and tables a view fills from
-# one of them. `tests/unit/test_cell_scan_tables.py` holds every other table with an `org`
-# column, so each new one is judged here deliberately.
-LOG_TABLES = frozenset(
-    {
-        "loom.agent_events",
-        "loom.agent_events_private",
-        # A request refused at validation writes its row with the org it named.
-        "loom.code_search_trace",
-        # Names, not this deployment's orgs: an uploaded bundle's are the source
-        # deployment's, which no check here placed, and an import's are those its map
-        # names (the target orgs, and the orgs of its subjects' keys).
-        "loom.instance_transfer_orgs",
-        # A model call's spend is metered under the org a `loom` command's --org names,
-        # which no check may have placed: a typo would pin its name to this cell.
-        "loom.usage_meter",
-        # Refreshable views reading loom.agent_events.
-        "loom.agent_cost_rollup_daily",
-        "loom.agent_spend_hourly",
-        "loom.subject_last_seen",
-        "loom_telemetry.sli_minute",
-    }
-)
 
 # Tables a worker drains into another table, deleting what it moved: each is scanned
 # before every table that is not one, so a row moved mid-scan is read where it was or where

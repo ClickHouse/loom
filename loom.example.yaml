@@ -940,7 +940,9 @@ settings:
   # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
   # email, and the verified link creates the org with an owner claim. Off: its routes
   # answer 404 ORG_SIGNUP_DISABLED. Needs mail (LOOM_SMTP_URL), and under the Postgres
-  # authority LOOM_CELL, where it runs on the router's first cell. [live]
+  # authority LOOM_CELL, where it runs on the router's first cell. With no router, a
+  # sign-up can take the name of an org that exists only in minted tokens that have
+  # written nothing: register such an org with org.create before turning this on. [live]
   # self_signup_new_org: false
 
   # Orgs one mailbox may sign up for in 24 hours, at most 1,000; 0 = no limit. A mailbox

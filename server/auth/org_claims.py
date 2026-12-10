@@ -92,7 +92,7 @@ class OrgDirectory(Protocol):
         limit: int,
         *,
         state: str | None = None,
-        cell: str | None = None,
+        on_cell: str | None = None,
         origin: str | None = None,
         unclaimed_before: datetime | None = None,
     ) -> list[dict[str, Any]]: ...
@@ -161,12 +161,12 @@ class _Router:
         limit: int,
         *,
         state: str | None = None,
-        cell: str | None = None,
+        on_cell: str | None = None,
         origin: str | None = None,
         unclaimed_before: datetime | None = None,
     ) -> list[dict[str, Any]]:
         params = {"after": after, "limit": str(limit)}
-        for key, value in (("state", state), ("cell", cell), ("origin", origin)):
+        for key, value in (("state", state), ("cell", on_cell), ("origin", origin)):
             if value is not None:
                 params[key] = value
         if unclaimed_before is not None:

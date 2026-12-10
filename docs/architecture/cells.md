@@ -1616,9 +1616,9 @@ no row still serves as the claim its tokens carry.
   columns and no cell (`server/auth/local_orgs.py`). Each write reads the org's row and
   writes its next version under the org's lease, so the create, the reissue and the spend
   are each one compare-and-set across replicas, and two redeems of one claim never both
-  pass. The org ops serve on every process. `org.create` of an org already in use (any
-  tenant table holds a row of it, registered or not, or the configuration names it)
-  registers it, which is how such an org gets its owner claim; a sign-up answers
+  pass. The org ops serve on every process. `org.create` of an org already in use (a table
+  the first attach would scan holds a row of it, registered or not, or the configuration
+  names it) registers it, which is how such an org gets its owner claim; a sign-up answers
   `ORG_EXISTS` for it. An org named only in minted tokens that have written nothing holds no
   row, so a sign-up can take its name: a platform admin's `org.create` registers it first.
   `org.list` lists the rows.
@@ -1779,7 +1779,7 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   `loom.orgs`, whose rows include deleted and suspended orgs and show no data on the cell)
   by skip scans on an `org`-led btree index, then the ClickHouse tables, each flushed and
   synced first, with the configured orgs of both fingerprints. Log tables
-  (`cell_scan.LOG_TABLES`) are not read: a log row keeps the org a caller typed before any
+  (`cell_ch.LOG_TABLES`) are not read: a log row keeps the org a caller typed before any
   check, so placing a log-only org would let anyone pin an org name to the cell;
   `loom doctor --stray-orgs` names such orgs. An org longer than `cell.ORG_MAX_BYTES`
   refuses, naming it, before any tenancy row is written; a name no request can carry is

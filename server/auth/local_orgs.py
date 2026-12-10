@@ -127,9 +127,10 @@ async def claimable(org: str) -> org_admins.Claimable | None:
 
 
 async def in_use(org: str) -> bool:
-    """Whether `org` has a row here, any tenant row (`directory.org_in_use`), or is named by
-    this deployment's configuration: a sign-up may not take it. An org whose tokens were
-    minted but have written nothing is not seen."""
+    """Whether `org` has a row here, a row in any table with an `org` column but the log
+    tables (`directory.org_in_use`), or is named by this deployment's configuration: a
+    sign-up may not take it. An org whose tokens were minted but have written nothing is
+    not seen."""
     if org in cell.configured_orgs_here() | {settings.self_signup_org}:
         return True
     if await _read(org) is not None:
@@ -268,13 +269,13 @@ async def list_rows(
     limit: int,
     *,
     state: str | None = None,
-    cell: str | None = None,
+    on_cell: str | None = None,
     origin: str | None = None,
     unclaimed_before: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Rows after org `after`, in name order, matching every filter given. Every row here
     is active and on no cell."""
-    if state not in (None, "active") or cell not in (None, ""):
+    if state not in (None, "active") or on_cell not in (None, ""):
         return []
     params = {
         "after": after,
