@@ -107,8 +107,8 @@ class KnowledgeSourceSync(BaseModel):
     verified_gap_seconds: int = Field(
         default=0,
         description="Seconds between the last two turns of an assigned source that ended "
-        "without an error; before its second such turn, the seconds between turns its "
-        "schedule gives. 0 for every other source.",
+        "without an error; until the first turn of its second pass over the source, the "
+        "seconds between turns its schedule gives. 0 for every other source.",
     )
     outside_bound: str = Field(
         default="",

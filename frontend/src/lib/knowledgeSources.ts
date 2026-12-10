@@ -41,8 +41,8 @@ export interface KnowledgeSourceSync {
    *  that is not withheld or is past its deletion time. */
   copies_withheld?: number | null;
   /** Only on an assigned source: seconds between its last two turns that ended without an
-   *  error, and before its second such turn the seconds its schedule gives. Absent from an
-   *  older server. */
+   *  error, and until the first turn of its second pass the seconds its schedule gives.
+   *  Absent from an older server. */
   verified_gap_seconds?: number;
   /** Only on an assigned source: `withhold` or `delete` when its turns arrive less often
    *  than the bound past which its copies are withheld or deleted; "" when neither. Absent

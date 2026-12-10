@@ -700,10 +700,10 @@ it.
 
 The same block says whether the source's own rhythm is slower than a bound:
 
-| Field                  | Value                                                                                                                                                                                                           |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `verified_gap_seconds` | Seconds between the source's last two turns that ended without an error. Before its second such turn, the seconds between turns its schedule gives ([when a source is due](#a-worker-subjects-turn)).           |
-| `outside_bound`        | `withhold` when the gap is above the smaller bound: the copies are withheld between turns. `delete` when it is above the copy age bound: they are deleted and imported again between turns. Empty when neither. |
+| Field                  | Value                                                                                                                                                                                                             |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verified_gap_seconds` | Seconds between the source's last two turns that ended without an error. Until the first turn of its second pass, the seconds between turns its schedule gives ([when a source is due](#a-worker-subjects-turn)). |
+| `outside_bound`        | `withhold` when the gap is above the smaller bound: the copies are withheld between turns. `delete` when it is above the copy age bound: they are deleted and imported again between turns. Empty when neither.   |
 
 The gap is one number in the source's sync state (`verified_gap_s`), written by the commit
 that ends a turn without an error, as the whole seconds since the verified time it

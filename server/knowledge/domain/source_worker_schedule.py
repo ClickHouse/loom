@@ -86,8 +86,8 @@ class TurnState:
     turn_partial: bool = False
     last_full_at: str = ""
     verified_at: str = ""
-    # Whole seconds between the last two turns that ended without an error; 0 before the
-    # second such turn.
+    # Whole seconds between the last two turns that ended without an error; 0 until the
+    # first turn of the source's second pass.
     verified_gap_s: int = 0
     # When the source's copies were last queued for retirement because nobody had
     # verified it within the copy age bound.
@@ -141,7 +141,8 @@ def interval_seconds(
 
 def gap_seconds(state: TurnState, *, interval: int) -> int:
     """Seconds between the source's verified turns: the gap its last two left, and
-    before its second such turn `interval`, what its schedule gives (`interval_seconds`)."""
+    until the first turn of its second pass `interval`, what its schedule gives
+    (`interval_seconds`)."""
     return state.verified_gap_s if state.verified_gap_s > 0 else interval
 
 

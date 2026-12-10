@@ -130,7 +130,7 @@ export function DeploymentSettings() {
       (r) => kept.has(r) || (warnings[r.name]?.found ?? []).some((w) => warningSentence(w) !== ""),
     );
   }, [rows, query, changedOnly, liveOnly, warnings]);
-  // One array per list read and filter: the table waits for a new one to place focus.
+  // The table places focus once the list is read again (`listed`), not when this array changes.
   const pageRows = useMemo(() => shownRows.slice(page * pageSize, (page + 1) * pageSize), [shownRows, page, pageSize]);
 
   if (!allowed) {
@@ -210,7 +210,7 @@ export function DeploymentSettings() {
       )}
       {!error && rows !== null && (
         <div className="space-y-2" aria-busy={refreshing || undefined}>
-          <SettingsTable rows={pageRows} warnings={warnings} warned={warned} onChanged={refresh} />
+          <SettingsTable rows={pageRows} listed={rows} warnings={warnings} warned={warned} onChanged={refresh} />
           <ListPager
             label="Settings pages"
             page={page}
@@ -269,11 +269,13 @@ type Warned = Record<string, { found: SettingWarning[]; stored: SettingRow["valu
 
 function SettingsTable({
   rows,
+  listed,
   warnings,
   warned,
   onChanged,
 }: {
   rows: SettingRow[];
+  listed: SettingRow[];
   warnings: Warned;
   warned: (name: string, after: SettingChanged) => void;
   onChanged: () => void;
@@ -286,19 +288,19 @@ function SettingsTable({
   const [busy, setBusy] = useState(false);
   // The control that takes focus once it renders: the edit field when Change opens it,
   // the row's Change button when Save, Cancel or Reset takes the focused one away. After
-  // a save or a reset it waits for the refreshed rows (`after` is the list it started
-  // from): under "Changed only" a reset to the default takes the row off the list, and
-  // focus then goes to the list itself.
+  // a save, a reset or an undo it waits for the list to be read again (`after` is the
+  // list as read when it started): under "Changed only" a reset to the default takes the
+  // row off the list, and focus then goes to the list itself.
   const [focusNext, setFocusNext] = useState<{ id: string; after?: SettingRow[] } | null>(null);
   useEffect(() => {
-    if (!focusNext || rows === focusNext.after) return;
+    if (!focusNext || listed === focusNext.after) return;
     const el = document.getElementById(focusNext.id) ?? document.getElementById("settings-list");
     el?.focus();
     setFocusNext(null);
   });
   const close = (name: string, refreshed: boolean) => {
     setEditing(null);
-    setFocusNext({ id: controlId("change", name), after: refreshed ? rows : undefined });
+    setFocusNext({ id: controlId("change", name), after: refreshed ? listed : undefined });
   };
 
   const save = async (row: SettingRow) => {
@@ -327,7 +329,7 @@ function SettingsTable({
     try {
       const after = await adminSettingReset(row.name, row.value);
       warned(row.name, after);
-      setFocusNext({ id: controlId("change", row.name), after: rows });
+      setFocusNext({ id: controlId("change", row.name), after: listed });
       onChanged();
     } catch (e) {
       toastError(`${row.name} not reset`, e);
@@ -342,7 +344,7 @@ function SettingsTable({
         ? await adminSettingReset(row.name, stored)
         : await adminSettingSet(row.name, w.previous, stored);
       warned(row.name, after);
-      setFocusNext({ id: controlId("change", row.name), after: rows });
+      setFocusNext({ id: controlId("change", row.name), after: listed });
       onChanged();
     } catch (e) {
       toastError(`${row.name} not changed back`, e);
