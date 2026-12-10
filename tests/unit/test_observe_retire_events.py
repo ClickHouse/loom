@@ -27,7 +27,7 @@ def pass_over(monkeypatch):
     pass writes land in the returned list as (org, namespace, memory ids, update, skip)."""
     tombstoned: list[tuple[str, str, list[str], Any, Any]] = []
 
-    async def no_sessions(cfg: Any, ch: Any) -> list[Any]:
+    async def no_sessions(cfg: Any, ch: Any, **_: Any) -> list[Any]:
         return []
 
     async def cascade(org, ids, *, when, namespace, update=None, ch=None, skip=None):
