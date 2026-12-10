@@ -186,29 +186,29 @@ async def notify_once(*, limit: int = 5000) -> NotifyResult:
     groups: dict[tuple[str, str], list[CoverageWatch]] = {}
     for w in watches:
         groups.setdefault((w.org, w.namespace), []).append(w)
-    with derived_once():  # each namespace is asked for its entry
+    with derived_once():  # each namespace is asked for its entry, and each watch's work
         cfgs = {key: repo_for_namespace(*key) for key in groups}
-    # the state of an entry another Loom instance indexes is read sequentially consistent
-    shipped = any(externally_indexed(cfg) for cfg in cfgs.values())
-    with sequential_reads() if shipped else contextlib.nullcontext():
-        states = await CodeRepo().all_state_many(list(groups))
-    for (org, ns), rows in groups.items():
-        cfg = cfgs[(org, ns)]
-        if cfg is None:
-            unknown += len(rows)
-            continue
-        state = states.get((org, ns)) or {}
-        for w in rows:
-            try:
-                coverage = await coverage_for(cfg, w.commit_sha, state)
-                if not coverage.get("ready"):
-                    continue
-                posted, _ = await deliver(w, coverage)
-            except Exception as e:  # noqa: BLE001 — one watch must not stop the pass
-                log.warning("code_coverage_notify: %s/%s@%s: %s", org, ns, w.commit_sha, e)
+        # the state of an entry another Loom instance indexes is read sequentially
+        shipped = any(externally_indexed(cfg) for cfg in cfgs.values())
+        with sequential_reads() if shipped else contextlib.nullcontext():
+            states = await CodeRepo().all_state_many(list(groups))
+        for (org, ns), rows in groups.items():
+            cfg = cfgs[(org, ns)]
+            if cfg is None:
+                unknown += len(rows)
                 continue
-            delivered += 1
-            emitted += int(posted)
+            state = states.get((org, ns)) or {}
+            for w in rows:
+                try:
+                    coverage = await coverage_for(cfg, w.commit_sha, state)
+                    if not coverage.get("ready"):
+                        continue
+                    posted, _ = await deliver(w, coverage)
+                except Exception as e:  # noqa: BLE001 — one watch must not stop the pass
+                    log.warning("code_coverage_notify: %s/%s@%s: %s", org, ns, w.commit_sha, e)
+                    continue
+                delivered += 1
+                emitted += int(posted)
     return NotifyResult(
         pending=len(watches), delivered=delivered, emitted=emitted, unknown_namespace=unknown
     )
