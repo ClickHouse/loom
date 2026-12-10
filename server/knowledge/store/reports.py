@@ -163,6 +163,37 @@ async def list_reports(
     return [dict(r) for r in rows]
 
 
+async def item_report_refs(
+    org: str,
+    namespace: str,
+    target_kind: str,
+    target_key: str,
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` of the reports about the namespace's own item at `target_key`,
+    newest filed first: each report's id, state, the version and content hash it named
+    and the revision that resolved it, and no one's words. A report on a mirrored copy
+    at the same address is not one of them. Read with sequential consistency."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT report_id, state, target_version, target_sha256, resolution_revision,"
+        f" created_at FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND target_kind = {tk:String} AND target_key = {tkey:String} AND target_copy = ''"
+        " ORDER BY created_at DESC, report_id"
+        " LIMIT {limit:UInt32}" + _SEQUENTIAL,
+        params={
+            "org": org,
+            "ns": namespace,
+            "tk": target_kind,
+            "tkey": target_key,
+            "limit": int(limit),
+        },
+    )
+    return [dict(r) for r in rows]
+
+
 async def copies_at(
     org: str, namespace: str, target_key: str, *, ch: _CHClient | None = None
 ) -> list[str]:

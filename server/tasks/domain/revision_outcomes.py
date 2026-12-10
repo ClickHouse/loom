@@ -7,6 +7,10 @@ hold are one entry of their own, so every counted read is in exactly one entry.
 
 `run_outcomes` reads one entry's runs from the row the tally statement returned for it:
 the counts the answer prints, its flags and, through `revision_statement`, its sentences.
+
+`report_counts` ties each problem report on the item to the listed revision it names, by
+what the report states: the content hash it stored, else its version. A report is never
+tied through its run, which may have read other items.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from datetime import datetime, timedelta
 from typing import Any, NamedTuple
 
 from server.core.datetimes import to_naive_utc
+from server.knowledge.domain.reports import FINAL_STATES
 from server.memory.domain.read_receipts import MEMORY, RunTally, ServedPair
 from server.tasks.domain.reliance import Revision, revisions_of
 
@@ -41,11 +46,23 @@ RUNS_LISTED = 50
 # not a setting: two failures are the fewest that repeat
 REPEATED_FAILURES_MIN = 2
 REPEATED_FAILURES = "repeated_failures"
+PROBLEM_REPORTED = "problem_reported"
 FLAG_TITLES = {
     REPEATED_FAILURES: (
         f"{REPEATED_FAILURES_MIN} or more runs that read this revision were graded fail"
     ),
+    PROBLEM_REPORTED: "A problem report names this revision",
 }
+# The problem reports on one item that one answer counts, the newest filed first.
+# not a setting: a bound on one answer, not a capacity
+REPORTS_READ = 500
+# The report ids one revision lists, in `reports.ids` and in `resolved_reports`.
+# not a setting: a bound on one answer, not a capacity
+REPORT_IDS_LISTED = 20
+# Why an answer entered by a report lists no revision.
+REPORT_NOT_FOUND = "report_not_found"
+REPORT_NAMES_NO_ITEM = "report_names_no_item"
+REPORT_NAMES_A_MIRRORED_COPY = "report_names_a_mirrored_copy"
 
 
 class Entry(NamedTuple):
@@ -259,6 +276,131 @@ def listed_runs(
     return listed
 
 
+class ReportRef(NamedTuple):
+    """What a problem report states of its item: the version and the content hash its
+    reporter was served (0 and empty when it named none) and the version that resolved
+    it (0 while unresolved)."""
+
+    report_id: str
+    state: str
+    version: int
+    sha256: str
+    resolved_by: int
+
+
+class RevisionReports(NamedTuple):
+    """The problem reports of one listed revision: how many name it, by state, with the
+    ids of up to REPORT_IDS_LISTED of them, and how many it resolved with the ids of up
+    to as many of those, each list newest filed first."""
+
+    open: int
+    closed: int
+    ids: tuple[str, ...]
+    resolved: tuple[str, ...]
+    resolved_count: int
+
+
+class ReportCounts(NamedTuple):
+    """The problem reports on an item against its listed entries. `revisions` holds one
+    element per entry, None for the unrecorded entry, which no report can name; `other`
+    counts the reports that name no listed revision. `open` plus `closed` over
+    `revisions`, plus `other`, equals the reports counted, at most REPORTS_READ. Every
+    element and `other` are None, and `truncated` False, when the reports were not read."""
+
+    revisions: tuple[RevisionReports | None, ...]
+    other: int | None
+    truncated: bool
+
+
+def version_of(text: str) -> int:
+    """A version stored as decimal text, 0 when the text holds none."""
+    return int(text) if text.isascii() and text.isdigit() else 0
+
+
+def _holders(revisions: Sequence[Revision | None]) -> dict[int, int | None]:
+    """The position of the one revision that holds each version among its `versions`;
+    None for a version two or more hold."""
+    holders: dict[int, int | None] = {}
+    for at, revision in enumerate(revisions):
+        for version in revision.versions if revision else ():
+            holders[version] = None if version in holders else at
+    return holders
+
+
+def report_counts(
+    revisions: Sequence[Revision | None], reports: Sequence[ReportRef] | None
+) -> ReportCounts:
+    """Each report of `reports` (newest filed first; None when they were not read) under
+    the one element of `revisions` it names, or under `other`.
+
+    A report names the revision whose hash equals the hash it stored; else the one
+    revision that holds its version; else none: a revision not listed, a version two
+    listed revisions hold, or no revision at all. A report past REPORTS_READ is not
+    counted and sets `truncated`. A revision lists a report it resolved when it alone
+    holds the resolving version."""
+    if reports is None:
+        return ReportCounts(tuple(None for _ in revisions), None, False)
+    by_hash = {r.sha256: at for at, r in enumerate(revisions) if r and r.sha256}
+    holders = _holders(revisions)
+    open_, closed = [0] * len(revisions), [0] * len(revisions)
+    ids: list[list[str]] = [[] for _ in revisions]
+    resolved: list[list[str]] = [[] for _ in revisions]
+    other = 0
+    for report in reports[:REPORTS_READ]:
+        at = by_hash.get(report.sha256) if report.sha256 else None
+        if at is None and report.version:
+            at = holders.get(report.version)
+        if at is None:
+            other += 1
+        else:
+            (closed if report.state in FINAL_STATES else open_)[at] += 1
+            ids[at].append(report.report_id)
+        by = holders.get(report.resolved_by) if report.resolved_by else None
+        if by is not None:
+            resolved[by].append(report.report_id)
+    return ReportCounts(
+        tuple(
+            RevisionReports(
+                open_[at],
+                closed[at],
+                tuple(ids[at][:REPORT_IDS_LISTED]),
+                tuple(resolved[at][:REPORT_IDS_LISTED]),
+                len(resolved[at]),
+            )
+            if revision is not None
+            else None
+            for at, revision in enumerate(revisions)
+        ),
+        other,
+        len(reports) > REPORTS_READ,
+    )
+
+
+def revision_flags(runs: RunOutcomes, reports: RevisionReports | None) -> tuple[str, ...]:
+    """The codes of `FLAG_TITLES` an entry raises: its runs' flags, then
+    `problem_reported` when a report in any state names it."""
+    if reports is not None and reports.open + reports.closed:
+        return (*runs.flags, PROBLEM_REPORTED)
+    return runs.flags
+
+
+def _report_sentences(reports: RevisionReports | None) -> list[str]:
+    """The reports that name the revision and those it resolved, each when not zero."""
+    if reports is None:
+        return []
+    parts = []
+    named = reports.open + reports.closed
+    if named:
+        verb = "names" if named == 1 else "name"
+        parts.append(
+            f"{counted(named, 'problem report')} {verb} this revision: {reports.open} open,"
+            f" {reports.closed} closed."
+        )
+    if reports.resolved_count:
+        parts.append(f"This revision resolved {counted(reports.resolved_count, 'problem report')}.")
+    return parts
+
+
 def _run_sentences(runs: RunOutcomes) -> list[str]:
     """One sentence for each count of `runs` that is not zero, then each flag's title."""
     parts = []
@@ -307,8 +449,10 @@ def revision_statement(
     runs: RunOutcomes,
     session_runs: int,
     unlabelled_receipts: int,
+    reports: RevisionReports | None = None,
 ) -> str:
-    """One entry's counts in sentences, after its `name` (`revision_name`)."""
+    """One entry's counts in sentences, after its `name` (`revision_name`). `reports` is
+    None when the reports were not read or cannot name the entry."""
     parts = [
         name,
         f"The record holds {counted(receipts, 'read')} of it by {counted(readers, 'reader')},"
@@ -323,7 +467,62 @@ def revision_statement(
         )
     if unlabelled_receipts:
         parts.append(f"{counted(unlabelled_receipts, 'read')} named no run.")
-    return " ".join(parts + _run_sentences(runs))
+    return " ".join(parts + _run_sentences(runs) + _report_sentences(reports))
+
+
+class OpenedReport(NamedTuple):
+    """The problem report an answer was opened from, as the answer prints it: `version`
+    and `resolved_by` are decimal text, empty when the report names none. `listed` says
+    whether the report names a listed revision, as the counts tie it, and `version_held`
+    whether a listed revision holds `version`."""
+
+    report_id: str
+    state: str
+    version: str = ""
+    resolved_by: str = ""
+    listed: bool = False
+    version_held: bool = False
+
+
+def names_listed_revision(revisions: Sequence[Revision | None], version: int, sha256: str) -> bool:
+    """Whether a report that stored `version` and `sha256` names one of `revisions`, by
+    the rule of `report_counts`."""
+    return report_counts(revisions, [ReportRef("", "", version, sha256, 0)]).other == 0
+
+
+def names_listed_version(revisions: Iterable[Revision | None], version: int) -> bool:
+    """Whether one of `revisions` holds `version` among its `versions`."""
+    return bool(version) and any(r is not None and version in r.versions for r in revisions)
+
+
+def report_statement(report: OpenedReport) -> str:
+    """The sentences of an answer opened from `report`: the report, the version it names
+    and whether the revision it names is listed, and the version that resolved it."""
+    parts = [f"Opened from problem report {report.report_id} ({report.state})."]
+    if not report.version:
+        parts.append("It names no version.")
+    elif not report.listed:
+        parts.append(f"It names version {report.version}, which is not among the revisions listed.")
+    elif report.version_held:
+        parts.append(f"It names version {report.version}, listed here.")
+    else:
+        # Tied by its hash: the listed revision has the content, at other versions.
+        parts.append(f"It names version {report.version}, whose content is listed here.")
+    if report.resolved_by:
+        parts.append(f"Version {report.resolved_by} resolved it.")
+    return " ".join(parts)
+
+
+def no_item_statement(reason: str, report: OpenedReport | None) -> str:
+    """The sentence of an answer entered by a report that lists no revision: `reason` is
+    REPORT_NOT_FOUND (`report` None), REPORT_NAMES_NO_ITEM or
+    REPORT_NAMES_A_MIRRORED_COPY."""
+    if report is None:
+        return "No problem report with this id was found in this namespace."
+    named = f"Problem report {report.report_id} ({report.state})"
+    if reason == REPORT_NAMES_NO_ITEM:
+        return f"{named} names no item, so no served revision can be listed for it."
+    return f"{named} is about a mirrored copy, which has no read record in this namespace."
 
 
 def answer_statement(
@@ -335,16 +534,48 @@ def answer_statement(
     unrecorded: bool,
     cut: bool,
     more_than: int | None,
+    reports_other: int | None = None,
+    reports_truncated: bool = False,
+    report: OpenedReport | None = None,
 ) -> str:
     """The answer's counts in sentences. `recorded` is the number of recorded revisions
     and `unrecorded` whether the unrecorded entry exists; neither means nothing was
     found. `cut` says the pairs passed PAIR_CAP; `more_than` is the answer's `limit`
-    when there are more entries than it lists."""
+    when there are more entries than it lists. `reports_other` and `reports_truncated`
+    are the answer's report counts, None and False when the reports were not read;
+    `report` is the report the answer was opened from."""
+    parts = _record_sentences(
+        kind, since, until, recorded=recorded, unrecorded=unrecorded, cut=cut, more_than=more_than
+    )
+    if reports_other:
+        verb = "names" if reports_other == 1 else "name"
+        parts.append(
+            f"{counted(reports_other, 'problem report')} on this item {verb} no revision"
+            " listed here."
+        )
+    if reports_truncated:
+        parts.append(f"Only the newest {REPORTS_READ} problem reports on this item were read.")
+    if report is not None:
+        parts.append(report_statement(report))
+    return " ".join(parts)
+
+
+def _record_sentences(
+    kind: str,
+    since: str,
+    until: str,
+    *,
+    recorded: int,
+    unrecorded: bool,
+    cut: bool,
+    more_than: int | None,
+) -> list[str]:
+    """What the record holds of the item in the window, in sentences."""
     if not recorded and not unrecorded:
-        return (
+        return [
             f"No served read of this {kind} is on record from {since} to {until}. An item"
             " that was never served and one that does not exist answer alike."
-        )
+        ]
     if cut:
         parts = [
             f"The record holds reads of more revisions of this {kind} from {since} to"
@@ -362,4 +593,4 @@ def answer_statement(
         parts.append("Some reads recorded no revision; they are one entry.")
     if more_than is not None:
         parts.append(f"The {more_than} served most recently are listed.")
-    return " ".join(parts)
+    return parts

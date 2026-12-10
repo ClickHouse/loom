@@ -178,6 +178,17 @@ refuses the response. Submit and update read the target only to check it and ans
 nothing of it, so no proof goes with their answer: a version already written is never
 answered as refused.
 
+`run.revision_runs` reads a report under the same rule, through the one function that
+decides it for `knowledge.reports.get` (`report_for_reader` in
+`server/knowledge/app/reports.py`): a call that names a `report_id` opens the item the
+report is about for the report's reporter and the namespace's admins, and answers as
+for an id that does not exist to anyone else and to a caller who may not know the
+address of the report's document. For an admin it also counts the reports on the
+namespace's own item under the revision each names
+([problem reports on a revision](../features/runs.md#problem-reports-on-a-revision)),
+from a read that selects each report's id, state, version numbers and content hash, and
+none of its words. The answer serves no one's words and no content hash.
+
 `knowledge.reports.list` (viewer) serves the namespace's queue to an admin and their own
 reports to anyone else, newest change first, filtered by state, kind, target, assignee
 or reporter. A caller below admin is served only the rows whose reporter is the person
