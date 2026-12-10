@@ -326,7 +326,9 @@ Without it, the new pods stop at their preflight:
    ([provisioning](../architecture/assistant.md#provisioning)).
 6. Update client plugins when the release mentions a plugin change: hooks run on the
    client machine and change only through the client's plugin manager
-   (`claude plugin update loom@loom` for Claude Code), never through a server deploy.
+   (`claude plugin update clickhouse-loom@loom` for Claude Code; an install listed as `loom@loom`
+   gets no updates and is replaced as [the Claude Code page](../features/integrations/claude-code.md)
+   says), never through a server deploy.
 7. Once the last old replica has stopped, re-verify the erasures completed during the
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added

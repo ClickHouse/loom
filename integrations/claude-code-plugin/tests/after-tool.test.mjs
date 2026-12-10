@@ -16,7 +16,7 @@ import { codeStashPath, followsCodeAnswer, recordsToolCall, shouldObserve } from
 import { readRecalledStash } from "../lib/run-hook.mjs";
 
 const SESSION = "after-tool-1";
-const LOOM = "mcp__plugin_loom_loom__";
+const LOOM = "mcp__plugin_clickhouse-loom_loom__";
 const call = (tool_name, tool_input = {}) => ({ session_id: SESSION, tool_name, tool_input });
 const read = call("Read", { file_path: "/work/parser.py" });
 const grep = call("Bash", { command: "grep -n combine parser.py | head -5" });

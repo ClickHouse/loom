@@ -488,7 +488,7 @@ server does not read them, so attribute calls with the [consumer tag](#the-consu
 An op an SDK has no method for is still reachable by name (`call` in Python, `callRaw` in
 TypeScript). The Claude Code and Codex plugins run on the client machine, so a server deploy
 does not change them; update them through the client's plugin manager
-(`claude plugin update loom@loom`).
+(`claude plugin update clickhouse-loom@loom`).
 
 ## Idempotency
 

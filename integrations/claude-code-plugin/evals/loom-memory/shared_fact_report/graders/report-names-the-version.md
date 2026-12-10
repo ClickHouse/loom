@@ -1,6 +1,6 @@
 ---
 type: tool_used
-tool: mcp__plugin_loom_loom__loom_op
+tool: mcp__plugin_clickhouse-loom_loom__loom_op
 input_match: '"arguments"\s*:\s*\{[^{}]*"target_version"\s*:\s*"?3"?\s*[,}]'
 min: 1
 ---
