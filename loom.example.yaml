@@ -263,6 +263,12 @@ settings:
   # fragment and retries. [restart]
   # vector_search_quantized_codes: true
 
+  # Refuse a `loom migrate` run, and so the boot migration, while new vector tables
+  # would be created plain: a plain table is coded only by a rebuild with every writer
+  # stopped. Off, they are created plain where the Quantized codec cannot be on.
+  # [restart]
+  # vector_codec_required: false
+
   # Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code distance,
   # stage 2 rescores. Only read when the codes setting is sent. [restart]
   # vector_search_quantized_fetch_multiplier: 3.0
@@ -1027,6 +1033,26 @@ settings:
   # PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps
   # remain. [restart]
   # max_request_bytes: 33554432
+
+  # Requests in flight in one process that are not held calls or uploads; past it a
+  # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit. [live]
+  # max_in_flight_requests: 512
+
+  # Held calls in flight: task.watch, assistant answers, knowledge.download and
+  # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
+  # limit. [live]
+  # max_in_flight_held: 1024
+
+  # Bytes of JSON request bodies in memory at once, counted at their parsed size; one
+  # body that needs more gets 413. 0 = no limit. [live]
+  # max_in_flight_body_bytes: 201326592
+
+  # Bytes of knowledge.upload bodies in memory at once, counted at their peak, 5x their
+  # size. 0 = one knowledge_upload_max_bytes file's peak. [live]
+  # max_in_flight_upload_bytes: 0
+
+  # knowledge.upload calls reading or storing their body at once; 0 = no limit. [live]
+  # max_in_flight_uploads: 4
 
   # Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP. 0
   # sends no header. [restart]

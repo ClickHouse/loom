@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 from pathlib import Path
 from typing import Any
@@ -371,6 +372,13 @@ class _Resp:
         return self.raw
 
 
+class _CutResp(_Resp):
+    """A body the peer closed before its declared length."""
+
+    def read(self) -> bytes:
+        raise http.client.IncompleteRead(self.raw, 40)
+
+
 @pytest.mark.parametrize(
     ("answer", "want"),
     [
@@ -379,6 +387,8 @@ class _Resp:
         # A login page on a 200 is no Loom answer: status 0, never a success.
         (_Resp(b"<html>sign in</html>"), (0, "not a JSON answer")),
         (TimeoutError("The read operation timed out"), (0, "TimeoutError")),
+        # An answer cut mid-body is no Loom answer either, never an exception.
+        (_CutResp(b'{"resu'), (0, "IncompleteRead")),
     ],
 )
 def test_the_http_seams_turn_every_answer_into_status_and_object(

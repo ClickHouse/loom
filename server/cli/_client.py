@@ -5,6 +5,7 @@ report a failed call."""
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import sys
@@ -206,7 +207,8 @@ def _send(req: urllib.request.Request, timeout: float) -> tuple[int, dict[str, A
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, _read_error(e)
-    except (urllib.error.URLError, OSError, TimeoutError) as e:
+    # `HTTPException` is an answer cut mid-body or one that is not HTTP.
+    except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as e:
         return 0, {"detail": f"{type(e).__name__}: {e}"}
     try:
         out = json.loads(raw.decode("utf-8", "replace"))

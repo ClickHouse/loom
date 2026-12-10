@@ -795,6 +795,11 @@ module ClickHouse
       CODE = "PAST_TIME_UNSUPPORTED"
     end
 
+    # `PAYLOAD_TOO_LARGE`: HTTP 413. 413 — the request body needs more memory than this server process admits for all bodies at once (`limit_bytes`); no retry would admit it.
+    class PayloadTooLarge < Error
+      CODE = "PAYLOAD_TOO_LARGE"
+    end
+
     # `PERSONAL_NAMESPACE`: Server code
     class PersonalNamespace < Error
       CODE = "PERSONAL_NAMESPACE"
@@ -973,6 +978,11 @@ module ClickHouse
     # `SENSITIVE_DEFINITION_REFUSED`: HTTP 422. 422 — a definition labelled `medium`, or whose value reads as `medium` or `high`, is not promoted: the shared layer serves it to every reader of the namespace.
     class SensitiveDefinitionRefused < Error
       CODE = "SENSITIVE_DEFINITION_REFUSED"
+    end
+
+    # `SERVER_BUSY`: HTTP 429. 429 — this server process is at one of its in-flight limits (requests, held calls, body bytes, upload bytes or uploads, named in `reason`).
+    class ServerBusy < Error
+      CODE = "SERVER_BUSY"
     end
 
     # `SESSION_PROTECTION_REQUIRED`: HTTP 409. 409 — session-content operations need the client's protection promise; a protection proof that could not be read answers 503 `BACKEND_UNAVAILABLE` instead.
@@ -1180,7 +1190,7 @@ module ClickHouse
       CODE = "WRONG_CELL"
     end
 
-    # The Error subclass for each server code (235 codes); a code not
+    # The Error subclass for each server code (237 codes); a code not
     # listed raises Error itself.
     ERROR_CLASSES = {
       "ACTIVITY_UNAVAILABLE" => ActivityUnavailable,
@@ -1341,6 +1351,7 @@ module ClickHouse
       "OWNER_CLAIM_SPENT" => OwnerClaimSpent,
       "PASSWORD_LOGIN_SSO" => PasswordLoginSso,
       "PAST_TIME_UNSUPPORTED" => PastTimeUnsupported,
+      "PAYLOAD_TOO_LARGE" => PayloadTooLarge,
       "PERSONAL_NAMESPACE" => PersonalNamespace,
       "PINNED_CONFLICT" => PinnedConflict,
       "POLICY_FORBIDDEN" => PolicyForbidden,
@@ -1377,6 +1388,7 @@ module ClickHouse
       "SELF_SIGNUP_DISABLED" => SelfSignupDisabled,
       "SELF_SIGNUP_SSO" => SelfSignupSso,
       "SENSITIVE_DEFINITION_REFUSED" => SensitiveDefinitionRefused,
+      "SERVER_BUSY" => ServerBusy,
       "SESSION_PROTECTION_REQUIRED" => SessionProtectionRequired,
       "SHARED_CONFLICT" => SharedConflict,
       "SIGNUP_IN_PROGRESS" => SignupInProgress,
