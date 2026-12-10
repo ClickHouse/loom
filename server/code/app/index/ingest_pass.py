@@ -619,7 +619,9 @@ def _owed_after_backfill(
     Only files the backfill indexed and refusals the cache still records were
     answered: untried, failed, cancelled and dropped refusals stay owed, as do
     prior-cache paths the cap evicted that are still at head, in scope and without a
-    row, as the next measure excludes paths with a row. `no_source`
+    row, as the next measure excludes paths with a row. The eviction check walks the
+    prior cache, at most 2,000 entries, so an empty cache costs no scope calls.
+    `no_source`
     names the `skipped_paths` producer that never reached ingest, so
     `files - len(refused) + no_source` is the indexed count without treating
     cancelled or failed peers as indexed.
@@ -627,10 +629,12 @@ def _owed_after_backfill(
     tree = getattr(found, "tree", {})
     in_scope = getattr(found, "in_scope", None) or (lambda _p: True)
     indexed_rows: set[str] = getattr(found, "indexed", set())
+    # The prior cache is at most 2,000 entries and is usually empty; iterating it
+    # bounds the second scope scan to the paths the cap could have evicted.
     evicted = sum(
         1
-        for p, b in tree.items()
-        if p not in indexed_rows and in_scope(p) and prior.get(p) == b and kept.get(p) != b
+        for p, b in prior.items()
+        if kept.get(p) != b and tree.get(p) == b and p not in indexed_rows and in_scope(p)
     )
     if backfilled is None:
         return len(found.missing) + evicted
