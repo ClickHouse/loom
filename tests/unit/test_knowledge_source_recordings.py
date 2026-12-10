@@ -714,3 +714,24 @@ def test_a_stored_unsupported_provider_preserves_config_and_turn_bookkeeping(
     assert source == source_before
     assert state == state_before
     assert domain.stored_config(source) == source_before.config
+
+
+def test_a_quiet_turn_sends_the_stated_number_of_requests(
+    world: _World,  # noqa: F811
+    stores: _Stores,
+) -> None:
+    """Fails when a quiet turn of a shared recording source (one meeting with one
+    settled recording) sends more or fewer requests than
+    tests/unit/source_quiet_turns.py and the page state."""
+    from tests.unit.source_quiet_turns import by_name
+
+    world.sources = [_source("zoom", [MEETING], ZOOM_KEY)]
+    stores.instances = [{"uuid": "rec1", "start_time": _ago(100)}]
+    stores.recordings = {"rec1": _zoom_recording()}
+    first = asyncio.run(source_sync.run_sync())
+    assert (first.changed, _detail(world, "calls")["status"]) == (1, "ok")
+    stores.requests.clear()
+    world.upserts.clear()
+    quiet = asyncio.run(source_sync.run_sync())
+    assert (quiet.changed, quiet.removed, world.upserts) == (0, 0, [])
+    assert len(stores.requests) == by_name("recording").requests

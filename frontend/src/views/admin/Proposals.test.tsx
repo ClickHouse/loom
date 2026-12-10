@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api";
-import { curatorStatus, type CuratorOpinion } from "../../api/curator";
+import { curatorOpinionsRequest, curatorStatus, type CuratorOpinion } from "../../api/curator";
 import { toast, toastError } from "../../components/Toast";
 import type { MemoryById, MemoryProposal, ProposalCitationCheck, SuiteChecks } from "../../api";
 import { FOUND_NOTE } from "../../lib/citationReasons";
@@ -35,6 +35,7 @@ vi.mock("../../api/suiteResults", () => ({
 vi.mock("../../api/curator", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/curator")>()),
   curatorStatus: vi.fn(),
+  curatorOpinionsRequest: vi.fn(),
 }));
 
 const P: MemoryProposal = {
@@ -1330,6 +1331,45 @@ describe("a batch of proposals", () => {
     expect(screen.getByRole("button", { name: "Accept…" })).not.toHaveAttribute("aria-disabled");
     const dialog = await plan("Reject");
     expect(within(dialog).getByRole("button", { name: "Reject 20 proposals" })).toBeInTheDocument();
+  });
+
+  it("more than 20 selected rows disable Get opinions and say why, and the selection is kept", async () => {
+    // Fails when a request the server refuses for its size can be opened, when the plan is
+    // read for other rows than the ones selected, or when closing the dialog clears them.
+    vi.mocked(curatorOpinionsRequest).mockResolvedValue({
+      dry_run: true,
+      asked: [],
+      passed_over: [],
+      estimate: { calls: 0, usd: 0, priced: true },
+      starts_within_s: 300,
+      request_id: "",
+      state: "",
+    });
+    const rows = Array.from({ length: 21 }, (_, n) => ({ ...P, memory_id: `m${n}`, memory_key: `fact_${n}` }));
+    await show(rows);
+    await pick("fact_0");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all 21 on this page" }));
+    const ask = screen.getByRole("button", { name: "Get opinions…" });
+    expect(ask).toHaveAttribute("aria-disabled", "true");
+    expect(ask).toHaveAccessibleDescription("Ask about at most 20 proposals at a time.");
+    await userEvent.click(ask);
+    expect(curatorOpinionsRequest).not.toHaveBeenCalled();
+    // One row fewer is a request the server takes: the plan is read for the rows selected.
+    await pick("fact_20");
+    await userEvent.click(screen.getByRole("button", { name: "Get opinions…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Get opinions" });
+    await waitFor(() => expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(curatorOpinionsRequest).mock.calls[0][0]).toEqual(SCOPE);
+    expect(vi.mocked(curatorOpinionsRequest).mock.calls[0][1]).toMatchObject({
+      memoryIds: rows.slice(0, 20).map((p) => p.memory_id),
+      dryRun: true,
+    });
+    // Escape closes the dialog and leaves the rows selected; nothing more is sent.
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    expect(screen.getAllByRole("checkbox", { checked: true }).length).toBeGreaterThanOrEqual(20);
+    expect(screen.getByRole("button", { name: "Get opinions…" })).toBeInTheDocument();
+    expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1);
   });
 
   it("a service administrator selects and rejects, with Accept unavailable", async () => {

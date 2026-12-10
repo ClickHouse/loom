@@ -266,6 +266,22 @@ describe("login", () => {
     await expect(done).rejects.toThrow(/has no sign-in/);
   });
 
+  it("names the host to sign in at when an org host hands sign-in off", async () => {
+    const srv = fakeServer();
+    const handed = { error: "sign_in_elsewhere", authorization_server: "https://loom.example" };
+    srv.queue("/.well-known/oauth-authorization-server", { status: 404, body: handed });
+    await expect(login(SERVER, { fetch: srv.fetch, echo: () => undefined })).rejects.toThrow(
+      `sign in at https://loom.example: ${SERVER} hands sign-in to it`,
+    );
+    // A session signed in there keeps refreshing and logging out at the org host itself.
+    store("default", { expires_at: now() - 1 });
+    srv.queue("/.well-known/oauth-authorization-server", { status: 404, body: handed });
+    expect(await accessToken(undefined, { fetch: srv.fetch })).toBe("a1");
+    srv.queue("/.well-known/oauth-authorization-server", { status: 404, body: handed });
+    expect(await logout(undefined, { fetch: srv.fetch })).toBe(true);
+    expect(srv.sent.slice(-1)[0].url).toBe(`${SERVER}/oauth/revoke`);
+  });
+
   it("takes a credentials file whose profiles are not an object as empty", async () => {
     mkdirSync(join(home, ".loom"), { recursive: true });
     writeFileSync(credentialsPath(), JSON.stringify({ profiles: [] }));

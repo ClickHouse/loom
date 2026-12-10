@@ -139,6 +139,8 @@ export const PAGE_OP_MIN_ROLE = {
   "knowledge.dedup_list": "admin",
   "memory.definitions.list": "admin",
   "curator.status": "admin",
+  // The Proposals tab's "Get opinions…".
+  "curator.opinions_request": "admin",
   // The settings dialog's Document vector search block reads on open; an admin builds and
   // removes the index from it.
   "knowledge.vector_search_status": "viewer",
@@ -148,9 +150,8 @@ export const PAGE_OP_MIN_ROLE = {
   // The memory drawer's History: Correct a past period.
   "memory.amend": "writer",
   "memory.delete": "writer",
-  // The Memories list's Delete tombstones the listed revision of the row's own writer.
-  "memory.delete_version": "writer",
-  // The Memories page's Expire by filter.
+  // The Memories page's Expire by filter, and its review of a delete or an expiry of the
+  // rows ticked on it.
   "memory.apply": "writer",
   "memory.verify": "writer",
   "memory.import_curated": "writer",

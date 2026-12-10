@@ -427,9 +427,11 @@ class AuthSettings(BaseModel):
     # cells' own host labels, that only a platform admin's org.create may take; read by
     # the router. "" = the built-in list alone.
     org_reserved_names: Annotated[str, LIVE] = ""
-    # The parent host of org hosts (`orgs.example.com`): the router sends
-    # `<org>.orgs.example.com` to the cell the org is placed on, once that cell's
-    # fingerprint carries the same suffix; read by the router. "" = no org hosts.
+    # The parent host of org hosts (`orgs.example.com`): a request to `<org>.orgs.example.com`
+    # acts in that org alone. The router sends it to the cell the org is placed on, once that
+    # cell's fingerprint carries the same suffix; a server with no router takes the org from
+    # the host. Needs auth on every transport and LOOM_PUBLIC_BASE_URL outside the suffix.
+    # "" = no org hosts.
     org_host_suffix: str = ""
     # The router's directory, its own Postgres database (`loom router serve` and
     # `loom router migrate`); "" = none. Never a cell's memory authority database.
@@ -4189,8 +4191,8 @@ class MemorySearchSettings(BaseModel):
     # Upper bound on the first-stage pool size; a caller's top_k above it raises the bound to
     # top_k.
     memory_search_max_pool_top_k: Annotated[int, LIVE] = 150
-    # Pool widening factor for a quality-filtered search (loom_search,
-    # context.pack), applied before junk is dropped.
+    # Pool widening factor for a quality-filtered search (loom_search, context.pack) and
+    # for a `reviewed_only` search, applied before junk or unreviewed rows are dropped.
     memory_search_quality_pool_multiplier: Annotated[int, LIVE] = 3
 
     # Boost for any preference-typed/tagged row on any query; 0.0 makes it
@@ -5919,10 +5921,11 @@ class RateLimitSettings(BaseModel):
     # Requests one org may have in flight at once, deployment-wide. Each
     # process holds its share (divided by replicas × web workers), never below
     # tenant_min_in_flight_per_process; a call over it gets 429 RATE_LIMITED.
-    # 0 = no cap.
+    # 0 = no cap. An org's own cap (/v1/admin/tenant_inflight.set) replaces it.
     tenant_max_concurrent_requests: int = Field(default=256, ge=0)
     # The fewest requests one org may have in flight in each process, whatever
-    # the share of tenant_max_concurrent_requests comes to.
+    # the share of tenant_max_concurrent_requests comes to. An org's own cap
+    # (/v1/admin/tenant_inflight.set) may be lower.
     tenant_min_in_flight_per_process: Annotated[int, LIVE] = Field(default=16, ge=1)
     # Held calls (task.watch, knowledge.download, assistant answers and moved
     # task.pull / task.updates long-polls) one org may have in flight at once,
@@ -7025,6 +7028,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
+    # Side by side, the eight prerequisites of a request; then the namespace's newest
+    # request row; the guide; the chosen rows; and, side by side, the two lookback
+    # ranges of the stored opinions and the cut texts. Filing adds the namespace's
+    # lease, two sequential reads, one insert and the audit row.
+    "curator.opinions_request": 1000,
     # Up to twenty-four reads, and one more for each further slice of a list of ids or
     # keys. Side by side: the three proposal counts; a GROUP BY over the namespace's
     # usage totals and one over its failed runs with the rows they name; the stale links

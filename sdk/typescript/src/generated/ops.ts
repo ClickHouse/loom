@@ -3068,6 +3068,41 @@ export interface CostSummaryOutput {
   cache_saved_usd?: number;
 }
 
+export interface CuratorOpinionsRequestInput {
+  org: string;
+  namespace: string;
+  memory_ids: string[];
+  dry_run?: boolean;
+}
+
+export interface CuratorAsked {
+  memory_id: string;
+  memory_key: string;
+}
+
+export interface CuratorPassedOver {
+  memory_id: string;
+  memory_key?: string;
+  code: string;
+  title: string;
+}
+
+export interface CuratorEstimate {
+  calls?: number;
+  usd?: number | null;
+  priced?: boolean;
+}
+
+export interface CuratorOpinionsRequestOutput {
+  dry_run: boolean;
+  asked?: CuratorAsked[];
+  passed_over?: CuratorPassedOver[];
+  estimate?: CuratorEstimate;
+  starts_within_s: number;
+  request_id?: string;
+  state?: string;
+}
+
 export interface CuratorStatusInput {
   org: string;
   namespace: string;
@@ -6126,6 +6161,8 @@ export interface KnowledgeSourceSync {
   unconverted_reasons?: Record<string, number>;
   skipped?: number;
   error?: string;
+  /** Which bound cut the last turn short: documents (the pass's document limit), time (the pass's time limit), rate_limited (the source limited the requests) or read */
+  cut_reason?: string;
   pending_extract?: number;
   last_extracted_at?: string;
   extracted?: number;
@@ -10153,6 +10190,7 @@ export interface MemorySearchInput {
   exclude_keys?: string[];
   kinds_first?: string[];
   quality_filter?: boolean;
+  reviewed_only?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
   entity_filter?: string[];
@@ -10288,6 +10326,7 @@ export interface MemorySearchTraceInput {
   exclude_keys?: string[];
   kinds_first?: string[];
   quality_filter?: boolean;
+  reviewed_only?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
   /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
   entity_filter?: string[];
@@ -14699,6 +14738,7 @@ export type OpName =
   | "cost.budget_status"
   | "cost.record_turns"
   | "cost.summary"
+  | "curator.opinions_request"
   | "curator.status"
   | "decision.chain"
   | "decision.outcome"
@@ -15171,6 +15211,7 @@ export interface OpMap {
   "cost.budget_status": { input: CostBudgetStatusInput; output: CostBudgetStatusOutput };
   "cost.record_turns": { input: CostRecordTurnsInput; output: CostRecordTurnsOutput };
   "cost.summary": { input: CostSummaryInput; output: CostSummaryOutput };
+  "curator.opinions_request": { input: CuratorOpinionsRequestInput; output: CuratorOpinionsRequestOutput };
   "curator.status": { input: CuratorStatusInput; output: CuratorStatusOutput };
   "decision.chain": { input: DecisionChainInput; output: DecisionChainOutput };
   "decision.outcome": { input: DecisionOutcomeInput; output: DecisionOutcomeOutput };
@@ -15643,6 +15684,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "cost.budget_status", group: "cost", method: "budgetStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "cost.record_turns", group: "cost", method: "recordTurns", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: false, readOnly: false },
   { name: "cost.summary", group: "cost", method: "summary", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true },
+  { name: "curator.opinions_request", group: "curator", method: "opinionsRequest", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false },
   { name: "curator.status", group: "curator", method: "status", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "decision.chain", group: "decision", method: "chain", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
@@ -16017,4 +16059,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 469;
+export const GENERATED_OP_COUNT = 470;

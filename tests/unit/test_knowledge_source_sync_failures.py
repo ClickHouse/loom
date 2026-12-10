@@ -315,11 +315,12 @@ def test_a_pass_cut_inside_one_orgs_failing_sources_is_not_the_others_failure(
         return await sync_one(src, *args)
 
     monkeypatch.setattr(source_sync, "_sync_one", counted)
-    monkeypatch.setattr(source_sync.Pass, "spent", lambda self: len(ran) >= 2)
+    monkeypatch.setattr(source_sync.Pass, "cut_by", lambda self: "time" if len(ran) >= 2 else "")
 
     result, ctx = asyncio.run(_supervised())
 
     assert ran == ["a", "b"] and result.cut and result.failed == 2
+    assert result.cut_reason == "time"
     assert ctx.failures == []
 
 

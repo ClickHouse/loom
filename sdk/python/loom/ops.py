@@ -144,6 +144,7 @@ OpName = Literal[
     "cost.budget_status",
     "cost.record_turns",
     "cost.summary",
+    "curator.opinions_request",
     "curator.status",
     "decision.chain",
     "decision.outcome",
@@ -616,6 +617,7 @@ OP_NAMES: tuple[str, ...] = (
     "cost.budget_status",
     "cost.record_turns",
     "cost.summary",
+    "curator.opinions_request",
     "curator.status",
     "decision.chain",
     "decision.outcome",
@@ -2199,6 +2201,18 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+    ),
+    "curator.opinions_request": OpSpec(
+        "curator.opinions_request",
+        "CuratorOpinionsRequestInput",
+        "CuratorOpinionsRequestBody",
+        "CuratorOpinionsRequestOutput",
+        True,
+        "admin",
+        "experimental",
+        1000,
+        False,
+        False,
     ),
     "curator.status": OpSpec(
         "curator.status",
@@ -11343,6 +11357,60 @@ class CostSummaryRow(TypedDict, total=False):
     cache_saved_usd: NotRequired[float]
 
 
+class CuratorOpinionsRequestInput(TypedDict, total=False):
+    "Ask the deployment's model whether each named pending proposal fits the"
+
+    org: Required[str]
+    namespace: Required[str]
+    memory_ids: Required[list[str]]
+    dry_run: NotRequired[bool]
+
+
+class CuratorOpinionsRequestBody(TypedDict, total=False):
+    "Ask the deployment's model whether each named pending proposal fits the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    memory_ids: Required[list[str]]
+    dry_run: NotRequired[bool]
+
+
+class CuratorOpinionsRequestOutput(TypedDict, total=False):
+    "The plan of a request for opinions, and for a sent one the row that was filed."
+
+    dry_run: Required[bool]
+    asked: NotRequired[list["CuratorAsked"]]
+    passed_over: NotRequired[list["CuratorPassedOver"]]
+    estimate: NotRequired["CuratorEstimate"]
+    starts_within_s: Required[int]
+    request_id: NotRequired[str]
+    state: NotRequired[str]
+
+
+class CuratorAsked(TypedDict, total=False):
+    "A proposal a request asks about."
+
+    memory_id: Required[str]
+    memory_key: Required[str]
+
+
+class CuratorPassedOver(TypedDict, total=False):
+    "A named id a request does not ask about; it costs nothing."
+
+    memory_id: Required[str]
+    memory_key: NotRequired[str]
+    code: Required[str]
+    title: Required[str]
+
+
+class CuratorEstimate(TypedDict, total=False):
+    "What the model calls of a request are estimated to cost: four characters a token"
+
+    calls: NotRequired[int]
+    usd: NotRequired[Optional[float]]
+    priced: NotRequired[bool]
+
+
 class CuratorStatusInput(TypedDict, total=False):
     "Report what in a namespace needs a person and what its sessions start with."
 
@@ -15547,6 +15615,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     unconverted_reasons: NotRequired[dict[str, int]]
     skipped: NotRequired[int]
     error: NotRequired[str]
+    cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
     last_extracted_at: NotRequired[str]
     extracted: NotRequired[int]
@@ -21090,6 +21159,7 @@ class MemorySearchInput(TypedDict, total=False):
     exclude_keys: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
     category: NotRequired[str]
@@ -21182,6 +21252,7 @@ class MemorySearchBody(TypedDict, total=False):
     exclude_keys: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
     category: NotRequired[str]
@@ -21332,6 +21403,7 @@ class MemorySearchTraceInput(TypedDict, total=False):
     exclude_keys: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
     category: NotRequired[str]
@@ -21424,6 +21496,7 @@ class MemorySearchTraceBody(TypedDict, total=False):
     exclude_keys: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     quality_filter: NotRequired[bool]
+    reviewed_only: NotRequired[bool]
     read_scope: NotRequired[Literal["namespace", "own_user", "own_session"]]
     entity_filter: NotRequired[list[str]]
     category: NotRequired[str]

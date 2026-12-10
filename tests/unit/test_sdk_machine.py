@@ -137,6 +137,34 @@ def test_a_key_signs_for_the_endpoint_the_server_names(monkeypatch, tmp_path) ->
     assert claims["aud"] == "https://loom.example.com/oauth/token"
 
 
+def test_a_key_on_an_org_host_signs_for_the_host_it_hands_sign_in_to(monkeypatch, tmp_path) -> None:
+    import jwt as pyjwt
+
+    from server.auth import machines
+
+    private, _ = machines.generate_key()
+    (tmp_path / "bot.pem").write_bytes(private)
+    sent: list[dict[str, str]] = []
+
+    def get(url: str, timeout: float) -> httpx.Response:
+        handed = {"error": "sign_in_elsewhere", "authorization_server": "https://loom.example.com"}
+        return httpx.Response(404, json=handed, request=httpx.Request("GET", url))
+
+    def post(url: str, *, data: dict[str, str], timeout: float) -> httpx.Response:
+        assert url == "https://acme.orgs.example.com/oauth/token"  # the grant stays here
+        sent.append(data)
+        return httpx.Response(200, json={"access_token": "t", "expires_in": 3600})
+
+    monkeypatch.setattr(machine.httpx, "get", get)
+    monkeypatch.setattr(machine.httpx, "post", post)
+    login = machine.MachineLogin(
+        "https://acme.orgs.example.com", "triage", key_file=str(tmp_path / "bot.pem")
+    )
+    assert login.token() == "t"
+    claims = pyjwt.decode(sent[0]["client_assertion"], options={"verify_signature": False})
+    assert claims["aud"] == "https://loom.example.com/oauth/token"
+
+
 def test_a_short_token_is_renewed_halfway(monkeypatch) -> None:
     answers = [
         httpx.Response(200, json={"access_token": f"t{i}", "expires_in": 240}) for i in (1, 2)

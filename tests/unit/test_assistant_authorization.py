@@ -417,7 +417,7 @@ def test_an_org_at_its_in_flight_limit_is_refused_before_the_stream(
     from server.core import tenant_slots
 
     http, rows = client
-    monkeypatch.setattr(tenant_slots, "inflight_cap", lambda: 1)
+    monkeypatch.setattr(tenant_slots, "inflight_cap", lambda org: 1)
     monkeypatch.setattr(tenant_slots, "_IN_FLIGHT", {ORG: 1})
     r = http.post(ROUTE, headers=HEADERS, json={"stream": True, "messages": QUESTION})
     assert r.status_code == 429 and r.json()["detail"]["code"] == "RATE_LIMITED"

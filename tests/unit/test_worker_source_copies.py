@@ -1246,7 +1246,7 @@ async def test_every_selected_copy_counts_past_a_page_of_documents(world) -> Non
     assert listed == recent
 
 
-def test_the_sync_command_opens_the_source_worker_directory(monkeypatch) -> None:
+def test_the_sync_command_opens_the_source_worker_directory(monkeypatch, capsys) -> None:
     import argparse
     from contextlib import asynccontextmanager
 
@@ -1254,6 +1254,7 @@ def test_the_sync_command_opens_the_source_worker_directory(monkeypatch) -> None
     from server.knowledge.app import mcp_worker_runtime
 
     seen: list[Any] = []
+    result = source_sync.PassResult()
 
     @asynccontextmanager
     async def runtime(path: str):
@@ -1263,7 +1264,7 @@ def test_the_sync_command_opens_the_source_worker_directory(monkeypatch) -> None
 
     async def run_sync(**_kw: Any) -> Any:
         seen.append("sync")
-        return source_sync.PassResult()
+        return result
 
     monkeypatch.setattr(settings, "knowledge_source_worker_routes_file", "/routes.json")
     monkeypatch.setattr(mcp_worker_runtime, "source_worker_runtime", runtime)
@@ -1273,6 +1274,23 @@ def test_the_sync_command_opens_the_source_worker_directory(monkeypatch) -> None
     args = argparse.Namespace(org="org", namespace="team", source="", full=False)
     assert cli._cmd_sync(args) == 0
     assert seen == [("open", "/routes.json"), "sync", "closed"]
+    assert "stopped at" not in capsys.readouterr().out
+    # A pass its bound stopped names the bound: the document limit, else the time limit.
+    result.cut_on("documents")
+    assert cli._cmd_sync(args) == 0
+    assert (
+        capsys.readouterr()
+        .out.rstrip()
+        .endswith("; stopped at the per-pass document limit, run again to go on")
+    )
+    result = source_sync.PassResult()
+    result.cut_on("time")
+    assert cli._cmd_sync(args) == 0
+    assert (
+        capsys.readouterr()
+        .out.rstrip()
+        .endswith("; stopped at the per-pass time limit, run again to go on")
+    )
 
 
 @pytest.mark.asyncio
@@ -2119,3 +2137,24 @@ async def test_a_first_generation_is_never_swept(world, monkeypatch) -> None:
     result, _ = await world.turn()
     assert not listings and not world.retired
     assert source_sync_worker._SWEPT not in result.kind_state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["snapshot", "selected_refresh"])
+async def test_a_quiet_turn_sends_the_stated_number_of_requests(world, mode) -> None:
+    """Fails when the turn at which every stored copy of a registered worker source (two
+    resources) is due and unchanged sends more or fewer requests than
+    tests/unit/source_quiet_turns.py and the page state: an access check a copy for
+    `snapshot`, a refresh a copy for `selected_refresh`."""
+    from tests.unit.source_quiet_turns import by_name
+
+    if mode == "selected_refresh":
+        world.src = _source(mode=mode, interval_seconds=600)
+    world.stored = {_uri(i) for i in _IDS}
+    due = datetime.now(UTC) - timedelta(seconds=2000)
+    result, run = await world.turn(_detail(due))
+    asked = "check" if mode == "snapshot" else "copy"
+    assert [op for op, _ in world.worker.calls] == [asked, asked]
+    assert (result.status, result.changed, result.removed) == ("ok", 0, 0)
+    assert not world.written and not world.retired
+    assert len(world.worker.calls) == by_name(mode).requests
