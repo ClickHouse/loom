@@ -9669,6 +9669,7 @@ export interface MemoryProposalsInput {
   only?: "" | "ready";
   limit?: number;
   order?: "newest" | "oldest";
+  cursor?: string;
   count_only?: boolean;
 }
 
@@ -9733,6 +9734,7 @@ export interface ProposalPolicy {
 export interface MemoryProposalsOutput {
   proposals?: MemoryProposal[];
   total?: number;
+  next_cursor?: string;
   policy?: ProposalPolicy;
 }
 
@@ -13301,6 +13303,7 @@ export interface SkillForkOutput {
   findings?: SkillNote[];
   operations?: SkillOperation[];
   current?: SkillCurrent | null;
+  no_publisher?: string;
   forked_from?: SkillForkedFrom | null;
 }
 
@@ -13381,6 +13384,7 @@ export interface SkillGetOutput {
   contributors?: string[];
   open_draft?: SkillOpenDraft | null;
   operations?: SkillOperation[];
+  no_publisher?: string;
   forked?: boolean;
   forked_from?: SkillForkedFrom | null;
   history?: SkillHistoryEntry[];
@@ -13454,6 +13458,7 @@ export interface SkillSaveOutput {
   findings?: SkillNote[];
   operations?: SkillOperation[];
   current?: SkillCurrent | null;
+  no_publisher?: string;
 }
 
 export interface SkillUsageInput {

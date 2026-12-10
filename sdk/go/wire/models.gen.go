@@ -10192,6 +10192,7 @@ type MemoryProposalsInput struct {
 	Only       *string   `json:"only,omitempty"`
 	Limit      *int64    `json:"limit,omitempty"`
 	Order      *string   `json:"order,omitempty"`
+	Cursor     *string   `json:"cursor,omitempty"`
 	CountOnly  *bool     `json:"count_only,omitempty"`
 }
 
@@ -10203,6 +10204,7 @@ type MemoryProposalsOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Proposals   *[]MemoryProposal  `json:"proposals,omitempty"`
 	Total       *int64             `json:"total,omitempty"`
+	NextCursor  *string            `json:"next_cursor,omitempty"`
 	Policy      *ProposalPolicy    `json:"policy,omitempty"`
 }
 
@@ -14956,6 +14958,7 @@ type SkillForkOutput struct {
 	Findings      *[]SkillNote              `json:"findings,omitempty"`
 	Operations    *[]SkillOperation         `json:"operations,omitempty"`
 	Current       Optional[SkillCurrent]    `json:"current,omitempty"`
+	NoPublisher   *string                   `json:"no_publisher,omitempty"`
 	ForkedFrom    Optional[SkillForkedFrom] `json:"forked_from,omitempty"`
 }
 
@@ -15011,6 +15014,7 @@ type SkillGetOutput struct {
 	Contributors    *[]string                   `json:"contributors,omitempty"`
 	OpenDraft       Optional[SkillOpenDraft]    `json:"open_draft,omitempty"`
 	Operations      *[]SkillOperation           `json:"operations,omitempty"`
+	NoPublisher     *string                     `json:"no_publisher,omitempty"`
 	Forked          *bool                       `json:"forked,omitempty"`
 	ForkedFrom      Optional[SkillForkedFrom]   `json:"forked_from,omitempty"`
 	History         *[]SkillHistoryEntry        `json:"history,omitempty"`
@@ -15135,6 +15139,7 @@ type SkillSaveOutput struct {
 	Findings      *[]SkillNote           `json:"findings,omitempty"`
 	Operations    *[]SkillOperation      `json:"operations,omitempty"`
 	Current       Optional[SkillCurrent] `json:"current,omitempty"`
+	NoPublisher   *string                `json:"no_publisher,omitempty"`
 }
 
 // SkillSource is a model used by Loom operations.

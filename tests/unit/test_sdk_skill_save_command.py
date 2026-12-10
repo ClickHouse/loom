@@ -21,6 +21,7 @@ import httpx
 import pytest
 from loom import cli, cli_skill
 
+from server.core.paths import REPO_ROOT
 from server.identity.api.models_skills import (
     SkillCheckInput,
     SkillDeleteInput,
@@ -301,7 +302,10 @@ def test_show_of_a_draft_says_the_text_was_not_reviewed_before_it_prints_it(
         "unpublished: no revision is published.\n"
         "Revision 1 is an open draft: --revision shows it.\n"
     )
-    assert not {"revision", "history"} & set(server.calls[-1][1])
+    # The read of the skill names neither; the read of its open draft follows it.
+    (_, first), (_, second) = server.calls[-2:]
+    assert not {"revision", "history"} & set(first)
+    assert second["revision"] == 1 and "history" not in second
 
 
 def _delete(*flags: str) -> int:
@@ -555,3 +559,60 @@ def test_command_says_when_the_server_ignored_evidence(
     )
     assert streams.out.startswith("saved team/deploy-notes revision 1 as a draft")
     assert json.loads(server.store.rows[-1]["origin"]) == {}
+
+
+def _saved(**fields: Any) -> dict[str, Any]:
+    """A written save as `skill.save` answers it."""
+    answer = {"written": True, "namespace": "team", "name": "deploy-notes", "revision": 1}
+    return {**answer, "content_sha256": "a" * 64, **fields}
+
+
+WAITS = "Waits for an administrator other than its author, signed in as a person."
+
+
+def test_saved_line_names_cause_and_remedy(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if the command prints the fixed waiting line when the answer carries a
+    code, "Nobody can publish" for a namespace whose only fault is a missing second
+    grant, or the sentence of one code for the other."""
+    # The author is the namespace's only administrator.
+    server.store.admins = ["Alice@Example.com"]
+    assert _save(folder, "--apply") == 0
+    saved, reason = capsys.readouterr().out.splitlines()
+    assert saved.startswith("saved team/deploy-notes revision 1 as a draft")
+    assert reason == (
+        "No other administrator of team holds a grant, so this draft may have nobody to "
+        "publish it. Grant the admin role to a second person; an administrator whose token "
+        "carries the role can publish it now."
+    )
+    assert "Nobody can publish" not in reason and WAITS not in reason
+    off = cli_skill.render_saved(_saved(no_publisher="sign_in_off"), 0).splitlines()[1]
+    assert off == (
+        "Nobody can publish this draft: the server runs without sign-in, so no caller is a "
+        "person. Turn sign-in on."
+    )
+
+
+@pytest.mark.parametrize("fields", [{}, {"no_publisher": ""}, {"no_publisher": "a_later_code"}])
+def test_saved_line_is_unchanged_without_a_code_or_with_an_unknown_one(
+    fields: dict[str, str],
+) -> None:
+    """Fails if a server that answers no field, an empty one or a code this build has
+    no words for changes what a save prints, or the unknown code reaches the terminal."""
+    lines = cli_skill.render_saved(_saved(**fields), 0).splitlines()
+    assert lines[1:] == [WAITS] and "a_later_code" not in lines[0]
+    # A save that wrote nothing prints no waiting line, whatever the field holds.
+    unchanged = cli_skill.render_saved(_saved(written=False, no_publisher="sign_in_off"), 0)
+    assert unchanged.startswith("unchanged: ") and "Nobody" not in unchanged
+
+
+def test_the_command_and_the_dashboard_print_the_same_sentences() -> None:
+    """Fails if a sentence the command prints for a code is not the one the skill's
+    page prints for it, or either surface has words for a code the other lacks."""
+    page = (REPO_ROOT / "frontend/src/views/skills/revision.ts").read_text(encoding="utf-8")
+    assert sorted(cli_skill._NO_PUBLISHER) == ["no_other_admin", "sign_in_off"]
+    for code, sentence in cli_skill._NO_PUBLISHER.items():
+        # The page's template names the namespace as `${namespace}`.
+        assert f"{code}: " in page, code
+        assert sentence.replace("{namespace}", "${namespace}") in page, code

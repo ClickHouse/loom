@@ -646,6 +646,8 @@ async def test_count_only_answers_the_namespace_policy(monkeypatch):
         "proposals": [],
         "total": 4,
         "policy": {"mode": "auto", "min_passes": 3, "max_fails": 0, "reject_after_fails": 2},
+        # A count is not a page: it carries no cursor.
+        "next_cursor": "",
     }
 
 

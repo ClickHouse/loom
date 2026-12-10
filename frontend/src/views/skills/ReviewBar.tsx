@@ -2,7 +2,7 @@
 // waits, or the one reason neither is offered. The server decides who may publish. The
 // reasons here only spare a call it would refuse, and its refusal is shown when the two
 // disagree.
-import { Fragment, useState } from "react";
+import { Fragment, lazy, Suspense, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
@@ -26,7 +26,10 @@ import { useIdentity, useStore } from "../../lib/state";
 import { useOpReason } from "../../lib/useOpReason";
 import { inline } from "../assistant/AnswerText";
 import { ReachPanel } from "./ReachPanel";
-import { signInOff, singleUser, sourceLine, STAYS_DRAFT } from "./revision";
+import { noPublisherLine, signInOff, singleUser, sourceLine, STAYS_DRAFT } from "./revision";
+
+// The members dialog pulls in the grants forms; its chunk loads on the first open.
+const MembersDialog = lazy(() => import("../../flows/MembersDialog").then((m) => ({ default: m.MembersDialog })));
 
 /** The longest note the server takes with a decision. */
 const NOTE_CHARS_MAX = 500;
@@ -45,10 +48,11 @@ const ABOUT_THE_SKILL = new Set(["PRECONDITION_FAILED", "RESOURCE_NOT_FOUND", "A
 /** Why the caller is no person who can publish, or null: a publish is recorded under a
  *  signed-in person's own name, or as the single user of a server only this machine
  *  reaches, whose whoami carries no subject. */
-function personReason(whoami: WhoAmI | null): string | null {
+function personReason(whoami: WhoAmI | null, signInOffLine: string): string | null {
   if (!whoami) return ACCESS_LOADING;
   if (singleUser(whoami)) return null;
-  if (signInOff(whoami)) return STAYS_DRAFT;
+  // The server's sentence for this draft when it answered one, so the page says it once.
+  if (signInOff(whoami)) return signInOffLine || STAYS_DRAFT;
   if (!whoami.subject) return "Publishing needs an administrator signed in as a person.";
   if (whoami.is_service_account !== false)
     return "This token is a service account's. Publishing needs an administrator signed in as a person.";
@@ -85,6 +89,8 @@ type Served = { key: string } & ({ source: string } | { error: unknown });
  * skill's latest revision; `onReview` asks for it. `onDecided` and `onRefused` make the
  * page read again, the second with the server's refusal. The page hands that refusal back
  * as `refused`, shown under the heading: the focus goes there, and the page scrolls with it.
+ * `onMembersClosed` makes the page read again once the members dialog closes: a grant made
+ * there may give the draft someone to publish it.
  */
 export function ReviewBar({
   namespace,
@@ -94,6 +100,7 @@ export function ReviewBar({
   onReview,
   onDecided,
   onRefused,
+  onMembersClosed,
 }: {
   namespace: string;
   detail: SkillDetail;
@@ -102,6 +109,7 @@ export function ReviewBar({
   onReview: (revision: number) => void;
   onDecided: () => void;
   onRefused: (error: unknown) => void;
+  onMembersClosed: () => void;
 }) {
   const { org } = useIdentity();
   const whoami = useStore((s) => s.whoami);
@@ -112,6 +120,7 @@ export function ReviewBar({
   // Why the last send back did not land while the skill stayed as drawn: shown in the dialog.
   const [notSent, setNotSent] = useState<unknown>(null);
   const [served, setServed] = useState<Served | null>(null);
+  const [membersOpen, setMembersOpen] = useState(false);
   const mounted = useMounted();
 
   const name = detail.name;
@@ -145,8 +154,12 @@ export function ReviewBar({
     draft && !waiting ? `Revision ${latest} was saved after this one, so this draft no longer waits for review.` : null;
   const contributed = contributorReason(whoami, detail);
   const servedNow = served?.key === servedKey ? served : null;
+  // Why the draft may have nobody to publish it, as the server read it from the grants. It
+  // is a hint: Publish and Send back are offered as without it.
+  const noPublisher = noPublisherLine(detail.no_publisher, namespace);
+  const noOtherAdmin = detail.no_publisher === "no_other_admin" ? noPublisher : "";
   const publishReason =
-    personReason(whoami) ??
+    personReason(whoami, detail.no_publisher === "sign_in_off" ? noPublisher : "") ??
     contributed ??
     roleReason ??
     stale ??
@@ -205,6 +218,16 @@ export function ReviewBar({
     <section aria-labelledby={DECISION_HEADING_ID} className="space-y-3 rounded border border-border p-3">
       <SectionHeading id={DECISION_HEADING_ID} level={2} label="Decision" focusable />
       {refused !== null && <Alert role="alert" state="danger" text={<span>{inline(humanizeError(refused))}</span>} />}
+      {noOtherAdmin && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <p className="m-0 text-sm text-text-muted">{noOtherAdmin}</p>
+          <Unavailable reason={roleReason ? `Only an administrator of ${namespace} grants roles.` : null}>
+            <Button type="secondary" htmlType="button" onClick={() => setMembersOpen(true)}>
+              Members…
+            </Button>
+          </Unavailable>
+        </div>
+      )}
       {archived && (
         <p className="m-0 text-sm">
           This skill is archived: no revision of it is served.
@@ -294,6 +317,20 @@ export function ReviewBar({
             )}
           </div>
         </>
+      )}
+      {membersOpen && (
+        <Suspense fallback={null}>
+          <MembersDialog
+            open
+            onOpenChange={(open) => {
+              setMembersOpen(open);
+              // A grant made there may give the draft someone to publish it.
+              if (!open) onMembersClosed();
+            }}
+            org={org}
+            namespace={namespace}
+          />
+        </Suspense>
       )}
       {sendingBack && (
         <Modal

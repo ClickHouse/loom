@@ -287,6 +287,11 @@ securityContext:
 cache:
   volume: emptyDir
   sizeLimit: 20Gi
+  # false: the web pods clone no git mirror, at boot or on a read, and only the workers
+  # pods do, on claims that outlive a rollout. Needs `workers.enabled`. A web pod's
+  # history read then answers without a mirror unless `ephemeral.dataSourceRef` brought
+  # one (docs/operations/kubernetes.md#cache-and-git-mirrors).
+  cloneMirrors: true
   ephemeral:
     storageClassName: ""
     size: 50Gi
