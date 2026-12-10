@@ -55,7 +55,7 @@ async def _toast_pass(admin: Any, pid: int, table: str) -> None:
 async def _running(
     admin: Any, dsn: str, sql: str, statement: str, table: str, holder: str, *, toast: bool = False
 ) -> Any:
-    """The check's row for `statement` on `table` while it runs, once in its TOAST pass if `toast`."""
+    """The check's row for `statement` on `table` while it runs, in its TOAST pass if `toast`."""
     import asyncpg
 
     conn = await asyncpg.connect(dsn)
