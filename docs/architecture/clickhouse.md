@@ -710,7 +710,8 @@ flush never fails a request; a crash loses the queue.
   ([running it](../operations/deployment.md#measure-codes-first-recall)).
 - **Fixed-length placeholders.** Rows awaiting an embedding store zero vectors with
   `embedding_dim = 0` (`server/core/vectors/placeholders.py`). Every vector leg filters
-  `embedding_dim > 0`.
+  `embedding_dim > 0`. A minmax index on `embedding_dim` lets the `embedding_worker`'s
+  stub read skip every granule without a stub.
 - **No in-place updates on vector tables.** Write, fold, reject and tombstone paths write
   new versions; reinforcement lives in `memory_reinforcement`. A lightweight `UPDATE` on
   `memory_embeddings` would leave a patch part, and the patch-parts probe keeps
@@ -1453,7 +1454,8 @@ The `code_chunks` 3-gram index answers substring grep: it narrows granules and t
 
 Skip indexes prune the rest: `bloom_filter` on `tags`, `entities`, `files`, `concepts`,
 `memory_id`, `content_sha256`; `ngrambf_v1` on `memory_key` and code symbol names; `minmax`
-on `valid_to`, `invalid_at`, `version`; `set` on `status` and `memory_type`.
+on `valid_to`, `invalid_at`, `version`, `embedding_dim`; `set` on `status` and
+`memory_type`.
 
 ### Rank, then read rows
 
@@ -1817,6 +1819,17 @@ coverage positive control, fills inside the lane. The history policy gate a `lea
 passes runs before the leg enters the lane, and the tracker binding gate its history leg's
 op runs reads outside it (`shared_work()`), so their statements hold ordinary pool slots and
 are never refused as best-effort work.
+
+`stops_when_cut()` is the block for a scan its caller cuts at a deadline of its own. A
+cancelled task closes its statement's connection, and ClickHouse stops a statement whose
+client is gone only when the statement is read-only: the driver sets
+`cancel_http_readonly_queries_on_client_close`, which applies at `readonly` 1 or 2. A read
+sent without `readonly` runs on to its class deadline after its slot was released. A read of
+the block is sent with `readonly = 2`, the level at which a statement still carries its own
+settings, and is gone from `system.processes` within a second of the cut, logged with code 394. Shared work started in the block (`shared_work()`, `shared_context()`) is sent as any read: a cache fill, and the fact leg's key-axis and patch-part probes, whose readings every search uses. Optional work that takes ordinary pool slots asks `pool_has_room(n)` before it starts:
+whether `n` slots are free and no statement waits for one. The reads of a search's taken-up
+namespaces use both ([`namespace_scope: taken_up`](../features/memory/search-and-ask.md#filters-and-scope)):
+they start only with room, and the dense read of each namespace stops when it is cut.
 
 The review brief's stored sections wait where `lead` is refused: their reads are the brief's
 answer, while `lead`'s are extras. They start more statements at once than a process's pool

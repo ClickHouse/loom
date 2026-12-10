@@ -1244,6 +1244,8 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await cost.recorded_turn_times(ORG, NS, "s1", ["m1"], ch=ch)
     # The curator worker's read of pass rows: no op reaches it.
     await runs.pass_rows(ch, ORG, [NS], 1_700_000_000, 10)
+    # And its read of the rows of requests for opinions, which `curator.status` shares.
+    await runs.request_rows(ch, ORG, [NS], 1_700_000_000, 5)
 
 
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1618,6 +1620,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.pass_mode(ORG, NS, ch=ch)
     # The model step's reads: the proposals a model may be sent, then their cut text.
     await store.opinion_rows(ORG, NS, limit=20, ch=ch)
+    # A request's read of the proposals it names.
+    await store.opinion_rows(ORG, NS, limit=1, ids=[pin], ch=ch)
     await store.opinion_texts(ORG, NS, [{"id": pin, "version": 1}], chars=2000, ch=ch)
 
 

@@ -9,6 +9,14 @@ answer waits `BUDGET_S` at most for the reads still running and the row read tog
 A failed or slow read answers fewer taken-up hits: never a wider read, and never a
 failed search.
 
+What the reads cost beside the home search is bounded three ways. A namespace past the
+scope ceiling is not read by a search that would read it whole
+(`scan_ceiling.past_search_ceiling`). A read starts only when the ClickHouse pool has a
+free slot for each statement it sends at once (`pool_has_room`): under a full pool it is
+not sent, and takes no place in the pool's queue ahead of a home statement. And a
+namespace's dense read is sent so that ClickHouse stops it when `finish` cuts it
+(`_dense`).
+
 A caller that has read the take-up itself hands it over with `resolved`, with the time
 the scope may add to its own answer and the time that answer is due.
 """
@@ -24,16 +32,19 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.core.background import create_deferred_task, gather_or_cancel
+from server.core.ch import pool_has_room, stops_when_cut
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_search import (
     MemorySearchInput,
     MemorySearchOutput,
     _MemorySearchHit,
 )
+from server.memory.app import scan_ceiling
 from server.memory.app.search import pg_validation, vector_legs, verdict
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.guidance import _memory_evidence
 from server.memory.app.search.scope import _retain_task_result
+from server.memory.domain.search_sql import reads_whole_namespace
 from server.memory.store.reads import guidance_heads
 from server.memory.store.rows import IdentityKey
 from server.observability import degradations
@@ -50,6 +61,10 @@ BOUND_S = 0.3  # not a setting: the documented time the scope adds to a search a
 BUDGET_S = 0.25
 # not a setting: the end of the budget kept for the row read, its p95 beside three reads
 ROW_READ_RESERVE_S = 0.1
+# not a setting: the statements the take-up read sends at once, the fan-out's and the grants'
+TAKE_UP_READ_SLOTS = 2
+# not a setting: the statements one namespace's read sends at once, dense and calibration
+NAMESPACE_READ_SLOTS = 2
 
 # Accepted rows only: the caller's widening flags stay with the home read.
 _ACCEPTED_ONLY = {
@@ -79,8 +94,9 @@ def resolved(namespaces: list[str], *, seconds: float, due: float | None = None)
     time the caller's own answer is due: the hold is then also at most half of the time
     left to it when the home answer is built, and the other half is the caller's, for
     what it does with the answer. The caller read the list for this request
-    (`taken_up_memory_namespaces`). The search keeps its own cut: the first three are
-    read and the rest are named in `namespaces_skipped`."""
+    (`taken_up_memory_namespaces`). The search keeps its own cut: of the first three,
+    those the scope ceiling does not leave unread are read, and the others are named in
+    `namespaces_skipped`."""
     token = _RESOLVED.set(_Resolved(list(namespaces), min(seconds, BOUND_S), due))
     try:
         yield
@@ -90,6 +106,20 @@ def resolved(namespaces: list[str], *, seconds: float, due: float | None = None)
 
 async def _handed_over(namespaces: list[str]) -> list[str]:
     return list(namespaces)
+
+
+class _NoRoom(Exception):
+    """A taken-up read was not sent: the ClickHouse pool had no free slot for it."""
+
+
+async def _take_up_read(input: MemorySearchInput) -> list[str]:
+    from server.identity.app.namespace_membership import taken_up_memory_namespaces
+
+    # A statement that waits for a slot stands in the pool's queue ahead of the home
+    # statements sent after it; a failed task is what `_read` notes as `taken_up_unread`.
+    if not pool_has_room(TAKE_UP_READ_SLOTS):
+        raise _NoRoom(f"no {TAKE_UP_READ_SLOTS} free ClickHouse pool slots")
+    return await taken_up_memory_namespaces(input.org, input.namespace)
 
 
 def _budget() -> tuple[float, float]:
@@ -109,13 +139,15 @@ def _budget() -> tuple[float, float]:
 @dataclass(slots=True)
 class _Read:
     """The taken-up read of one search, filled while its task runs so that `finish` can
-    cut it: the namespaces it reads and the ones past the third, in fan-out order, the
-    kept hits of each namespace that answered, the counters of its dense reads, and the
-    notes it made, which `finish` lists in the request's own."""
+    cut it: the namespaces it reads and the ones it leaves unread, past the third or past
+    the scope ceiling, in fan-out order, the kept hits of each namespace that answered,
+    the counters of its dense reads, and the notes it made, which `finish` lists in the
+    request's own."""
 
     work: dict[str, Any]
     task: asyncio.Task[None] | None = None
-    # None until the take-up read answered: the namespaces it reads, the first three.
+    # None until the take-up read answered: the namespaces it reads, those of the first
+    # three that the scope ceiling does not leave unread. `skipped` names the others.
     read: list[str] | None = None
     skipped: list[str] = field(default_factory=list)
     # The kept hits of each namespace whose read ended; None for one that failed.
@@ -130,8 +162,6 @@ def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | N
     pass its parent merges, or a re-read of the home pool, whose parent holds the one
     taken-up read of the request. Inside `resolved` the task answers the list handed
     over."""
-    from server.identity.app.namespace_membership import taken_up_memory_namespaces
-
     if (
         input.namespace_scope != "taken_up"
         or input.read_scope != "namespace"
@@ -143,9 +173,7 @@ def launch_take_up_read(input: MemorySearchInput) -> asyncio.Task[list[str]] | N
         return None
     given = _RESOLVED.get()
     task = create_deferred_task(
-        taken_up_memory_namespaces(input.org, input.namespace)
-        if given is None
-        else _handed_over(given.namespaces)
+        _take_up_read(input) if given is None else _handed_over(given.namespaces)
     )
     task.add_done_callback(_retain_task_result)
     return task
@@ -197,8 +225,26 @@ async def _read(
             log.warning("memory.search: the taken-up namespaces were not read: %r", e)
             degradations.partial("memory.search", "taken_up_unread", e)
             return
-        asked = read.read = namespaces[:TAKEN_UP_NAMESPACES]
-        read.skipped = namespaces[TAKEN_UP_NAMESPACES:]
+        first = namespaces[:TAKEN_UP_NAMESPACES]
+        # The ceiling bounds a read of the whole namespace, as for the addressed one: a
+        # read narrowed by agent, user or session reads its slice by the sort key. Past
+        # the ceiling a whole read would be cut at every search: it is not sent, on the
+        # count the home search's own ceiling check keeps.
+        whole = reads_whole_namespace(nested.input)
+        over = [
+            ns for ns in first if whole and scan_ceiling.past_search_ceiling(nested.input.org, ns)
+        ]
+        asked = read.read = [ns for ns in first if ns not in over]
+        read.skipped = [*over, *namespaces[TAKEN_UP_NAMESPACES:]]
+        if not asked:
+            return
+        if not pool_has_room(NAMESPACE_READ_SLOTS * len(asked)):
+            log.warning(
+                "memory.search: taken-up namespaces %s dropped: no free ClickHouse pool slots",
+                asked,
+            )
+            read.answers.update(dict.fromkeys(asked))
+            return
         await asyncio.gather(*(_guarded(read, nested, ns) for ns in asked))
 
 
@@ -209,6 +255,14 @@ async def _guarded(read: _Read, nested: SearchContext, ns: str) -> None:
     except Exception as e:  # noqa: BLE001 — one namespace's read never fails the search
         log.warning("memory.search: taken-up namespace %s dropped: %r", ns, e)
         read.answers[ns] = None
+
+
+async def _dense(nested: SearchContext, ns: str) -> tuple[str, list[Any]]:
+    """The dense read of one namespace, which scans the namespace's vectors. ClickHouse
+    stops it when `finish` cuts it: left running, it would scan to the read deadline
+    after the search answered."""
+    with stops_when_cut():
+        return await vector_legs._search_one(nested, ns)
 
 
 async def _namespace_hits(nested: SearchContext, ns: str) -> list[_MemorySearchHit]:
@@ -225,7 +279,7 @@ async def _namespace_hits(nested: SearchContext, ns: str) -> list[_MemorySearchH
     input = nested.input
     # The calibration is read while the dense read runs: neither needs the other's answer,
     # and neither outlives the other's failure.
-    dense = asyncio.ensure_future(vector_legs._search_one(nested, ns))
+    dense = asyncio.ensure_future(_dense(nested, ns))
     calibrated = asyncio.ensure_future(resolve_calibration(input.org, ns))
     await gather_or_cancel(dense, calibrated)
     (_, leg_hits), calibration = dense.result(), calibrated.result()
