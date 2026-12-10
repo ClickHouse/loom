@@ -22,6 +22,10 @@ SERVER = ROOT / "server"
 # INSERT … SELECT into a stamped table, by (file, function): why its rows carry their
 # target's stamps.
 STAMPED_SITES = {
+    ("server/memory/store/vector_index.py", "<module>"): (
+        "the memory index's fill: copies each search document's stamps into the index "
+        "row of the same (org, namespace)"
+    ),
     ("server/knowledge/store/chunks.py", "copy_revision"): (
         "knowledge.move's copy into another namespace: its REPLACE sets the target's stamps"
     ),

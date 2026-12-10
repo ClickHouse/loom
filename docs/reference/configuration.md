@@ -975,6 +975,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` | `float` | `8.0` | live | Seconds a knowledge.search waits on its reranker before it keeps the fused order. |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` | `int` | `4` | live | Namespaces of one org whose document vector search method may be `hnsw`. 0 turns the HNSW index off for the deployment: no search uses an index and the index worker drops every partition. Set 0 and wait for loom.chunk_vectors to empty before a rollback to a build without the index. |
 | `LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS` | `int` | `200000` | live | Live chunks a namespace must hold before knowledge.vector_search_set accepts `hnsw`: below it brute force is as fast. |
+| `LOOM_MEMORY_VECTOR_INDEX_MAX_NAMESPACES_PER_ORG` | `int` | `0` | live | Namespaces of one org whose memory search vectors get an HNSW index in loom.memory_vectors, the largest first. 0 turns the memory index off: no write copies a vector into it and the index worker drops every partition. Set 0 and wait for loom.memory_vectors to empty before a rollback to a build without the index. |
+| `LOOM_MEMORY_VECTOR_INDEX_MIN_ROWS` | `int` | `600000` | live | loom.memory_embeddings rows a namespace must hold before its memory vectors are indexed: past the largest read set the exact scan was measured at. An indexed namespace keeps its index until it holds fewer than half as many. |
 
 ### Knowledge gaps
 
@@ -2014,7 +2016,7 @@ Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage
 | `LOOM_RETENTION_AUDIT_LOG_DAYS` | `int` | `0` |  | Days `loom.audit_log` rows are kept; 0 = forever, independent of namespace retention. A person's Undo of a retirement holds by its record there: one aged out stops holding, and the conflict resolver may judge and retire that pair again. |
 | `LOOM_RETENTION_AGENT_EVENTS_DAYS` | `int` | `0` |  | Days `loom.agent_events` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_MEMORY_DAYS` | `int` | `0` |  | Days a memory key and its version history are kept, from the key's first write; 0 = forever. The Postgres authority refuses it. |
-| `LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS` | `int` | `0` |  | Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority refuses it. |
+| `LOOM_RETENTION_MEMORY_EMBEDDINGS_DAYS` | `int` | `0` |  | Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are kept; 0 = forever. The Postgres authority refuses it. |
 | `LOOM_RETENTION_CONVERSATIONS_DAYS` | `int` | `0` |  | Days `loom.conversations` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_CHUNKS_DAYS` | `int` | `0` |  | Days `loom.chunks` rows are kept; 0 = forever. |
 | `LOOM_RETENTION_DOCUMENTS_DAYS` | `int` | `0` |  | Days `loom.documents` rows are kept; 0 = forever. The Postgres authority refuses it. |

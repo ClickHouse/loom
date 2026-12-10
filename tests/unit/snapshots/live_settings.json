@@ -351,6 +351,8 @@
  "memory_shared_definitions_max",
  "memory_summary_entity_ttl_s",
  "memory_term_leg_wait_ms",
+ "memory_vector_index_max_namespaces_per_org",
+ "memory_vector_index_min_rows",
  "memory_webhook_ack_timeout_seconds",
  "memory_webhook_backoff_steps_seconds",
  "memory_webhook_cooldown_seconds",

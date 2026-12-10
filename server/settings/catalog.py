@@ -2543,6 +2543,16 @@ class KnowledgeSettings(BaseModel):
     # Live chunks a namespace must hold before knowledge.vector_search_set accepts
     # `hnsw`: below it brute force is as fast.
     knowledge_vector_index_min_chunks: Annotated[int, LIVE] = Field(default=200_000, ge=0)
+    # Namespaces of one org whose memory search vectors get an HNSW index in
+    # loom.memory_vectors, the largest first. 0 turns the memory index off: no write
+    # copies a vector into it and the index worker drops every partition. Set 0 and
+    # wait for loom.memory_vectors to empty before a rollback to a build without the
+    # index.
+    memory_vector_index_max_namespaces_per_org: Annotated[int, LIVE] = Field(default=0, ge=0)
+    # loom.memory_embeddings rows a namespace must hold before its memory vectors are
+    # indexed: past the largest read set the exact scan was measured at. An indexed
+    # namespace keeps its index until it holds fewer than half as many.
+    memory_vector_index_min_rows: Annotated[int, LIVE] = Field(default=600_000, ge=0)
 
     # ---- knowledge gaps ----
     # Record searches that found nothing and group them daily into knowledge.gaps.list
@@ -6107,8 +6117,8 @@ class StorageSettings(BaseModel):
     # Days a memory key and its version history are kept, from the key's first write;
     # 0 = forever. The Postgres authority refuses it.
     retention_memory_days: int = 0
-    # Days `loom.memory_embeddings` rows are kept; 0 = forever. The Postgres authority
-    # refuses it.
+    # Days `loom.memory_embeddings` rows, and their copies in `loom.memory_vectors`, are
+    # kept; 0 = forever. The Postgres authority refuses it.
     retention_memory_embeddings_days: int = 0
     # Days `loom.conversations` rows are kept; 0 = forever.
     retention_conversations_days: int = 0

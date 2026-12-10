@@ -888,6 +888,22 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 420.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_seconds": 420.0,
+   "name": "memory_vector_index",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.vector_index:run_pass"
+   }
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 120.0,
    "due_scope": null,
    "first_pass_due": null,
@@ -1837,6 +1853,22 @@
   },
   {
    "behind_interval_seconds": null,
+   "deadline_seconds()": 420.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_seconds": 420.0,
+   "name": "memory_vector_index",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.vector_index:run_pass"
+   }
+  },
+  {
+   "behind_interval_seconds": null,
    "deadline_seconds()": 900.0,
    "due_scope": {
     "id": "server.tracker.workers.test_daily:due_scope"
@@ -2748,6 +2780,22 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.vector_index:run_pass"
+   }
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 420.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 60,
+   "max_pass_seconds": 420.0,
+   "name": "memory_vector_index",
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.memory.workers.vector_index:run_pass"
    }
   },
   {
