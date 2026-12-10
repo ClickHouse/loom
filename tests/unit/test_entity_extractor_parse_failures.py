@@ -161,7 +161,7 @@ async def test_a_failed_pass_raises_to_the_supervisor(
     not returned as a success with the previous pass's outcome."""
     from server.workers.status import get_registry
 
-    async def _down(cfg: Any) -> Any:
+    async def _down(cfg: Any, refused: Any) -> Any:
         raise RuntimeError("ch down")
 
     monkeypatch.setattr(ee, "_next_candidates", _down)

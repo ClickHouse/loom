@@ -82,7 +82,7 @@ from typing import Any, Protocol
 
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import ch_params, pg
+from server.core import ch_params, org_registry, pg
 from server.core.datetimes import UNIX_EPOCH
 from server.settings import settings
 from server.workers import pass_context
@@ -480,6 +480,11 @@ async def _fold_batch(
 ) -> _Cursor | None:
     """Fold one batch; return its tie-break cursor if more rows may remain."""
     global _watermark
+    # An org that is not active on this cell is not folded: the cursor passes its rows,
+    # and a later bump folds their absolute totals. A shut gate folds nothing.
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return None
     # Absolute totals per memory. The HAVING filter must come AFTER
     # the GROUP BY (a row-level bumped_at predicate would drop the
     # older unmerged SummingMergeTree part-rows of a freshly-bumped
@@ -511,6 +516,8 @@ async def _fold_batch(
     if not rows:
         return None
     result.batches += 1
+    batch = rows
+    rows = [r for r in rows if org_registry.takes_work(str(r["org"]), refused)]
     # Each store folds the batch whatever the other does: a failure of either holds the
     # watermark, and the next pass folds the batch into both again (a fixed point).
     pg_failure: Exception | None = None
@@ -544,12 +551,12 @@ async def _fold_batch(
     # targets are absolute.
     cursor = max(
         (_utc(r["bumped"]), *_cursor_identity(r["org"], r["namespace"], r["memory_id"]))
-        for r in rows
+        for r in batch
     )
     # Every batch retains the boundary second for the next pass. The cursor
     # makes progress within this pass without dropping ties past the LIMIT.
     _watermark = max(UNIX_EPOCH, cursor[0] - timedelta(seconds=1))
-    return cursor if len(rows) >= int(cfg.max_memories_per_pass) else None
+    return cursor if len(batch) >= int(cfg.max_memories_per_pass) else None
 
 
 def _saved_cursor() -> _Cursor:
@@ -742,6 +749,11 @@ async def acted_pass(
         _acted_watermark = await _derive_acted_watermark(ch, now)
         _acted_watermark_derived = True
         log.info("usage fold: acted watermark derived as %s", _acted_watermark.isoformat())
+    # An org that is not active on this cell gets no credit: the watermark passes its rows.
+    # A shut gate credits nothing and keeps the watermark.
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return result
     since = _acted_watermark
     rows = await ch.query_all(
         ACTED_STATEMENT,
@@ -752,11 +764,12 @@ async def acted_pass(
         },
     )
     result.acted_candidates += len(rows)
-    credited = await _credited_pairs(ch, since) if rows else set()
+    rows_taken = [r for r in rows if org_registry.takes_work(str(r["org"]), refused)]
+    credited = await _credited_pairs(ch, since) if rows_taken else set()
     seen_now: set[tuple[str, str, str, str]] = set()
     by_org_agent: dict[tuple[str, str], dict[str, list[str]]] = {}
     marks: list[dict[str, Any]] = []
-    for r in rows:
+    for r in rows_taken:
         pair = (str(r["org"]), str(r["namespace"]), str(r["run_id"]), str(r["acted_key"]))
         seen_now.add(pair)
         digest = _pair_sha256(pair)

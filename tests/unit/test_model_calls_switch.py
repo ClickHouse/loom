@@ -576,7 +576,7 @@ async def test_the_entity_extractor_selects_no_row_of_a_switched_off_org(
     monkeypatch.setattr(memory_repo, "find_unentitied_memories", find)
     monkeypatch.setattr(memory_repo, "find_unentitied_keys", find)
     switch_off("acme")
-    await w._next_candidates(w.EntityExtractorConfig(batch_size=5))
+    await w._next_candidates(w.EntityExtractorConfig(batch_size=5), [])
     assert seen and all(s == frozenset({"acme"}) for s in seen)
 
 
@@ -1008,7 +1008,7 @@ def test_a_reembed_leaves_a_switched_off_orgs_rows_and_counts_them(monkeypatch) 
     out = asyncio.run(reembed.reembed_all(object(), embedder, log=lines.append))
     assert seen and all(s == frozenset({"acme"}) for s in seen)
     assert out["skipped_switched_off"] == 3 * len(reembed._TABLES)
-    assert any("switched-off org" in line for line in lines)  # the CLI prints it
+    assert any("switched off or not active" in line for line in lines)  # the CLI prints it
 
 
 def test_without_a_header_a_batch_splits_by_org() -> None:
@@ -1109,7 +1109,7 @@ def test_the_reembed_filter_leaves_out_switched_off_orgs() -> None:
         namespace=None,
         exclude_orgs=frozenset({"acme"}),
     )
-    assert "NOT has({off:Array(String)}, org)" in sql and params["off"] == ["acme"]
+    assert "org NOT IN {off:Array(String)}" in sql and params["off"] == ["acme"]
 
 
 def test_a_switch_gone_unread_mid_rebuild_batch_is_no_provider_failure(monkeypatch) -> None:

@@ -486,7 +486,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.unit_signals(ORG, NS, ["u1"])
     await repo.trace_by_run_id(ORG, NS, "run-1")
     await repo.get_scip_batch(ORG, NS, "b1")
-    await repo.pending_scip_batches()
+    await repo.pending_scip_batches(refused=["held"])
     await repo.scip_parts(ORG, NS, "b1")
     await repo.scip_parts_received(ORG, NS, "b1")
     await repo.table_counts(ORG, NS, fingerprint="fp" if tests_flag else None, max_age_s=0.0)

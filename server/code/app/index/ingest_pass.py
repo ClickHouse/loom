@@ -37,6 +37,7 @@ from server.code.app.index.pass_budget import (
 )
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
+from server.core import org_registry
 from server.core.errors import caller_text
 from server.llm import customer
 from server.settings import settings
@@ -155,6 +156,9 @@ async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> 
     # A deleted directory row means retired — the worker must
     # not keep fetching and indexing it.
     repos = [c for c in selected_repos(org, namespace) if (c.org, c.namespace) not in inactive]
+    # An org that is not active on this cell waits, watermark unmoved; a shut cell gate
+    # takes no entry.
+    repos = list(org_registry.taken(repos, await org_registry.work_refused(), lambda c: c.org))
     # Before any entry can be skipped below (no sandbox, an org switched off, a clone).
     await sync_restricted_page_branches(repos, exhausted=budget.exhausted)
     repos = await _without_indexed_elsewhere(repos)

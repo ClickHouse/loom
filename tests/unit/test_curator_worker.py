@@ -22,6 +22,7 @@ import pytest
 
 from server.auth import authz
 from server.auth.directory import ClassificationUnavailable
+from server.core import org_registry
 from server.core.errors import NotFoundError
 from server.core.leases import LeaseBusy
 from server.identity.api.models_namespace_catalog import (
@@ -1478,6 +1479,67 @@ async def test_an_open_request_is_taken_before_a_scheduled_pass(world: _World, s
     world.clock.advance(300)
     done = await worker.run_pass()
     assert (done["requests"], done["requests_closed"], len(step.asked())) == (0, 0, 1)
+
+
+@pytest.fixture
+def served(world: _World, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """The requests the tick serves, by (org, namespace), in a cell of two orgs where
+    org `held` also opted namespace `kept` in; `_request` records them in place of
+    serving."""
+    served: list[tuple[str, str]] = []
+    opted_in = worker.store.opted_in
+
+    async def both(*, limit: int, **_: Any) -> list[dict[str, str]]:
+        return [
+            {"org": "held", "namespace": "kept", "mode": "assist"},
+            *await opted_in(limit=limit),
+        ]
+
+    async def request(org: str, namespace: str) -> tuple[int, int]:
+        served.append((org, namespace))
+        return 1, 0
+
+    monkeypatch.setattr(worker.store, "opted_in", both)
+    monkeypatch.setattr(worker, "_request", request)
+    monkeypatch.setattr(settings, "cell", "eu-1")
+    monkeypatch.setattr(org_registry, "_holds", False)
+    return served
+
+
+@pytest.mark.asyncio
+async def test_a_suspended_orgs_request_and_pass_wait_while_an_active_orgs_run(
+    world: _World, served: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request is a model call: one served for a suspended org spends on its behalf."""
+
+    async def refused() -> list[str]:
+        return ["held"]
+
+    monkeypatch.setattr(org_registry, "work_refused", refused)
+    world.modes = {"asked": "assist"}
+    await _file(world, "asked", 1)
+    await run.open_request("held", "kept", NOW, codes.request_open_metadata(_chosen(2)))
+    done = await worker.run_pass()
+    assert served == [(ORG, "asked")]
+    # The cluster lease takes only ORG's namespaces: a pass in `held` counts as failed.
+    assert (done["requests"], done["passes"], done["failed"]) == (1, 1, 0)
+    assert world.started() == ["asked"]
+
+
+@pytest.mark.asyncio
+async def test_a_shut_cell_gate_serves_no_request_and_runs_no_pass(
+    world: _World, served: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def shut() -> None:
+        return None
+
+    monkeypatch.setattr(org_registry, "work_refused", shut)
+    world.modes = {"asked": "assist"}
+    await _file(world, "asked", 1)
+    done = await worker.run_pass()
+    assert served == []
+    assert (done["requests"], done["passes"], done["due"]) == (0, 0, 0)
+    assert world.started() == []
 
 
 @pytest.mark.asyncio

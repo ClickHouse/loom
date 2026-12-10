@@ -34,6 +34,7 @@ from server.code.domain.successor import (
     retaken,
     successor,
 )
+from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.memory.app import code_link_pass as link_pass
@@ -97,10 +98,13 @@ async def recheck_all(result: link_pass.PassResult) -> None:
     repositories = repositories[start:] + repositories[:start]
     # an even share of the judgements left each; what one leaves goes to the next
     left = int(settings.memory_code_links_revise_per_pass)
+    refused = await org_registry.work_refused()
     for i, (org, cns) in enumerate(repositories):
         rest = len(repositories) - i
         granted = (left + rest - 1) // rest
         budget = link_pass.Budget(judgements=granted)
+        if not org_registry.takes_work(org, refused):
+            continue  # its org is not active on this cell
         try:
             if await _no_mirror(org, cns, result):
                 continue

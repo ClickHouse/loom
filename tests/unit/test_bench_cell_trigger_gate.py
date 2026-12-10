@@ -581,7 +581,7 @@ async def test_actual_production_worker_body_runs_five_times_with_unchanged_batc
     monkeypatch.setattr(pg_memory, "claim_due", claim)
     attribution = []
 
-    async def publish_claims(claims):
+    async def publish_claims(claims, **_kw):
         attribution.append(customer._attribution.get())
         assert len(claims) == 2
         return 2, 0

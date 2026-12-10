@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
-from server.core import pg
+from server.core import org_registry, pg
 from server.core.error_summary import error_summary
 from server.settings import settings
 from server.workers import pass_context
@@ -42,10 +42,13 @@ async def run_pass() -> DeliveryResult:
         return result
     with record_pass("pg_delivery") as rec:
         await _read_backlog()
-        claims = await pg_memory.claim_due(settings.pg_delivery_batch_rows)
+        refused = await org_registry.work_refused()
+        claims = []
+        if refused is not None:  # a shut cell gate: nothing may be taken
+            claims = await pg_memory.claim_due(settings.pg_delivery_batch_rows, refused=refused)
+            if claims:
+                result.published, result.failed = await publish_claims(claims, refused=refused)
         result.claimed = len(claims)
-        if claims:
-            result.published, result.failed = await publish_claims(claims)
         result.published_audits = await publish_audit_outbox(settings.pg_delivery_batch_rows)
         rec.outcome = {
             "claimed": result.claimed,
