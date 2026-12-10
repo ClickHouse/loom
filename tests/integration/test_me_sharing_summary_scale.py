@@ -191,11 +191,12 @@ async def test_the_summary_over_100k_events_stays_within_a_fifth_of_before(
     finally:
         await client.disconnect()
     # The pack rows change no count: the same rows, and every one carries a median.
+    # Sorted, because every pair ties on the statement's order.
     counts = ("agent", "namespace", "writes", "recalls", "cross_ns")
     assert len(answers["with"]) == 200
-    assert [[r[c] for c in counts] for r in answers["with"]] == [
+    assert sorted([r[c] for c in counts] for r in answers["with"]) == sorted(
         [r[c] for c in counts] for r in answers["without"]
-    ]
+    )
     assert all(int(r["pack_rows"]) == 25 for r in answers["with"])
 
     ch_client.command("SYSTEM FLUSH LOGS query_log")
