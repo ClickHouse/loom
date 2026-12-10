@@ -689,8 +689,6 @@ async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> 
     import server.memory.store as memory_repo
 
     scope = request_scope()
-    # Only the Postgres authority has a barrier to decide before. On ClickHouse alone
-    # the scoped read below answers an id outside the scope as one never written.
     if scope.narrowed and pg.enabled():
         if live:
             inside: object = await memory_repo.get_by_id(

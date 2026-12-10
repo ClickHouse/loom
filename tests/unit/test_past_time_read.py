@@ -681,7 +681,8 @@ async def test_a_read_by_id_on_clickhouse_alone_reads_its_key_once(
     resolves the id's key with the one scoped history read a whole-namespace token sends:
     an id outside the scope answers as one never written, and one inside it resolves.
     Fails when the scope pre-check runs here too: a live id sends the head reads of
-    loom.memory first, and an id with no live head reads the history twice."""
+    loom.memory first, and an id with no live head reads the history first without
+    sequential consistency, and again when it is in scope."""
     from server.core.ch import sequential_reads_active
     from server.identity.domain.read_scope import (
         WHOLE_NAMESPACE,
@@ -722,7 +723,7 @@ async def test_a_read_by_id_on_clickhouse_alone_reads_its_key_once(
     async def _read(*_a: Any, **_k: Any) -> past_time.PastRead:
         return past_time.PastRead({"k": answer}, coverage)
 
-    assert not past_time.pg.enabled()
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: False)
     ch = RecordingCH().on("FROM loom.memory_versions", _history).install(monkeypatch)
     monkeypatch.setattr(pg_memory, "barrier", _no_barrier)
     monkeypatch.setattr(id_namespace, "namespace_for_id", _namespace)
