@@ -247,6 +247,17 @@ def test_a_memory_row_marks_the_name_in_use_in_its_org_only() -> None:
 
 
 @needs_clickhouse
+def test_a_memory_vector_build_keeps_its_namespace_in_use() -> None:
+    ch = _local_ch(
+        "INSERT INTO loom.memory_vector_state (org, namespace, slot)"
+        " VALUES ('dev', 'team', 'build')"
+    )
+    assert _in_use(ch)
+    assert not _in_use(ch, namespace="other")
+    assert not _in_use(ch, org="elsewhere")
+
+
+@needs_clickhouse
 def test_a_live_grant_marks_the_name_in_use_and_a_revoked_one_does_not() -> None:
     assert _in_use(_local_ch(_grant("kim", 1)))
     assert not _in_use(_local_ch(_grant("kim", 1), _grant("kim", 2, revoked=True)))

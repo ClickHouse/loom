@@ -87,6 +87,8 @@ STATE_TABLES: dict[str, str] = {
     # would inherit its mirrored documents.
     "loom.knowledge_mirrors": f"FINAL WHERE {_AT} AND NOT deleted",
     "loom.code_repos": f"FINAL WHERE {_AT} AND active",
+    # A retained build can resume from a memory key after the source rows expire.
+    "loom.memory_vector_state": f"WHERE {_AT}",
     "loom.qa_sources": "FINAL WHERE org = {org:String} AND active"
     " AND JSONHas(namespaces_json, {ns:String})",
     "loom.collections": f"FINAL WHERE {_AT} AND NOT deleted",
