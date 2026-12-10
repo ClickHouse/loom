@@ -226,6 +226,10 @@ async def ingest_file(
     run_symbol = (scope is None or "symbol" in scope) and not is_reference
     run_edge = (scope is None or "edge" in scope) and not is_reference
     run_guard = (scope is None or "guard" in scope) and not (is_reference or is_sql)
+    if stats.parse_terminal and run_symbol:
+        # Retired symbols cannot leave their parser graph live during a symbol heal.
+        run_edge = True
+        run_guard = not is_sql
 
     # chunking can parse again (a host file's shell, a TLA+ spec): off the event loop
     try:  # A declared-only file has no chunks (the reconcile retires any)

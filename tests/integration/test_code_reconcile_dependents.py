@@ -37,7 +37,7 @@ _EDGE_FIELDS = (
 )
 
 
-@pytest.mark.parametrize("failure", ["parse", "guards", "misses"])
+@pytest.mark.parametrize("failure", ["parse", "symbol_parse", "guards", "misses"])
 async def test_failed_parse_and_cleanup_leave_a_recoverable_index(env, monkeypatch, failure):
     from server.code.app.index import ingest, ingest_parse
     from server.code.app.index.reconcile import find_stale_paths
@@ -53,7 +53,7 @@ async def test_failed_parse_and_cleanup_leave_a_recoverable_index(env, monkeypat
     assert await repo.live_call_guards_for_path(cfg.org, cfg.namespace, path)
     assert await repo.live_call_misses_for_path(cfg.org, cfg.namespace, path)
     with monkeypatch.context() as fault:
-        if failure == "parse":
+        if failure in {"parse", "symbol_parse"}:
 
             def timeout(*_):
                 raise ParseTimeout("limit")
@@ -68,6 +68,14 @@ async def test_failed_parse_and_cleanup_leave_a_recoverable_index(env, monkeypat
                 commit_sha=head,
                 embedding_model=embedder.model_name,
                 embedder=embedder,
+                stages=frozenset({"symbol"}) if failure == "symbol_parse" else None,
+                live_content_hash=(
+                    (await repo.live_files_for_path(cfg.org, cfg.namespace, path))[0][
+                        "content_hash"
+                    ]
+                    if failure == "symbol_parse"
+                    else ""
+                ),
             )
             assert stats.parse_terminal and stats.error
             assert not await repo.live_symbols_for_path(cfg.org, cfg.namespace, path, "treesitter")

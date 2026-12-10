@@ -79,6 +79,7 @@ _SRC = b"int f() { return 1; }\nint g() { return f(); }\n"
         frozenset({"edge", "guard"}),
         frozenset({"edge"}),
         frozenset({"guard"}),
+        frozenset({"symbol"}),
     ],
 )
 @pytest.mark.parametrize(
@@ -139,7 +140,9 @@ async def test_terminal_parse_retires_selected_graph_before_publication(
     selected = {
         table
         for table in tables
-        if scope is None or ("guard" if table == "code_caller_guards" else "edge") in scope
+        if scope is None
+        or "symbol" in scope
+        or ("guard" if table == "code_caller_guards" else "edge") in scope
     }
     failed = failure in selected
     assert stats.parse_terminal is (not failed)

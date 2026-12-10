@@ -601,6 +601,7 @@ Before retiring content, cleanup durably marks the file with an empty content ha
 and the null Git object identity. A successful tree read then selects a still-present
 path as stale or an absent path as gone, including at the same head.
 Full ingestion with a terminal chunk-only parse retires the selected graph stages;
+retiring symbols also retires their parser edges, declined sites and call guards;
 failed graph cleanup remains retryable without publishing a completed file identity.
 A failed
 page is replayed before its frontier advances. Content edits beyond the completed
