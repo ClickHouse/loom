@@ -245,6 +245,11 @@ class NamespaceRegisterOutput(BaseModel):
     updated_at: datetime
     # The visibility stored by this write (`private` for a restricted namespace).
     visibility: VisibilityStr = "private"
+    # When a change of `retention_days` reaches the rows written before it, as an
+    # estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering
+    # deletes them after their restamp and the TTL merge it schedules. Null when the
+    # call changes no retention or the estimate could not be read.
+    retention_applies_by: datetime | None = None
 
 
 class NamespaceListInput(BaseModel):
