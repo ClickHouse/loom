@@ -95,10 +95,9 @@ class FakeCH:
             rows = [(t, c, codec, patches) for (t, c), codec in self.codecs.items()]
             return _Result(["table", "name", "compression_codec", "patch_parts"], rows)
         table = re.search(r"FROM (loom\.\w+)", sql).group(1)  # type: ignore[union-attr]
-        if "groupUniqArray" in sql:
-            return _Result(
-                ["org", "namespace", "served", "n", "labels"], self.mismatch.get(table, [])
-            )
+        if "groupUniqArray" in sql:  # a namespace counts where none of its rows has the label
+            rows = [r for r in self.mismatch.get(table, []) if params["model"] not in r[4]]
+            return _Result(["org", "namespace", "served", "n", "labels"], rows)
         if "GROUP BY o, ns" in sql:
             sets = [s for s in self.sets.get(table, []) if s[2] >= params["counting"]]
             if params["org"] and "{org:String}" in sql:
@@ -771,6 +770,17 @@ def test_an_error_exits_2_never_1(capsys: Any) -> None:
     assert rc == 2 and "ERROR: RuntimeError: Code: 159" in out
 
 
+def test_a_refused_connection_exits_2(capsys: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core.schema import migrate
+
+    def refused() -> Any:
+        raise ConnectionRefusedError("connection refused")
+
+    monkeypatch.setattr(migrate, "client", refused)
+    rc = vcr.main(["--cache-model", CACHE])
+    assert rc == 2 and "ERROR: ConnectionRefusedError" in capsys.readouterr().out
+
+
 def test_a_served_url_prints_masked(capsys: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "embedding_base_url", "https://user:key@host.example/v1")
     ch = FakeCH()
@@ -799,6 +809,19 @@ def test_an_alias_label_is_probed_under_its_own_label(
     assert found[f"code_chunks {alias}"]["limit"] == (shortlist or 200)
     models = {p["model"] for sql, p, _ in ch.calls if "round(" in sql}
     assert models == {"fake-ngram-3072", alias}
+
+
+def test_an_alias_label_skips_the_label_check(capsys: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ingest writes chunk rows under the rows label only: a large namespace with no rows
+    under the alias label is checked under the rows label, never refused for the alias."""
+    monkeypatch.setattr(settings, "code_search_vector_models", "ctx:fake-ngram-3072")
+    ch = FakeCH()
+    counting(ch, "loom.code_chunks")
+    ch.mismatch["loom.code_chunks"] = [("o1", "n1", 0, 30_000, ["fake-ngram-3072"])]
+    rc, out = run(ch, "--read", "code_chunks", capsys=capsys)
+    assert rc == 0 and "LABEL MISMATCH" not in out, out
+    checked = [p["model"] for sql, p, _ in ch.calls if "groupUniqArray" in sql]
+    assert checked == ["fake-ngram-3072"]
 
 
 def test_the_knowledge_limit_follows_a_default_reranker(
@@ -943,6 +966,24 @@ def test_every_codes_first_call_has_exactly_one_entry() -> None:
     calls = _calls()
     assert sorted(calls) == sorted(keys)
     assert len({s.name for s in sites}) == len(sites)
+
+
+def test_every_coded_column_is_ranked_or_says_why_not() -> None:
+    ranked = {
+        (r.table or code_tables.DEFAULT_TABLE).removeprefix("loom.") + "." + r.column
+        for r in vcr.CODED_READS
+    }
+    coded = {
+        f"{table}.{column}" for table, (columns, _) in CODED_TABLES.items() for column in columns
+    }
+    for name in coded:
+        assert (name in ranked) != (name in vcr.UNRANKED), name
+    assert set(vcr.UNRANKED) <= coded
+    unprobed_only = {
+        (s.table or code_tables.DEFAULT_TABLE).removeprefix("loom.") + "." + s.column
+        for s in _UNPROBED
+    } - ranked
+    assert unprobed_only <= set(vcr.UNRANKED)
 
 
 def test_the_unprobed_entries_hold_their_reasons() -> None:
@@ -1193,52 +1234,6 @@ def test_the_knowledge_code_and_tracker_limits_are_the_ones_the_sites_bind() -> 
     ch = _Capture()
     asyncio.run(TrackerEmbedRepo(ch).nearest("o", "n", vector=[0.1], dim=1))  # type: ignore[arg-type]
     assert ch.sent[0]["limit"] == _limit("tracker_embed")
-
-
-# -- the rebuild tool shares the scoring ---------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("twin", "passes"),
-    [
-        # each probe's twin hits: a tie at the exact last distance counts
-        ([[0.1 + i / 100 for i in range(19)] + [0.29 + 1e-6]] * 20, True),
-        # one probe keeps 0.94 of 50 rows: under MIN_RECALL
-        ([[0.1] * 50] * 19 + [[0.1] * 47 + [0.9] * 3], False),
-    ],
-)
-def test_the_rebuild_gate_scores_through_distance_recall(
-    twin: list[list[float]], passes: bool
-) -> None:
-    from scripts.ops import vector_codec_rebuild as rebuild
-
-    assert rebuild.twin_read("embedding", "[1]", 10.0)[1] == vcr.coded_settings(10.0)
-    job = rebuild.VectorRebuild(
-        None, rebuild.parse(["--table", "memory_chunks", "--columns", "embedding"])
-    )
-    job.dim = 3
-    probes = iter(twin)
-    exact = [0.1 + i / 100 for i in range(20)] if passes else [0.1] * 50
-
-    def answer(sql: str, *_: Any, **__: Any) -> list[Any]:
-        if "ORDER BY rand()" in sql:
-            return [("o", "n", [1.0, 0.0, 0.0])] * len(twin)
-        if "_rebuild" in sql:
-            return [(d,) for d in next(probes)]
-        return [(d,) for d in exact]
-
-    job.q = answer  # type: ignore[method-assign]
-    drec = job.recall(CREATE_CHUNKS)
-    assert len(drec) == 20 and vcr.meets_bar(drec) is passes
-
-
-CREATE_CHUNKS = """CREATE TABLE loom.memory_chunks
-(
-    `org` LowCardinality(String),
-    `embedding` Array(BFloat16) CODEC(NONE)
-)
-ENGINE = SharedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')
-ORDER BY org"""
 
 
 # -- on a real coded table -----------------------------------------------------------

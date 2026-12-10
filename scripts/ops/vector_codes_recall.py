@@ -3,11 +3,11 @@ quantized codes keep.
 
 Each read in CODED_READS is run twice over the cell's largest namespaces: once exact
 (`vector_search_use_quantized_codes = 0`) and once codes-first at its served fetch
-multiplier, with the LIMIT the read binds by default. The query vectors are cached
-query embeddings of the namespace's own org (`loom.embedding_cache`), never stored rows,
-which would find themselves through the codes. The two reads that serve with a stored
-row's own vector as the query, its row left out, are probed that way: with sampled
-stored rows and the same exclusion. A read passes when each of at least PROBES counting
+multiplier, with the LIMIT the read binds by default. By default the query vectors are
+cached query embeddings of the namespace's own org (`loom.embedding_cache`): a stored
+row as the query would find itself through the codes. The two reads that serve with a
+stored row's own vector as the query, its row left out, are probed with sampled stored
+rows and the same exclusion. A read passes when each of at least PROBES counting
 probes keeps MIN_RECALL of the exact top hits and their mean is at least MEAN_RECALL.
 
     uv run python -P -m scripts.ops.vector_codes_recall --cache-model <label>
@@ -647,10 +647,17 @@ class Probe:
                     "cache holds no query vector of its model"
                 )
 
-    def alias_reads(self) -> list[Read]:
+    def served_reads(self) -> list[Read]:
+        """The reads in the run's scope as the server sends them under the settings in
+        force. A renamed entry raises a KeyError here instead of losing its step."""
+        reads = {r.name: [r] for r in CODED_READS}
+        reads["knowledge_scan"] = [self.knowledge_limit(*reads["knowledge_scan"])]
+        reads["code_chunks"] += self.alias_reads(*reads["code_chunks"])
+        return [r for name, rs in reads.items() if self.args.read in ("", name) for r in rs]
+
+    def alias_reads(self, code_chunks: Read) -> list[Read]:
         """code_chunks under each served alias label, at the LIMIT that label's served
         read binds: the shortlist's when it is on, else the chunk scan's."""
-        code_chunks = next(r for r in CODED_READS if r.name == "code_chunks")
         limit = int(settings.code_search_vector_shortlist) or code_chunks.limit
         return [
             dataclasses.replace(code_chunks, name=f"code_chunks {label}", model=label, limit=limit)
@@ -666,7 +673,7 @@ class Probe:
 
     def check_label_mismatch(self, read: Read, table: str) -> None:
         """A counting namespace whose rows are all under other labels: no read under the
-        read's label reaches it, so its NO READ SET would be a false pass."""
+        rows label reaches it, so its NO READ SET would be a false pass."""
         rest = _without(self.scope_filter(read), "{model:String}")
         model = f"{read.alias}.embedding_model" if read.alias else "embedding_model"
         rows = self.select(
@@ -680,7 +687,7 @@ class Probe:
             org, ns, _, count, labels = rows[0]
             raise Refused(
                 f"LABEL MISMATCH on {read.name}: {org}/{ns} holds {count} rows under "
-                f"{sorted(labels)} and none under {read.model or self.rows_label!r}"
+                f"{sorted(labels)} and none under {self.rows_label!r}"
             )
 
     # -- probes ----------------------------------------------------------------------
@@ -822,7 +829,9 @@ class Probe:
                 f"{table}.{read.column} is coded at width {codec_width(codec)}, "
                 f"not the served {self.dim}"
             )
-        if _model_filtered(read):
+        # under an alias label, a namespace with no rows of it reads nothing codes-first,
+        # or falls back to the base scan that the code_chunks read probes
+        if _model_filtered(read) and not read.model:
             self.check_label_mismatch(read, table)
         sets = self.read_sets(read, table)
         for read_set in sets:
@@ -842,13 +851,7 @@ class Probe:
         self.check_labels()
         self.read_codecs()
         self.check_second_labels()
-        reads = [
-            self.knowledge_limit(r) if r.name == "knowledge_scan" else r
-            for r in CODED_READS
-            if not self.args.read or r.name == self.args.read
-        ]
-        if not self.args.read or self.args.read == "code_chunks":
-            reads += self.alias_reads()
+        reads = self.served_reads()
         results: dict[Read, list[ReadSet]] = {}
         verdicts = []
         for read in reads:
@@ -876,11 +879,11 @@ class Probe:
 
 def main(argv: list[str] | None = None, ch: Any = None) -> int:
     args = parse(argv)
-    if ch is None:
-        from server.core.schema import migrate
-
-        ch = migrate.client()
     try:
+        if ch is None:  # building the client connects: a refused connection exits 2
+            from server.core.schema import migrate
+
+            ch = migrate.client()
         return Probe(ch, args).run()
     except Refused as e:
         print(f"REFUSED: {e}", flush=True)
