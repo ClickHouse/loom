@@ -13,6 +13,7 @@ import {
   adminSettingsHistory,
   adminSettingsList,
   type SettingChange,
+  type SettingChanged,
   type SettingRow,
   type SettingWarning,
 } from "../../api";
@@ -265,9 +266,14 @@ function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () 
   // focus then goes to the list itself.
   const [focusNext, setFocusNext] = useState<{ id: string; after?: SettingRow[] } | null>(null);
   // The warnings of each setting's last change here, by name: shown under its row until
-  // the row is changed again or undone. Not stored: leaving the page drops them.
-  const [warnings, setWarnings] = useState<Record<string, SettingWarning[]>>({});
-  const warned = (name: string, found: SettingWarning[]) => setWarnings((all) => ({ ...all, [name]: found }));
+  // the row is changed again or undone. Not stored: leaving the page drops them. Each
+  // keeps the value its change stored: an Undo sends that as `expected`, because the
+  // listed row is the value before the change until the list is read again.
+  const [warnings, setWarnings] = useState<Record<string, { found: SettingWarning[]; stored: SettingRow["value"] }>>(
+    {},
+  );
+  const warned = (name: string, after: SettingChanged) =>
+    setWarnings((all) => ({ ...all, [name]: { found: after.warnings, stored: after.setting.value } }));
   useEffect(() => {
     if (!focusNext || rows === focusNext.after) return;
     const el = document.getElementById(focusNext.id) ?? document.getElementById("settings-list");
@@ -284,7 +290,7 @@ function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () 
     try {
       const after = await adminSettingSet(row.name, parsed(draft, row), expected);
       toast(`${row.name} is ${shown(after.setting.value)} on every replica within seconds`, "ok");
-      warned(row.name, after.warnings);
+      warned(row.name, after);
       close(row.name, true);
       onChanged();
     } catch (e) {
@@ -304,7 +310,7 @@ function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () 
       return;
     try {
       const after = await adminSettingReset(row.name, row.value);
-      warned(row.name, after.warnings);
+      warned(row.name, after);
       setFocusNext({ id: controlId("change", row.name), after: rows });
       onChanged();
     } catch (e) {
@@ -313,13 +319,13 @@ function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () 
   };
   // Takes a warned change back: the value before it when that was an override, else a
   // reset. A refusal (the value moved since) keeps the notice.
-  const undo = async (row: SettingRow, w: SettingWarning) => {
+  const undo = async (row: SettingRow, w: SettingWarning, stored: SettingRow["value"]) => {
     setBusy(true);
     try {
       const after = undoIsReset(w)
-        ? await adminSettingReset(row.name, row.value)
-        : await adminSettingSet(row.name, w.previous, row.value);
-      warned(row.name, after.warnings);
+        ? await adminSettingReset(row.name, stored)
+        : await adminSettingSet(row.name, w.previous, stored);
+      warned(row.name, after);
       setFocusNext({ id: controlId("change", row.name), after: rows });
       onChanged();
     } catch (e) {
@@ -348,8 +354,13 @@ function SettingsTable({ rows, onChanged }: { rows: SettingRow[]; onChanged: () 
                   {r.live && <Badge text="Live" state="info" size="sm" />}
                 </div>
                 {r.description && <div className="text-xs text-text-muted mt-0.5 max-w-xl">{r.description}</div>}
-                {(warnings[r.name] ?? []).map((w) => (
-                  <ChangeWarning key={w.code} warning={w} busy={busy} onUndo={() => void undo(r, w)} />
+                {(warnings[r.name]?.found ?? []).map((w) => (
+                  <ChangeWarning
+                    key={w.code}
+                    warning={w}
+                    busy={busy}
+                    onUndo={() => void undo(r, w, warnings[r.name]?.stored)}
+                  />
                 ))}
               </div>
             ),

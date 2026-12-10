@@ -360,3 +360,22 @@ def test_the_gap_falls_back_to_the_schedule() -> None:
     assert schedule.shown({}, interval=FULL, **at)["verified_gap_seconds"] == FULL
     kept = schedule.shown({"verified_gap_s": 7200}, interval=FULL, **at)
     assert kept["verified_gap_seconds"] == 7200
+
+
+def test_a_turn_that_goes_on_with_a_partial_listing_keeps_the_longer_gap() -> None:
+    """Fails when the short turn that goes on with a partial listing replaces the gap the
+    pass began with, so a source with one pass a week reads as verified every few
+    minutes; or when the first turn of the next pass does not replace it."""
+    week = 7 * 86_400
+    first = _ended({}, now=NOW - timedelta(seconds=week))
+    partial = _ended(first, listing="partial")
+    assert partial["verified_gap_s"] == week and partial["turn_partial"] is True
+    later = NOW + timedelta(minutes=5)
+    rest = _ended(partial, now=later, claimed_at=later)
+    assert rest["verified_gap_s"] == week and rest["turn_partial"] is False
+    # A partial listing that goes on over two more turns keeps it too.
+    still = _ended(partial, listing="partial", now=later, claimed_at=later)
+    assert still["verified_gap_s"] == week
+    # The next pass starts a day later: its own gap replaces the week.
+    day = later + timedelta(days=1)
+    assert _ended(rest, now=day, claimed_at=day)["verified_gap_s"] == 86_400

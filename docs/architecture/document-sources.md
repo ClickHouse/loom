@@ -708,8 +708,10 @@ The same block says whether the source's own rhythm is slower than a bound:
 The gap is one number in the source's sync state (`verified_gap_s`), written by the commit
 that ends a turn without an error, as the whole seconds since the verified time it
 replaces. A first verified turn has no earlier time and writes none, so the source is
-judged by its schedule until its second. A turn that ends with an error moves neither the
-verified time nor the gap. One long outage therefore flags the source until its next
+judged by its schedule until its second. A turn that goes on with a partial listing is
+due at once and belongs to the same pass over the source, so it keeps the gap that pass
+began with when that is the longer, and the first turn of the next pass replaces it. A
+turn that ends with an error moves neither the verified time nor the gap. One long outage therefore flags the source until its next
 verified turn, which is what its copies went through. `delete` outranks `withhold`, a gap
 equal to a bound is not flagged, and both bounds are read on every call, so a changed
 bound moves the flag on the next request. The flag reports a schedule and decides nothing

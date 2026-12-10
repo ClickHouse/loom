@@ -179,14 +179,15 @@ describe("DeploymentSettings", () => {
     more: 3,
   };
 
-  /** The page after a change of the bound to an hour that answered `warning`. */
-  async function warnedChange(warning: SettingWarning) {
+  /** The page after a change of the bound to an hour that answered `warning`; the list
+   *  read after it answers `listed`. */
+  async function warnedChange(warning: SettingWarning, listed = 3600) {
     api.adminSettingsList.mockResolvedValue([bound({ value: 7200, source: "override" })]);
     api.adminSettingSet.mockResolvedValue({ setting: bound({ value: 3600, source: "override" }), warnings: [warning] });
     render(<DeploymentSettings />);
     fireEvent.click(await screen.findByRole("button", { name: `Change ${BOUND}` }));
     fireEvent.change(screen.getByLabelText(`New value for ${BOUND}`), { target: { value: "3600" } });
-    api.adminSettingsList.mockResolvedValue([bound({ value: 3600, source: "override" })]);
+    api.adminSettingsList.mockResolvedValue([bound({ value: listed, source: "override" })]);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
     });
@@ -222,6 +223,17 @@ describe("DeploymentSettings", () => {
     expect(api.adminSettingReset).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
     await waitFor(() => expect(api.adminSettingsList).toHaveBeenCalledTimes(3));
+  });
+
+  // Fails when Undo sends the row the list shows as the value in force: a list that has
+  // not yet answered the change still shows the value before it, and the server refuses
+  // a write that expects that value.
+  it("undo expects the value its change stored", async () => {
+    await warnedChange({ ...WARNING, previous: 7200, previous_source: "override" }, 7200);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: `Undo the change of ${BOUND}` }));
+    });
+    expect(api.adminSettingSet).toHaveBeenLastCalledWith(BOUND, 7200, 3600);
   });
 
   // Fails when Undo of a change whose value before was the default writes that value as
