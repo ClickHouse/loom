@@ -311,7 +311,7 @@ async def test_a_source_outside_the_callers_scope_reads_the_same_as_a_deleted_on
     assert sorted(narrowed) == ["names_mine", "names_nothing", "names_theirs"]
     assert narrowed["names_theirs"]["source"] == narrowed["names_nothing"]["source"]
     assert narrowed["names_theirs"]["source"] == {"source_class": "extracted", **_UNAVAILABLE}
-    # No conversation op serves a narrowed token, so its own user's thread reads the same.
+    # No op that opens a thread serves a narrowed token, so its own user's thread reads the same.
     assert narrowed["names_mine"]["source"] == narrowed["names_nothing"]["source"]
     asked = {"agent": "release-bot", "user_id": "u-1", "memory_key": "names_mine"}
     assert (await desk.call("memory.provenance", asked))["thread_exists"] is True
