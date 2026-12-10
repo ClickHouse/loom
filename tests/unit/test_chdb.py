@@ -889,13 +889,26 @@ class _LiteReads:
         return rows[0] if rows else None
 
 
+class _Recorded:
+    """Records the statement a store read sends, and answers no row."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        self.calls.append((sql, dict(params or {})))
+        return []
+
+
 @_REAL_ENGINE
 async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
     engine: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Loom Lite runs the walk of the entity extractor over loom.memory with the engine's
-    client: every unentitied key of three orgs is queued once, a slice at a time, and the
-    slice end's range prunes the primary index there too."""
+    client: every unentitied key of three orgs is queued once, a slice at a time; a walk
+    resumed from a stored count finds its key again; and the slice range prunes the
+    primary index there too, on loom.memory_embeddings as well, whose sort key puts scope
+    and model before the memory key."""
     from server.memory import store as memory_repo
     from server.memory.domain.repair_walk import KeySlice
     from server.memory.store import entities, key_slices
@@ -931,9 +944,13 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
         async def keys(**kw: Any) -> list[dict[str, Any]]:
             return await entities.find_unentitied_keys(ch=client, **kw)
 
+        async def passed(*args: Any) -> int:
+            return await key_slices.agent_keys_through(*args, ch=client)
+
         monkeypatch.setattr(memory_repo, "next_memory_org", next_org)
         monkeypatch.setattr(memory_repo, "slice_end", slice_end)
         monkeypatch.setattr(memory_repo, "find_unentitied_keys", keys)
+        monkeypatch.setattr(memory_repo, "agent_keys_through", passed)
         monkeypatch.setattr(entity_extractor.settings, "repair_slice_rows", 70)
         queued: list[tuple[str, str]] = []
         cursor, steps = "", 0
@@ -953,6 +970,19 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
         expected = [(f"o{n % 3}", f"{n:04}") for n in range(0, 600, 10)]
         assert sorted(queued) == sorted(expected)
         assert steps == 3 * 3 + 1  # 200 rows an org: slices of 70, 70 and 60; then the end
+        # o1 holds the keys of n % 3 == 1: its 70th is 1 + 3 * 69
+        assert await key_slices.agent_key_at("o1", "n", "a", 70, ch=client) == (
+            "n",
+            "a",
+            "-",
+            "-",
+            "0208",
+        )
+        assert (
+            await key_slices.agent_keys_through("o1", None, ("n", "a", "-", "-", "0208"), ch=client)
+            == 70
+        )
+        assert await key_slices.agent_key_at("o1", "n", "a", 201, ch=client) is None
 
         params: dict[str, Any] = {}
         where = key_slices.slice_where(
@@ -968,6 +998,37 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
             next(x for x in granules if x.startswith("Granules:")).split()[1].split("/")
         )
         assert int(selected) < int(total) / 3, lines  # within one org's third of the table
+
+        # Two models' vectors of every key of o1, sorted by scope and model before the key:
+        # a slice of a tenth of the org's keys reads about a tenth of its granules.
+        await client.execute(
+            "CREATE TABLE loom.memory_embeddings (org String, namespace String, agent String, "
+            "user_id String, session_id String, scope String, embedding_model String, "
+            "memory_key String, version UInt64, tombstoned_at Nullable(DateTime64(3))) "
+            "ENGINE = ReplacingMergeTree(version) ORDER BY (org, namespace, agent, user_id, "
+            "session_id, scope, embedding_model, memory_key) SETTINGS index_granularity = 16"
+        )
+        await client.execute(
+            "INSERT INTO loom.memory_embeddings SELECT org, namespace, agent, user_id, "
+            "session_id, 'private', model, memory_key, 1, NULL FROM loom.memory "
+            "ARRAY JOIN ['m1', 'm2'] AS model WHERE org = 'o1'"
+        )
+        recording = _Recorded()
+        await memory_repo.find_orphans_in_slice(
+            batch_size=10,
+            key_slice=KeySlice("o1", ("n", "a", "-", "-", "0100"), ("n", "a", "-", "-", "0160")),
+            ch=recording,
+        )
+        sql, params = recording.calls[0]
+        plan = await client.query_all(f"EXPLAIN indexes = 1 {sql}", params)
+        lines = [str(next(iter(r.values()))).strip(" │├└─") for r in plan]
+        embeddings = lines[lines.index("ReadFromMergeTree (loom.memory_embeddings)") :]
+        granules = embeddings[embeddings.index("PrimaryKey") :]
+        selected, total = (
+            next(x for x in granules if x.startswith("Granules:")).split()[1].split("/")
+        )
+        assert int(selected) < int(total) / 3, lines
     finally:
+        await client.execute("DROP TABLE IF EXISTS loom.memory_embeddings SYNC")
         await client.execute("DROP TABLE IF EXISTS loom.memory SYNC")
         client.client.close()

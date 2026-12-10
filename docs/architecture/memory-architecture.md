@@ -187,70 +187,74 @@ helper checks batch cardinality, width and finite values before a write consumes
 An embedding provider implements both methods in the `Embedder` protocol; writes never
 substitute a query vector when a document batch is malformed or unavailable.
 
-**Embedding stubs.** `memory.set` embeds before it inserts, so an embed failure fails
-the call and writes nothing. Writers that store a memory without its vector
-(`memory.promote` on an embed failure, `namespace.rollback`, `memory.copy_to`,
-`memory.cross_promote`, a copy rule's run, `namespace.restore`) write a stub in the same
-call: `embedding_dim = 0` and a zero vector. Under the Postgres authority a restore
-batch its request did not publish is queued by the delivery worker when it publishes the
-batch. The orphan scan of `embedding_worker`
-queues a memory whose key holds no live embedding row, such as a write that stopped
-before its stub, once the memory is older than `orphan_vector_reconcile_grace_seconds`:
-a younger one may be a write between its memory insert and its embedding insert, and a
-stub over that writer's vector would be filled without the write's conflict mark.
-Among the memories created in the last `embedding_worker_orphan_recent_seconds` the scan
-also queues one whose key holds live embedding rows, none of them the memory's text
-under the served model (a copy over a key that held a vector, whose stub write failed):
-the statement compares the head's content hash with the hash on the served row. The scan
-queues a stub and retires nothing, and a `high` row, a type that is never embedded and
-an empty value get none. Its walk over every memory ([repair walks](#repair-walks))
-joins on the key alone, so a
-vector of other text under a memory created before that window stays until the key is
-written again or `memory.reindex` runs with `force`. So does every such vector when no
-pass reads the window (`embedding_worker_orphan_recent_seconds` at 0) or the window is
-at or below the grace.
-Observation rows are `episodic` and
-are never embedded. `embedding_worker` fills a stub at the stub's version plus one, so a
-later real write still wins. The fill stores and embeds the texts `memory.set` builds
-from the type, value and key of the stub's head, which the pass reads in one keyed
-statement for its batch: the clipped excerpt, its vector (a procedure's situation, not
-its JSON) and the key-axis vector, embedded in the provider call of the excerpts. A
-shared stub and a profile section's stub are embedded by their own text, and so is a
-stub whose head a lagging read misses or returns at other content; the insert admits
-such a fill only while the head holds the stub's content. A filled row that holds other
-text keeps it until its key is written again or `memory.reindex` runs with `force`; one
-with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
-failing accrues `embed_attempts` and is
-marked `embed_failed_at` so it cannot stall the batch. Every vector leg filters
-`embedding_dim > 0`.
+**Embedding stubs.** `memory.set` embeds before it inserts, so an embed failure fails the
+call and writes nothing. Writers that store a memory without its vector (`memory.promote` on
+an embed failure, `namespace.rollback`, `memory.copy_to`, `memory.cross_promote`, a copy
+rule's run, `namespace.restore`) write a stub in the same call: `embedding_dim = 0` and a
+zero vector. Under the Postgres authority a restore batch its request did not publish is
+queued by the delivery worker when it publishes the batch. The orphan scan of
+`embedding_worker` queues a memory whose key holds no live embedding row, such as a write
+that stopped before its stub, once the memory is older than
+`orphan_vector_reconcile_grace_seconds`: a younger one may be a write between its memory
+insert and its embedding insert, and a stub over that writer's vector would be filled
+without the write's conflict mark. Among the memories created in the last
+`embedding_worker_orphan_recent_seconds` the scan also queues one whose key holds live
+embedding rows, none of them the memory's text under the served model (a copy over a key
+that held a vector, whose stub write failed): the statement compares the head's content hash
+with the hash on the served row. The scan queues a stub and retires nothing, and a `high`
+row, a type that is never embedded and an empty value get none. Its walk over every memory
+([repair walks](#repair-walks)) joins on the key alone, so a vector of other text under a
+memory created before that window stays until the key is written again or `memory.reindex`
+runs with `force`. So does every such vector when no pass reads the window
+(`embedding_worker_orphan_recent_seconds` at 0) or the window is at or below the grace.
+Observation rows are `episodic` and are never embedded. `embedding_worker` fills a stub at
+the stub's version plus one, so a later real write still wins. The fill stores and embeds
+the texts `memory.set` builds from the type, value and key of the stub's head, which the
+pass reads in one keyed statement for its batch: the clipped excerpt, its vector (a
+procedure's situation, not its JSON) and the key-axis vector, embedded in the provider call
+of the excerpts. A shared stub and a profile section's stub are embedded by their own text,
+and so is a stub whose head a lagging read misses or returns at other content; the insert
+admits such a fill only while the head holds the stub's content. A filled row that holds
+other text keeps it until its key is written again or `memory.reindex` runs with `force`;
+one with no key-axis vector is also given it by `loom reembed --key-only`. A row that keeps
+failing accrues `embed_attempts` and is marked `embed_failed_at` so it cannot stall the
+batch. Every vector leg filters `embedding_dim > 0`.
 
 ### Repair walks
 
-The orphan scan of `embedding_worker` and the backlog read of `entity_extractor` find
-the older memories by walking `loom.memory` one org at a time, in slices of
-`repair_slice_rows` rows (50,000) of its sort key, one slice a pass
-(`server/memory/workers/repair_walk.py`). The next org is the first above the last one in
-the table's order, taken only when the org registry admits it: on a cell an org whose
-row is active, off a cell every org that holds rows. An org it does not admit is passed,
-and so is an org whose model calls are switched off for the entity walk. A slice's end is
-the key `repair_slice_rows` rows on, read without `FINAL`, and the repair statements
-name the slice's org and key range written out column by column, which the primary
-index prunes (a tuple comparison is not pruned). The embedding worker reads the slice's
-orphans every pass; the entity extractor queues the slice's unentitied keys when its
-backlog queue is empty and moves past the slice once the queue drains. A read that
-returns a full batch stops at its last key, and the next step starts after it.
+The orphan scan of `embedding_worker` and the backlog read of `entity_extractor` find the
+older memories by walking `loom.memory` one org at a time, in slices of `repair_slice_rows`
+rows (50,000) of its sort key, one slice a pass (`server/memory/workers/repair_walk.py`).
+The next org is the first above the last one in the table's order, taken only when the org
+registry admits it: on a cell an org whose row is active, off a cell every org that holds
+rows. An org it does not admit is passed, and so is an org whose model calls are switched
+off for the entity walk; each org passed costs one read of the next org. A slice's end is
+the key `repair_slice_rows` rows on, read without `FINAL`, and the repair statements name
+the slice's org and key range written out column by column, which the primary index prunes
+(a tuple comparison is not pruned). `loom.memory_embeddings` sorts scope and model before
+the memory key, so there the index prunes to the slice's keys under each scope and model.
+The embedding worker reads the slice's orphans every pass. The entity extractor queues the
+slice's unentitied keys when its backlog queue is empty and moves past the slice once the
+queue drains; when a key was left for another attempt (an LLM error, an unparseable reply, a
+failed read), it reads the slice again instead, up to `memory_entity_extract_parse_fail_max`
+reads, so one failing key cannot hold the walk. A key held by its org or namespace (over its
+cost cap, switched off, not active) waits for the next walk. A read that returns a full
+batch stops at its last key, and the next step starts after it.
 
-Each worker keeps its own cursor in `loom.worker_status`: the walk's start and its org
-and agent, never a user or a memory key, so the cursor holds nothing an erasure of a
-user would have to remove. The process keeps the exact key it reached and goes on from
-it while the stored cursor is the one it left; a process that resumes from the stored
-cursor (a restart, a lease move) reads the agent's slices from the start again, which
-repeats work and skips no key. A cursor it cannot read starts a new walk with a warning.
-When no org follows, the walk ends, and the next starts once
-`repair_walk_interval_seconds` (1800) have passed since it began: a small table is read
-once an interval, and a walk longer than that starts the next at once. The gauge
-`loom.repair.walk_age_seconds{worker}` reports the age of the current walk, or of the
-last one while the next waits.
+Each worker keeps its own cursor in `loom.worker_status`: the walk's start, its org, and its
+namespace and agent with the count of the agent's distinct keys it has passed, never a user
+or a memory key, so the cursor holds nothing an erasure of a user would have to remove. The
+process keeps the exact key it reached and goes on from it while the stored cursor is the
+one it left. A process that resumes from the stored cursor (a restart, a lease move) finds
+its key again as the agent's key at that count, reading the agent's keys up to it once, so
+an agent larger than a few slices is not walked from its start on every restart. Keys
+written into the agent before the position since then make it read some keys twice; keys
+removed before it (an erasure) move it past as many keys, which the next walk reads. A
+cursor it cannot read starts a new walk with a warning. When no org follows, the walk ends,
+and the next starts once `repair_walk_interval_seconds` (1800) have passed since it began: a
+small table is read once an interval, and a walk longer than that starts the next at once.
+The gauge `loom.repair.walk_age_seconds{worker}` reports the age of the current walk, or of
+the last one while the next waits.
 
 ## The conflict resolver
 

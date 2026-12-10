@@ -45,43 +45,53 @@ class KeySlice:
 class Position:
     """A walk that began at `started` (Unix seconds) and has finished every key up to
     `key` in `org`, or the whole of `org` when `key` is None; every org, the walk ended,
-    when `org` is None."""
+    when `org` is None. `passed` counts the distinct keys of the key's agent (its
+    namespace and agent) up to and including `key`."""
 
     started: int
     org: str | None
     key: Key | None = None
+    passed: int = 0
 
 
 def cursor_text(position: Position | None) -> str:
-    """The cursor as the status row stores it: `[started, org, namespace, agent]` while
-    the walk is inside an org, `[started, org]` once the org is finished, `[started]` once
-    the walk ended, and `[]` for no walk. It names the agent of the position and never its
-    user, session or memory key, which would outlive an erasure of that user: a pass that
-    resumes from it reads that agent's keys from the start again."""
+    """The cursor as the status row stores it: `[started, org, namespace, agent, passed]`
+    while the walk is inside an org, `[started, org]` once the org is finished, `[started]`
+    once the walk ended, and `[]` for no walk. It never names a user, session or memory
+    key, which would outlive an erasure of that user: a pass that resumes from it finds
+    its key again as the agent's `passed`-th."""
     if position is None:
         return "[]"
     parts: list[object] = [position.started]
     if position.org is not None:
         parts.append(position.org)
     if position.key is not None:
-        parts += position.key[:2]
+        parts += [*position.key[:2], position.passed]
     return json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
 
 
 def parse_cursor(text: str) -> Position | None:
-    """The position `text` stores; None for no walk (`''` or `[]`). An agent cursor
-    resumes after the key with that namespace and agent and an empty user, session and
-    memory key, which sorts before every key of the agent. Raises ValueError for a text
-    `cursor_text` did not write, such as one cut short."""
+    """The position `text` stores; None for no walk (`''` or `[]`). Inside an org, the key
+    is the agent's with an empty user, session and memory key, which sorts before every
+    key of the agent, until the walk finds the agent's `passed`-th key. Raises ValueError
+    for a text `cursor_text` did not write, such as one cut short."""
     if text in ("", "[]"):
         return None
     parts = json.loads(text)
-    if not isinstance(parts, list) or len(parts) not in (1, 2, 4):
+    if not isinstance(parts, list) or len(parts) not in (1, 2, 5):
         raise ValueError(f"not a repair walk cursor: {text[:80]!r}")
     started, *names = parts
-    if type(started) is not int or not all(isinstance(p, str) for p in names):
+    passed = names.pop() if len(names) == 4 else 0
+    if (
+        type(started) is not int
+        or type(passed) is not int
+        or passed < 0
+        or not all(isinstance(p, str) for p in names)
+    ):
         raise ValueError(f"not a repair walk cursor: {text[:80]!r}")
     if not names:
         return Position(started, None)
     org, *agent = names
-    return Position(started, org, (agent[0], agent[1], "", "", "") if agent else None)
+    if not agent:
+        return Position(started, org)
+    return Position(started, org, (agent[0], agent[1], "", "", ""), passed)

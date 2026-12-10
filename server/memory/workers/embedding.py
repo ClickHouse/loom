@@ -497,19 +497,20 @@ async def _queue_orphans(
         org_filter=cfg.org_filter,
         namespace_filter=cfg.namespace_filter,
     )
-    scan = None
+    stopped_at = None
     if step is not None:
         scan = await memory_repo.find_orphans_in_slice(
             batch_size=cfg.batch_size,
             key_slice=step.key_slice,
             namespace_filter=cfg.namespace_filter,
         )
+        stopped_at = scan.stopped_at
         seen = {memory_repo.identity_key(o) for o in orphans}
         orphans += [h for h in scan.heads if memory_repo.identity_key(h) not in seen]
     orphans = [o for o in orphans if org_registry.takes_work(o["org"], refused)]
     queued = await memory_repo.queue_heads_for_embedding(orphans, embedding_model=model)
-    if step is not None and scan is not None:
-        _walk.finish(step, stopped_at=scan.stopped_at)
+    if step is not None:
+        await _walk.finish(step, stopped_at=stopped_at)
     return queued
 
 

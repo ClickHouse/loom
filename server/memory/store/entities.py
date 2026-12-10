@@ -46,13 +46,12 @@ async def find_unentitied_keys(
     exclude_orgs: frozenset[str],
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Phase one of the entity extractor's candidate read:
-    the identity keys of live memories whose entities[] is still empty,
-    newest first — the same argMax aggregate the worker runs, without
-    the `value` column (70% of a whole-table read that returned keys).
-    `since_seconds` narrows it to memories created in that window (the
-    worker's every pass). `key_slice` narrows it to one slice of an org's keys and
-    returns them in key order (a step of the worker's walk over the older memories)."""
+    """Phase one of the entity extractor's candidate read: the identity keys of live
+    memories whose entities[] is still empty, by the same argMax aggregate the worker
+    runs, without the `value` column (70% of a whole-table read that returned keys).
+    `since_seconds` narrows it to memories created in that window, newest first (the
+    worker's every pass). `key_slice` narrows it to one slice of an org's keys, in key
+    order (a step of the worker's walk over the older memories)."""
     ch = ch or _default_client()
     extra_where = ""
     params: dict[str, Any] = {"lim": int(batch_size)}
@@ -68,7 +67,7 @@ async def find_unentitied_keys(
         extra_where += " AND m.created_at > now() - toIntervalSecond({since_s:UInt32})"
         params["since_s"] = int(since_seconds)
     # A slice is read whole, in key order, with no share per namespace: the walk moves
-    # past every key of the slice once its keys are queued, so a cap would drop keys.
+    # past every key of the slice once the queue has drained, so a cap would drop keys.
     order = "argMax(m.created_at, version) DESC"
     if key_slice is not None:
         extra_where += slice_where(key_slice, params, alias="m.")

@@ -96,14 +96,12 @@ async def test_a_slice_joins_on_the_identity_within_the_slice_on_both_sides() ->
     right = sql.split("LEFT ANTI JOIN (", 1)[1].split(") AS e", 1)[0]
     assert "embedding_model" not in right
     assert " AND org = {slice_org:String}" in right and "m.org = {slice_org:String}" in sql
-    # the embedding side by the first four key columns, both ends included
+    # both sides by all five columns, above `after` and up to `upto`: the embedding side
+    # sorts scope and model before the memory key, and the index still prunes a slice's
+    # edge groups by the memory key within each scope and model
     assert "(namespace > {slice_after_0:String} OR (namespace = {slice_after_0:String}" in right
-    assert "session_id >= {slice_after_3:String}" in right
-    assert (
-        "session_id <= {slice_upto_3:String}" in right
-        and "memory_key" not in right.split("WHERE")[1]
-    )
-    # the memory side by all five, above `after` and up to `upto`
+    assert "memory_key > {slice_after_4:String}" in right
+    assert "memory_key <= {slice_upto_4:String}" in right
     left = sql.split(") AS e", 1)[1]
     assert "m.memory_key > {slice_after_4:String}" in left
     assert "m.memory_key <= {slice_upto_4:String}" in left

@@ -41,6 +41,13 @@ class _Table:
         keys = [r[1:] for r in self.rows if r[0] == org and (after is None or r[1:] > after)]
         return keys[rows - 1] if len(keys) >= rows else None
 
+    async def agent_keys_through(self, org: str, after: Any, upto: Any, **_: Any) -> int:
+        return len([r for r in self.keys_in(KeySlice(org, after, upto)) if r[1:3] == upto[:2]])
+
+    async def agent_key_at(self, org: str, ns: str, agent: str, passed: int, **_: Any) -> Any:
+        keys = [r[1:] for r in self.rows if r[:3] == (org, ns, agent)]
+        return keys[passed - 1] if len(keys) >= passed else None
+
     def keys_in(self, s: KeySlice) -> list[Row]:
         return [
             r
@@ -55,11 +62,15 @@ def _rows(org: str, n: int, *, agent: str = "a", key: str = "k") -> list[Row]:
     return [(org, "n", agent, "-", "-", f"{key}{i:03}") for i in range(n)]
 
 
+def _use(monkeypatch: pytest.MonkeyPatch, t: _Table) -> None:
+    for name in ("next_memory_org", "slice_end", "agent_keys_through", "agent_key_at"):
+        monkeypatch.setattr(memory_repo, name, getattr(t, name))
+
+
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
     t = _Table(_rows("o1", 10) + _rows("o2", 7, agent="b") + _rows("o3", 15))
-    monkeypatch.setattr(memory_repo, "next_memory_org", t.next_memory_org)
-    monkeypatch.setattr(memory_repo, "slice_end", t.slice_end)
+    _use(monkeypatch, t)
     monkeypatch.setattr(settings, "repair_slice_rows", 7)
     return t
 
@@ -70,7 +81,7 @@ async def _step(walk: repair_walk.Walk, table: _Table, seen: list[Row]) -> bool:
     if step is None:
         return False
     seen += table.keys_in(step.key_slice)
-    walk.finish(step)
+    await walk.finish(step)
     return True
 
 
@@ -107,28 +118,48 @@ async def test_a_walk_reads_every_key_once_then_the_next_starts_over(
 
 
 @pytest.mark.asyncio
-async def test_after_a_lease_move_the_walk_resumes_at_the_stored_agent(
+async def test_after_a_lease_move_the_walk_resumes_at_the_key_after_the_stored_one(
     table: _Table,
 ) -> None:
     passes, seen = Passes("w"), []
     walk = repair_walk.Walk("w")
-    for _ in range(3):  # o1 whole, then o2's first slice
+    for _ in range(5):  # o1 whole, o2 whole, then o3's first slice
         await passes.run(lambda: _step(walk, table, seen))
-    assert json.loads(passes.cursor)[1:] == ["o2", "n", "b"]
-    # Another process (no module state) resumes from the stored cursor: the start of
-    # the agent, read again, and nothing before it.
+    assert json.loads(passes.cursor)[1:] == ["o3", "n", "a", 7]
+    # Another process (no module state) resumes from the stored cursor: the agent's
+    # eighth key on, and nothing before it.
     again: list[Row] = []
     await _walk_to_end(repair_walk.Walk("w"), table, passes, again)
-    assert again == [r for r in table.rows if r[0] >= "o2"]
+    assert again == [r for r in table.rows if r[0] == "o3"][7:]
 
 
-def _after(row: Row, p: Position) -> bool:
-    """Whether the walk still owes `row` after position `p`."""
+@pytest.mark.asyncio
+async def test_a_resumed_walk_reads_again_rather_than_skip_when_the_agent_changed(
+    table: _Table,
+) -> None:
+    """Keys written before the position since it was stored are read twice; an agent
+    that holds fewer keys than the count now is read from its first key."""
+    stored = '[1000,"o3","n","a",7]'
+    table.rows = sorted([*table.rows, ("o3", "n", "a", "-", "-", "a-new")])
+    again: list[Row] = []
+    await _walk_to_end(repair_walk.Walk("w"), table, Passes("w", cursor=stored), again)
+    o3 = [r for r in table.rows if r[0] == "o3"]
+    assert again == o3[7:] and again[0] == ("o3", "n", "a", "-", "-", "k006")
+    gone: list[Row] = []
+    shrunk = '[1000,"o3","n","a",99]'
+    await _walk_to_end(repair_walk.Walk("w"), table, Passes("w", cursor=shrunk), gone)
+    assert gone == o3
+
+
+def _after(row: Row, p: Position, t: _Table) -> bool:
+    """Whether the walk still owes `row` after position `p` of table `t`."""
     if p.org is None:
         return False  # the walk ended
     if p.key is None:
         return row[0] > p.org
-    return (row[0], row[1:]) > (p.org, p.key)
+    agent = [r[1:] for r in t.rows if r[:3] == (p.org, *p.key[:2])]
+    key = agent[p.passed - 1] if p.passed else p.key
+    return (row[0], row[1:]) > (p.org, key)
 
 
 @pytest.mark.asyncio
@@ -142,8 +173,7 @@ async def test_a_cursor_too_long_to_store_is_never_cut_and_never_skips_a_key(
         + _rows("b", 9, agent="x" * 1024, key="y" * 1024)
         + _rows("c", 2)
     )
-    monkeypatch.setattr(memory_repo, "next_memory_org", t.next_memory_org)
-    monkeypatch.setattr(memory_repo, "slice_end", t.slice_end)
+    _use(monkeypatch, t)
     monkeypatch.setattr(settings, "repair_slice_rows", 4)
     calls: list[str] = []
     set_cursor = pass_context.set_cursor
@@ -159,7 +189,7 @@ async def test_a_cursor_too_long_to_store_is_never_cut_and_never_skips_a_key(
         again: list[Row] = []
         await _walk_to_end(repair_walk.Walk("w"), t, Passes("w", cursor=stored), again)
         p = parse_cursor(stored)
-        owed = [r for r in t.rows if p is None or _after(r, p)]
+        owed = [r for r in t.rows if p is None or _after(r, p, t)]
         assert set(again) >= set(owed), stored
 
 
@@ -221,7 +251,7 @@ async def test_an_org_passed_over_by_the_caller_is_passed(table: _Table) -> None
         if s is None:
             return False
         seen.extend(table.keys_in(s.key_slice))
-        walk.finish(s)
+        await walk.finish(s)
         return True
 
     while await passes.run(step):
@@ -238,12 +268,14 @@ async def test_a_slice_finished_early_moves_only_past_the_key_it_stopped_at(
     async def stop_at_third() -> KeySlice:
         s = await walk.next_slice()
         assert s is not None
-        walk.finish(s, stopped_at=table.rows[2][1:])
+        await walk.finish(s, stopped_at=table.rows[s.passed + 2][1:])
         return s.key_slice
 
     await passes.run(stop_at_third)
+    assert json.loads(passes.cursor)[1:] == ["o1", "n", "a", 3]
     second = await passes.run(stop_at_third)
     assert second.after == table.rows[2][1:]
+    assert json.loads(passes.cursor)[1:] == ["o1", "n", "a", 6]  # the agent's count goes on
 
 
 @pytest.mark.asyncio
@@ -258,15 +290,16 @@ async def test_the_walk_age_gauge_reports_now_less_the_walk_start(
     assert 100 <= obs.value < 110
 
 
-def test_the_cursor_names_the_org_and_agent_and_never_the_user_or_key() -> None:
-    position = Position(5, "o", ("n", "a", "user", "session", "secret-key"))
-    assert cursor_text(position) == '[5,"o","n","a"]'
-    assert parse_cursor('[5,"o","n","a"]') == Position(5, "o", ("n", "a", "", "", ""))
+def test_the_cursor_names_the_org_agent_and_count_and_never_the_user_or_key() -> None:
+    position = Position(5, "o", ("n", "a", "user", "session", "secret-key"), 12)
+    assert cursor_text(position) == '[5,"o","n","a",12]'
+    assert parse_cursor('[5,"o","n","a",12]') == Position(5, "o", ("n", "a", "", "", ""), 12)
     assert parse_cursor('[5,"o"]') == Position(5, "o")
     assert parse_cursor("[5]") == Position(5, None)  # the walk ended
     assert cursor_text(Position(5, None)) == "[5]"
     assert parse_cursor("[]") is None and parse_cursor("") is None
-    for bad in ('[5,"o"', '["5","o"]', '[5,"o","n"]', '{"past": []}'):
+    bad_texts = ('[5,"o"', '["5","o"]', '[5,"o","n"]', '[5,"o","n","a"]', '[5,"o","n","a",-1]')
+    for bad in (*bad_texts, '[5,"o","n","a","7"]', '{"past": []}'):
         with pytest.raises(ValueError):
             parse_cursor(bad)
 
@@ -296,7 +329,8 @@ async def test_every_slice_statement_names_its_org_and_a_column_by_column_range(
     await memory_repo.find_unentitied_keys(
         batch_size=10, key_slice=key_slice, ch=ch, exclude_orgs=frozenset()
     )
-    assert len(ch.calls) == 3
+    await key_slices.agent_keys_through("o", key_slice.after, ("n", "a", "-", "-", "k9"), ch=ch)
+    assert len(ch.calls) == 4
     for sql, params in ch.calls:
         assert "org = {slice_org:String}" in sql and params["slice_org"] == "o"
         assert "(namespace, agent" not in sql and "(m.namespace, m.agent" not in sql
@@ -305,6 +339,14 @@ async def test_every_slice_statement_names_its_org_and_a_column_by_column_range(
     assert "FINAL" not in end_sql
     orphans = ch.calls[1][0]
     assert orphans.count("org = {slice_org:String}") == 2  # both sides of the join
+    # the embedding side bounds the memory key too, not only the first four columns
+    assert orphans.count("memory_key > {slice_after_4:String}") == 2
+    assert orphans.count("memory_key <= {slice_upto_4:String}") == 2
+    resume = _Recording()
+    await key_slices.agent_key_at("o", "n", "a", 7, ch=resume)
+    sql, params = resume.calls[0]
+    assert "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}" in sql
+    assert params["skip"] == 6
     next_sql = _Recording()
     await key_slices.next_memory_org("o", ch=next_sql)  # the module's: conftest fakes the export
     assert "WHERE org > {after:String} ORDER BY org LIMIT 1" in next_sql.calls[0][0]
@@ -315,7 +357,8 @@ async def test_a_pass_sends_at_most_one_bound_and_one_slice_read(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The embedding worker's passes over the whole walk: each pass reads one slice end
-    and one slice, and the pass after the last org reads neither."""
+    and one slice, and the agent's keys within that slice when the slice ends inside the
+    org; the pass after the last org reads none of them."""
     from server.memory.workers import embedding as w
 
     reads: list[str] = []
@@ -335,6 +378,11 @@ async def test_a_pass_sends_at_most_one_bound_and_one_slice_read(
         model_name = "fake"
         dim = 3
 
+    async def count(org: str, after: Any, upto: Any) -> int:
+        reads.append("count")
+        return await table.agent_keys_through(org, after, upto)
+
+    monkeypatch.setattr(memory_repo, "agent_keys_through", count)
     monkeypatch.setattr(memory_repo, "find_memories_without_embedding_rows", window)
     monkeypatch.setattr(memory_repo, "find_orphans_in_slice", orphans)
     monkeypatch.setattr(memory_repo, "slice_end", end)
@@ -346,4 +394,6 @@ async def test_a_pass_sends_at_most_one_bound_and_one_slice_read(
         reads.clear()
         await passes.run(w.run_pass)
         per_pass.append(list(reads))
-    assert per_pass == [["end", "slice"]] * 7 + [[]]
+    whole, last = ["end", "slice", "count"], ["end", "slice"]
+    # o1: 7 then 3; o2: 7 then its empty rest; o3: 7, 7 and 1
+    assert per_pass == [whole, last, whole, last, whole, whole, last, []]

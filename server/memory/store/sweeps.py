@@ -537,12 +537,11 @@ async def find_orphans_in_slice(
     those of `find_memories_without_embedding_rows`.
 
     Both sides name the slice's org and its key range, so the primary index prunes them
-    to the slice; the embedding side by the range of its first four key columns, since
-    that table sorts scope and model before the memory key."""
+    to the slice: the embedding side to the slice's keys under each scope and model."""
     ch = ch or _default_client()
     params = _orphan_params(batch_size)
     left = slice_where(key_slice, params, alias="m.")
-    right = slice_where(key_slice, params, width=4)
+    right = slice_where(key_slice, params)
     extra_where = ""
     if namespace_filter is not None:
         extra_where = " AND m.namespace = {ns_filter:String}"

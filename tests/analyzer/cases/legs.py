@@ -720,9 +720,12 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     after = (NS, AGENT, "-", "-", "k1") if c["filters"] else None
     key_slice = KeySlice(ORG, after, (NS, AGENT, "-", "-", "k9"))
     await M.find_orphans_in_slice(batch_size=10, key_slice=key_slice, namespace_filter=ns, ch=ch)
-    # the walk's reads: the next org, and the end of a slice
+    # the walk's reads: the next org, the end of a slice, the agent's keys a step passed
+    # and the key a resumed walk goes on from
     await key_slices.next_memory_org(ORG, org_filter=org, namespace_filter=ns, ch=ch)
     await M.slice_end(ORG, after, rows=50_000, namespace_filter=ns, ch=ch)
+    await key_slices.agent_keys_through(ORG, after, (NS, AGENT, "-", "-", "k9"), ch=ch)
+    await key_slices.agent_key_at(ORG, NS, AGENT, 7, ch=ch)
     # memory.reindex's read, with and without the missing-model filter
     await M.find_memories_to_reindex(
         ORG, NS, embedding_model="m", force=not c["filters"], limit=10, ch=ch

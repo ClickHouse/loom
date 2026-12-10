@@ -1,5 +1,6 @@
-"""The reads a repair walk takes its steps with: the next org that holds memories and the
-end of a slice of one org's keys, and the range predicate every slice statement carries.
+"""The reads a repair walk takes its steps with (the next org that holds memories, the end
+of a slice of one org's keys, the count of an agent's keys a step passed and the key a
+resumed walk goes on from) and the range predicate every slice statement carries.
 
 ClickHouse does not prune the primary key by a tuple comparison such as
 `(namespace, agent, user_id, session_id, memory_key) > {after}`: it reads the whole org.
@@ -16,38 +17,30 @@ from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.repair_walk import SLICE_COLUMNS, Key, KeySlice, key_of
 
 
-def _beyond(columns: Sequence[str], names: Sequence[str], op: str) -> str:
-    """`(columns) op (names)` in lexicographic order, column by column: `op` is `>`, `>=`,
-    `<` or `<=`, and only the last column takes its equality."""
+def _compare_by_column(columns: Sequence[str], names: Sequence[str], op: str) -> str:
+    """`(columns) op (names)` in lexicographic order, column by column: `op` is `>`, `<`
+    or `<=`, and only the last column takes its equality."""
     column, name = columns[0], names[0]
     if len(columns) == 1:
         return f"{column} {op} {{{name}:String}}"
-    rest = _beyond(columns[1:], names[1:], op)
+    rest = _compare_by_column(columns[1:], names[1:], op)
     return f"({column} {op[0]} {{{name}:String}} OR ({column} = {{{name}:String}} AND {rest}))"
 
 
-def slice_where(
-    key_slice: KeySlice,
-    params: dict[str, Any],
-    *,
-    alias: str = "",
-    width: int = len(SLICE_COLUMNS),
-) -> str:
+def slice_where(key_slice: KeySlice, params: dict[str, Any], *, alias: str = "") -> str:
     """` AND ...` for the rows of `key_slice` (its org, above `after`, up to `upto`), its
-    values added to `params`. With a `width` below five, the rows whose first `width` key
-    columns fall between the bounds' first `width` columns, both ends included: the
-    embedding rows of a slice, whose table sorts scope and model before the memory key."""
-    columns = [f"{alias}{c}" for c in SLICE_COLUMNS[:width]]
-    narrow = width < len(SLICE_COLUMNS)
+    values added to `params`. It also bounds `loom.memory_embeddings`, which sorts scope
+    and model between the session and the memory key: the index prunes a slice's edge
+    groups by the memory key within each scope and model."""
+    columns = [f"{alias}{c}" for c in SLICE_COLUMNS]
     sql = f" AND {alias}org = {{slice_org:String}}"
     params["slice_org"] = key_slice.org
-    bounds = (("after", key_slice.after, ">=" if narrow else ">"), ("upto", key_slice.upto, "<="))
-    for side, bound, op in bounds:
+    for side, bound, op in (("after", key_slice.after, ">"), ("upto", key_slice.upto, "<=")):
         if bound is None:
             continue
-        names = [f"slice_{side}_{i}" for i in range(width)]
-        params.update(zip(names, bound[:width], strict=True))
-        sql += f" AND {_beyond(columns, names, op)}"
+        names = [f"slice_{side}_{i}" for i in range(len(columns))]
+        params.update(zip(names, bound, strict=True))
+        sql += f" AND {_compare_by_column(columns, names, op)}"
     return sql
 
 
@@ -102,5 +95,45 @@ async def slice_end(
         LIMIT 1 OFFSET {{skip:UInt64}}
         """,
         params=params,
+    )
+    return key_of(row) if row else None
+
+
+async def agent_keys_through(
+    org: str, after: Key | None, upto: Key, *, ch: _CHClient | None = None
+) -> int:
+    """How many distinct keys of `org` above `after` up to `upto` are in the agent of
+    `upto`: what a walk step that ends at `upto` adds to its count of the agent's keys
+    passed. The read stays within the step's slice."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"agent_ns": upto[0], "agent": upto[1]}
+    where = slice_where(KeySlice(org, after, upto), params)
+    row = await ch.query_one(
+        f"""
+        SELECT uniqExact(user_id, session_id, memory_key) AS n
+        FROM loom.memory
+        WHERE namespace = {{agent_ns:String}} AND agent = {{agent:String}}{where}
+        """,
+        params=params,
+    )
+    return int(row["n"]) if row else 0
+
+
+async def agent_key_at(
+    org: str, namespace: str, agent: str, passed: int, *, ch: _CHClient | None = None
+) -> Key | None:
+    """The agent's `passed`-th distinct key in key order (`passed` > 0), where a walk that
+    resumes from a stored cursor goes on; None when the agent has fewer keys now. It reads
+    the agent's keys up to that one, once for each resume."""
+    ch = ch or _default_client()
+    row = await ch.query_one(
+        """
+        SELECT DISTINCT namespace, agent, user_id, session_id, memory_key
+        FROM loom.memory
+        WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}
+        ORDER BY user_id, session_id, memory_key
+        LIMIT 1 OFFSET {skip:UInt64}
+        """,
+        params={"org": org, "ns": namespace, "agent": agent, "skip": int(passed) - 1},
     )
     return key_of(row) if row else None

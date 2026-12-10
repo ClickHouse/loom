@@ -185,18 +185,44 @@ async def _extract(value_str: str) -> list[str] | None:
 # old; on a quiet store this is a 0.1 MB read) and then draws the rest of its batch from a
 # queue of backlog keys. When the queue is empty, one step of the walk over every memory
 # (`repair_walk`) fills it with the unentitied keys of one slice; the walk moves past the
-# slice once the queue has drained. Phase two reads type and value for exactly the keys
-# the pass will work on. Module state, like the entity heal's clock.
+# slice once the queue has drained, or reads it again when a key was left for another
+# attempt. Phase two reads type and value for exactly the keys the pass will work on.
+# Module state, like the entity heal's clock.
 _backlog_keys: deque[dict[str, Any]] = deque()
 _walk = repair_walk.Walk("entity_extractor")
-# The step whose keys the queue holds, and the key its read stopped at (None: its end).
-_queued_step: list[tuple[repair_walk.Step, Key | None]] = []
+
+
+@dataclass
+class _QueuedSlice:
+    """The walk step whose keys the backlog queue holds."""
+
+    step: repair_walk.Step
+    stopped_at: Key | None  # where its read stopped; None: at the slice's end
+    reads: int = 1
+    # A key was left for another attempt (an LLM error, an unparseable reply, a failed
+    # read): the slice is read again once the queue has drained.
+    again: bool = False
+
+
+_queued: _QueuedSlice | None = None
+
+
+def _swap_queued(new: _QueuedSlice | None) -> _QueuedSlice | None:
+    """Make `new` the queued slice; returns the one it replaces."""
+    global _queued
+    old, _queued = _queued, new
+    return old
+
+
+def _read_slice_again() -> None:
+    """Have the slice of the queued keys read again: a key was left for another attempt."""
+    if _queued is not None:
+        _queued.again = True
 
 
 def interleave_by_namespace(keys: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The backlog queue takes namespaces in turn, each one's
-    keys in the order they came (oldest first), so one large namespace cannot
-    hold the head of the queue."""
+    """The backlog queue takes namespaces in turn, each one's keys in the order they came
+    (a slice's in key order), so one large namespace cannot hold the head of the queue."""
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for k in keys:
         groups.setdefault((str(k.get("org")), str(k.get("namespace"))), []).append(k)
@@ -262,21 +288,31 @@ async def _next_candidates(cfg: EntityExtractorConfig, refused: list[str]) -> li
     except Exception as e:  # noqa: BLE001 — the backlog never costs the fresh rows their pass
         log.warning("entity_extractor: backlog read skipped this pass: %s", e)
         pass_context.note_failure(e, "backlog_scan")
+        _read_slice_again()
     return rows
 
 
 async def _fill_backlog(cfg: EntityExtractorConfig, off: frozenset[str]) -> None:
     """One step of the walk: move past the slice whose keys the queue held, then queue
-    the unentitied keys of the next slice. An org in `off` (model calls switched off, or
-    not active) is passed over. A slice with no such key is passed at once."""
+    the unentitied keys of the next slice. A slice whose keys were left for another
+    attempt is read again instead, up to `memory_entity_extract_parse_fail_max` reads, so
+    one failing key or an LLM outage cannot hold the walk. An org in `off` (model calls
+    switched off, or not active) is passed over. A slice with no such key is passed at
+    once."""
     import server.memory.store as memory_repo
 
-    while _queued_step:
-        queued, queued_stop = _queued_step.pop()
-        _walk.finish(queued, stopped_at=queued_stop)
-    step = await _walk.next_slice(
-        passed_over=off, org_filter=cfg.org_filter, namespace_filter=cfg.namespace_filter
-    )
+    queued = _swap_queued(None)
+    step = None
+    reads = 1
+    if queued is not None:
+        if queued.again and queued.reads < settings.memory_entity_extract_parse_fail_max:
+            step, reads = queued.step, queued.reads + 1
+        else:
+            await _walk.finish(queued.step, stopped_at=queued.stopped_at)
+    if step is None:
+        step = await _walk.next_slice(
+            passed_over=off, org_filter=cfg.org_filter, namespace_filter=cfg.namespace_filter
+        )
     if step is None:
         return
     limit = int(settings.repair_slice_rows)
@@ -290,10 +326,10 @@ async def _fill_backlog(cfg: EntityExtractorConfig, off: frozenset[str]) -> None
     # a read cut there goes on after its last key.
     stopped_at = key_of(keys[-1]) if len(keys) >= limit else None
     if not keys:
-        _walk.finish(step, stopped_at=stopped_at)
+        await _walk.finish(step, stopped_at=stopped_at)
         return
     _backlog_keys.extend(interleave_by_namespace(keys))
-    _queued_step.append((step, stopped_at))
+    _swap_queued(_QueuedSlice(step, stopped_at, reads))
 
 
 async def run_pass(
@@ -362,6 +398,7 @@ async def run_pass(
                 result.skipped_switched_off += 1
                 continue
             except Exception as e:  # noqa: BLE001 — one row's failure must not stop the pass
+                _read_slice_again()
                 result.failures.append(
                     f"{r['org']}/{r['namespace']}/{r['memory_key']}: {type(e).__name__}: {e}"
                 )
@@ -394,9 +431,10 @@ async def run_pass(
                     item=r["memory_key"],
                 )
                 if streak < settings.memory_entity_extract_parse_fail_max:
+                    _read_slice_again()
                     log.warning(
                         "entity_extractor: unparseable LLM reply for %s/%s/%s "
-                        "(attempt %d/%d); leaving row for next pass",
+                        "(attempt %d/%d); leaving row for another attempt",
                         r["org"],
                         r["namespace"],
                         r["memory_key"],

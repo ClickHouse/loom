@@ -6,6 +6,7 @@ emptiness re-checked) for exactly the keys the pass works on."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -152,7 +153,7 @@ async def test_a_pass_reads_fresh_rows_then_queues_one_slice_and_later_passes_dr
     # the queue ran dry: the walk moved past the first slice and read the next
     assert repo.ends == [None, ("n", "a", "u", "s", "end1")]
     assert repo.key_calls[-1]["key_slice"].after == ("n", "a", "u", "s", "end1")
-    assert passes.stored[0].endswith(',"o","n","a"]')
+    assert json.loads(passes.stored[0])[1:4] == ["o", "n", "a"]
 
 
 @pytest.mark.asyncio
@@ -170,6 +171,67 @@ async def test_an_empty_slice_moves_the_walk_and_reads_nothing_else(
     rows = await passes.run(lambda: w._next_candidates(w.EntityExtractorConfig(batch_size=2), []))
     assert [r["memory_key"] for r in rows] == ["k1"]
     assert repo.ends == [None, ("n", "a", "u", "s", "end1")]
+
+
+async def _passes_failing(
+    monkeypatch: pytest.MonkeyPatch, repo: _Repo, fails: Any, passes: int
+) -> list[Any]:
+    """`passes` entity passes over `repo` with no window, where the model call for the
+    key `fails(key, attempt)` names raises; the slice each backlog read took."""
+    import server.memory.store as memory_repo
+
+    _patch(monkeypatch, repo)
+    monkeypatch.setattr(settings, "entity_extract_recent_seconds", 0)
+    attempts: dict[str, int] = {}
+
+    async def rows(keys: list[dict[str, Any]], **kw: Any) -> list[dict[str, Any]]:
+        row = {"memory_type": "semantic", "version": 1, "content_sha256": ""}
+        return [{**k, **row, "value": k["memory_key"]} for k in keys]
+
+    async def extract(value: str) -> list[str]:
+        attempts[value] = attempts.get(value, 0) + 1
+        if fails(value, attempts[value]):
+            raise RuntimeError("provider unavailable")
+        return ["entity"]
+
+    async def apply(items: Any, **kw: Any) -> dict[str, int]:
+        return {}
+
+    async def under_cap(pairs: Any) -> dict[Any, bool]:
+        return dict.fromkeys(pairs, False)
+
+    monkeypatch.setattr(memory_repo, "read_unentitied_rows", rows)
+    monkeypatch.setattr(memory_repo, "apply_entities_batch", apply)
+    monkeypatch.setattr(w, "_extract", extract)
+    monkeypatch.setattr(w, "namespaces_over_cap", under_cap)
+    monkeypatch.setattr(w, "emit_worker_cost_event_for", lambda **kw: None)
+    monkeypatch.setattr(w, "_heal_due", lambda: False)
+    supervised = Passes("entity_extractor")
+    for _ in range(passes):
+        await supervised.run(lambda: w.run_pass(w.EntityExtractorConfig(batch_size=2)))
+    return [k["key_slice"] for k in repo.key_calls]
+
+
+@pytest.mark.asyncio
+async def test_a_key_left_after_an_llm_error_has_its_slice_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo(fresh=[], slices=[[_key(1), _key(2)], [_key(9)]])
+    read = await _passes_failing(monkeypatch, repo, lambda key, n: key == "k1" and n == 1, 3)
+    first, second = KeySlice("o", None, ("n", "a", "u", "s", "end1")), repo.ends[-1]
+    # pass 1 reads the slice and k1 fails; pass 2 reads it again; pass 3 moves on
+    assert read == [first, first, KeySlice("o", second, None)]
+
+
+@pytest.mark.asyncio
+async def test_a_key_that_keeps_failing_holds_its_slice_for_the_parse_fail_max_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "memory_entity_extract_parse_fail_max", 3)
+    repo = _Repo(fresh=[], slices=[[_key(1)], [_key(9)]])
+    read = await _passes_failing(monkeypatch, repo, lambda key, n: key == "k1", 4)
+    first = KeySlice("o", None, ("n", "a", "u", "s", "end1"))
+    assert read == [first] * 3 + [KeySlice("o", first.upto, None)]
 
 
 @pytest.mark.asyncio

@@ -98,7 +98,12 @@ from server.memory.store.inserts import (
     insert_embedding_rows,
     insert_memory_versions,
 )
-from server.memory.store.key_slices import next_memory_org, slice_end
+from server.memory.store.key_slices import (
+    agent_key_at,
+    agent_keys_through,
+    next_memory_org,
+    slice_end,
+)
 from server.memory.store.lifecycle import (
     authority_heads,
     bulk_tombstone_scope,
@@ -236,6 +241,8 @@ from server.memory.store.sweeps import (
 from server.memory.store.usage import record_usage_event
 
 __all__ = [
+    "agent_key_at",
+    "agent_keys_through",
     "_hydrate",
     "_MEMORY_FINAL_PROJECTION",
     "next_version",
