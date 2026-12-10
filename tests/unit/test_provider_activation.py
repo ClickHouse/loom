@@ -79,7 +79,7 @@ async def test_validation_uses_persisted_credentials_before_replica_refresh(
 @pytest.mark.asyncio
 async def test_a_local_embedder_is_saved_and_queues_a_rebuild(dependencies) -> None:
     # A different embedding space over stored vectors: the save queues a rebuild.
-    # The dashboard sends 384 for any local model; the model's own width is sealed.
+    # Picking the local provider sends 384 whatever model is typed.
     setup = setup_input(
         embedding={"provider": "local", "model": "local:bge-base", "dimensions": 384}
     )

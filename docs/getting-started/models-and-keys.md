@@ -92,10 +92,11 @@ image carries `local`; the first check of another local model downloads its file
 `LOOM_LOCAL_EMBEDDING_MODEL_DIR`, which must be writable. Under the Helm chart's
 read-only root filesystem that is a directory under `/app/var`, which then holds every
 local model, `local` included: each new cache volume downloads them on first use (with
-the chart's default `emptyDir`, every new pod) and needs egress to Hugging Face. To keep the released stack's `local` embedder and add a real LLM, change
-only the LLM: the embedding space is unchanged, so nothing is re-embedded. Before
-running an earlier image after saving a local embedder here, reset the model settings
-to the environment ([rollback](../operations/upgrades.md#rollback)).
+the chart's default `emptyDir`, every new pod) and needs egress to Hugging Face. To keep
+the released stack's `local` embedder and add a real LLM, change only the LLM: the
+embedding space is unchanged, so nothing is re-embedded. Before running an earlier image
+after saving a local embedder here, reset the model settings to the environment
+([rollback](../operations/upgrades.md#rollback)).
 
 For dashboard embedding changes, Loom queues that rebuild automatically and keeps
 data-plane requests paused until verification, publication and cleanup finish.
