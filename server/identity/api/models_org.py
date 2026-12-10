@@ -1,5 +1,6 @@
 """Wire models of the `org.*` operations: a platform admin's org administration, served from
-the router's org directory (docs/architecture/cells.md, "The org directory")."""
+the router's org directory, or with no router under the ClickHouse authority the
+deployment's own (docs/architecture/cells.md, "The org directory")."""
 
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ class Org(BaseModel):
         "sign-up), `backfill` (an org that existed before the directory) or `config` (an org "
         "the cell's configuration names)."
     )
-    cell: str = Field(description="The cell the org is placed on.")
+    cell: str = Field(description="The cell the org is placed on; empty with no router.")
     version: int = Field(description="The row's version, which org.update names.")
     created_at: str = Field(description="When the row was written (ISO 8601).")
     updated_at: str = Field(description="When the row last changed (ISO 8601).")
@@ -90,8 +91,9 @@ class OrgUpdateInput(BaseModel):
     remove_org_admin: str = Field(
         default="",
         max_length=320,
-        description="A subject an owner claim made org admin: revoked, and its tokens and "
-        "sessions issued before now end, so it signs in again as a writer. Empty removes none.",
+        description="A subject an owner claim made org admin: revoked, and its tokens that "
+        "carry org_admin in this org and were issued before now end, so it signs in again "
+        "as a writer. Empty removes none.",
     )
 
 

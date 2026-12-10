@@ -107,6 +107,11 @@ _cut_off: dict[str, int] = {}
 # takes the subject's own row, and a subject is revoked while either says so.
 # The snapshot holds it in `_revoked_jtis` / `_revoked_before` under that key.
 SCIM_PREFIX = "\x00scim:"
+# The removal of a subject's org admin role in one org (org.update remove_org_admin) is a
+# cutoff on ORG_ADMIN_PREFIX + "<org>/<subject>": it ends only the tokens that carry
+# org_admin in that org (`jwt._check_org_admin_kept`), never the same subject name's
+# tokens in another org. An org name holds no `/`.
+ORG_ADMIN_PREFIX = "\x00org_admin:"
 # Writes folded into the snapshot here, kept a while: every refresh lays them
 # over what it read, so neither a read already in flight nor one from a replica
 # behind drops them. One is laid back only while the read holds no newer row
@@ -168,6 +173,11 @@ def token_state_ready(loaded: bool, age_s: float, what: str) -> readiness.CheckR
 
 def readiness_check() -> readiness.CheckResult:
     return token_state_ready(loaded(), snapshot_age_seconds(), "revocation snapshot")
+
+
+def org_admin_key(org: str, subject: str) -> str:
+    """The key whose cutoff ends `subject`'s org_admin tokens in `org`."""
+    return f"{ORG_ADMIN_PREFIX}{org}/{subject}"
 
 
 def revoked_outright_any_case(subject: str) -> bool:

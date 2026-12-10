@@ -160,6 +160,8 @@ _DATA_TABLES = frozenset(
         "loom.namespaces",
         "loom.oauth_state",
         "loom.operator_edges",
+        "loom.org_admins",
+        "loom.org_directory",
         "loom.org_model_calls",
         "loom.org_retention",
         "loom.policy_decisions",

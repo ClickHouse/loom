@@ -514,6 +514,8 @@ def verify_token(token: str, *, secret: str | None = None) -> AuthInfo:
         raise TokenError("claim 'sub' may not contain a NUL character")
     if is_reserved_subject(str(decoded["sub"])):
         raise TokenError(f"claim 'sub': {RESERVED_SUBJECT}")
+    if Role.ORG_ADMIN in roles and org not in ("", "*"):
+        _check_org_admin_kept(decoded, org)
     exp = decoded.get("exp")
 
     return AuthInfo(
@@ -745,6 +747,25 @@ def _check_not_revoked(decoded: dict[str, Any]) -> None:
     chain = zip(_str_list(decoded, "parent_subjects"), parent_iats, strict=True)
     if any(is_revoked(sub, issued_at=iat) for sub, iat in chain):
         raise TokenError("a parent of this token is revoked", reason="revoked")
+
+
+def _check_org_admin_kept(decoded: dict[str, Any], org: str) -> None:
+    """Refuse a token carrying org_admin in `org` that was issued to its subject, its
+    creator or a parent before org.update removed that subject's org admin role in `org`
+    (`revocation.org_admin_key`), each judged by its iat as `_check_not_revoked` judges
+    it. The same subject name in another org is another account, untouched."""
+    from server.auth.revocation import is_revoked, org_admin_key
+
+    issued_at = _iat_of(decoded)
+    parent_iats = _parent_iats(decoded)
+    oldest = min([*parent_iats, issued_at]) if issued_at is not None else None
+    held = [
+        (str(decoded["sub"]), issued_at),
+        (_creator_claim(decoded), oldest),
+        *zip(_str_list(decoded, "parent_subjects"), parent_iats, strict=True),
+    ]
+    if any(s and is_revoked(org_admin_key(org, s), issued_at=iat) for s, iat in held):
+        raise TokenError("this token's org_admin role in its org was removed", reason="revoked")
 
 
 def _bool_claim(decoded: dict[str, Any], claim: str) -> bool:

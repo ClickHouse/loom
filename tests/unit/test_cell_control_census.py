@@ -169,7 +169,6 @@ EXEMPT_WRITERS = {
         ("claimed", "UPDATE", "loom_router.org_directory"): 1,
         ("reconciled", "UPDATE", "loom_router.cells"): 1,
         ("carry", "INSERT INTO", "loom_router.org_directory"): 1,
-        ("carry", "UPDATE", "loom_router.org_directory"): 2,
     },
 }
 

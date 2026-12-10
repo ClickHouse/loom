@@ -382,6 +382,15 @@ def claimable_namespace(name: str) -> str:
     return namespace
 
 
+_LIVE_ORG_ADMIN = """
+        UNION ALL
+        SELECT 1 AS held
+        FROM loom.org_admins FINAL
+        WHERE org = {org:String} AND lower(subject) = {name:String} AND revoked_at IS NULL
+        LIMIT 1
+"""
+
+
 async def refuse_empowered(ch: Any, org: str, name: str) -> None:
     """Refuse, as a taken name, a name a setting empowers, or one holding an unrevoked
     grant, a namespace, an unrevoked token, a task inbox's owner or poster, a poster
@@ -392,8 +401,11 @@ async def refuse_empowered(ch: Any, org: str, name: str) -> None:
     trusted = {s.lower() for s in settings.trusted_callers_set}
     if name in trusted or name in settings.platform_admins_set:
         raise _name_claimed(name)
-    if await org_admins.is_admin(org, name):  # a live org admin row with no account left
+    # A live org admin row with no account left: on a cell a Postgres read, and with no
+    # router one more branch of the read below.
+    if settings.cell and await org_admins.is_admin(org, name):
         raise _name_claimed(name)
+    admins = _LIVE_ORG_ADMIN if org_admins.local() else ""
     reserved = await ch.query_one(
         """
         SELECT 1 AS held
@@ -427,7 +439,8 @@ async def refuse_empowered(ch: Any, org: str, name: str) -> None:
         FROM loom.tasks
         WHERE org = {org:String} AND lower(from_subject) = {name:String}
         LIMIT 1
-        """,
+        """
+        + admins,
         params={"org": org, "name": name},
     )
     if reserved is not None:

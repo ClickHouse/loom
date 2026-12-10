@@ -1,5 +1,6 @@
 """Self-service org sign-up (docs/architecture/cells.md, "Self-service sign-up"), on the
-first cell while `self_signup_new_org` is on.
+first cell of a router, or with no router under the ClickHouse authority, while
+`self_signup_new_org` is on.
 
 `POST /v1/auth/org-signup` names an org and an email and mails a link; nothing is written to
 the org directory and the name is not held. The link's `GET /org/signup/verify` changes
@@ -32,10 +33,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from server.auth import attempts, oauth, org_claims, tenancy
+from server.auth import attempts, local_orgs, oauth, org_claims, tenancy
 from server.auth.attempts import Attempts, client_address
 from server.auth.self_signup import human_signups, valid_signup_email
-from server.core import cell, org_names
+from server.core import cell, org_admins, org_names
 from server.core.ch import set_query_tag
 from server.core.errors import LoomServerError, NotFoundError
 from server.core.secrets_at_rest import open_sealed, seal
@@ -83,14 +84,15 @@ def _refused(status: int, *, code: str, message: str) -> HTTPException:
 
 
 def _gate() -> None:
-    """The routes' one gate: on, on the first cell, with mail."""
-    if not settings.self_signup_new_org or not settings.cell or cell.is_first() is False:
+    """The routes' one gate: on, on the first cell or with no router, with mail."""
+    here = org_admins.local() or (bool(settings.cell) and cell.is_first() is not False)
+    if not settings.self_signup_new_org or not here:
         raise _refused(
             404,
             code="ORG_SIGNUP_DISABLED",
             message="org sign-up is off; ask a platform admin for an org",
         )
-    if cell.is_first() is None:
+    if settings.cell and cell.is_first() is None:
         raise _refused(503, code="BACKEND_UNAVAILABLE", message="this cell is starting; retry")
     if not mail.can_send():
         raise _refused(
@@ -135,11 +137,7 @@ async def org_signup(input: OrgSignupInput, request: Request) -> dict[str, bool]
         raise _refused(
             429, code="RATE_LIMITED", message="too many sign-ups from here or for this email"
         )
-    path = f"/cells/v1/cells/{settings.cell}/placement"
-    placed = await tenancy.ask_router(
-        input.org, "placement read", "GET", path, params={"org": input.org}
-    )
-    if placed.get("cell") is not None:
+    if await _taken(input.org):
         raise _refused(
             409, code="ORG_EXISTS", message=f"org {input.org!r} exists; pick another name"
         )
@@ -148,6 +146,15 @@ async def org_signup(input: OrgSignupInput, request: Request) -> dict[str, bool]
     if not await mail.send_org_signup(email, org=input.org, url=url):
         raise _refused(503, code="MAIL_UNAVAILABLE", message="the email was not sent; retry")
     return {"sent": True}
+
+
+async def _taken(org: str) -> bool:
+    """Whether `org` is placed, or with no router in use."""
+    if org_admins.local():
+        return await local_orgs.in_use(org)
+    path = f"/cells/v1/cells/{settings.cell}/placement"
+    placed = await tenancy.ask_router(org, "placement read", "GET", path, params={"org": org})
+    return placed.get("cell") is not None
 
 
 def _page(body: str, status: int = 200) -> Response:

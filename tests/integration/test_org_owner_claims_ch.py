@@ -1,0 +1,163 @@
+"""Owner claims with no router, against a real ClickHouse (LOOM_CELL unset, the ClickHouse
+authority, ClickHouse migration 173): org.create writes the org's `loom.org_directory` row,
+a redeem spends its claim once under the org's lease and makes the owner's account and
+`loom.org_admins` row, sign-in reads that row, a reissue makes the claimed org claimable
+again, a sign-up refuses a name already in use, and removing an org admin ends only that
+org's org_admin tokens of the subject. Needs LOOM_CH_HOST."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+
+from server.auth import local_orgs, login, org_claims, revocation, self_signup
+from server.auth.jwt import TokenError, mint_token, verify_token
+from server.auth.passwords import hash_password_off_loop
+from server.core import org_admins
+from server.core.ch import get_client
+from server.core.errors import OrgExistsError
+from server.identity.api.models_org import (
+    OrgCreateInput,
+    OrgGetInput,
+    OrgListInput,
+    OrgUpdateInput,
+)
+from server.identity.app import orgs as handlers
+from server.operations.base import Role
+from server.settings import settings
+from tests.integration._resources import unique_org
+from tests.unit.principals import acting_as, principal
+
+pytestmark = pytest.mark.asyncio
+
+ADMIN = principal(Role.PLATFORM_ADMIN)
+
+
+@pytest.fixture(autouse=True)
+async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    client = get_client()
+    await client.connect()
+    await revocation.refresh()
+    assert org_admins.local()
+    yield client
+    await client.disconnect()
+
+
+async def _created(org: str) -> Any:
+    with acting_as(ADMIN):
+        return await handlers.handle_create(OrgCreateInput(name=org))
+
+
+async def _redeem(org: str, claim: str, name: str) -> Any:
+    found = await local_orgs.claimable(org)
+    assert found is not None
+    password_hash = await hash_password_off_loop("a long enough password")
+    return await org_claims._redeem_new_account(
+        found, claim, "", name, f"{name}@example.test", password_hash
+    )
+
+
+async def test_a_create_writes_its_row_and_its_replay_answers_the_same_claim() -> None:
+    org = unique_org("claim")
+    made = await _created(org)
+    assert made.owner_claim and made.cell == "" and made.claim_url.endswith("/org/claim")
+    again = await _created(org)
+    assert again.owner_claim == made.owner_claim
+    with acting_as(ADMIN):
+        got = await handlers.handle_get(OrgGetInput(name=org))
+        listed = await handlers.handle_list(OrgListInput(cursor=org[:-1], limit=500))
+        with pytest.raises(OrgExistsError):
+            await handlers.handle_create(OrgCreateInput(name=org, display_name="Another"))
+    assert (got.version, got.origin, got.owner_claim_version, got.claimed_at) == (
+        1,
+        "admin",
+        1,
+        None,
+    )
+    assert org in [o.name for o in listed.orgs]
+
+
+async def test_two_redeems_of_one_claim_make_one_org_admin_who_signs_in_as_one() -> None:
+    org = unique_org("redeem")
+    made = await _created(org)
+    pages = await asyncio.gather(
+        _redeem(org, made.owner_claim, "ann"), _redeem(org, made.owner_claim, "bob")
+    )
+    assert sorted(p.status_code for p in pages) == [200, 409]
+    winner = "ann" if pages[0].status_code == 200 else "bob"
+    loser = "bob" if winner == "ann" else "ann"
+    assert await org_admins.is_admin(org, winner)
+    assert not await org_admins.is_admin(org, loser)
+    _, _, _, roles = await login._with_restricted_grants((winner, org, [winner], ["writer"]))
+    assert roles == ["org_admin"]
+    with acting_as(ADMIN):
+        got = await handlers.handle_get(OrgGetInput(name=org))
+    assert got.claimed_at is not None and got.owner_claim_expires_at is None
+    assert got.version == 2
+    # A reissue leaves the claimed org claimable again, by the new claim alone.
+    with acting_as(ADMIN):
+        reissued = await handlers.handle_update(
+            OrgUpdateInput(name=org, version=2, reissue_owner_claim=True)
+        )
+    found = await local_orgs.claimable(org)
+    assert found is not None and found.admits(reissued.owner_claim)
+    assert not found.admits(made.owner_claim)
+
+
+async def test_removing_an_org_admin_ends_only_that_orgs_org_admin_tokens() -> None:
+    org, other = unique_org("remove"), unique_org("other")
+    made = await _created(org)
+    assert (await _redeem(org, made.owner_claim, "john")).status_code == 200
+    before = int(time.time()) - 60
+    signed_in = mint_token("john", org, ["john"], ["org_admin"], issued_at=before)
+    elsewhere = mint_token("john", other, ["john"], ["org_admin"], issued_at=before)
+    as_writer = mint_token("john", org, ["john"], ["writer"], issued_at=before)
+    with acting_as(ADMIN):
+        await handlers.handle_update(OrgUpdateInput(name=org, version=2, remove_org_admin="john"))
+    assert not await org_admins.is_admin(org, "john")
+    with pytest.raises(TokenError, match="org_admin role in its org was removed"):
+        verify_token(signed_in)
+    # The john of another org is another person: his token still verifies.
+    assert verify_token(elsewhere).has_role(Role.ORG_ADMIN)
+    assert verify_token(as_writer).has_role(Role.WRITER)
+    # Other replicas read the cutoff from the store.
+    await revocation.refresh()
+    with pytest.raises(TokenError):
+        verify_token(signed_in)
+    _, _, _, roles = await login._with_restricted_grants(("john", org, ["john"], ["writer"]))
+    assert roles == ["writer"]
+
+
+async def test_a_name_in_use_is_refused_to_a_sign_up_and_registered_by_a_create() -> None:
+    org = unique_org("inuse")
+    await self_signup.provision_account(
+        org=org, namespace="ann", subject="ann", contact_email="ann@example.test"
+    )
+    assert await local_orgs.in_use(org)
+    with pytest.raises(OrgExistsError):
+        await org_claims.create(
+            org, org, "self_service", "self-service sign-up", email="a@example.test", nonce="n1"
+        )
+    made = await _created(org)
+    assert made.owner_claim and made.origin == "admin"
+
+
+async def test_a_live_org_admin_row_with_no_account_refuses_its_name_to_a_sign_up(
+    ch: Any,
+) -> None:
+    org = unique_org("admin-row")
+    await org_admins.grant(org, "carol")
+    with pytest.raises(HTTPException) as refused:
+        await self_signup.refuse_empowered(ch, org, "carol")
+    assert refused.value.status_code == 409
+    await self_signup.refuse_empowered(ch, org, "dave")
+    await org_admins.revoke(org, "carol")
+    await self_signup.refuse_empowered(ch, org, "carol")

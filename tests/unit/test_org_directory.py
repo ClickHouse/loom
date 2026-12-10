@@ -123,13 +123,16 @@ def test_the_workers_are_registry_rows() -> None:
     assert rows["org_backfill"].module == "server.identity.workers.org_backfill"
 
 
-async def test_the_org_ops_refuse_without_a_router_or_a_platform_admin(
+async def test_the_org_ops_refuse_a_postgres_deployment_with_no_router_or_a_non_platform_admin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     with acting_as(principal("admin")), pytest.raises(AuthInsufficientError):
         await handlers.handle_create(OrgCreateInput(name="acme"))
+    # A Postgres deployment with no router has no directory; with no router under the
+    # ClickHouse authority the ops serve from its own (test_org_owner_claims_ch.py).
     monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     with acting_as(principal(Role.PLATFORM_ADMIN)):
         with pytest.raises(OrgRegistryUnavailableError, match="LOOM_CELL") as refused:
             await handlers.handle_create(OrgCreateInput(name="acme"))

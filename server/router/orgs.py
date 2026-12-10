@@ -437,10 +437,10 @@ async def reconciled(cell_name: str, presented: str, generation: str) -> bool:
 async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -> dict[str, Any]:
     """Write back the calling cell's copy of `org`'s row, which a directory restore rewound:
     only for an org placed on the cell, and only when the copy's version is above the
-    directory's; it lands one version above the copy's. A copy with no claim columns (a
-    cell of the build before owner claims) keeps the directory's claimed_at and claim
-    version, and drops its live claim: the restore may have rewound a redeem, and a
-    platform admin reissues."""
+    directory's; it lands one version above the copy's. A redeem the directory recorded
+    stays (claimed_at), and a copy with no claim columns (a cell of the build before owner
+    claims) keeps the directory's claim version and drops its live claim: the restore may
+    have rewound a redeem, and a platform admin reissues."""
     async with directory.session() as conn, conn.transaction():
         await directory.lock_names(conn, [org])
         await _caller(conn, cell_name, presented)
@@ -460,30 +460,25 @@ async def carry(cell_name: str, presented: str, org: str, row: dict[str, Any]) -
                 status=409,
                 code="PRECONDITION_FAILED",
             )
+        # A copy with no claim columns posts no claim version: the directory's claim
+        # version and claimed_at stay, and its hash and expiry are dropped.
+        claim = claim_values(row) if "owner_claim_version" in row else [None] * 4
         await conn.execute(
-            "INSERT INTO loom_router.org_directory (org, state, display_name, legacy_name, "
-            "origin, version) VALUES ($1, $2, $3, $4, $5, $6) "
+            "INSERT INTO loom_router.org_directory AS d (org, state, display_name, legacy_name, "
+            "origin, version, owner_claim_sha256, owner_claim_expires_at, owner_claim_version, "
+            "claimed_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9::integer, 0), $10) "
             "ON CONFLICT (org) DO UPDATE SET display_name = excluded.display_name, "
             "legacy_name = excluded.legacy_name, origin = excluded.origin, "
-            "version = excluded.version, updated_at = now()",
+            "version = excluded.version, updated_at = now(), "
+            "owner_claim_sha256 = excluded.owner_claim_sha256, "
+            "owner_claim_expires_at = excluded.owner_claim_expires_at, "
+            "owner_claim_version = coalesce($9::integer, d.owner_claim_version), "
+            "claimed_at = coalesce(excluded.claimed_at, d.claimed_at)",
             org,
             ACTIVE,
             *(row[k] for k in ("display_name", "legacy_name", "origin")),
             row["version"] + 1,
+            *claim,
         )
-        if "owner_claim_version" in row:
-            await conn.execute(
-                "UPDATE loom_router.org_directory SET owner_claim_sha256 = $2, "
-                "owner_claim_expires_at = $3, owner_claim_version = $4, claimed_at = $5 "
-                "WHERE org = $1",
-                org,
-                *claim_values(row),
-            )
-        else:
-            await conn.execute(
-                "UPDATE loom_router.org_directory SET owner_claim_sha256 = NULL, "
-                "owner_claim_expires_at = NULL WHERE org = $1",
-                org,
-            )
         await _audit(conn, f"cell:{cell_name}", "org_carry", {"org": org, "cell": cell_name})
         return answer(await conn.fetchrow(f"{_ROWS} WHERE d.org = $1", org))

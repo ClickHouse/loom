@@ -26,6 +26,7 @@ from server.core import cell, org_admins, org_names, pg
 from server.core.errors import (
     NotFoundError,
     OrgExistsError,
+    OrgRegistryUnavailableError,
     OwnerClaimSpentError,
     PreconditionFailedError,
 )
@@ -655,23 +656,9 @@ class _Revocations:
 
 @pytest.fixture
 def revocations(monkeypatch: pytest.MonkeyPatch) -> _Revocations:
-    from server.auth import aliases, subject_revocation
-
     store = _Revocations()
     monkeypatch.setattr("server.core.ch.get_client", lambda: store)
-    memory_claims(monkeypatch)  # the subject's revocation lease
-
-    async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
-        return [subject]
-
-    async def _finish(subject: str, row: dict[str, Any], kept: bool, **_k: Any) -> Any:
-        # Marking token lists and auditing: covered by tests/unit/test_admin_revoke_subject.py.
-        return subject_revocation.Revoked(
-            row=row, kept=kept, outright=False, cutoff=None, sessions=0, tokens=0
-        )
-
-    monkeypatch.setattr(aliases, "spellings", _spellings)
-    monkeypatch.setattr(subject_revocation, "finish", _finish)
+    memory_claims(monkeypatch)  # the cutoff's lease
     return store
 
 
@@ -683,7 +670,12 @@ async def test_removing_an_org_admin_ends_the_tokens_its_role_was_signed_into(
 ) -> None:
     monkeypatch.setattr(cell, "gate_reason", lambda: "")  # the cell has read its rows
     await cell_writes.grant("acme", "ann")
-    signed_in = mint_token("ann", "acme", ["ann"], ["org_admin"], issued_at=int(time.time()) - 60)
+    before = int(time.time()) - 60
+    signed_in = mint_token("ann", "acme", ["ann"], ["org_admin"], issued_at=before)
+    # Another org's account of the same name is another person's.
+    elsewhere = mint_token("ann", "globex", ["ann"], ["org_admin"], issued_at=before)
+    as_writer = mint_token("ann", "acme", ["ann"], ["writer"], issued_at=before)
+    agent = mint_token("agent-1", "acme", ["ann"], ["org_admin"], issued_at=before, creator="ann")
     assert verify_token(signed_in).has_role(Role.ORG_ADMIN)
     with acting_as(ADMIN):
         await handlers.handle_create(OrgCreateInput(name="acme"))
@@ -694,8 +686,13 @@ async def test_removing_an_org_admin_ends_the_tokens_its_role_was_signed_into(
             await handlers.handle_update(
                 OrgUpdateInput(name="acme", version=1, remove_org_admin="bob")
             )
-    with pytest.raises(TokenError, match="revoked"):
-        verify_token(signed_in)
+    for token in (signed_in, agent):
+        with pytest.raises(TokenError, match="org_admin role in its org was removed"):
+            verify_token(token)
+    assert verify_token(elsewhere).has_role(Role.ORG_ADMIN)
+    assert verify_token(as_writer).has_role(Role.WRITER)
+    later = mint_token("ann", "acme", ["ann"], ["org_admin"], issued_at=int(time.time()) + 10)
+    assert verify_token(later).has_role(Role.ORG_ADMIN)  # a token minted after the removal
     assert len(revocations.rows) == 1
 
 
@@ -771,13 +768,17 @@ async def test_remove_org_admin_for_an_org_on_another_cell_names_that_cell(
 # -- self-service sign-up ---------------------------------------------------------------------
 
 
-def test_the_sign_up_settings_default_off_and_boot_needs_a_router(
+def test_the_sign_up_settings_default_off_and_postgres_boot_needs_a_router(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert type(settings).model_fields["self_signup_new_org"].default is False
     monkeypatch.setattr(settings, "self_signup_new_org", True)
     monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     assert "LOOM_SELF_SIGNUP_NEW_ORG" in cell.settings_problem()
+    # With no router under the ClickHouse authority the deployment keeps its own directory.
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    assert cell.settings_problem() == ""
 
 
 def test_an_sso_deployment_with_org_sign_up_on_passes_the_bind_check(
@@ -1044,3 +1045,77 @@ def test_the_router_takes_a_carry_with_or_without_the_claim_columns() -> None:
     assert org_routes._carried({**before, **claim}) == {**before, **claim}
     # Some claim columns but not all is malformed.
     assert org_routes._carried({**before, "owner_claim_version": 1}) is None
+
+
+# -- with no router -------------------------------------------------------------------------
+
+
+async def test_with_no_router_under_clickhouse_the_org_ops_and_claims_stay_local(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ClickHouse-only default serves the org ops, the claim landing and the org sign-up
+    from its own directory (tests/integration/test_org_owner_claims_ch.py runs it on a real
+    ClickHouse) and never calls a router; a Postgres deployment with no router refuses."""
+    from server.auth import local_orgs
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    monkeypatch.setattr(settings, "jwt_secret", "s" * 40)
+
+    async def _no_router(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("no router to call")
+
+    monkeypatch.setattr(tenancy, "ask_router", _no_router)
+    created: list[tuple[str, str]] = []
+
+    async def _create(name: str, shown: str, origin: str, actor: str, **kw: Any) -> Any:
+        created.append((name, origin))
+        now = datetime.now(UTC)
+        return local_orgs.answer(
+            {
+                "org": name,
+                "display_name": shown,
+                "origin": origin,
+                "request_hash": "00",
+                "owner_claim_sha256": kw["claim_hash"].hex(),
+                "owner_claim_expires_at": now + timedelta(hours=1),
+                "owner_claim_version": 1,
+                "claimed_at": None,
+                "created_at": now,
+                "updated_at": now,
+                "version": 1,
+            }
+        )
+
+    monkeypatch.setattr(local_orgs, "create", _create)
+    with acting_as(ADMIN):
+        made = await handlers.handle_create(OrgCreateInput(name="acme"))
+    assert created == [("acme", "admin")] and made.owner_claim and made.cell == ""
+
+    async def _claimable(org: str) -> None:
+        return None
+
+    monkeypatch.setattr(local_orgs, "claimable", _claimable)
+    no_failed = attempts.Attempts.blocked
+
+    async def _never(self: Any, key: str) -> bool:
+        return False
+
+    async def _record(self: Any, key: str) -> None:
+        return None
+
+    monkeypatch.setattr(attempts.Attempts, "blocked", _never)
+    monkeypatch.setattr(attempts.Attempts, "record", _record)
+    landing = _client().post("/org/claim", data={"org": "acme", "claim": made.owner_claim})
+    assert landing.status_code == 404 and "does not match an org here" in landing.text
+    monkeypatch.setattr(attempts.Attempts, "blocked", no_failed)
+    monkeypatch.setattr(settings, "self_signup_new_org", True)
+    monkeypatch.setattr(settings, "smtp_url", "")
+    signup = _client().post("/v1/auth/org-signup", json={"org": "acme", "email": "a@x.com"})
+    assert signup.json()["detail"]["code"] == "MAIL_UNAVAILABLE"  # served, not 404
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    signup = _client().post("/v1/auth/org-signup", json={"org": "acme", "email": "a@x.com"})
+    assert signup.json()["detail"]["code"] == "ORG_SIGNUP_DISABLED"
+    with acting_as(ADMIN), pytest.raises(OrgRegistryUnavailableError):
+        await handlers.handle_create(OrgCreateInput(name="acme"))

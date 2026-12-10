@@ -12028,7 +12028,7 @@ export interface OrgClaimed {
   legacy_name: boolean;
   /** What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell */
   origin: string;
-  /** The cell the org is placed on. */
+  /** The cell the org is placed on; empty with no router. */
   cell: string;
   /** The row's version, which org.update names. */
   version: number;
@@ -12064,7 +12064,7 @@ export interface OrgGetOutput {
   legacy_name: boolean;
   /** What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell */
   origin: string;
-  /** The cell the org is placed on. */
+  /** The cell the org is placed on; empty with no router. */
   cell: string;
   /** The row's version, which org.update names. */
   version: number;
@@ -12132,7 +12132,7 @@ export interface OrgUpdateInput {
   display_name?: string | null;
   /** Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. */
   reissue_owner_claim?: boolean;
-  /** A subject an owner claim made org admin: revoked, and its tokens and sessions issued before now end, so it signs in again as a writer. Empty removes none. */
+  /** A subject an owner claim made org admin: revoked, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writ */
   remove_org_admin?: string;
 }
 

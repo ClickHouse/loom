@@ -730,7 +730,7 @@ module ClickHouse
       CODE = "ORDER_RECENT_NO_RERANK"
     end
 
-    # `ORG_EXISTS`: HTTP 409. 409 — `org.create` names an org the router's org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name…
+    # `ORG_EXISTS`: HTTP 409. 409 — `org.create` names an org the org directory holds from another create request, an org placed before the directory registered it, or another spelling of a placed org's name; with no router, a…
     class OrgExists < Error
       CODE = "ORG_EXISTS"
     end

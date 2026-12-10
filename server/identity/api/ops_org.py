@@ -1,5 +1,6 @@
 """The `org.*` operations: a platform admin creates, reads, lists and renames the platform's
-orgs in the router's org directory. Wire models are in models_org.py."""
+orgs in the org directory: the router's, or with no router under the ClickHouse authority
+the deployment's own. Wire models are in models_org.py."""
 
 from __future__ import annotations
 

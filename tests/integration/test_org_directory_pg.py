@@ -693,3 +693,34 @@ async def test_a_carry_from_a_cell_before_owner_claims_keeps_the_spend(first_cel
     held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
     assert held["claimed_at"] is not None and held["owner_claim_version"] == 1
     assert held["owner_claim_sha256"] is None and held["owner_claim_expires_at"] is None
+
+
+async def test_a_carry_with_the_claim_columns_writes_them_and_keeps_a_recorded_redeem(
+    first_cell: Any,
+) -> None:
+    from server.router import org_routes
+
+    await org_directory_sync.sync(FIRST)
+    await _create("acme")
+    credential = hashlib.sha256(TOKENS[FIRST].encode()).hexdigest()
+    expires = (await first_cell.fetchval("SELECT now() + interval '1 hour'")).isoformat()
+    claim = {"owner_claim_sha256": "ab" * 32, "owner_claim_expires_at": expires}
+    body = {"org": "acme", "display_name": "Acme", "legacy_name": False, "origin": "admin"}
+    row = org_routes._carried(
+        {**body, **claim, "version": 5, "owner_claim_version": 2, "claimed_at": None}
+    )
+    assert row is not None
+    await orgs.carry(FIRST, credential, row.pop("org"), row)
+    held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
+    assert (held["version"], held["owner_claim_version"]) == (6, 2)
+    assert bytes(held["owner_claim_sha256"]) == bytes.fromhex("ab" * 32)
+    assert held["claimed_at"] is None
+    # A redeem the directory recorded stays, whatever the copy says.
+    await first_cell.execute("UPDATE loom_router.org_directory SET claimed_at = now()")
+    row = org_routes._carried(
+        {**body, **claim, "version": 7, "owner_claim_version": 2, "claimed_at": None}
+    )
+    assert row is not None
+    await orgs.carry(FIRST, credential, row.pop("org"), row)
+    held = await first_cell.fetchrow("SELECT * FROM loom_router.org_directory")
+    assert held["version"] == 8 and held["claimed_at"] is not None

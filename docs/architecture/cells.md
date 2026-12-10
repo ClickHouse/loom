@@ -1386,8 +1386,10 @@ The router's directory is the platform's one registry of orgs, because it alread
 every placement: `loom_router.org_directory` holds a row per org beside its placement
 (router migration `006_org_directory.sql`), and only the router writes it
 (`server/router/orgs.py`). Each cell keeps a replica, its `loom.orgs`, which only its
-`org_directory_sync` worker writes. With no router there is no directory, and the org ops
-answer 503 `ORG_REGISTRY_UNAVAILABLE`.
+`org_directory_sync` worker writes. With no router under the ClickHouse authority, the
+default, the deployment keeps a directory of its own ([with no router](#with-no-router)); a
+Postgres deployment with no router has none, and its org ops answer 503
+`ORG_REGISTRY_UNAVAILABLE`.
 
 - **The feed.** `loom_router.org_feed` holds one row per org, its `seq` the last change's.
   Deferred constraint triggers on `placements` and `org_directory` write it at commit, under
@@ -1560,17 +1562,18 @@ created before owner claims: a platform admin issues one with
   row gives `org_admin` in place of `writer`, and a platform admin keeps `platform_admin`. A
   refresh keeps `org_admin` only while the row is live. A password sign-in's token never
   refreshes, so `org.update(remove_org_admin=<subject>)` revokes the row on the first cell
-  and ends the subject's tokens and sign-in sessions issued before it, through the subject
-  revocation path, with each spelling the org's directory pairs with it. The subject signs
-  in again as a writer, and in every other org too, since a subject's revocation spans them
-  all. A reissue on a claimed org leaves it unclaimed with a new admin claim, whose redeem
+  and writes a cutoff on the org and the subject (`revocation.org_admin_key`). A token that
+  carries `org_admin` in that org and was issued to the subject, or minted from a token of
+  it, before the cutoff is refused; the subject signs in again as a writer. Only that org's
+  tokens end: a subject name is unique only within an org, and an account of the same name
+  in another org is another person's. A reissue on a claimed org leaves it unclaimed with a new admin claim, whose redeem
   adds one more org admin. `org.list(unclaimed_before=<time>)` lists the created orgs whose
   claim expired unredeemed before it; deleting one is `org.delete`'s, a release later.
 
 ### Self-service sign-up
 
-With `LOOM_SELF_SIGNUP_NEW_ORG` on (off by default; boot refuses it with no router), the
-first cell serves an org sign-up of its own (`server/identity/app/org_signup.py`). It mints no
+With `LOOM_SELF_SIGNUP_NEW_ORG` on (off by default; under the Postgres authority boot refuses
+it with no router), the first cell, or with no router every process, serves an org sign-up of its own (`server/identity/app/org_signup.py`). It mints no
 token and makes no account, so it skips self-signup's gate and is served under both sign-in
 methods, whatever `LOOM_SELF_SIGNUP` is; the owner's account is made only at the claim's
 redeem. Its routes answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email.
@@ -1599,6 +1602,27 @@ redeem. Its routes answer 503 `MAIL_UNAVAILABLE` while the deployment cannot sen
   limit, which a few addresses could fill for everyone: each create counts
   `loom.signup.orgs_created`, and `LOOM_SELF_SIGNUP_NEW_ORG=false` stops new sign-ups at
   once.
+
+### With no router
+
+With `LOOM_CELL` unset under the ClickHouse authority, on a ClickHouse server or embedded,
+owner claims and the org sign-up work as above, from ClickHouse tables of the deployment's
+own (migration `175_local_org_directory.sql`). Nothing in them gates a request: an org with
+no row still serves as the claim its tokens carry.
+
+- **The directory** is `loom.org_directory`, a row per org with the router directory's
+  columns and no cell (`server/auth/local_orgs.py`). Each write reads the org's row and
+  writes its next version under the org's lease, so the create, the reissue and the spend
+  are each one compare-and-set across replicas, and two redeems of one claim never both
+  pass. The org ops serve on every process. `org.create` of an org already in use (a
+  namespace holds it, or the configuration names it) registers it, which is how such an org
+  gets its owner claim; a sign-up answers `ORG_EXISTS` for it. `org.list` lists the rows.
+- **The org admins** are `loom.org_admins`, keyed by org and subject: the redeem writes the
+  row, sign-in reads it by key, and `remove_org_admin` revokes it and writes the same cutoff
+  as on a cell. A refused account write revokes the row again, as on a cell.
+- Moving to a router leaves both tables behind: the cell's owner claims start from the
+  router's directory, and a platform admin reissues a claim for an org whose admins should
+  carry over.
 
 ## Attaching a cell
 

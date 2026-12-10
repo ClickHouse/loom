@@ -1,7 +1,9 @@
-"""A cell's owner claims and org admins (docs/architecture/cells.md, "Owner claims"): the
-claim columns of an org's `loom.orgs` row, which the org_directory_sync worker copies from
-the router's org directory, and `loom.org_admins`, the subjects a redeemed claim made org
-admins. Sign-in reads one row of it per token (`is_admin`).
+"""Owner claims and org admins (docs/architecture/cells.md, "Owner claims"). On a cell: the
+claim columns of an org's Postgres `loom.orgs` row, which the org_directory_sync worker
+copies from the router's org directory, and Postgres `loom.org_admins`, the subjects a
+redeemed claim made org admins. With no router under the ClickHouse authority (`local`):
+ClickHouse's `loom.org_directory` (`server.auth.local_orgs`) and `loom.org_admins`. Sign-in
+reads one org admin row per token (`is_admin`).
 
 The claim itself, S, is an HMAC under a key derived from the first cell's root secret, over
 the org, its create request's hash and its claim version, so the first cell recomputes it
@@ -15,10 +17,13 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import hmac
-from datetime import datetime
+import time
+from datetime import UTC, datetime
 from typing import Any
 
 from server.core import pg
+from server.core.ch import get_client, sequential_reads
+from server.core.datetimes import as_aware_utc
 from server.settings import settings
 
 _KEY_LABEL = b"loom.org_owner_claim"
@@ -40,6 +45,19 @@ _LIVE = (
     "SELECT EXISTS (SELECT 1 FROM loom.org_admins "
     "WHERE org = $1 AND subject = $2 AND revoked_at IS NULL)"
 )
+# Every column of ClickHouse's loom.org_admins: each write inserts the whole row.
+CH_COLUMNS = ("org", "subject", "granted_at", "revoked_at", "version")
+_CH_ADMIN = (
+    "SELECT granted_at, revoked_at FROM loom.org_admins FINAL "
+    "WHERE org = {org:String} AND subject = {subject:String}"
+)
+
+
+def local() -> bool:
+    """Whether this deployment keeps its own org directory and org admins in ClickHouse: no
+    router (LOOM_CELL unset) under the ClickHouse authority. A cell keeps them in Postgres,
+    and a Postgres deployment with no router has none."""
+    return not settings.cell and not pg.enabled()
 
 
 def _fields(*parts: bytes) -> bytes:
@@ -108,18 +126,45 @@ async def claimable(org: str) -> Claimable | None:
 
 async def grant(org: str, subject: str) -> None:
     """Make `subject` an org admin of `org`, again if it was revoked."""
-    await pg.execute(_GRANT, org, subject)
+    if not local():
+        await pg.execute(_GRANT, org, subject)
+        return
+    now = datetime.now(UTC).replace(tzinfo=None)
+    await _insert_admin(org, subject, now, None)
 
 
 async def revoke(org: str, subject: str) -> datetime | None:
     """Revoke `subject`'s org admin row of `org`. When it was revoked (now, or by an earlier
     call), or None when the subject never held one."""
-    revoked_at: datetime | None = await pg.fetchval(_REVOKE, org, subject)
-    return revoked_at
+    if not local():
+        revoked_at: datetime | None = await pg.fetchval(_REVOKE, org, subject)
+        return revoked_at
+    params = {"org": org, "subject": subject}
+    with sequential_reads():
+        row = await get_client().query_one(_CH_ADMIN, params=params)
+    if row is None:
+        return None
+    earlier: datetime | None = as_aware_utc(row["revoked_at"])
+    if earlier is not None:
+        return earlier
+    now = datetime.now(UTC)
+    await _insert_admin(org, subject, row["granted_at"], now.replace(tzinfo=None))
+    return now
+
+
+async def _insert_admin(
+    org: str, subject: str, granted_at: datetime, revoked_at: datetime | None
+) -> None:
+    row = (org, subject, granted_at, revoked_at, time.time_ns())
+    await get_client().insert("loom.org_admins", [dict(zip(CH_COLUMNS, row, strict=True))])
 
 
 async def is_admin(org: str, subject: str) -> bool:
-    """Whether `subject` holds a live org admin row of `org`. Off a cell there is none."""
-    if not settings.cell:
+    """Whether `subject` holds a live org admin row of `org`. A Postgres deployment with no
+    router has none."""
+    if settings.cell:
+        return bool(await pg.fetchval(_LIVE, org, subject))
+    if not local():
         return False
-    return bool(await pg.fetchval(_LIVE, org, subject))
+    row = await get_client().query_one(_CH_ADMIN, params={"org": org, "subject": subject})
+    return row is not None and row["revoked_at"] is None

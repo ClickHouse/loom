@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `org.create`
 
-Create an active org on the first cell, with a one-time owner claim.
+Create an active org, on the first cell under a router, with a one-time owner claim.
 
 `POST /v1/org.create` · not served over MCP · role `platform_admin` · idempotent · audited
 
@@ -26,7 +26,7 @@ Create an active org on the first cell, with a one-time owner claim.
 | `display_name` | `str` | The name shown for the org. |
 | `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
 | `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
-| `cell` | `str` | The cell the org is placed on. |
+| `cell` | `str` | The cell the org is placed on; empty with no router. |
 | `version` | `int` | The row's version, which org.update names. |
 | `created_at` | `str` | When the row was written (ISO 8601). |
 | `updated_at` | `str` | When the row last changed (ISO 8601). |
@@ -51,7 +51,7 @@ Create an active org on the first cell, with a one-time owner claim.
 | `display_name` | `str` | The name shown for the org. |
 | `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
 | `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
-| `cell` | `str` | The cell the org is placed on. |
+| `cell` | `str` | The cell the org is placed on; empty with no router. |
 | `version` | `int` | The row's version, which org.update names. |
 | `created_at` | `str` | When the row was written (ISO 8601). |
 | `updated_at` | `str` | When the row last changed (ISO 8601). |
@@ -122,7 +122,7 @@ Switch the org's model calls off or on.
 
 ## `org.update`
 
-At its version: rename an org's display name, reissue its owner claim, or revoke an org admin a claim made, ending its tokens.
+At its version: rename an org's display name, reissue its owner claim, or revoke an org admin a claim made, ending its org admin tokens in the org.
 
 `POST /v1/org.update` · not served over MCP · role `platform_admin` · idempotent · audited
 
@@ -132,7 +132,7 @@ At its version: rename an org's display name, reissue its owner claim, or revoke
 | `version` | `int` | required | The version org.get or org.list answered: a row changed since answers 409 `PRECONDITION_FAILED`. |
 | `display_name` | `str \| None` | `None` | The new display name; null leaves it. |
 | `reissue_owner_claim` | `bool` | `False` | Issue a new owner claim, which replaces any unredeemed one; on a claimed org its redeem adds one more org admin. |
-| `remove_org_admin` | `str` | `''` | A subject an owner claim made org admin: revoked, and its tokens and sessions issued before now end, so it signs in again as a writer. |
+| `remove_org_admin` | `str` | `''` | A subject an owner claim made org admin: revoked, and its tokens that carry org_admin in this org and were issued before now end, so it signs in again as a writer. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -141,7 +141,7 @@ At its version: rename an org's display name, reissue its owner claim, or revoke
 | `display_name` | `str` | The name shown for the org. |
 | `legacy_name` | `bool` | A name from before the name rule, or a reserved one: it serves, and gets no org host. |
 | `origin` | `str` | What made the row: `admin` (org.create), `self_service` (a verified sign-up), `backfill` (an org that existed before the directory) or `config` (an org the cell's configuration names). |
-| `cell` | `str` | The cell the org is placed on. |
+| `cell` | `str` | The cell the org is placed on; empty with no router. |
 | `version` | `int` | The row's version, which org.update names. |
 | `created_at` | `str` | When the row was written (ISO 8601). |
 | `updated_at` | `str` | When the row last changed (ISO 8601). |

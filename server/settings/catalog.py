@@ -533,9 +533,10 @@ class AuthSettings(BaseModel):
     self_signup: Literal["off", "open"] = "off"
     # Default org for self-signed tokens.
     self_signup_org: str = "dev"
-    # Self-service org sign-up on the first cell (POST /v1/auth/org-signup): a person names
-    # an org and an email, and the verified link creates the org with an owner claim. Off:
-    # its routes answer 404 ORG_SIGNUP_DISABLED. Needs LOOM_CELL and mail (LOOM_SMTP_URL).
+    # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
+    # email, and the verified link creates the org with an owner claim. Off: its routes
+    # answer 404 ORG_SIGNUP_DISABLED. Needs mail (LOOM_SMTP_URL), and under the Postgres
+    # authority LOOM_CELL, where it runs on the router's first cell.
     self_signup_new_org: Annotated[bool, LIVE] = False
     # Orgs one mailbox may sign up for in 24 hours, at most 1,000; 0 = no limit. A mailbox
     # is the address without a +tag, and without dots where its provider ignores them.

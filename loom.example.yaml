@@ -937,10 +937,10 @@ settings:
   # Default org for self-signed tokens. [restart]
   # self_signup_org: "dev"
 
-  # Self-service org sign-up on the first cell (POST /v1/auth/org-signup): a person
-  # names an org and an email, and the verified link creates the org with an owner
-  # claim. Off: its routes answer 404 ORG_SIGNUP_DISABLED. Needs LOOM_CELL and mail
-  # (LOOM_SMTP_URL). [live]
+  # Self-service org sign-up (POST /v1/auth/org-signup): a person names an org and an
+  # email, and the verified link creates the org with an owner claim. Off: its routes
+  # answer 404 ORG_SIGNUP_DISABLED. Needs mail (LOOM_SMTP_URL), and under the Postgres
+  # authority LOOM_CELL, where it runs on the router's first cell. [live]
   # self_signup_new_org: false
 
   # Orgs one mailbox may sign up for in 24 hours, at most 1,000; 0 = no limit. A mailbox
