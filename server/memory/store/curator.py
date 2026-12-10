@@ -17,10 +17,11 @@ the mark and the scope that pass one over."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date, timedelta
 from typing import Any
 
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -551,14 +552,6 @@ async def used_since(
 # set and not `off`.
 _OPTED_IN = "active AND kind = 'memory' AND curator_mode NOT IN ('', 'off')"
 
-_OPTED_IN_SQL = f"""
-    SELECT org, namespace, toString(curator_mode) AS mode
-    FROM loom.namespaces FINAL
-    WHERE {_OPTED_IN}
-    ORDER BY org, namespace
-    LIMIT {{lim:UInt32}}
-"""
-
 _PASS_MODE_SQL = f"""
     SELECT toString(curator_mode) AS mode
     FROM loom.namespaces FINAL
@@ -567,11 +560,25 @@ _PASS_MODE_SQL = f"""
 """
 
 
-async def opted_in(*, limit: int, ch: _CHClient | None = None) -> list[dict[str, str]]:
+async def opted_in(
+    *, limit: int, refused: Collection[str], ch: _CHClient | None = None
+) -> list[dict[str, str]]:
     """Up to `limit` of the namespaces a scheduled pass may read, in every org, by org
     and name: each with its `org`, its `namespace` and the `mode` its registry row
-    holds. It is the worker's selection, the one statement here that names no org."""
-    rows = await (ch or _default_client()).query_all(_OPTED_IN_SQL, params={"lim": limit})
+    holds. It is the worker's selection, the one statement here that names no org. The
+    `refused` orgs' namespaces wait and take no slot."""
+    params: dict[str, Any] = {"lim": limit}
+    left_out = org_registry.ch_refused_sql("org", refused, params)
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT org, namespace, toString(curator_mode) AS mode
+        FROM loom.namespaces FINAL
+        WHERE {_OPTED_IN}{left_out}
+        ORDER BY org, namespace
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
     return [{k: str(r[k]) for k in ("org", "namespace", "mode")} for r in rows]
 
 

@@ -12,6 +12,7 @@ import pytest
 
 from server.auth import agents, machines
 from server.core.ch import get_client, own_write_reads
+from server.core.ratelimit import Limit, get_limiter
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -856,23 +857,34 @@ async def test_fifty_parallel_refused_settles_write_nothing(ch: Any, served: Any
     or when a row or the allowlist differs afterwards."""
     scene = await _flagged(served)
     keys = list(_FACTS)
-    with own_write_reads():
-        settles = [
-            scene.settle(scene.narrowed[i % 5], keys[i % 6], _DECISIONS[i % 3]) for i in range(50)
-        ]
-        listings = [scene.keys(scene.whole if i % 2 else scene.pinned) for i in range(20)]
-        answers = await asyncio.gather(*settles, *listings)
-    refusals, listed = answers[:50], answers[50:]
-    assert [i for i, result in enumerate(refusals) if not _refused_for_the_read_scope(result)] == []
-    assert listed[1::2] == [set(_FACTS)] * 10  # the whole token's
-    assert listed[0::2] == [_OF_U1] * 10  # the pinned token's
+    # A settlement the read scope refuses still draws the namespace's bucket, and seventy
+    # calls at once outrun its burst of fifty: the namespace's limit is raised in this
+    # process's limiter, which is the one the `served` transports draw.
+    limiter = get_limiter()
+    limiter.set_namespace_limit(scene.namespace, "default", Limit(capacity=2000, rate=200))
+    try:
+        with own_write_reads():
+            settles = [
+                scene.settle(scene.narrowed[i % 5], keys[i % 6], _DECISIONS[i % 3])
+                for i in range(50)
+            ]
+            listings = [scene.keys(scene.whole if i % 2 else scene.pinned) for i in range(20)]
+            answers = await asyncio.gather(*settles, *listings)
+        refusals, listed = answers[:50], answers[50:]
+        assert [
+            i for i, result in enumerate(refusals) if not _refused_for_the_read_scope(result)
+        ] == []
+        assert listed[1::2] == [set(_FACTS)] * 10  # the whole token's
+        assert listed[0::2] == [_OF_U1] * 10  # the pinned token's
 
-    assert await scene.state() == scene.flagged
-    with own_write_reads():
-        pairs = await ch.query_one(
-            "SELECT count() AS n FROM loom.conflict_allowlist "
-            "WHERE org = {org:String} AND namespace = {ns:String}",
-            params={"org": scene.org, "ns": scene.namespace},
-        )
-    assert pairs["n"] == 0
-    await scene.control()
+        assert await scene.state() == scene.flagged
+        with own_write_reads():
+            pairs = await ch.query_one(
+                "SELECT count() AS n FROM loom.conflict_allowlist "
+                "WHERE org = {org:String} AND namespace = {ns:String}",
+                params={"org": scene.org, "ns": scene.namespace},
+            )
+        assert pairs["n"] == 0
+        await scene.control()
+    finally:
+        limiter.clear_namespace_limit(scene.namespace, "default")

@@ -788,6 +788,37 @@ function copySource(proposal: MemoryProposal): string | null {
   return `${proposal.copied_from} by copy rule ${rule.slice(0, at)}, revision ${rule.slice(at + 1)}`;
 }
 
+/** How a proposal's graded runs went, and which runs they are. An answer that carries
+ *  `graded_set_aside` counts the runs that started after the proposal's current text was
+ *  written and says how many earlier ones were set aside; one without it, from a server a
+ *  release behind, counts every run that named the key. */
+function GradedRuns({ proposal }: { proposal: MemoryProposal }) {
+  const graded = proposal.graded_passes + proposal.graded_fails > 0;
+  const setAside = proposal.graded_set_aside;
+  const ofText = setAside !== undefined;
+  const which = ofText
+    ? "Graded runs that started after this text was written."
+    : "Graded runs relied on this key, not on this exact text.";
+  const none = ofText ? "No graded run started after this text was written." : "No graded run has used this key.";
+  return (
+    <>
+      {graded ? (
+        <>
+          {proposal.graded_passes} passed · {proposal.graded_fails} failed
+          <span className="block text-text-muted">{which}</span>
+        </>
+      ) : (
+        none
+      )}
+      {setAside ? (
+        <span className="block text-text-muted">
+          {setAside === 1 ? "1 earlier run was set aside." : `${setAside} earlier runs were set aside.`}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
 /** What the reviewer weighs before the text: the key a decision names, the namespace and
  *  the copy rule a rule-made copy came from, who proposed it, through which agent, since
  *  when, how the graded runs that used its key went, the advice on it, its citations as
@@ -807,7 +838,6 @@ function ProposalFacts({
   onOpen: (key: string) => void;
 }) {
   const actor = proposal.actor ?? "";
-  const graded = proposal.graded_passes + proposal.graded_fails > 0;
   const source = copySource(proposal);
   return (
     <MetaList className="mb-4">
@@ -829,14 +859,7 @@ function ProposalFacts({
         <ListTime time={proposal.created_at} />
       </MetaRow>
       <MetaRow label="Graded runs">
-        {graded ? (
-          <>
-            {proposal.graded_passes} passed · {proposal.graded_fails} failed
-            <span className="block text-text-muted">Graded runs relied on this key, not on this exact text.</span>
-          </>
-        ) : (
-          "No graded run has used this key."
-        )}
+        <GradedRuns proposal={proposal} />
       </MetaRow>
       {hasAdvice(proposal) && (
         <MetaRow label="Advice">

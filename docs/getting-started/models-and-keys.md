@@ -101,7 +101,8 @@ after saving a local embedder here, reset the model settings to the environment
 For dashboard embedding changes, Loom queues that rebuild automatically and keeps
 data-plane requests paused until verification, publication and cleanup finish.
 Models & keys shows the phase and progress; a failed job stays paused and offers
-retry from its saved cursor. Keep the ClickHouse volume and the original
+retry from its saved cursor, or, until it switched stored vectors to the new model,
+discard, which keeps the models in force and resumes requests. Keep the ClickHouse volume and the original
 `LOOM_JWT_SECRET`, which seals the stored provider keys, when recreating containers. Rebuilds make provider calls and may
 take time and incur fees proportional to the indexed content. The rebuild publishes
 to local MergeTree tables only. The first embedding choice on an install with no
@@ -794,7 +795,8 @@ the gateway's audience.
 ## Apply changes and check the result
 
 **Dashboard changes:** wait for Models & keys to report the active configuration. If a
-rebuild is running, follow its progress there; retry a failed job from the same page.
+rebuild is running, follow its progress there; retry or discard a failed job from the
+same page.
 Do not recreate containers to apply a dashboard change.
 
 **Environment changes only:** for the released stack, recreate the server container:

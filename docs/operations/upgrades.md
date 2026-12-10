@@ -23,6 +23,14 @@ The journal, numbering, runner directives and the rules for writing a migration 
   is: `Finish the provider rebuild before applying schema migrations`. The files then
   apply under the migration lock alone. A reconfiguration started meanwhile waits until
   the booting process acknowledges it, so a rebuild never runs beside a migration.
+- **A failed model change** counts as unfinished until it is retried to the end or
+  discarded, so settle it before upgrading. On a build without Discard change, read the
+  step it stopped at in Admin › Models. One that stopped at publish or later is retried
+  to the end on that build first: after the files, a retry would publish against its
+  frozen recipe, which predates them, and Discard refuses it once publication replaced
+  a table, which that build cannot show. One that stopped earlier can stay pending:
+  apply the files with `loom migrate`, start the new build and discard the change,
+  never retry it.
 - **A container killed while it migrates or reconfigures** blocks the others only for a
   while. The migration lock is taken over once its holder stops renewing it (`ttl_s`).
   The provider lock (TTL 60 s, renewed every 20 s) is taken over once it expired and its
@@ -294,8 +302,10 @@ Without it, the new pods stop at their preflight:
    did not swap and the new colour's containers restart and retry until stopped. The
    four `waited too long for a lock` lines before that error are retries: a boot whose
    wait clears on a later try is a normal boot. A concurrent build waits without a limit
-   and logs nothing until the startup probe stops the pod; the next boot drops the
-   invalid index it left and builds it again. The old pods keep serving meanwhile.
+   and logs nothing until the startup probe stops the pod; the next boot waits until
+   Postgres has ended the stopped boot's session (its dead-client checks,
+   [Postgres](./postgres.md#connection-budget)), then drops the invalid index it left
+   and builds it again. The old pods keep serving meanwhile.
 
    Deploy the new image. The first container to boot applies the migrations; the others
    wait for it and then find nothing pending.
@@ -316,7 +326,9 @@ Without it, the new pods stop at their preflight:
    ([provisioning](../architecture/assistant.md#provisioning)).
 6. Update client plugins when the release mentions a plugin change: hooks run on the
    client machine and change only through the client's plugin manager
-   (`claude plugin update loom@loom` for Claude Code), never through a server deploy.
+   (`claude plugin update clickhouse-loom@loom` for Claude Code; an install listed as `loom@loom`
+   gets no updates and is replaced as [the Claude Code page](../features/integrations/claude-code.md)
+   says), never through a server deploy.
 7. Once the last old replica has stopped, re-verify the erasures completed during the
    rollout: `loom erasure-re-verify --completed-since <when step 3 began> --resume`. An
    old replica's saga does not know the tables the new build added
@@ -816,8 +828,9 @@ index takes the same step before a rollback to a build without it: set
 cannot read a local embedder saved in Admin › Models, reset the model settings to the
 environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
 progress has finished: a queued, validating, rebuilding or failed change refuses the
-reset, and a failed one is retried (Retry rebuild in Admin › Models, or
-`POST /v1/admin/models/retry`) until it commits. The reset compares the saved model with
+reset. A failed one is retried (Retry rebuild in Admin › Models, or
+`POST /v1/admin/models/retry`) until it commits, or discarded when it never switched
+stored vectors (Discard change, or `POST /v1/admin/models/discard`). The reset compares the saved model with
 the environment each process started with, not an edited `.env` file. Where that
 environment already names the saved local model and its width (the standalone stack's
 `LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild

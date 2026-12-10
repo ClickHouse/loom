@@ -9771,6 +9771,7 @@ export interface MemoryProposal {
   graded_passes?: number;
   graded_fails?: number;
   last_graded_at?: string;
+  graded_set_aside?: number;
   used_count?: number;
   harm_count?: number;
   ready?: "" | "accept" | "reject";

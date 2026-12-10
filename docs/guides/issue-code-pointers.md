@@ -261,7 +261,7 @@ and no recall, whatever the install's other options say. Everything else the plu
 does is unchanged: the agent keeps Loom's tools, and the session is still captured.
 
 - **An install only the pipeline uses** can set the option once:
-  `claude plugin install loom@loom --config prompt_context=false`.
+  `claude plugin install clickhouse-loom@loom --config prompt_context=false`.
 - **The session primer is separate.** At the start of a session the plugin adds a
   primer: the project's working-memory note, the profile and a few memories (with the
   prompt context off, the ones a search for the project finds). None of it answers the

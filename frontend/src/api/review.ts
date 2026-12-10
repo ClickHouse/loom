@@ -314,6 +314,10 @@ export interface MemoryProposal {
   created_at: string;
   graded_passes: number;
   graded_fails: number;
+  /** Graded runs that relied on the key and started before the proposal's current text was
+   *  written; they count toward neither number above. Absent from a server a release
+   *  behind, whose two numbers count every run that named the key. */
+  graded_set_aside?: number;
   /** By the policy thresholds: `accept` = enough passes for a person to review, `reject` = at the fail limit. */
   ready: "" | "accept" | "reject";
   /** `ready` with `accept` emptied by a blocker: advice, not a decision. Absent from a

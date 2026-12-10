@@ -50911,6 +50911,8 @@ pub struct MemoryProposal {
     pub graded_fails: Integer,
     #[serde(default = "default_memory_proposal_last_graded_at")]
     pub last_graded_at: String,
+    #[serde(default = "default_memory_proposal_graded_set_aside")]
+    pub graded_set_aside: Integer,
     #[serde(default = "default_memory_proposal_used_count")]
     pub used_count: Integer,
     #[serde(default = "default_memory_proposal_harm_count")]
@@ -84354,6 +84356,9 @@ fn default_memory_proposal_graded_fails() -> Integer {
 }
 fn default_memory_proposal_last_graded_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_proposal_graded_set_aside() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_memory_proposal_used_count() -> Integer {
     serde_json::from_str("0").expect("schema default")

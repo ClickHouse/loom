@@ -18,6 +18,7 @@ from server.memory.domain import proposal_policy as pp
 from server.memory.domain import proposal_triage as triage
 from server.memory.store.pg_memory import AdmissionContendedError
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.proposal_history import no_text_history
 from tests.unit.single_user import NOT_LOCAL, NOT_THE_USER, from_peer, serve
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -363,6 +364,7 @@ async def test_the_owner_policy_leaves_a_shared_key_to_a_person(
 
     monkeypatch.setattr(p, "policy_for", auto)
     monkeypatch.setattr(p, "graded_counts", failed)
+    no_text_history(monkeypatch)
     await bench.seed(
         _row(1, "lone", "failed alone"),
         _row(2, "shared", "failed for one", user="u1", version=1),
