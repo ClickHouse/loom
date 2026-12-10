@@ -33,11 +33,6 @@ dependencies = [
   "httpx[http2]>=0.27",
   "idna>=3.7",               # UTS 46 host names: server.settings.catalog.ascii_host
   "dnspython>=2.6",          # a cancellable lookup for names a tenant chooses: server.core.hosts
-  # Outbound MCP sources use the official protocol client, qualified on its 1.x line only;
-  # schemas constrain approved tool mappings.
-  "mcp>=1.30.0,<2",
-  "jsonschema>=4.20",
-  "referencing>=0.37.0",
   "tenacity>=9.0",
   "pyjwt[crypto]>=2.15",
   # Application Default Credentials for the native Vertex AI client.
@@ -108,11 +103,15 @@ dev = [
   "pytest-randomly>=3.15",
   # The unit job spreads the suite over the runner's cores (`-n auto`).
   "pytest-xdist>=3.6",
+  # tests/integration/test_worker_disconnect.py serves the source worker's revoke route
+  # in this environment, and the worker's client imports these three.
+  "mcp>=1.30.0,<2",
+  "jsonschema>=4.20",
+  "referencing>=0.37.0",
   # The ratchets count mypy errors and ruff findings per file; a new release
   # moves those counts with no code change, so both are pinned.
   "mypy==2.3.1",
   "types-PyYAML>=6.0",
-  "types-jsonschema>=4.20",
   "ruff==0.16.9",
   "build>=1.0",
   # Translation table verification uses the documentation site's parser.

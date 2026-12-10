@@ -3289,7 +3289,7 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
         lambda: "own-key" in _post(control_plane_url, ann, "run.reliance", reliance).text,
         description="the run's own read is listed",
     )
-    before = ok("run.reliance", reliance)
+    before = _no_instant(ok("run.reliance", reliance))
     refused_before = _post(
         control_plane_url, ann, "run.reliance", {**reliance, "namespaces": [secret]}
     )
@@ -3306,7 +3306,7 @@ def test_reliance_names_no_item_of_an_unreadable_namespace(
     ).result_rows
     assert stored == [(2,)]
 
-    assert ok("run.reliance", reliance) == before
+    assert _no_instant(ok("run.reliance", reliance)) == before
     refused = _post(control_plane_url, ann, "run.reliance", {**reliance, "namespaces": [secret]})
     assert refused.status_code == refused_before.status_code == 403
     assert refused.json()["detail"] == refused_before.json()["detail"]
@@ -3776,9 +3776,14 @@ def test_two_principals_under_one_label_each_see_only_their_runs_window(
         (team, "read-in-bobs-window")
     ]
     for who, answer in answers.items():
-        text = json.dumps(answer)
-        for private in (nonce, f"ann-{tag}", f"bob-{tag}", "jti-", "sess-"):
+        # The coverage names the namespace the caller addressed, which is the caller's
+        # own; the items name no reader, and nothing names the other principal.
+        text, items = json.dumps(answer), json.dumps(answer["items"])
+        other = "bob" if who == "ann" else "ann"
+        for private in (nonce, f"{other}-{tag}", "jti-", "sess-"):
             assert private not in text, f"{who}'s answer names {private}"
+        assert f"{who}-{tag}" not in items, f"{who}'s items name their reader"
+        assert answer["coverage"]["namespace"] == homes[who]
 
 
 def test_a_pack_lists_no_skill_of_a_namespace_its_caller_never_opened(
@@ -5424,6 +5429,149 @@ def test_a_viewers_skill_usage_names_no_draft_and_no_unpublished_revision(
         refused = _post(control_plane_url, outsider, "skill.usage", {**at, **body})
         assert refused.status_code == 403, f"{body}: {refused.status_code}"
         assert not any(s in refused.text for s in (nonce, live["content_sha256"]))
+
+
+def _cited_skill(base: str, mint_test_token: Any, label: str) -> dict[str, Any]:
+    """An org with a skill's namespace and a namespace that holds a canary memory and
+    a run. The author writes both namespaces; revision 1 of the skill is published by a
+    person who administers the skill's namespace alone. The org, the two namespaces,
+    the skill's name, the ids of the memory and the run, the nonce, and the tokens."""
+    org, tag = unique_org(label), uuid.uuid4().hex[:8]
+    home, cited, name, nonce = f"skills-{tag}", f"journal-{tag}", f"notes-{tag}", _canary()
+    author = mint_test_token(org=org, namespaces=[home, cited], roles=["writer"], subject="sa:w")
+    reviewer = mint_test_token(
+        org=org,
+        namespaces=[home],
+        roles=["admin"],
+        subject="reviewer@example.test",
+        is_service_account=False,
+    )
+
+    def ok(token: str, op: str, namespace: str, **body: Any) -> dict[str, Any]:
+        r = _post(base, token, op, {"org": org, "namespace": namespace, **body})
+        assert r.status_code == 200, f"{op}: {r.text[:300]}"
+        return r.json()
+
+    memory = {"agent": "a", "memory_key": "k", "memory_type": "semantic", "value": f"gate {nonce}"}
+    memory_id = ok(author, "memory.set", cited, **memory)["memory_id"]
+    run_id = ok(author, "run.begin", cited, agent="a", goal=f"answer {nonce}")["run_id"]
+    text = f"---\nname: {name}\ndescription: Deploys.\n---\n\nRoll back with the last tag.\n"
+    live = ok(author, "skill.save", home, files=[{"path": "SKILL.md", "text": text}])
+    assert live["written"] is True, live
+    approved = {"revision": live["revision"], "approved_sha256": live["content_sha256"]}
+    ok(reviewer, "skill.decide", home, name=name, decision="publish", **approved)
+    return {
+        "org": org,
+        "home": home,
+        "cited": cited,
+        "name": name,
+        "memory_id": memory_id,
+        "run_id": str(run_id),
+        "nonce": nonce,
+        "author": author,
+        "reviewer": reviewer,
+        "ok": ok,
+        "text": text,
+    }
+
+
+def test_skill_get_withholds_evidence_of_a_namespace_the_caller_cannot_read(
+    control_plane_url, mint_test_token
+) -> None:
+    """A draft cites a memory and a run of a second namespace. Its author, who reads
+    both namespaces, is answered both entries. A writer and an administrator of the
+    skill's namespace alone are answered the count and that entries were withheld, and
+    no id, namespace or position of one. A principal outside the namespace and one of
+    another org are answered nothing of the skill."""
+    s = _cited_skill(control_plane_url, mint_test_token, "skill-evidence-leak")
+    org, home, cited, name, ok = s["org"], s["home"], s["cited"], s["name"], s["ok"]
+    entries = [
+        {"kind": "memory", "namespace": cited, "id": s["memory_id"]},
+        {"kind": "run", "namespace": cited, "id": s["run_id"]},
+    ]
+    draft = ok(
+        s["author"],
+        "skill.save",
+        home,
+        files=[{"path": "SKILL.md", "text": s["text"] + "A second cut.\n"}],
+        expected_revision=1,
+        evidence=entries,
+    )
+    assert draft["written"] is True, draft
+    asked = {"name": name, "revision": 2, "include_evidence": True}
+    secrets = (cited, s["memory_id"], s["run_id"], s["nonce"])
+
+    # Positive control: the author is answered both entries, each available.
+    seen = ok(s["author"], "skill.get", home, **asked)
+    assert seen["evidence"] == [
+        {"position": position, **entry, "available": True}
+        for position, entry in enumerate(entries, 1)
+    ]
+    assert (seen["evidence_count"], seen["evidence_withheld"]) == (2, False)
+
+    here = mint_test_token(org=org, namespaces=[home], roles=["writer"], subject="sa:h")
+    for who, token in (("writer", here), ("admin", s["reviewer"])):
+        got = ok(token, "skill.get", home, **asked)
+        assert got["found"] is True, who
+        assert (got["evidence_count"], got["evidence"], got["evidence_withheld"]) == (
+            2,
+            [],
+            True,
+        ), who
+        assert not any(secret in json.dumps(got) for secret in secrets), who
+
+    # A reader below writer is answered no draft, with the flag as without it.
+    viewer = mint_test_token(org=org, namespaces=[home, cited], roles=["viewer"], subject="sa:v")
+    hidden = ok(viewer, "skill.get", home, **asked)
+    assert hidden == ok(viewer, "skill.get", home, name="no-such-skill", include_evidence=True)
+    assert hidden["found"] is False and hidden["evidence_count"] == 0
+
+    outsider = mint_test_token(org=org, namespaces=[cited], roles=["admin"], subject="sa:o")
+    foreign = mint_test_token(
+        org=unique_org("skill-evidence-other"), namespaces=[home, cited], roles=["admin"]
+    )
+    for who, token in (("outsider", outsider), ("foreign", foreign)):
+        r = _post(control_plane_url, token, "skill.get", {"org": org, "namespace": home, **asked})
+        assert r.status_code in (200, 403, 404), f"{who}: {r.status_code} {r.text[:200]}"
+        assert not any(secret in r.text for secret in (s["memory_id"], s["run_id"], s["nonce"]))
+        assert r.status_code != 200 or r.json()["found"] is False, who
+
+
+def test_skill_usage_tells_a_viewer_nothing_of_a_blocked_draft(
+    control_plane_url, mint_test_token
+) -> None:
+    """A draft cites a memory that is then deleted. A writer of the skill's namespace
+    is told the draft is blocked. A viewer of both namespaces, who could read the
+    memory itself, is answered the published revision alone: no code, no sentence of
+    the draft and no id."""
+    s = _cited_skill(control_plane_url, mint_test_token, "skill-blocked-leak")
+    org, home, cited, name, ok = s["org"], s["home"], s["cited"], s["name"], s["ok"]
+    draft = ok(
+        s["author"],
+        "skill.save",
+        home,
+        files=[{"path": "SKILL.md", "text": s["text"] + "A second cut.\n"}],
+        expected_revision=1,
+        evidence=[{"kind": "memory", "namespace": cited, "id": s["memory_id"]}],
+    )
+    assert draft["written"] is True, draft
+    ok(s["author"], "memory.delete", cited, agent="a", memory_key="k")
+
+    def blocked() -> bool:
+        # The report's reads are not sequential: a replica may answer a moment behind.
+        [skill] = ok(s["author"], "skill.usage", home)["skills"]
+        return skill["stale"] == ["draft_evidence_gone"]
+
+    # Positive control: the writer's report names the blocked draft.
+    wait_until(blocked, description="the writer's report to name the blocked draft")
+
+    viewer = mint_test_token(org=org, namespaces=[home, cited], roles=["viewer"], subject="sa:v")
+    report = ok(viewer, "skill.usage", home)
+    [seen] = report["skills"]
+    assert (seen["name"], seen["published_revision"], seen["stale"]) == (name, 1, [])
+    secrets = ("evidence", "draft", s["memory_id"], draft["content_sha256"], s["nonce"])
+    assert not any(secret in json.dumps(report["skills"]) for secret in secrets)
+    assert "evidence" not in report["statement"]
 
 
 # ---------------------------------------------------------------- reads of another time
@@ -7493,6 +7641,248 @@ def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_test_to
     assert served_today(owner) is False
     nothing_then(owner, "no longer admitted")
     nothing_then(outsider, "never admitted")
+
+
+def _no_instant(answer: dict[str, Any]) -> dict[str, Any]:
+    """`answer` without the instant its coverage names: two calls differ in it alone."""
+    coverage = answer.get("coverage")
+    if not coverage:
+        return answer
+    return {**answer, "coverage": {**coverage, "known_as_of": "", "summary": ""}}
+
+
+def _as_tenant_b(control_plane_url: str, seed: _Seed, tokens: dict[str, str]) -> Any:
+    def ask(op: str, **body: Any) -> dict[str, Any]:
+        r = _post(
+            control_plane_url,
+            tokens["b_writer"],
+            op,
+            {"org": seed.org, "namespace": seed.ns_b, **body},
+        )
+        assert r.status_code == 200, r.text[:300]
+        assert not seed.leaked(r.text) and seed.read_key not in r.text, r.text[:300]
+        return _no_instant(dict(r.json()))
+
+    return ask
+
+
+def test_run_reliance_content_other_namespace(control_plane_url, seed, tokens) -> None:
+    """Tenant A's run id, asked with its text in tenant B's namespace, answers as a run
+    id that never existed; tenant A reads the text, so the probe is not vacuous."""
+    mine = {"org": seed.org, "namespace": seed.ns_a, "run_id": seed.run_id}
+    own = {**mine, "include_content": True}
+    wait_until(
+        lambda: (
+            "read by the canary run"
+            in _post(control_plane_url, tokens["a_writer"], "run.reliance", own).text
+        ),
+        max_wait=15,
+        description="tenant A reads the text its run was served",
+    )
+    ask = _as_tenant_b(control_plane_url, seed, tokens)
+    for more in ({}, {"keys": [seed.read_key]}):
+        held = ask("run.reliance", run_id=seed.run_id, include_content=True, **more)
+        never = ask("run.reliance", run_id=f"never-{_canary()}", include_content=True, **more)
+        assert held == never and held["found"] is False and held["items"] == []
+    refused = _post(
+        control_plane_url, tokens["b_writer"], "run.reliance", {**own, "keys": [seed.read_key]}
+    )
+    assert refused.status_code == 403 and not seed.leaked(refused.text)
+
+
+def test_run_reliance_request_id_other_namespace(control_plane_url, seed, tokens) -> None:
+    """The request id of tenant A's read answers tenant B as one that never existed."""
+    request_id = f"leak-{_canary()}"
+    body = {"org": seed.org, "namespace": seed.ns_a, "agent": "a", "memory_key": seed.read_key}
+    r = httpx.post(
+        f"{control_plane_url}/v1/memory.get",
+        json=body,
+        headers={"Authorization": f"Bearer {tokens['a_writer']}", "X-Request-Id": request_id},
+        timeout=30.0,
+    )
+    assert r.status_code == 200 and r.json().get("found") is True, r.text
+    own = {"org": seed.org, "namespace": seed.ns_a, "request_id": request_id}
+    wait_until(
+        lambda: (
+            seed.read_key in _post(control_plane_url, tokens["a_writer"], "run.reliance", own).text
+        ),
+        max_wait=15,
+        description="tenant A finds the request's read",
+    )
+    ask = _as_tenant_b(control_plane_url, seed, tokens)
+    held = ask("run.reliance", request_id=request_id, include_content=True)
+    never = ask("run.reliance", request_id=f"never-{_canary()}", include_content=True)
+    assert held == never and held["found"] is False and held["items"] == []
+
+
+def test_run_list_served_key_other_namespace(control_plane_url, seed, tokens) -> None:
+    """An item tenant A's run was served lists no run for tenant B, as a key nobody was
+    served; tenant A is listed its run."""
+    own = {"org": seed.org, "namespace": seed.ns_a, "served_key": seed.read_key}
+    wait_until(
+        lambda: seed.run_id in _post(control_plane_url, tokens["a_writer"], "run.list", own).text,
+        max_wait=15,
+        description="tenant A lists the run that was served the item",
+    )
+    ask = _as_tenant_b(control_plane_url, seed, tokens)
+    held = ask("run.list", served_key=seed.read_key)
+    never = ask("run.list", served_key=f"never-{_canary()}")
+    assert held == never and held["runs"] == [] and held["total"] == 0
+
+
+_RUN_TEXT = "read by the canary run"
+
+
+def _run_text(
+    base: str, token: str, body: dict[str, Any], on: httpx.Client | None = None
+) -> httpx.Response:
+    """`run.reliance` with the text of what the run or the request was served."""
+    body = {**body, "include_content": True}
+    if on is None:
+        return _post(base, token, "run.reliance", body)
+    return on.post("/v1/run.reliance", json=body, headers={"Authorization": f"Bearer {token}"})
+
+
+def _reads_tenant_a_run_text(control_plane_url: str, seed: _Seed, token: str) -> None:
+    """`token` is served the text tenant A's run read, once the receipt is stored."""
+    own = {"org": seed.org, "namespace": seed.ns_a, "run_id": seed.run_id}
+    wait_until(
+        lambda: _RUN_TEXT in _run_text(control_plane_url, token, own).text,
+        max_wait=15,
+        description="the text the run was served is read",
+    )
+
+
+def _same_as_an_id_that_never_existed(
+    read: typing.Callable[[str], httpx.Response], held_id: str, *secrets: str
+) -> httpx.Response:
+    """`read(id)` answers the id that holds the text as it answers one that never
+    existed: the same status and body, with none of `secrets` in it."""
+    held, never = read(held_id), read(f"never-{_canary()}")
+    assert held.status_code == never.status_code, (held.text[:300], never.text[:300])
+    assert held.status_code in {200, 401, 403, 404}, held.text[:300]
+    for secret in (_RUN_TEXT, *secrets):
+        assert secret not in held.text, held.text[:300]
+    assert _no_instant(dict(held.json())) == _no_instant(dict(never.json())), held.text[:300]
+    return held
+
+
+def test_run_reliance_content_narrowed_token(control_plane_url, seed, tokens) -> None:
+    """A token narrowed to one user's rows reads no text of a run, whoever was served
+    it: tenant A's run answers it as a run id that never existed. Tenant A's own token
+    reads the text, so the probe is not vacuous."""
+    from server.auth.jwt import mint_token
+
+    _reads_tenant_a_run_text(control_plane_url, seed, tokens["a_writer"])
+    narrowed = mint_token(
+        subject=f"sa:leak-narrowed-{uuid.uuid4().hex[:6]}",
+        org=seed.org,
+        namespaces=[seed.ns_a],
+        roles=["writer"],
+        ttl_seconds=900,
+        is_service_account=True,
+        read_scope="own_user",
+        read_user_id="u-1",
+    )
+    for more in ({}, {"keys": [seed.read_key]}):
+        _same_as_an_id_that_never_existed(
+            lambda run_id, more=more: _run_text(
+                control_plane_url,
+                narrowed,
+                {"org": seed.org, "namespace": seed.ns_a, "run_id": run_id, **more},
+            ),
+            seed.run_id,
+        )
+
+
+def test_run_reliance_content_revoked_token(
+    control_plane_url, seed, tokens, mint_test_token
+) -> None:
+    """A token revoked after it read the text a run was served reads nothing with the
+    same request: the run answers as a run id that never existed."""
+    from server.auth.jwt import mint_token
+
+    subject = f"sa:leak-revoked-{uuid.uuid4().hex[:8]}"
+    token = mint_token(
+        subject=subject,
+        org=seed.org,
+        namespaces=[seed.ns_a],
+        roles=["viewer"],
+        ttl_seconds=900,
+        is_service_account=True,
+    )
+    _reads_tenant_a_run_text(control_plane_url, seed, token)
+    admin = mint_test_token(org="*", roles=["platform_admin"], subject="leak-operator")
+
+    def read(run_id: str, on: httpx.Client) -> httpx.Response:
+        body = {"org": seed.org, "namespace": seed.ns_a, "run_id": run_id}
+        return _run_text(control_plane_url, token, body, on)
+
+    # A process applies a revocation it wrote at once; the others adopt it at their own
+    # refresh. One connection is served by one process, so the reads reach the process
+    # that wrote it.
+    with httpx.Client(base_url=control_plane_url, timeout=30.0) as connection:
+        revoked = connection.post(
+            "/v1/admin/revoke_subject",
+            json={"org": seed.org, "subject": subject, "reason": "run text leakage test"},
+            headers={"Authorization": f"Bearer {admin}"},
+        )
+        assert revoked.status_code == 200, revoked.text
+        wait_until(
+            lambda: read(seed.run_id, connection).status_code == 401,
+            max_wait=30,
+            description="the revoked token to be refused",
+        )
+        _same_as_an_id_that_never_existed(
+            lambda run_id: read(run_id, connection), seed.run_id, seed.read_key
+        )
+
+
+def test_run_reliance_content_revoked_grant(control_plane_url, shared, ch_client) -> None:
+    """A user whose grant on a collection was revoked reads nothing of what a request
+    was served there: the request's id answers as one that never existed, as it does
+    for a user who holds the grant, whose token reads its own user's rows alone."""
+    for user in ("revoked", "direct"):
+        key, nonce, _asked = _shared_memory_canary(shared, ch_client, user)
+        request_id = f"leak-{_canary()}"
+        ch_client.insert(
+            "loom.read_receipts",
+            [
+                [
+                    datetime.now(UTC).replace(microsecond=0),
+                    shared.org,
+                    shared.parent,
+                    "memory",
+                    key,
+                    "memory.get",
+                    request_id,
+                    user,
+                ]
+            ],
+            column_names=[
+                "ts",
+                "org",
+                "namespace",
+                "kind",
+                "item_key",
+                "operation",
+                "request_id",
+                "user_id",
+            ],
+        )
+        stored = ch_client.query(
+            "SELECT count() FROM loom.read_receipts WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND request_id = {rid:String}",
+            parameters={"org": shared.org, "ns": shared.parent, "rid": request_id},
+        ).result_rows
+        assert int(stored[0][0]) == 1, stored
+
+        def read(asked_id: str, user: str = user) -> httpx.Response:
+            body = {"org": shared.org, "namespace": shared.parent, "request_id": asked_id}
+            body["include_content"] = True
+            return _post_as(control_plane_url, shared.org, user, "run.reliance", body)
+
+        _same_as_an_id_that_never_existed(read, request_id, nonce, key)
 
 
 def test_a_narrowed_token_is_served_no_source_ref_outside_its_scope(

@@ -2115,12 +2115,14 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
     ]
     # A namespace's sources stop first, so no sync turn writes into what the steps erase.
     names = [name for name, _ in authority_steps(NAMESPACE_STEPS)]
-    assert names[:6] == [
+    # The workers delete the tokens before the step that deletes the account rows.
+    assert names[:7] == [
         "memory.refusals",
         "knowledge_sources.retire",
         "knowledge_source_push.delete",
         "pg_memory.delete",
         "memory.refusals.delivered",
+        "worker_credentials.revoke",
         "pg_knowledge.delete",
     ]
     assert set(PG_CENSUS) <= set(census_tables("namespace"))
@@ -2131,6 +2133,7 @@ def test_the_authoritys_erasure_step_leads_the_erasing_steps_and_runs_only_under
         names = [name for name, _ in authority_steps(steps)]
         assert all(not name.startswith("pg_") for name in names)
         assert "memory.refusals.delivered" not in names
+        assert "worker_credentials.revoke" not in names
     assert not set(PG_CENSUS) & set(census_tables("user_id"))
 
 

@@ -160,8 +160,10 @@ class ContextPackOutput(BaseModel):
     # The (namespace, memory_key) of each stored row whose item line `rendered` still
     # holds, which the op records as served to the agent. Private, never on the wire.
     _served_rows: list[tuple[str, str]] = PrivateAttr(default_factory=list)
-    # The same rows as a read receipt records them (`read_receipts.Item`): a row printed
-    # from a search hit at that hit's version. Private, never on the wire.
+    # What a read receipt records for the lines `rendered` still holds
+    # (`read_receipts.Item`): a row printed from a search hit at that hit's version, and
+    # the document passage of a knowledge line, which is no served row. Private, never
+    # on the wire.
     _served_items: list[Any] = PrivateAttr(default_factory=list)
 
     # The pack as one text: each non-empty section in a `<name>` tag, in block order,

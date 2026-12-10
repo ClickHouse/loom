@@ -1745,8 +1745,8 @@ refuses it with no router), the first cell, or with no router every process, ser
 sign-up of its own (`server/identity/app/org_signup.py`). It mints no token and makes no
 account, so it skips self-signup's gate and is served under both sign-in methods, whatever
 `LOOM_SELF_SIGNUP` is; the owner's account is made only at the claim's redeem. Its routes
-answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email, and with no router
-503 `ORG_SIGNUP_NEEDS_QUOTA` until both `LOOM_ORG_DEFAULT_MAX_MEMORIES` and
+answer 503 `MAIL_UNAVAILABLE` while the deployment cannot send email, and 503
+`ORG_SIGNUP_NEEDS_QUOTA` until both `LOOM_ORG_DEFAULT_MAX_MEMORIES` and
 `LOOM_ORG_DEFAULT_MAX_DOCUMENTS` are set, so every signed-up org is held to a limit
 ([org quotas](org-quotas.md)).
 
@@ -2367,7 +2367,10 @@ expiry cannot prove that every process is stopped.
   not tell apart.
 - `loom cell limit --cell <cell> --closed` closes a cell to new orgs, `--open` reopens
   a serving cell, and `--placements-max <n>` sets its placement quota (`--placements-max none`
-  clears it).
+  clears it). A cell past half of its [sign-in state
+  limit](../operations/sso.md#sign-in-state-in-clickhouse-keeper) is limited by the steps
+  for its kind of cell in [when a cell nears its
+  budget](../operations/postgres.md#when-a-cell-nears-its-budget).
 - `loom cell remove --cell <cell>` removes the directory row of an `attaching` cell
   with no placement. For both first and later cells, keep `LOOM_CELL=<cell>` and the
   registered store settings on the control client. Removal takes the direct marked

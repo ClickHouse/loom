@@ -937,6 +937,8 @@ def signup(
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(settings, "smtp_url", "smtp://mail.example")
     monkeypatch.setattr(settings, "mail_from", "loom@example.com")
+    monkeypatch.setattr(settings, "org_default_max_memories", 1000)
+    monkeypatch.setattr(settings, "org_default_max_documents", 100)
     sent: list[str] = []
 
     async def _send(to: str, *, org: str, url: str) -> bool:
@@ -975,6 +977,26 @@ def test_without_mail_a_sign_up_answers_503(signup: Any, monkeypatch: pytest.Mon
     monkeypatch.setattr(settings, "smtp_url", "")
     r = _client().post("/v1/auth/org-signup", json={"org": "acme", "email": "ann@x.com"})
     assert r.status_code == 503 and r.json()["detail"]["code"] == "MAIL_UNAVAILABLE"
+
+
+def test_on_the_first_cell_a_sign_up_needs_both_default_limits(
+    directory: _Directory, signup: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cell holds every org it signs up to the default limits, so both must be set;
+    turning one to 0 at runtime closes the link send and the verified POST at once."""
+    _counted, sent, _created = signup
+    client = _client()
+    r = client.post("/v1/auth/org-signup", json={"org": "acme", "email": "ann@x.com"})
+    assert r.status_code == 202
+    monkeypatch.setattr(settings, "org_default_max_documents", 0)
+    again = client.post("/v1/auth/org-signup", json={"org": "beta", "email": "ann@x.com"})
+    assert again.status_code == 503
+    detail = again.json()["detail"]
+    assert detail["code"] == "ORG_SIGNUP_NEEDS_QUOTA"
+    assert "LOOM_ORG_DEFAULT_MAX_MEMORIES" in detail["message"]
+    assert "LOOM_ORG_DEFAULT_MAX_DOCUMENTS" in detail["message"]
+    verified = client.post("/org/signup/verify", data={"token": _token(sent[0])})
+    assert verified.status_code == 503 and directory.rows == {}
 
 
 def test_a_verified_link_creates_the_org_once_and_its_replay_counts_nothing(

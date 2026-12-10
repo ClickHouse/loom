@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -82,6 +83,7 @@ def world(monkeypatch):
         first_error=None,
         wide_error=None,
         content="private",
+        metadata="",
     )
 
     async def check(candidates, **_kwargs):
@@ -98,7 +100,10 @@ def world(monkeypatch):
 
     async def hydrate(_plan, pools, **_kwargs):
         return {
-            leg: [Hydrated(entry, {"content": state.content}) for entry in entries]
+            leg: [
+                Hydrated(entry, {"content": state.content, "chunk_metadata": state.metadata})
+                for entry in entries
+            ]
             for leg, entries in pools.items()
         }
 
@@ -146,7 +151,7 @@ def world(monkeypatch):
     monkeypatch.setattr("server.embedding.get_embedder", Embedder)
     monkeypatch.setattr(search, "hybrid_search", ranked)
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    yield SimpleNamespace(state=state, plan=plan, clock=clock)
+    yield SimpleNamespace(state=state, plan=plan, clock=clock, item=item)
     request_work._current.reset(token)
 
 
@@ -333,3 +338,86 @@ async def test_pinned_and_recent_queries_drop_an_ended_validity_interval(
         _CH(), MemoryStackInput(org="o", namespace="ns", agent="a", seed_query="q"), fill
     )
     assert "valid_to IS NULL OR valid_to > now()" in seen[0]
+
+
+@contextmanager
+def _noting():
+    """An open set of read-receipt notes, as a receipted op holds while it runs."""
+    from server.memory.app import read_receipts as rr
+
+    notes = {}
+    token = rr._notes.set(notes)
+    try:
+        yield notes
+    finally:
+        rr._notes.reset(token)
+
+
+def test_a_knowledge_entry_carries_its_document_item_and_notes_its_revision():
+    """The stack's hits pass no document search, so the render names the passage an
+    entry is and notes its document's revision with its stored version. The item is
+    private: no dump holds it. A second render of the same hits notes the same."""
+    from server.memory.domain.read_receipts import DOCUMENT, Item, Noted
+
+    shown = ChunkHit(
+        "docs", "handbook.md", 3, "ten days carry over", [], 0.2, doc_version=11, revision=4
+    )
+    with _noting() as notes:
+        first = stack._render(stack._StackFill(budget=100), [shown])
+        again = stack._render(stack._StackFill(budget=100), [shown])
+    [entry] = first.entries
+    assert (entry.section, entry.memory_key) == ("knowledge", "handbook.md")
+    assert entry._document == Item(DOCUMENT, "docs", "handbook.md", 4, 3)
+    assert "_document" not in entry.model_dump() and "_document" not in first.model_dump_json()
+    assert notes == {(DOCUMENT, "docs", "handbook.md"): {4: Noted(4, "", 11)}}
+    assert again == first
+
+
+def test_a_hit_that_did_not_fit_carries_no_item():
+    """A hit past the stack's budget is never an entry: it has no item and no note."""
+    from server.memory.domain.read_receipts import DOCUMENT
+
+    fits = ChunkHit("docs", "short.md", 0, "x" * 40, [], 0.2, revision=2)
+    over = ChunkHit("docs", "long.md", 1, "y" * 400, [], 0.3, revision=5)
+    with _noting() as notes:
+        out = stack._render(stack._StackFill(budget=20), [fits, over])
+    assert [e.memory_key for e in out.entries] == ["short.md"] and out.truncated
+    assert [e._document.key for e in out.entries] == ["short.md"]
+    assert list(notes) == [(DOCUMENT, "docs", "short.md")]
+
+
+@pytest.mark.parametrize("stored", [11, 0])
+async def test_a_discarded_mirrored_stack_leaves_no_note_beside_the_ordinary_passage(world, stored):
+    """A mirrored copy and the ordinary copy at its address share a revision and differ in
+    stored version. The mirrored stack is rendered under private work, where no note is
+    kept, and so is the stack that replaces it once its document is lost: the notes hold
+    nothing of either. The render outside private work is the control that notes were
+    open: it notes the ordinary passage at its own stored version. No served request
+    makes it: a marked plan renders under private work and its request has no receipt."""
+    from server.memory.app import read_receipts as rr
+    from server.memory.domain.read_receipts import DOCUMENT, Item, Noted, receipts
+
+    world.item.candidate["revision"] = world.item.document["revision"] = 4
+    world.state.metadata = '{"revision": 4}'
+    # The first width holds no ordinary copy to shadow the mirrored one, and a rule of
+    # another agent that sends the ordinary selection to the wider width, which does.
+    public = replace(hit("gdrive:file", content="public copy"), revision=4, doc_version=stored)
+    rule = hit("rule", tags=("source-kind:assistant_turn", "agent:other"))
+    world.state.first, world.state.wide = [rule, hit("first-b")], [public]
+    passage = Item(DOCUMENT, "docs", "gdrive:file", 4, 0)
+
+    def shown(output):
+        return [(e.value, e._document) for e in output.entries if e.section == "knowledge"]
+
+    asked = request()
+    with _noting() as notes:
+        checked = await stack.run_checked_stack(asked, world.plan)
+        assert shown(await checked.current())[0] == ("private", passage)
+        assert notes == {}
+        world.state.revoked = True
+        assert shown(await checked.current()) == [("public copy", passage)]
+        assert checked.lost and notes == {}
+        output = await checked.ordinary()
+    assert shown(output) == [("public copy", passage)]
+    assert notes == {(DOCUMENT, "docs", "gdrive:file"): {4: Noted(4, "", stored)}}
+    assert receipts(rr.stack_items(asked, output), notes) == [(passage, Noted(4, "", stored))]

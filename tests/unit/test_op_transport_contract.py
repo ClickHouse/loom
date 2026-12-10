@@ -79,6 +79,7 @@ _BODIES: dict[str, dict[str, Any]] = {
         ]
     },
     "run.grade": {"run_id": "r", "grade": "pass"},
+    "run.reliance": {"run_id": "r"},
     # The item is named by its key, or a report by its id: one of the two.
     "run.revision_runs": {"key": "k"},
     "code.outcome": {"action": "opened_file", "trace_run_id": "r"},

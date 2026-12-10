@@ -110,7 +110,7 @@ from collections import Counter, defaultdict, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from enum import StrEnum
+from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, TypeGuard
 
 from server.clients import gdrive
@@ -295,6 +295,10 @@ class TurnMark(StrEnum):
     INCOMPLETE_RESULT = "listing: incomplete result"
 
 
+class _Unread(Enum):
+    UNREAD = "unread"
+
+
 @dataclass
 class TurnResult:
     """What one turn did to one source, as its sync state records it."""
@@ -324,6 +328,9 @@ class TurnResult:
     held: int = 0
     # New files held back because the org holds its documents limit.
     quota_held: int = 0
+    # Under the Postgres authority, the org's documents room as this turn read it once
+    # (`_org_full`); None: no limit to hold back for.
+    org_room: int | None | _Unread = _Unread.UNREAD
     # Why files were unconverted: reason -> count.
     reasons: dict[str, int] = field(default_factory=dict)
     # Files waiting on a failure that may pass: id -> [revision, passes, reason].
@@ -1252,6 +1259,20 @@ def _waiting(turn: TurnResult, f: dict[str, Any]) -> list[Any] | None:
     return entry
 
 
+async def _org_full(org: str, turn: TurnResult) -> bool:
+    """Whether the org holds its documents limit, so a new item is held back unfetched:
+    under the ClickHouse authority from this process's usage, at no read, for each item;
+    under the Postgres authority from at most one read a turn, taken only for an org this
+    process saw at its limit (`org_quota.room`)."""
+    if org_quota.measure_mode():
+        room = org_quota.headroom(org, org_quota.DOCUMENTS)
+    else:
+        if turn.org_room is _Unread.UNREAD:
+            turn.org_room = await org_quota.room(org, org_quota.DOCUMENTS)
+        room = turn.org_room
+    return room is not None and room <= 0
+
+
 async def sync_item(
     src: KnowledgeSource,
     f: dict[str, Any],
@@ -1297,9 +1318,8 @@ async def sync_item(
     if prior is None and turn.room <= 0:
         turn.held += 1  # past the source's bound: it waits for room, at no read
         return True
-    org_room = org_quota.headroom(src.org, org_quota.DOCUMENTS)
-    if prior is None and org_room is not None and org_room <= 0:
-        turn.quota_held += 1  # the org holds its limit: nothing fetched, at no read
+    if prior is None and await _org_full(src.org, turn):
+        turn.quota_held += 1  # the org holds its limit: nothing fetched
         return True
     # Before any fetch: an address another writer holds costs nothing.
     if not await _may_write(src, uri):
@@ -1476,6 +1496,7 @@ async def _fetch_and_write(
         )
     except QuotaExceededError:  # the org reached its limit since the item was checked
         turn.quota_held += 1
+        turn.org_room = 0
         return "skipped"
     except ValidationError as e:
         # The write refuses this file whatever the pass: it will not go through.

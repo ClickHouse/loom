@@ -168,7 +168,7 @@ async def _bulk_existing_lookup(ch: Any, input: MemoryBulkSetInput, state: _Bulk
     # Every key with no live head is a new one: the batch is refused whole at the org's
     # limit before any value is embedded.
     new_keys = {entry.memory_key for entry in input.entries} - rows.keys()
-    org_quota.check(input.org, org_quota.MEMORIES, len(new_keys))
+    await org_quota.refuse(input.org, org_quota.MEMORIES, len(new_keys))
     state.deleted_heads = {key[5]: r for key, r in held.items() if r.tombstoned_at is not None}
     state.existing_ids = {k: str(r.memory_id) for k, r in rows.items() if r.memory_id}
     state.existing_sha = {

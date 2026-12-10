@@ -67397,6 +67397,8 @@ pub struct RunListOutput {
     pub runs: Vec<RunRow>,
     #[serde(default = "default_run_list_output_total")]
     pub total: Option<Integer>,
+    #[serde(default = "default_run_list_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67455,6 +67457,17 @@ pub enum RunListInputGrade {
     Pass,
     #[serde(rename = "fail")]
     Fail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RunListInputServedKind {
+    #[serde(rename = "memory")]
+    Memory,
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "skill")]
+    Skill,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67529,6 +67542,18 @@ pub struct RunListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub served_key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub served_kind: Option<RunListInputServedKind>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub fields: Option<Option<Vec<String>>>,
@@ -67552,6 +67577,8 @@ impl RunListInput {
             q: None,
             memory_activity: None,
             grade: None,
+            served_key: None,
+            served_kind: None,
             fields: None,
         }
     }
@@ -67599,6 +67626,14 @@ impl RunListInput {
         self.grade = Some(grade);
         self
     }
+    pub fn served_key(mut self, served_key: impl Into<String>) -> Self {
+        self.served_key = Some(served_key.into());
+        self
+    }
+    pub fn served_kind(mut self, served_kind: RunListInputServedKind) -> Self {
+        self.served_kind = Some(served_kind);
+        self
+    }
     pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.fields = Some(Some(fields.into_iter().map(Into::into).collect()));
         self
@@ -67629,11 +67664,120 @@ pub enum RunRelianceItemState {
     NotRecorded,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RunRelianceRevisionMatch {
+    #[serde(rename = "hash")]
+    Hash,
+    #[serde(rename = "version")]
+    Version,
+    #[serde(rename = "nearest_version")]
+    NearestVersion,
+    #[serde(rename = "none")]
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunReliancePassage {
+    pub chunk_idx: Integer,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RunRelianceServedWithheld {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "high")]
+    High,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RunRelianceServedSince {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunRelianceServed {
+    #[serde(default = "default_run_reliance_served_value")]
+    pub value: Value,
+    #[serde(default = "default_run_reliance_served_passages")]
+    pub passages: Vec<RunReliancePassage>,
+    #[serde(default = "default_run_reliance_served_whole_document")]
+    pub whole_document: bool,
+    #[serde(default = "default_run_reliance_served_withheld")]
+    pub withheld: RunRelianceServedWithheld,
+    #[serde(default = "default_run_reliance_served_redacted_at")]
+    pub redacted_at: Option<String>,
+    #[serde(default = "default_run_reliance_served_redaction_reason")]
+    pub redaction_reason: String,
+    #[serde(default = "default_run_reliance_served_version")]
+    pub version: String,
+    #[serde(default = "default_run_reliance_served_recorded_at")]
+    pub recorded_at: Option<String>,
+    #[serde(default = "default_run_reliance_served_actor")]
+    pub actor: String,
+    #[serde(default = "default_run_reliance_served_source_class")]
+    pub source_class: String,
+    #[serde(default = "default_run_reliance_served_status")]
+    pub status: String,
+    #[serde(default = "default_run_reliance_served_valid_from")]
+    pub valid_from: Option<String>,
+    #[serde(default = "default_run_reliance_served_valid_to")]
+    pub valid_to: Option<String>,
+    #[serde(default = "default_run_reliance_served_valid_basis")]
+    pub valid_basis: Option<String>,
+    #[serde(default = "default_run_reliance_served_since")]
+    pub since: Option<RunRelianceServedSince>,
+    #[serde(default = "default_run_reliance_served_superseded_at")]
+    pub superseded_at: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RunRelianceRevision {
     #[serde(default = "default_run_reliance_revision_versions")]
     pub versions: Vec<String>,
+    #[serde(default = "default_run_reliance_revision_past_time")]
+    pub past_time: bool,
+    #[serde(rename = "match", default = "default_run_reliance_revision_match")]
+    pub r#match: Option<RunRelianceRevisionMatch>,
+    #[serde(default = "default_run_reliance_revision_served")]
+    pub served: Option<RunRelianceServed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RunRelianceNowWithheld {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "high")]
+    High,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunRelianceNow {
+    #[serde(default = "default_run_reliance_now_found")]
+    pub found: bool,
+    #[serde(default = "default_run_reliance_now_version")]
+    pub version: String,
+    #[serde(default = "default_run_reliance_now_recorded_at")]
+    pub recorded_at: Option<String>,
+    #[serde(default = "default_run_reliance_now_value")]
+    pub value: Value,
+    #[serde(default = "default_run_reliance_now_withheld")]
+    pub withheld: RunRelianceNowWithheld,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67648,6 +67792,8 @@ pub struct RunRelianceItem {
     pub revisions: Vec<RunRelianceRevision>,
     #[serde(default = "default_run_reliance_item_last_served_at")]
     pub last_served_at: String,
+    #[serde(default = "default_run_reliance_item_now")]
+    pub now: Option<RunRelianceNow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67658,6 +67804,8 @@ pub struct RunRelianceOutput {
     pub items: Vec<RunRelianceItem>,
     #[serde(default = "default_run_reliance_output_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_run_reliance_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -67675,21 +67823,52 @@ pub struct RunRelianceInput {
         deserialize_with = "present_value"
     )]
     pub namespace: Option<String>,
-    pub run_id: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub request_id: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_content: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub keys: Option<Vec<String>>,
+}
+impl Default for RunRelianceInput {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 impl RunRelianceInput {
-    pub fn new(run_id: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
             org: None,
             namespace: None,
-            run_id: run_id.into(),
+            run_id: None,
+            request_id: None,
             namespaces: None,
+            include_content: None,
+            keys: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -67700,8 +67879,24 @@ impl RunRelianceInput {
         self.namespace = Some(namespace.into());
         self
     }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn request_id(mut self, request_id: impl Into<String>) -> Self {
+        self.request_id = Some(request_id.into());
+        self
+    }
     pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_content(mut self, include_content: bool) -> Self {
+        self.include_content = Some(include_content);
+        self
+    }
+    pub fn keys(mut self, keys: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.keys = Some(keys.into_iter().map(Into::into).collect());
         self
     }
     pub async fn send(
@@ -70242,6 +70437,16 @@ pub struct SkillOpenDraft {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SkillEvidenceEntry {
+    pub position: Integer,
+    pub kind: String,
+    pub namespace: String,
+    pub id: String,
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SkillHistoryEntry {
     pub act: String,
     pub revision: Integer,
@@ -70325,6 +70530,12 @@ pub struct SkillGetOutput {
     pub forked: bool,
     #[serde(default = "default_skill_get_output_forked_from")]
     pub forked_from: Option<SkillForkedFrom>,
+    #[serde(default = "default_skill_get_output_evidence_count")]
+    pub evidence_count: Integer,
+    #[serde(default = "default_skill_get_output_evidence")]
+    pub evidence: Vec<SkillEvidenceEntry>,
+    #[serde(default = "default_skill_get_output_evidence_withheld")]
+    pub evidence_withheld: bool,
     #[serde(default = "default_skill_get_output_history")]
     pub history: Vec<SkillHistoryEntry>,
     #[serde(default = "default_skill_get_output_recorded_at")]
@@ -70398,6 +70609,12 @@ pub struct SkillGetInput {
         deserialize_with = "present_nullable"
     )]
     pub known_as_of: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_evidence: Option<bool>,
 }
 impl SkillGetInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -70411,6 +70628,7 @@ impl SkillGetInput {
             revision: None,
             history: None,
             known_as_of: None,
+            include_evidence: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -70447,6 +70665,10 @@ impl SkillGetInput {
     }
     pub fn known_as_of_null(mut self) -> Self {
         self.known_as_of = Some(None);
+        self
+    }
+    pub fn include_evidence(mut self, include_evidence: bool) -> Self {
+        self.include_evidence = Some(include_evidence);
         self
     }
     pub async fn send(
@@ -85928,11 +86150,71 @@ fn default_run_grade_output_proposals_decided() -> Vec<RunGradeProposal> {
 fn default_run_list_output_total() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_run_list_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_run_reliance_item_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_run_reliance_revision_versions() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_reliance_revision_past_time() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_run_reliance_revision_match() -> Option<RunRelianceRevisionMatch> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_reliance_served_value() -> Value {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_reliance_served_passages() -> Vec<RunReliancePassage> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_reliance_served_whole_document() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_run_reliance_served_withheld() -> RunRelianceServedWithheld {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_reliance_served_redacted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_reliance_served_redaction_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_reliance_served_version() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_reliance_served_recorded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_reliance_served_actor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_reliance_served_source_class() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_reliance_served_status() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_reliance_served_valid_from() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_reliance_served_valid_to() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_reliance_served_valid_basis() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_reliance_served_since() -> Option<RunRelianceServedSince> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_reliance_served_superseded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_reliance_revision_served() -> Option<RunRelianceServed> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_run_reliance_item_revisions() -> Vec<RunRelianceRevision> {
     serde_json::from_str("[]").expect("schema default")
@@ -85940,11 +86222,32 @@ fn default_run_reliance_item_revisions() -> Vec<RunRelianceRevision> {
 fn default_run_reliance_item_last_served_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_run_reliance_now_found() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_run_reliance_now_version() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_reliance_now_recorded_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_reliance_now_value() -> Value {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_reliance_now_withheld() -> RunRelianceNowWithheld {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_reliance_item_now() -> Option<RunRelianceNow> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_run_reliance_output_items() -> Vec<RunRelianceItem> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_run_reliance_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_run_reliance_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_run_retract_credit_output_run_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -86489,6 +86792,15 @@ fn default_skill_get_output_forked() -> bool {
 }
 fn default_skill_get_output_forked_from() -> Option<SkillForkedFrom> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_skill_get_output_evidence_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_skill_get_output_evidence() -> Vec<SkillEvidenceEntry> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_skill_get_output_evidence_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_skill_history_entry_actor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
