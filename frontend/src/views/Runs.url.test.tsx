@@ -515,6 +515,13 @@ describe("Runs starts from the memory its address names", () => {
     window.history.replaceState(null, "", HOME);
     act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
     await waitFor(() => expect(last()).toEqual(["", "", "with"]));
+    // Forward to the key, then Back to the entry that names the agent: its runs, unfolded.
+    window.history.replaceState(null, "", `${HOME}&served_key=deploy%2Fwindow`);
+    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() => expect(last()).toEqual(["", "deploy/window", ""]));
+    window.history.replaceState(null, "", `${HOME}&agent=reporter`);
+    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() => expect(last()).toEqual(["reporter", "", ""]));
   });
 
   // Fails when the page of a server that did not read the key, which is every run, is drawn
