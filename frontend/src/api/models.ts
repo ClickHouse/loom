@@ -2,7 +2,10 @@ import { getJson, post } from "../api";
 
 export type LlmProvider = "openai" | "anthropic" | "bedrock";
 // `local` runs a model on the server's CPU, with no key.
-export type EmbeddingProvider = "openai" | "gemini" | "compatible" | "bedrock" | "local";
+export const EMBEDDING_PROVIDERS = ["openai", "gemini", "compatible", "bedrock", "local"] as const;
+export type EmbeddingProvider = (typeof EMBEDDING_PROVIDERS)[number];
+export const isEmbeddingProvider = (p: string): p is EmbeddingProvider =>
+  (EMBEDDING_PROVIDERS as readonly string[]).includes(p);
 export type ModelProvider = LlmProvider | EmbeddingProvider;
 export type ModelKeyProvider = Exclude<ModelProvider, "bedrock" | "local">;
 

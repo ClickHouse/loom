@@ -6,8 +6,8 @@ import { PasswordField } from "@clickhouse/click-ui/PasswordField";
 import { Select } from "@clickhouse/click-ui/Select";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
+  isEmbeddingProvider,
   MODEL_JOBS,
-  type EmbeddingProvider,
   type LlmProvider,
   type ModelConfiguration,
   type ModelKeyProvider,
@@ -22,7 +22,6 @@ const PROVIDER_LABELS = {
   gemini: "Google Gemini",
   compatible: "Custom embedding provider",
 };
-const EMBEDDING_PROVIDERS = ["openai", "gemini", "compatible", "bedrock", "local"] as const;
 const errorMessages: Record<string, string> = {
   missing_key: "Add an API key for this provider.",
   invalid_credentials: "The provider rejected access. Check credentials and model permissions.",
@@ -40,8 +39,9 @@ const errorMessages: Record<string, string> = {
 export function initialModelConfiguration(status: ModelStatus): ModelConfiguration {
   const llm =
     status.llm_provider === "bedrock" ? "bedrock" : status.llm_provider === "anthropic" ? "anthropic" : "openai";
-  const configured = (EMBEDDING_PROVIDERS as readonly string[]).includes(status.embedding_provider);
-  const embedding = configured ? (status.embedding_provider as EmbeddingProvider) : "openai";
+  const saved = status.embedding_provider;
+  const configured = isEmbeddingProvider(saved);
+  const embedding = configured ? saved : "openai";
   return {
     llm: {
       provider: llm,
@@ -180,7 +180,8 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
             disabled={embeddingLocked}
             value={configuration.embedding.provider}
             onSelect={(value) => {
-              const provider = value as EmbeddingProvider;
+              if (!isEmbeddingProvider(value)) return;
+              const provider = value;
               change({
                 ...configuration,
                 embedding: {
@@ -257,9 +258,9 @@ export function ModelsForm({ status, onValidate, onSave }: Props) {
         </p>
         {configuration.embedding.provider === "local" && (
           <p className="text-sm text-text-muted">
-            Enter local (bge-small, 384 dimensions), local:bge-base (768 dimensions, slower and larger) or local:minilm.
-            The model runs on this server with no key. The image carries local; the first check of another model
-            downloads it into LOOM_LOCAL_EMBEDDING_MODEL_DIR, which must be writable.
+            Enter local (bge-small, 384 dimensions), local:bge-base (768 dimensions, slower and larger) or local:minilm
+            (384 dimensions). The model runs on this server with no key. The image carries local; the first check of
+            another model downloads it into LOOM_LOCAL_EMBEDDING_MODEL_DIR, which must be writable.
           </p>
         )}
         {configuration.embedding.provider === "bedrock" && (
