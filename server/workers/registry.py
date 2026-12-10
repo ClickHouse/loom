@@ -965,7 +965,9 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.memory.workers.usage_fold.acted_pass",
         )
     ),
-    "curator": _picks("server.memory.workers.curator._tick"),
+    "curator": _picks(
+        "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"
+    ),
     "namespace_reminder": _picks("server.memory.app.reminders.run"),
     "copy_rule_runs": _picks(
         "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
