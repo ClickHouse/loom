@@ -95,6 +95,27 @@ def registration_pair_refusal(
     return ""
 
 
+def suffix_refusal(
+    values: Sequence[dict[str, Any] | None],
+    suffix: str,
+    held: Sequence[dict[str, Any] | None] = (),
+) -> str:
+    """A cell takes org hosts only under the router's own suffix (`suffix`, as
+    `normalise_host` writes it): a value naming another is refused, unless the directory
+    holds it already (`held`), so a cell whose suffix the router no longer has can still
+    update to another value. A value naming none is always accepted."""
+    kept = [json.dumps(value, sort_keys=True) for value in held if value is not None]
+    for value in values:
+        if value is None or json.dumps(value, sort_keys=True) in kept:
+            continue
+        theirs = value["fields"].get("org_host_suffix", "")
+        if theirs and theirs != suffix:
+            return (
+                f"org_host_suffix {theirs!r} is not the router's LOOM_ORG_HOST_SUFFIX ({suffix!r})"
+            )
+    return ""
+
+
 def later_pair_refusal(reg: Mapping[str, Any]) -> str:
     """A later registration reserves one bounded, readable, store-matching pair."""
     current, pending = reg.get("current_fp"), reg.get("next_fp")

@@ -111,6 +111,7 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
                 "message": unwielded_note(
                     f"this admin endpoint requires the {needed.name} role",
                     authz.wielding_admits(info),
+                    info,
                 ),
             },
         )
@@ -1212,6 +1213,7 @@ def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:
                 "message": unwielded_note(
                     f"cannot {action} org {org!r} from org {info.org!r}",
                     authz.wielding_admits(info),
+                    info,
                 ),
             },
         )
