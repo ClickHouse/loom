@@ -324,15 +324,40 @@ def test_a_map_of_a_half_applied_shipment_is_not_the_repaired_indexs_map(
     # the next shipment begins: the map kept under the head is not served over its rows
     repo.unfinished, repo.summaries = "batch-3", [_summary("src/next")]
     assert "src/next" in _render(repo) and len(repo.summary_reads) == 4
-    assert len(hc._MAP_CACHE) == 1  # and that render is not kept in its place
+    assert len(hc._MAP_CACHE) == 0  # that render is not kept, and the kept map is dropped
+
+
+def test_a_map_kept_before_a_shipment_is_not_the_map_after_it(shipped: _ShippedRepo) -> None:
+    """A map is kept under the head, then a shipment begins and a complete snapshot of
+    the same commit ends it: the head never moves. The kept map is of that commit, so it
+    should hold the rows the snapshot leaves, but nothing here relies on it. A render
+    that finds the shipment unfinished drops every map kept for the head, of any prefix
+    and budget, so the first render after the index is whole reads the rows and is
+    kept."""
+    repo = shipped
+    repo.summaries = [_summary("src/before"), _summary("lib/before")]
+    before = _render(repo)
+    assert "src/before" in before and "src/before" in _render(repo, prefix="src/")
+    assert len(hc._MAP_CACHE) == 2 and len(repo.summary_reads) == 2
+
+    repo.unfinished, repo.summaries = "batch-2", [_summary("src/half")]
+    assert "src/half" in _render(repo) and len(hc._MAP_CACHE) == 0  # both are dropped
+
+    repo.unfinished, repo.summaries = "", [_summary("src/whole")]  # whole again, at the same head
+    whole = _render(repo)
+    assert "src/whole" in whole and "src/before" not in whole and len(repo.summary_reads) == 4
+    assert len(hc._MAP_CACHE) == 1 and _render(repo) == whole and len(repo.summary_reads) == 4
+    assert "src/whole" in _render(repo, prefix="src/") and len(repo.summary_reads) == 5
 
 
 def test_a_shipment_that_begins_while_the_map_is_rendered_is_not_kept(
     shipped: _ShippedRepo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The state names a shipment before its first row of the index is written, so the
-    read after the render finds it: the map is served and not kept."""
+    read after the render finds it: the map is served and not kept, and a map kept for
+    the head before is dropped."""
     repo = shipped
+    assert "src/half" in _render(repo) and len(hc._MAP_CACHE) == 1  # kept before it began
     top_summaries = repo.top_summaries
 
     async def begins(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
@@ -340,7 +365,7 @@ def test_a_shipment_that_begins_while_the_map_is_rendered_is_not_kept(
         return await top_summaries(*args, **kwargs)
 
     monkeypatch.setattr(repo, "top_summaries", begins)
-    assert "src/half" in _render(repo) and len(hc._MAP_CACHE) == 0
+    assert "src/half" in _render(repo, prefix="src/") and len(hc._MAP_CACHE) == 0
 
 
 def test_map_render_attempts_defaults_to_three() -> None:

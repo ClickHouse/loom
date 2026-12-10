@@ -278,18 +278,29 @@ async def _map_head(repo: CodeRepo, org: str, ns: str) -> tuple[str, bool]:
     return head, shipment_unfinished(rows, external=True)
 
 
+def _drop_maps(org: str, ns: str, head: str) -> None:
+    """Drop every map kept for the namespace at `head`, whatever its prefix and budget.
+    A render that finds a shipment unfinished does: the maps kept under that head are
+    of the index before the shipment, and a complete snapshot of the same commit ends
+    with the head where it was. That the repaired index holds the rows those maps were
+    rendered from is not relied on: the first render after it reads the rows."""
+    _MAP_CACHE.pop_where(lambda key, _: (key[0], key[1], key[4]) == (org, ns, head))
+
+
 async def _render_map(
     repo: CodeRepo, org: str, ns: str, module_prefix: str, token_budget: int
 ) -> _MapArtifact:
     """The map at the indexed head, from the cache when it holds one for that head. A
     render over the rows of a half-applied shipment is neither taken from that cache
     nor put in it: kept under the head, it would be served for the index a later
-    shipment repaired."""
+    shipment repaired. It also drops what the cache holds for that head (`_drop_maps`)."""
     set_query_tag(current_query_tag() or "code.map")
     for _ in range(settings.code_map_render_attempts):
         head, mixed = await _map_head(repo, org, ns)
         key = (org, ns, module_prefix, token_budget, head)
-        cached = None if mixed else _MAP_CACHE.get(key)
+        if mixed:
+            _drop_maps(org, ns, head)
+        cached = _MAP_CACHE.get(key)
         if cached is not None:
             return cached
         # Each attempt's notes are its own: only the served attempt's reach the response.
@@ -301,9 +312,11 @@ async def _render_map(
         if after != head:
             continue
         artifact = _MapArtifact(text=text, commit_sha=head)
-        if kept and not (mixed or mixed_after):
+        if mixed_after:  # a shipment began while the map was rendered
+            _drop_maps(org, ns, head)
+        elif kept and not mixed:
             _MAP_CACHE.put(key, artifact)
-        elif not kept:  # a map a read left smaller is served, not kept
+        if not kept:  # a map a read left smaller is served, not kept
             degradations.restore(noted)
         return artifact
     raise OverloadedError("Repository index changed while rendering the map; retry shortly.")
