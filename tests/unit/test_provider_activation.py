@@ -7,7 +7,6 @@ from uuid import uuid4
 import pytest
 from fastapi import HTTPException
 
-from server.core.errors import ValidationError
 from server.insights.api.models_provider_setup import ProviderSetupInput, ProviderValidation
 from server.insights.app import provider_activation as activation
 
@@ -78,15 +77,32 @@ async def test_validation_uses_persisted_credentials_before_replica_refresh(
 
 
 @pytest.mark.asyncio
-async def test_a_local_embedder_is_not_saved_yet(dependencies) -> None:
-    setup = setup_input(embedding={"provider": "local", "model": "local"})
-    with pytest.raises(ValidationError) as error:
-        await activation.save_configuration(setup)
-    assert error.value.status_code == 422
-    assert "LOOM_EMBEDDING_MODEL" in error.value.message
-    activation.validate_providers.assert_not_awaited()
-    activation.seal_configuration.assert_not_called()
-    activation.write_configuration.assert_not_awaited()
+async def test_a_local_embedder_is_saved_and_queues_a_rebuild(dependencies) -> None:
+    # A different embedding space over stored vectors: the save queues a rebuild.
+    setup = setup_input(embedding={"provider": "local", "model": "local:bge-base"})
+    result = await activation.save_configuration(setup)
+    assert result.state == "queued"
+    activation.validate_providers.assert_awaited_once()
+    sealed = activation.seal_configuration.call_args.args[0]
+    assert (sealed.embedding.provider, sealed.embedding.model) == ("local", "local:bge-base")
+    assert sealed.embedding.dimensions == 768  # the model's own width, whatever was sent
+    row = activation.write_configuration.await_args.args[0]
+    assert row["state"] == "queued" and row["envelope"] == "ciphertext"
+    activation.apply_configuration.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_keeping_the_local_embedder_and_changing_the_llm_rebuilds_nothing(
+    dependencies, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(activation, "provider_for", lambda _: "local")
+    monkeypatch.setattr(activation.settings, "embedding_model", "local")
+    monkeypatch.setattr(activation.settings, "embedding_dim", 384)
+    result = await activation.save_configuration(
+        setup_input(embedding={"provider": "local", "model": "local"})
+    )
+    assert result.state == "active"
+    activation.apply_configuration.assert_called_once()
 
 
 @pytest.mark.asyncio

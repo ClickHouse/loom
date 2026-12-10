@@ -71,6 +71,14 @@ describe("namespaceState: member / pending / open / approval / closed × classif
       expect(namespaceState(ns({ classification: c, join_policy: "closed" }))).toBe("closed");
     });
   }
+  it("a delegated token joins through its creator off a restricted namespace: closed there, the rule elsewhere", () => {
+    for (const p of ["open", "approval", "closed"] as const) {
+      expect(namespaceState(ns({ classification: "standard", join_policy: p }), true)).toBe("closed");
+    }
+    expect(namespaceState(ns({ classification: "restricted", join_policy: "approval" }), true)).toBe("approval");
+    expect(namespaceState(ns({ classification: "standard", held_role: "viewer" }), true)).toBe("member");
+    expect(namespaceState(ns({ classification: "standard", pending_role: "viewer" }), true)).toBe("pending");
+  });
   it("the held role decides membership, an own grant included; a server without the field reads member_role", () => {
     expect(namespaceState(ns({ held_role: "viewer", join_policy: "open" }))).toBe("member");
     // A delegated token's own grant its gate never reads: held, which no join changes.

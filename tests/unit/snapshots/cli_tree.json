@@ -7417,6 +7417,379 @@
           }
          ]
         },
+        "schema-checks": {
+         "prog": "loom knowledge schema-checks",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "schema_checks_command"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "schema_checks_command",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null,
+           "subcommands": {
+            "list": {
+             "prog": "loom knowledge schema-checks list",
+             "usage": null,
+             "description": null,
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_schema_checks:_cmd_list"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "state"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace whose schema checks are listed",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--state"
+               ],
+               "dest": "state",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Only checks in this state, such as drift or never_run; repeatable",
+               "metavar": null
+              }
+             ]
+            },
+            "run": {
+             "prog": "loom knowledge schema-checks run",
+             "usage": null,
+             "description": "Run one target's schema check against its source, or with --all every check the namespace lists, one at a time (knowledge.schema_checks.run). Exit codes, the highest any check gave: 0 every check passed, or none is attached; 1 the command stopped before the end; 2 a wrong command line or no token; 3 a check answered unable; 4 a check was not run; 5 a check answered drift.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_schema_checks:_cmd_run"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "target_key"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "kind",
+                "agent",
+                "all"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace whose schema checks are run",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": "http://localhost:7777",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, ~/.loom/token)",
+               "metavar": null
+              },
+              {
+               "option_strings": [],
+               "dest": "target_key",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": "?",
+               "type": null,
+               "required": false,
+               "help": "The memory key or the document's source_uri; needs --kind",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--kind"
+               ],
+               "dest": "kind",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The target's kind, such as memory or document",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--agent"
+               ],
+               "dest": "agent",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The agent of a memory target, as list prints it",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--all"
+               ],
+               "dest": "all",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Run every check the namespace lists, in its order",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "list": "loom knowledge schema-checks list",
+            "run": "loom knowledge schema-checks run"
+           },
+           "choices_help": [
+            {
+             "dest": "list",
+             "help": "Print every schema check attached in the namespace with its state, then the count of each state (knowledge.schema_checks.list).",
+             "metavar": "list"
+            },
+            {
+             "dest": "run",
+             "help": "Run one target's schema check against its source, or with --all every check the namespace lists, one at a time (knowledge.schema_checks.run). Exit codes, the highest any check gave: 0 every check passed, or none is attached; 1 the command stopped before the end; 2 a wrong command line or no token; 3 a check answered unable; 4 a check was not run; 5 a check answered drift.",
+             "metavar": "run"
+            }
+           ]
+          }
+         ]
+        },
         "migrate-originals": {
          "prog": "loom knowledge migrate-originals",
          "usage": null,
@@ -7515,6 +7888,7 @@
         "sync": "loom knowledge sync",
         "source": "loom knowledge source",
         "vector-search": "loom knowledge vector-search",
+        "schema-checks": "loom knowledge schema-checks",
         "migrate-originals": "loom knowledge migrate-originals"
        },
        "choices_help": [
@@ -7532,6 +7906,11 @@
          "dest": "vector-search",
          "help": "A namespace's document vector search method, over a running server.",
          "metavar": "vector-search"
+        },
+        {
+         "dest": "schema-checks",
+         "help": "A namespace's schema checks, over a running server.",
+         "metavar": "schema-checks"
         },
         {
          "dest": "migrate-originals",
@@ -21929,7 +22308,7 @@
     },
     {
      "dest": "knowledge",
-     "help": "Knowledge documents and their sources.",
+     "help": "Knowledge documents, their sources and their schema checks.",
      "metavar": "knowledge"
     },
     {
