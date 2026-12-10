@@ -20,8 +20,7 @@ from server.identity.app.skill_fork import handle_skill_fork
 from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_get
 from server.identity.domain.skill_decide import NO_OTHER_ADMIN, SIGN_IN_OFF, no_publisher
-from server.settings import settings
-from tests.unit import skill_store
+from tests.unit import single_user, skill_store
 from tests.unit.principals import NAMESPACE, ORG, acting_as, principal
 from tests.unit.skill_store import ORIGINAL, Skills, folder, fork_input, save_input
 
@@ -37,13 +36,6 @@ NAME = "deploy-notes"
 @pytest.fixture()
 def store(monkeypatch: pytest.MonkeyPatch) -> Skills:
     return skill_store.install(monkeypatch)
-
-
-def _sign_in_off(monkeypatch: pytest.MonkeyPatch, *, bind_host: str) -> None:
-    """A server without sign-in that listens on `bind_host`."""
-    monkeypatch.setattr(settings, "auth_required", False)
-    monkeypatch.setattr(settings, "identity_provider", "")
-    monkeypatch.setattr(settings, "bind_host", bind_host)
 
 
 async def _save(auth: AuthInfo, body: str = "one", expected: int = 0) -> SkillSaveOutput:
@@ -73,7 +65,7 @@ async def test_save_answers_sign_in_off_without_sign_in(
 ) -> None:
     """Fails when the code is empty on a server without sign-in that others reach, or
     when a grants statement is issued there."""
-    _sign_in_off(monkeypatch, bind_host="0.0.0.0")
+    single_user.serve(monkeypatch, bind_host="0.0.0.0")
     out = await _save(ALICE)
     assert (out.written, out.no_publisher) == (True, SIGN_IN_OFF)
     assert (await _get(ALICE, 1)).no_publisher == SIGN_IN_OFF
@@ -85,7 +77,7 @@ async def test_the_single_user_of_a_local_server_is_answered_no_code(
 ) -> None:
     """Fails when the one user of a server only this machine reaches, who publishes its
     own drafts, is told that nobody can, or when a grant is read for it."""
-    _sign_in_off(monkeypatch, bind_host="127.0.0.1")
+    single_user.serve(monkeypatch)
     out = await _save(ALICE)
     assert (out.written, out.no_publisher) == (True, "")
     assert (await _get(ALICE, 1)).no_publisher == ""
@@ -132,7 +124,7 @@ async def test_get_of_a_draft_answers_the_code_to_its_writer(store: Skills) -> N
 
 async def test_get_of_a_published_revision_reads_no_grants(store: Skills) -> None:
     """Fails when the count runs on a session's fetch of the published revision, on a
-    rejected revision, on a superseded one or on an answer with no revision."""
+    rejected revision, on an answer with no revision or on a built-in."""
     first = await _save(ALICE)
     store.add(NAME, 2, "publish", 1, first.content_sha256)
     second = await _save(ALICE, "two", 1)
@@ -181,17 +173,18 @@ async def test_a_fork_answers_the_code_as_a_save_does(store: Skills) -> None:
     anyone but the fork's own contributors, or when a fork that wrote nothing answers
     one."""
     store.original(folder(), contributors=["olga@example.com"])
-    store.admins = ["alice@example.com", "olga@example.com"]
+    store.admins = ["alice@example.com"]
     with acting_as(ALICE):
         out = await handle_skill_fork(fork_input(NAME))
-    assert (out.written, out.no_publisher) == (True, "")
+    assert (out.written, out.no_publisher) == (True, NO_OTHER_ADMIN)
     assert store.admins_asked == [(("alice@example.com",), False)]
-    store.admins = ["alice@example.com"]
     with acting_as(ALICE):
         same = await handle_skill_fork(fork_input(NAME, 1))
     assert (same.written, same.no_publisher) == (False, "")
     assert len(store.admins_asked) == 1
-    assert (await _get(ALICE, 1)).no_publisher == NO_OTHER_ADMIN
+    # The original's contributor saved no part of the fork: her grant clears the code.
+    store.admins.append("olga@example.com")
+    assert (await _get(ALICE, 1)).no_publisher == ""
 
 
 async def test_save_is_answered_written_when_the_grants_read_fails(store: Skills) -> None:

@@ -10,7 +10,8 @@ seams of a save, a fork, a delete, a decision, a listing or a usage report that 
 other stores: the fleet gate, the namespace kinds, the namespace's claim, the role
 gate, the alias directory, the namespaces the caller took up, the audit log, the
 request ledger, the namespace's retention, the count of the namespace's admin grants,
-and the run ledger and the memory store a revision's evidence is read from. The role gate answers from the token's role claims, as
+and the run ledger and the memory store a revision's evidence is read from. The role
+gate answers from the token's role claims, as
 `tests/unit/test_reviewer_rule.py` does, and so does the check a fork or a save with
 evidence makes of another namespace (`authz.row_in_scope`).
 
