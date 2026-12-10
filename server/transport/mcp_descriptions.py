@@ -2632,8 +2632,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "knowledge.get": (
         "Fetch one document by `source_uri` (latest version; `include_superseded=true` "
-        "reads a soft-deleted one). Cite the source_uri with its `revision`, and quote "
-        "the passage you rely on."
+        "reads a soft-deleted one). Cite the source_uri with the revision it returns, "
+        "and quote the passage you rely on."
     ),
     "code.search": (
         "Search the shared code index of a repository by concept ('quota enforcement'). "
