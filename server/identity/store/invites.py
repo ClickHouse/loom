@@ -9,11 +9,11 @@ last (`next_version`). The caller holds the invitation's claim
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from server.core.ch import own_write_reads
-from server.core.datetimes import as_aware_utc
+from server.core.datetimes import UNIX_EPOCH, as_aware_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 from server.identity.domain.invites import Invite
@@ -63,7 +63,8 @@ async def open_on(
     params: dict[str, Any] = {"org": org, "ns": namespace, "now": now, "limit": limit}
     if after is not None:
         keyset = "AND (toUnixTimestamp64Milli(created_at), invite_id) < ({at:Int64}, {id:String}) "
-        params["at"] = round(as_aware_utc(after[0]).timestamp() * 1000)
+        elapsed = as_aware_utc(after[0]) - UNIX_EPOCH
+        params["at"] = round(elapsed / timedelta(milliseconds=1))
         params["id"] = after[1]
     with own_write_reads():
         rows: list[dict[str, Any]] = await (ch or _default_client()).query_all(
