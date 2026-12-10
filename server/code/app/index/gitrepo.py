@@ -1475,9 +1475,9 @@ async def blob_ids_at(
     """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
     of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
     holds none at a revision (absent, a directory, a submodule) is left out of its map,
-    as is one the batch input cannot name: a path with a line break, or one git reads as
-    relative to its working directory (`./`, `../`), which a bare mirror refuses and
-    which no tree holds."""
+    as is one git reads as relative to its working directory (`./`, `../`), which a
+    bare mirror refuses and which no tree holds. Line-break names use exact,
+    NUL-terminated tree metadata instead of the line-based batch."""
     wanted = sorted(
         path
         for path in paths
@@ -1486,6 +1486,22 @@ async def blob_ids_at(
     revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
     pairs = [(revision, path) for revision in revisions for path in wanted]
     found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
+    for revision in revisions:
+        for path in sorted(paths - set(wanted)):
+            if path.split("/", 1)[0] in (".", ".."):
+                continue
+            out = await _git(
+                git_dir,
+                "--literal-pathspecs",
+                "ls-tree",
+                "-z",
+                "--end-of-options",
+                revision,
+                "--",
+                path,
+            )
+            if oid := _tree_blobs(out).get(path):
+                found[revision][path] = oid
     if not pairs:
         return found
     payload = "".join(f"{revision}:{path}\n" for revision, path in pairs).encode()

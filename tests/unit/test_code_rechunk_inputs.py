@@ -100,6 +100,126 @@ async def test_page_does_not_reuse_a_warm_header_text():
         ingest_headers.forget_headers()
 
 
+@pytest.mark.parametrize("present", [False, True], ids=["create", "replace"])
+async def test_captured_header_ingest_invalidates_ordinary_constructor_resolution(
+    monkeypatch, present
+):
+    from server.code.app.index import ingest
+    from server.code.app.index.denylist import Denylist
+    from server.code.app.index.ingest_stats import FileIngestStats
+    from server.code.domain.extract.edges_treesitter import extract_edges_and_misses
+    from server.code.domain.extract.treesitter import parse_cpp
+    from tests.unit.test_code_ingest_errors import _StubRepo
+
+    class Repo(_StubRepo):
+        live = present
+        text = (
+            "namespace DB { struct Old { explicit Old(int); }; "
+            "struct New { explicit New(int); }; "
+            "class Holder { public: Holder(int); private: Old widget_; }; }"
+        )
+
+        async def chunks_of_path(self, *args, **kwargs):
+            return [{"content": self.text, "start_line": 1, "end_line": 1}] if self.live else []
+
+        async def live_paths_present(self, org, ns, paths):
+            return {"src/Holder.h"} & set(paths)
+
+    monkeypatch.setattr(ingest_headers, "_header_cache", {})
+    repo = Repo()
+    await ingest_headers._header_text(repo, "o", "n", "src/Holder.h")
+    with rechunk_inputs.capture():
+        await ingest_headers._header_text(repo, "o", "n", "src/Holder.h")
+        repo.text = repo.text.replace("Old widget_", "New widget_")
+        repo.live = True
+        stats = await ingest.ingest_file(
+            repo,
+            "o",
+            "n",
+            path="src/Holder.h",
+            source=repo.text.encode(),
+            commit_sha="c" * 40,
+            embedding_model="fake",
+            denylist=Denylist(),
+        )
+        assert not stats.error
+        assert (
+            "New widget_" in (await ingest_headers._header_text(repo, "o", "n", "src/Holder.h"))[0]
+        )
+    pf = parse_cpp("src/Holder.cpp", b"namespace DB { Holder::Holder(int x) : widget_(x) {} }")
+    hd = await ingest_headers.header_context(
+        repo, "o", "n", pf, pf.path, FileIngestStats(path=pf.path)
+    )
+    table = {
+        "Old": [("old", "DB::Old::Old", "function")],
+        "New": [("new", "DB::New::New", "function")],
+    }
+    edges, _ = extract_edges_and_misses(pf, table, hd)
+    assert [e.to_symbol_id for e in edges if e.edge_kind == "calls"] == ["new"]
+
+
+async def test_captured_header_removal_invalidates_both_read_contexts(monkeypatch):
+    from server.code.app.index import ingest
+    from tests.unit.test_code_ingest_errors import _StubRepo
+
+    class Repo(_StubRepo):
+        chunks = [
+            {
+                "org": "o",
+                "namespace": "n",
+                "path": "removed.hpp",
+                "chunk_id": "c",
+                "content": "class Old {};",
+                "start_line": 1,
+                "end_line": 1,
+                "version": 1,
+            }
+        ]
+
+        async def chunks_of_path(self, *args, **kwargs):
+            return self.chunks
+
+        async def live_chunks_for_path(self, *args, **kwargs):
+            return self.chunks
+
+        async def live_files_for_path(self, *args, **kwargs):
+            return []
+
+        async def insert_rows(self, table, rows):
+            await super().insert_rows(table, rows)
+            if table == "code_chunks" and rows:
+                assert all(r["tombstoned_at"] is not None for r in rows)
+                self.chunks = []
+
+    monkeypatch.setattr(ingest_headers, "_header_cache", {})
+    repo = Repo()
+    path = "removed.hpp"
+    await ingest_headers._header_text(repo, "o", "n", path)
+    with rechunk_inputs.capture():
+        await ingest_headers._header_text(repo, "o", "n", path)
+        stats = await ingest.tombstone_file(repo, "o", "n", path=path, embedding_model="fake")
+        assert not stats.error and stats.chunks_tombstoned == 1
+        assert await ingest_headers._header_text(repo, "o", "n", path) == (None, True)
+    assert await ingest_headers._header_text(repo, "o", "n", path) == (None, True)
+
+
+async def test_captured_header_invalidation_preserves_other_scopes_and_pages(monkeypatch):
+    ordinary = ("o", "n", "a.hpp")
+    peers = {("peer", "n", "a.hpp"): "peer", ("o", "peer", "a.hpp"): "peer"}
+    with rechunk_inputs.capture():
+        other_page = (*ordinary, rechunk_inputs.capture_token())
+    peers[other_page] = "other page"
+    monkeypatch.setattr(ingest_headers, "_header_cache", {ordinary: "old", **peers})
+    with rechunk_inputs.capture():
+        current = (*ordinary, rechunk_inputs.capture_token())
+        ingest_headers._header_cache[current] = "old"
+        ingest_headers.forget_header(*ordinary)
+        assert ingest_headers._header_cache == peers
+    ingest_headers._header_cache[ordinary] = "ordinary"
+    ingest_headers.forget_header(*ordinary)
+    assert ingest_headers._header_cache == peers
+
+
 async def test_capture_resets_after_cancellation():
     try:
         with rechunk_inputs.capture() as inputs:

@@ -25,6 +25,103 @@ from tests.integration.test_code_reconcile_dependents import (
 pytestmark = pytest.mark.asyncio
 
 
+async def test_captured_header_write_and_deletion_refresh_ordinary_readers(env):
+    from server.code.app.index import ingest, ingest_headers, rechunk_inputs
+
+    repo, cfg, work, embedder = env
+    header, caller = "src/Holder.h", "src/Holder.cpp"
+    old = (
+        b"namespace DB { struct Old { explicit Old(int); }; "
+        b"struct New { explicit New(int); }; "
+        b"class Holder { public: Holder(int); private: Old widget_; }; }"
+    )
+    new = old.replace(b"Old widget_", b"New widget_")
+    source = b"namespace DB { Holder::Holder(int x) : widget_(x) {} }"
+    definitions = "src/types.cpp"
+    first = _commit(
+        work,
+        {
+            header: old,
+            caller: source,
+            definitions: b"namespace DB { Old::Old(int) {} New::New(int) {} }",
+        },
+    )
+    await _index(repo, cfg, embedder, first, [definitions, header])
+    assert (
+        "Old widget_"
+        in (await ingest_headers._header_text(repo, cfg.org, cfg.namespace, header))[0]
+    )
+    head = _commit(work, {header: new})
+    with rechunk_inputs.capture():
+        await _index(repo, cfg, embedder, head, [header])
+        assert (
+            "New widget_"
+            in (await ingest_headers._header_text(repo, cfg.org, cfg.namespace, header))[0]
+        )
+    await _index(repo, cfg, embedder, head, [caller])
+    calls = await repo.live_edges_for_path(cfg.org, cfg.namespace, caller, "treesitter")
+    assert [e["to_qualified_name"] for e in calls if e["edge_kind"] == "calls"] == ["DB::New::New"]
+    with rechunk_inputs.capture():
+        stats = await ingest.tombstone_file(
+            repo, cfg.org, cfg.namespace, path=header, embedding_model=embedder.model_name
+        )
+        assert not stats.error
+        assert (await ingest_headers._header_text(repo, cfg.org, cfg.namespace, header))[0] is None
+    assert (await ingest_headers._header_text(repo, cfg.org, cfg.namespace, header))[0] is None
+    assert not await repo.live_chunks_for_path(cfg.org, cfg.namespace, header, embedder.model_name)
+
+
+@pytest.mark.parametrize("path", ["src/a.cpp", "src/odd\nname.cpp", "src/odd\rname.cpp"])
+async def test_old_pinned_repair_restores_new_primary_edges_with_unchanged_corpus(
+    env, monkeypatch, path
+):
+    from server.code.app.index import ingest_pass
+    from server.code.app.index import rechunk_dependents as repair
+    from server.code.app.index.gitrepo import blob_sha
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp as es
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    old = b"int left() { return 1; }\nint right() { return 2; }\nint caller() { return left(); }\n"
+    new = old.replace(b"return left();", b"return right();")
+    old_head = _commit(work, {path: old})
+    await _index(repo, cfg, embedder, old_head, [path])
+    new_head = _commit(work, {path: new})
+    await _index(repo, cfg, embedder, new_head, [path])
+    target = es.extractor_stamp()
+    await repo.set_state(
+        cfg.org, cfg.namespace, "extractor_stamp", target, detail='{"completed":true}'
+    )
+    for stage, stamp in es.stage_stamps().items():
+        await repo.set_state(cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stamp)
+    await repair.write(repo, cfg, {"target": target, "phase": "edges", "through": ""})
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 600)
+    result = CodeIngestResult()
+    with git_text_source(cfg.git_dir, old_head):
+        await ingest_pass._maybe_rechunk(repo, cfg, old_head, result)
+    first = repair.read(await repo.all_state(cfg.org, cfg.namespace))
+    assert first["completed"] and path in first["git_input_paths"]
+    corpus = await repo.file_corpus_revision(cfg.org, cfg.namespace)
+    assert (await repair.input_blobs(cfg, first["input_head"], {path}))[path] == blob_sha(old)
+    calls = await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+    assert [e["to_qualified_name"] for e in calls if e["edge_kind"] == "calls"] == ["left"]
+    clock.now = 101.0
+    with git_text_source(cfg.git_dir, new_head):
+        await ingest_pass._maybe_rechunk(repo, cfg, new_head, result)
+    saved = repair.read(await repo.all_state(cfg.org, cfg.namespace))
+    assert not result.errors
+    assert saved["completed"] and saved["input_head"] == new_head
+    assert await repo.file_corpus_revision(cfg.org, cfg.namespace) == corpus
+    assert (await repo.live_file_hashes(cfg.org, cfg.namespace))[path] == sha256(new).hexdigest()
+    calls = await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
+    assert [e["to_qualified_name"] for e in calls if e["edge_kind"] == "calls"] == ["right"]
+
+
 @pytest.mark.parametrize("round_files", [0, 2])
 @pytest.mark.parametrize("failure", ["no-reply", "exception"])
 @pytest.mark.parametrize("read_path", ["primary", ".loomignore", ".gitattributes"])

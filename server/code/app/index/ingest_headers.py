@@ -50,6 +50,7 @@ def headers_first(paths: list[str]) -> list[str]:
 
 
 def forget_header(org: str, ns: str, path: str) -> None:
+    _header_cache.pop((org, ns, path), None)
     _header_cache.pop(_header_key(org, ns, path), None)
 
 

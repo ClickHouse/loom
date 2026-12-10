@@ -616,7 +616,7 @@ Completed passes read `code_file_corpus_revision`, a namespace-scoped count of
 file publications maintained by a materialized view. An unchanged revision skips
 the full file-hash read until `code_reconcile_interval_seconds` elapses. A changed
 revision validates content; metadata-only writes do not restart the frontier.
-When a completed walk's captured head changes, its consulted external Git paths
+When a completed walk's captured head changes, its primary and consulted external Git paths
 are checked even when the publication count is unchanged.
 Active pages read live file hashes and a digest of live symbol identities, names,
 kinds, signatures, return types and paths before work and after buffered writes
@@ -625,10 +625,15 @@ The symbol digest combines a row count and two sums of disjoint SHA-256 halves,
 with fixed aggregate storage. Each check still scans the namespace's live symbols.
 Pages also retain the external text paths used by resolution, including barrels,
 headers and configuration, and compare their indexed hashes and pinned Git blob
-identities. A path-membership query makes the live path set a resolution input;
+identities. The completed primary prefix contributes its pinned blob identities,
+including skipped paths; prefetched primaries beyond a retry hole do not.
+Line-break filenames use exact tree metadata without reading blob bodies.
+Retained input names and validation payloads grow with the completed prefix.
+A path-membership query makes the live path set a resolution input;
 a changed set then restarts the walk conservatively. Unconsulted suffix additions
 remain pending until visited. Resolver caches and shared reads are scoped to the
 repair page so cached answers contribute to its input record.
+Header writes invalidate ordinary and current-page cached text, including absence.
 Pages compare live inheritance edges before and after writes. A hierarchy change
 marks the sweep for replay; it still visits every remaining base before restarting
 callers. Stable hierarchy rewrites do not invalidate progress. Completed receipts

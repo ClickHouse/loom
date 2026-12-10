@@ -272,7 +272,7 @@ async def repair(
     checked_at = time.time()
     after_hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
     text_paths = set(detail["input_paths"]) | inputs.text_paths
-    git_paths = set(detail["git_input_paths"]) | inputs.git_paths
+    git_paths = set(detail["git_input_paths"]) | inputs.git_paths | set(batch[:completed])
     selected = text_paths | git_paths
     membership = detail["input_membership"] or inputs.membership
     blobs = await input_blobs(cfg, head, selected)

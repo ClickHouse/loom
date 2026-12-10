@@ -125,7 +125,9 @@ async def test_unused_language_upgrade_keeps_completed_receipt_reachable(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("head", ["head", "empty-commit"])
-async def test_completed_unchanged_corpus_does_not_read_file_hashes(walk, monkeypatch, head):
+async def test_completed_unchanged_corpus_revalidates_only_when_the_head_changes(
+    walk, monkeypatch, head
+):
     from unittest.mock import AsyncMock
 
     for _ in range(6):
@@ -135,23 +137,22 @@ async def test_completed_unchanged_corpus_does_not_read_file_hashes(walk, monkey
     detail["corpus_revision"] = 7
     await repair.write(walk.repo, _cfg(), detail)
     revision = AsyncMock(return_value=7)
-    hashes = AsyncMock(side_effect=AssertionError("completed repair scanned file hashes"))
+    hashes = AsyncMock(wraps=walk.repo.live_file_hashes)
     monkeypatch.setattr(walk.repo, "file_corpus_revision", revision, raising=False)
     monkeypatch.setattr(walk.repo, "live_file_hashes", hashes)
-    monkeypatch.setattr(
-        walk.repo,
-        "hierarchy_resolution_revision",
-        AsyncMock(side_effect=AssertionError("idle repair scanned hierarchy")),
-    )
+    hierarchy = AsyncMock(wraps=walk.repo.hierarchy_resolution_revision)
+    monkeypatch.setattr(walk.repo, "hierarchy_resolution_revision", hierarchy)
     edges = list(walk.edges)
 
     for _ in range(3):
         await walk.step(head=head)
 
     assert not walk.result.errors
-    assert hashes.await_count == 0
+    assert hashes.await_count == (0 if head == "head" else 1)
+    assert hierarchy.await_count == hashes.await_count
     assert walk.edges == edges
     assert repair.read(walk.repo.state)["completed"]
+    assert repair.read(walk.repo.state)["input_head"] == head
 
 
 @pytest.mark.asyncio
@@ -891,6 +892,7 @@ async def test_partial_dependency_page_advances_over_a_skipped_prefix(
     await walk.step(head=head, budget=SimpleNamespace(stop_after=walk.now + 0.5))
     assert walk.started == walk.durable == ["b.cpp"]
     assert repair.read(walk.repo.state)["through"] == "b.cpp"
+    assert repair.read(walk.repo.state)["git_input_paths"] == ["a.cpp", "b.cpp"]
     assert not repair.read(walk.repo.state).get("completed")
     await walk.step(head=head, budget=SimpleNamespace(stop_after=walk.now + 0.5))
     assert walk.started == walk.durable == ["b.cpp", "c.py"]
@@ -981,10 +983,100 @@ async def test_partial_dependency_page_does_not_advance_past_a_retry_hole(walk, 
     monkeypatch.setattr("server.code.app.index.dependents.reextract_paths", reextract)
     await walk.step()
     assert repair.read(walk.repo.state)["through"] == "a.cpp"
+    assert repair.read(walk.repo.state)["git_input_paths"] == ["a.cpp"]
     assert not repair.read(walk.repo.state).get("completed")
     await walk.step()
     assert pages == [["a.cpp", "b.cpp", "c.py"], ["b.cpp", "c.py"]]
     assert repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("round_files", [0, 2])
+@pytest.mark.parametrize("path", ["a.cpp", "odd\nname.cpp", "odd\rname.cpp"])
+@pytest.mark.parametrize("verdict", ["source", "absent", "over-cap"])
+async def test_old_head_completion_replays_primary_bytes_at_new_head(
+    monkeypatch, tmp_path, round_files, path, verdict
+):
+    from hashlib import sha256
+
+    from tests.unit.test_code_at_commit import _git
+    from tests.unit.test_code_ingest_errors import _StubRepo
+    from tests.unit.test_code_ingest_git_text import _mirror
+
+    old = b"int left() { return 1; }\nint right() { return 2; }\nint caller() { return left(); }\n"
+    new = old.replace(b"return left();", b"return right();")
+
+    class Repo(_Repo, _StubRepo):
+        def __init__(self):
+            _Repo.__init__(self, [path], _state("current", {"completed": True}, stages=CUR))
+            _StubRepo.__init__(self)
+            self.state[repair.KEY] = {
+                "value": "current",
+                "detail": json.dumps({"target": "current", "phase": "edges", "through": ""}),
+            }
+
+        async def live_file_hashes(self, *_):
+            return {path: sha256(new).hexdigest()}
+
+        async def name_candidate_views(self, *_):
+            return {}, {}
+
+    repo, cfg = Repo(), _cfg()
+    initial = (
+        {} if verdict == "absent" else {path: b" " * 256 + old if verdict == "over-cap" else old}
+    )
+    cfg.git_dir, old_head = _mirror(tmp_path, initial)
+    work = tmp_path / "w"
+    (work / path).write_bytes(new)
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "new")
+    new_head = _git(work, "rev-parse", "HEAD")
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", 128)
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 10)
+    monkeypatch.setattr(es, "extractor_stamp", lambda: "current")
+    monkeypatch.setattr(es, "stage_stamps", lambda: CUR)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr("server.code.app.index.denylist.load_denylist", lambda *_: _none())
+    monkeypatch.setattr(
+        "server.embedding.embedder.get_embedder", lambda: SimpleNamespace(model_name="fake")
+    )
+    result = CodeIngestResult()
+    await ingest_pass._maybe_rechunk(repo, cfg, old_head, result)
+    first = repair.read(repo.state)
+    assert first["completed"]
+    assert first["file_revision"] == repair.file_revision(await repo.live_file_hashes())
+    clock.now = 101.0
+    await ingest_pass._maybe_rechunk(repo, cfg, new_head, result)
+    edges = [
+        r["to_qualified_name"]
+        for t, rows in repo.inserts
+        if t == "code_edges"
+        for r in rows
+        if r["edge_kind"] == "calls" and not r.get("tombstoned_at")
+    ]
+    assert not result.errors
+    assert edges == (["left", "right"] if verdict == "source" else ["right"])
+    assert repair.read(repo.state)["completed"]
+    assert repair.read(repo.state)["input_head"] == new_head
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("git_dir,head", [("", "head"), ("/mirror", "")])
+async def test_input_sampling_without_a_mirror_or_head_does_not_invoke_git(
+    monkeypatch, git_dir, head
+):
+    from unittest.mock import AsyncMock
+
+    cfg = _cfg()
+    cfg.git_dir = git_dir
+    reader = AsyncMock(side_effect=AssertionError("incomplete source invoked git"))
+    monkeypatch.setattr("server.code.app.index.gitrepo.blob_ids_at", reader)
+    assert await repair.input_blobs(cfg, head, {"a.cpp"}) == {}
+    reader.assert_not_awaited()
 
 
 @pytest.mark.asyncio

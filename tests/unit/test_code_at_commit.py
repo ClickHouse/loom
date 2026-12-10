@@ -125,8 +125,7 @@ class _State:
 
 async def test_one_batch_names_each_revisions_blobs(mirror) -> None:
     git_dir, old, head = mirror["git_dir"], mirror["old"], mirror["head"]
-    # a directory, a missing path and names the batch input cannot carry (a line break,
-    # git's relative-path syntax, which a bare mirror refuses outright) hold no blob
+    # A directory, missing paths and git's relative syntax hold no blob.
     odd = {"two\nlines.sql", f"./{MAPPED}", f"../{MAPPED}", ".", ".."}
     asked = {GTEST, MAPPED, STEADY, "src/tests", "nowhere.sql", *odd}
     ids = await gitrepo.blob_ids_at(git_dir, (old, head), asked)
@@ -137,6 +136,30 @@ async def test_one_batch_names_each_revisions_blobs(mirror) -> None:
     )
     assert ids[old][MAPPED] != ids[head][MAPPED]
     assert await gitrepo.blob_paths_at(git_dir, old, asked) == {MAPPED, STEADY}
+
+
+@pytest.mark.parametrize("path", ["odd\nname.cpp", "odd\rname.cpp", "odd.cpp\r"])
+async def test_blob_metadata_tracks_raw_filenames_without_reading_bodies(tmp_path, path):
+    from tests.unit.test_code_ingest_git_text import _mirror
+
+    git_dir, old = _mirror(tmp_path, {path: b"old", "dir\n/child.cpp": b"ignored"})
+    work = tmp_path / "w"
+    (work / path).write_bytes(b"new")
+    _git(work, "add", "-A")
+    _git(work, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "new")
+    head = _git(work, "rev-parse", "HEAD")
+    ids = await gitrepo.blob_ids_at(
+        git_dir,
+        (old, head),
+        {path, "missing\nfile.cpp", "dir\n/", "packages/", "./packages/package.json"},
+    )
+    assert ids == {
+        old: {path: gitrepo.blob_sha(b"old")},
+        head: {path: gitrepo.blob_sha(b"new")},
+    }
+    assert await gitrepo.file_at(git_dir, head, path, max_bytes=10) == b"new"
+    with pytest.raises(gitrepo.GitError):
+        await gitrepo.blob_ids_at(str(tmp_path / "absent.git"), (head,), {path})
 
 
 async def test_one_batch_names_each_revs_commit_and_a_failed_read_raises(mirror, tmp_path) -> None:
