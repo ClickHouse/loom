@@ -77,6 +77,53 @@ async def _none():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("converged", [False, True], ids=["upgrade", "converged"])
+@pytest.mark.parametrize("change", ["file", "symbol", "hierarchy"])
+async def test_unused_language_upgrade_keeps_completed_receipt_reachable(
+    walk, monkeypatch, converged, change
+):
+    from unittest.mock import AsyncMock
+
+    clock = SimpleNamespace(value=100)
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: clock.value))
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 10)
+    for _ in range(6):
+        await walk.step()
+    assert repair.read(walk.repo.state)["completed"]
+    langs = {lang: f"{lang}-old" for lang in es.LANGUAGE_FAMILIES}
+    for lang, stamp in langs.items():
+        await walk.repo.set_state("o", "n", f"extractor_stamp_lang_{lang}", stamp)
+    stages = {**CUR, "edge": "e2", "chunk": "c2", "guard": "g2"}
+    monkeypatch.setattr(es, "extractor_stamp", lambda: "next")
+    monkeypatch.setattr(es, "stage_stamps", lambda: stages)
+    monkeypatch.setattr(es, "language_stamps", lambda: {**langs, "typescript": "ts-next"})
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 10)
+    if converged:
+        walk.repo.state.update(_state("next", {"completed": True}, stages=stages))
+    walk.definitions.clear()
+    walk.edges.clear()
+    clock.value = 101
+    await walk.step()
+    detail = repair.read(walk.repo.state)
+    assert detail["target"] == "next" and detail["completed"]
+    assert not walk.definitions
+    assert walk.edges == [["a.cpp", "b.cpp", "c.py"]]
+    walk.edges.clear()
+    if change == "file":
+        walk.repo.paths.append("d.cpp")
+    else:
+        monkeypatch.setattr(
+            walk.repo, f"{change}_resolution_revision", AsyncMock(return_value="changed")
+        )
+    clock.value = 1000
+    for _ in range(3):
+        await walk.step()
+    assert not walk.result.errors
+    assert walk.edges
+    assert repair.read(walk.repo.state)["completed"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("head", ["head", "empty-commit"])
 async def test_completed_unchanged_corpus_does_not_read_file_hashes(walk, monkeypatch, head):
     from unittest.mock import AsyncMock

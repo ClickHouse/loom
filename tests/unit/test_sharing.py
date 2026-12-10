@@ -734,9 +734,7 @@ async def test_an_end_user_token_is_served_only_where_end_users_are(
 
     from server.auth import bearer
 
-    monkeypatch.setattr(
-        bearer, "verify_bearer", AsyncMock(side_effect=lambda _token: _user("alice"))
-    )
+    monkeypatch.setattr(bearer, "verify_bearer", AsyncMock(return_value=_user("alice")))
     with pytest.raises(HTTPException) as refused:
         (await bearer.verify_bearer_header("Bearer eu"))
     assert refused.value.status_code == 403
@@ -751,9 +749,7 @@ async def test_the_op_endpoint_runs_an_end_user_token_as_its_user(
     from server.auth import bearer
     from server.transport import http
 
-    monkeypatch.setattr(
-        bearer, "verify_bearer", AsyncMock(side_effect=lambda _token: _user("alice", "helper"))
-    )
+    monkeypatch.setattr(bearer, "verify_bearer", AsyncMock(return_value=_user("alice", "helper")))
     auth = await http._extract_auth(SimpleNamespace(headers={"Authorization": "Bearer eu"}))  # type: ignore[arg-type]
     assert auth is not None and (auth.subject, auth.agent_principal) == (
         "user:alice",

@@ -24,7 +24,7 @@ from server.workers.status import record_pass
 log = logging.getLogger(__name__)
 
 # A round's start and a mutation's create_time can come from two replicas' clocks.
-_CLOCK_MARGIN_S = 5
+_CLOCK_MARGIN_S = 5  # not a setting: a bound on clock skew between replicas, not a policy
 
 
 async def recalculate_table(ch: Any, table: str, rows: list[store.Entry]) -> dict[str, int]:

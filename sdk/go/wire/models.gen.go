@@ -16743,6 +16743,8 @@ type WorkerAccountChoice struct {
 	ApprovedModes        []WorkerMode     `json:"approved_modes"`
 	ApprovedTeamAccess   bool             `json:"approved_team_access"`
 	EnrollmentConfigured bool             `json:"enrollment_configured"`
+	Authorization        string           `json:"authorization"`
+	ConnectURL           Optional[string] `json:"connect_url,omitempty"`
 	AccountLinked        bool             `json:"account_linked"`
 	ConnectionID         Optional[string] `json:"connection_id,omitempty"`
 	ConnectionGeneration string           `json:"connection_generation"`

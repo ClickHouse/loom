@@ -133,6 +133,18 @@ class WorkerAccountChoice(BaseModel):
         description="Whether the collection approves team reads that the operator still allows."
     )
     enrollment_configured: bool = Field(description="Whether the worker can enroll accounts.")
+    authorization: Literal["person", "operator"] = Field(
+        description=(
+            "Who creates an account on this profile: `person`, by connecting it in a browser;"
+            " `operator`, by provisioning a connection to enroll."
+        )
+    )
+    connect_url: str | None = Field(
+        default=None,
+        description=(
+            "Where a person connects their account for a `person` profile; none otherwise."
+        ),
+    )
     account_linked: bool = Field(
         description="Whether the caller has a linked account on this profile here."
     )

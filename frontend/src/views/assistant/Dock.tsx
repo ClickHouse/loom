@@ -692,6 +692,7 @@ function SetupState({
   const namespace = useStore((s) => s.identity?.namespace ?? "");
   const platform = hasPlatformAdminClaim(whoami);
   const seesHealth = platform || isNamespaceAdmin(whoami, mine, namespace);
+  const cannotAnswer = settingUp(kind);
   // Only a platform admin fixes the deployment's setup; a namespace admin sees why it fails.
   const why = seesHealth
     ? "Check the assistant configuration in Admin › Health."
@@ -699,13 +700,13 @@ function SetupState({
   const first =
     kind === "token_state"
       ? "This server has not read its token revocation list or signing keys from ClickHouse recently. This clears once it does."
-      : settingUp(kind)
+      : cannotAnswer
         ? platform
           ? why
           : `${why} An admin of this deployment fixes it.`
         : "An operator configures the assistant provider and model for this deployment.";
   const reads = starters
-    ? settingUp(kind)
+    ? cannotAnswer
       ? " Until it works, Loom can still answer these from its own reads."
       : " Until then, Loom can still answer these from its own reads."
     : "";
@@ -716,12 +717,12 @@ function SetupState({
       data-reason={kind}
     >
       <div className="grid h-10 w-10 place-items-center rounded-sm bg-surface-2 text-text-muted">
-        <Icon name={settingUp(kind) ? "warning" : "sparkle"} size="md" aria-hidden="true" />
+        <Icon name={cannotAnswer ? "warning" : "sparkle"} size="md" aria-hidden="true" />
       </div>
       <Title type="h3" size="sm">
         {kind === "token_state"
           ? "Chat can't answer yet"
-          : settingUp(kind)
+          : cannotAnswer
             ? "Chat configuration needs attention"
             : "Chat isn't set up"}
       </Title>
@@ -729,7 +730,7 @@ function SetupState({
         {first}
         {reads}
       </p>
-      {settingUp(kind) ? (
+      {cannotAnswer ? (
         <div className="flex flex-wrap items-center justify-center gap-3">
           <Button type="secondary" htmlType="button" onClick={onTryAgain}>
             Try again

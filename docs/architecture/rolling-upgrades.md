@@ -3117,6 +3117,44 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `ch.insert` sets its target's stamps; the mixed-version gate does not check this
      rule.
 
+169. **A delegated token's standing and role in the listings, and `delegated` on
+     `/v1/whoami`** (no migration): for a token with a `creator` claim, N's `code.repos`
+     lists the token's own grant or request as `my_status` and the role its gate admits
+     as `my_role` (`authz.delegated_role`), N's `tracker.source.list` lists that role as
+     `held_role` beside the token's own `member_role` and `pending_role`, and N's whoami
+     says `delegated`. N-1 lists the creator's standing and uncapped role, no
+     `held_role` and no `delegated`. N's dashboard reads a namespace without `held_role`
+     through `member_role`, and a whoami without `delegated` as a token that is not
+     delegated, as N-1's dashboard does; N-1's dashboard ignores the new fields and
+     reads N's `my_status` and `member_role` as membership. So a tab whose reads a
+     replica of the other build answered offers a delegated token what N-1's dashboard
+     offers: a Leave that ends nothing, verbs above the token's claim, or a grant of its
+     own read as access. A restricted or closed repository the token holds only by a row
+     of its own is listed by N's `code.repos` and named in N's refusals, and N-1 answers
+     it as a name that does not exist. The server checks every call on both builds, so
+     the window admits nothing more, and it lasts until the tab reads again from one
+     build. No gate holds the rollout. `tests/unit/test_code_repos_maintainer_truth.py`,
+     `tests/unit/test_tracker_source_list.py`, `tests/unit/test_auth_routes.py` and
+     `frontend/src/lib/trackerSources.test.ts` check N's side, and the mixed-version
+     gate does not check this rule.
+
+170. **A person-authorized worker account** (the source worker and the worker routes
+     file, no migration): N serves `POST /v1/worker-connect/start` and
+     `/v1/worker-connect/finish`, which call the worker's two authorization routes for a
+     profile the routes file marks `person_authorization`. A server one release behind
+     serves neither route (404), never calls the worker's authorization routes, and
+     refuses to load a routes file that holds the key. A worker one release behind
+     refuses to start on a configuration that holds an authorization block, and reads a
+     connection record a newer worker wrote for an authorized account as `unavailable`.
+     So every worker replica is upgraded first, then every server replica, and only then
+     are the block and the key added. Before a rollback the key is removed from the
+     routes file; accounts a person authorized stop reading on an older worker, and each
+     person connects again after it. `tests/unit/test_mcp_worker_route_config.py` and
+     `tests/integration/test_worker_authorize_routes.py` check the server's half,
+     `source_worker/tests/test_profile_authorization.py` and
+     `source_worker/tests/test_authorization.py` the worker's, and the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

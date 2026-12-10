@@ -353,7 +353,7 @@ export function HeaderSearch({
             setMemoryError(
               e instanceof ApiError && e.code === "SCOPE_TOO_LARGE"
                 ? SCOPE_TOO_LARGE_LINE
-                : `Memory search failed (${humanizeError(e, { bare: true, read: true })}).`,
+                : `Memory search failed: ${humanizeError(e, { bare: true, read: true })}`,
             );
           })
           .finally(() => {

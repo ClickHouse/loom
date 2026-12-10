@@ -148,12 +148,13 @@ async def prepare(
         return detail
     # Completed symbol walks from builds without this row still owe an edge walk.
     historical = action == "converged" and legacy.get("completed") and not detail
-    if action == "converged" and pending(state):
+    # A completed receipt for another target must remain reachable after an empty heal.
+    if action == "converged" and (detail or pending(state)):
         clear_inputs(detail)
         detail.update(target=current, phase="edges", completed=False)
         await write(repo, cfg, detail)
         return detail
-    if (action == "heal" and ("symbol" in stages or pending(state))) or historical:
+    if (action == "heal" and ("symbol" in stages or detail or pending(state))) or historical:
         detail = {
             "target": current,
             "phase": "edges" if historical else "definitions",

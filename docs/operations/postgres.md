@@ -439,4 +439,6 @@ Back up Postgres with the provider's or the manager's tooling, and ClickHouse wi
 own. A restore is of one store, followed by `loom reconcile`, which runs again in it
 what the other records past the restore point ([restoring one
 store](backup-and-recovery.md#restoring-one-store)). A Postgres from another deployment
-refuses to start.
+refuses to start. `scripts/ops/backup_drill.sh --postgres` times a dump and restore of a
+restored copy of a cell's Postgres
+([the backup drill](backup-and-recovery.md#the-portable-dump)).

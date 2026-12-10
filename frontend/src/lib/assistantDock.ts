@@ -89,11 +89,11 @@ export function chatOff(): boolean {
   return window.__LOOM_ASSISTANT === false;
 }
 
-/** A reason, or a readiness check, that readiness reads again until it clears: the
- *  configuration failing or the token state out of date; the header search keeps its
- *  answer card. Typed by AssistantReason's kinds, so renaming either fails the type check.
- *  Here, not beside AssistantReason (./assistantLayout.ts), because the header's
- *  placeholder asks it from the shell. */
+/** A reason, or a readiness check, that the assistant cannot answer while its
+ *  configuration fails or its token state is out of date. The open panel reads readiness
+ *  again until it clears; the header search keeps its answer card. Here, not beside
+ *  AssistantReason (./assistantLayout.ts), because the header's placeholder asks it from
+ *  the shell. */
 export const settingUp = (k?: AssistantReason["kind"] | "ready"): k is "failing" | "token_state" =>
   k === "failing" || k === "token_state";
 

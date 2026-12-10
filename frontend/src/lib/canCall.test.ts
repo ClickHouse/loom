@@ -115,6 +115,14 @@ describe("canCallOn: an op on one repository row's namespace", () => {
     expect(canCallOn("knowledge.add", pending, token(["WRITER"], ["code-x"]))).toBe(false);
   });
 
+  it("a delegated token: the role its gate admits (`my_role`) alone, whatever its claim", () => {
+    const delegated = (namespaces: string[]): WhoAmI => ({ ...token(["ADMIN"], namespaces), delegated: true });
+    expect(canCallOn("knowledge.add", row(), delegated(["*"]))).toBe(false);
+    expect(canCallOn("knowledge.add", row({ my_role: "viewer" }), delegated(["code-x"]))).toBe(false);
+    expect(canCallOn("knowledge.add", row({ my_role: "writer" }), delegated(["code-x"]))).toBe(true);
+    expect(canCallOn("knowledge.add", row({ my_role: "viewer" }), token(["ADMIN"], ["*"]))).toBe(true);
+  });
+
   it("a platform_admin the token does not wield claims writer on a namespace it covers", () => {
     const heldOnly: WhoAmI = { ...token(["PLATFORM_ADMIN"], ["*"]), wielded_roles: ["WRITER"] };
     expect(canCallOn("knowledge.source.rotate", row(), token(["PLATFORM_ADMIN"], ["*"]))).toBe(true);
