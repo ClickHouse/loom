@@ -516,12 +516,20 @@ _CLAUDE_PLUGIN_IDS = ("clickhouse-loom@loom", "loom@loom")
 
 
 def claude_plugin_installed(home: Path) -> bool:
-    """Whether Claude Code has the loom plugin (hooks, skills and its own MCP
-    mount from `.mcp.json`) — the same three signals the doctor always read."""
+    """Whether Claude Code has the loom plugin loaded (hooks, skills and its
+    own MCP mount from `.mcp.json`). An id whose `enabledPlugins` value is
+    false does not load, so that record is not this signal."""
+    enabled = _claude_settings(home, "enabledPlugins")
+    recorded = _claude_plugin_ids(home)
+    if any(enabled.get(plugin_id) is not False for plugin_id in recorded):
+        return True
+    # Every recorded id is disabled. The marketplace entry and the
+    # "loom@loom" text of that setting do not mean the plugin loads.
+    if recorded:
+        return False
     data = home / ".claude" / "plugins" / "data"
     return (
         (data / "loom").is_dir()
-        or bool(_claude_plugin_ids(home))
         or _mentions(
             home / ".claude" / "plugins" / "known_marketplaces.json", "ClickHouse/loom", "loom"
         )

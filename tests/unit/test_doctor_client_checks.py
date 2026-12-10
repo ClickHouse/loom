@@ -400,14 +400,18 @@ def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[s
         "&& claude plugin install clickhouse-loom@loom "
         '--config "server_url=https://loom.test/mcp?toolset=coding&schema_profile=plugin"`.'
     )
-    # a disabled loom@loom does not load, so it is not named
+    # A disabled loom@loom does not load. With nothing else installed the
+    # doctor says so; clickhouse-loom@loom beside it still counts.
     (tmp_path / ".claude" / "settings.json").write_text(
         json.dumps({"enabledPlugins": {"loom@loom": False}})
     )
-    assert (
-        _grades(dc.claude_code_checks(tmp_path, "https://loom.test"))["client:claude-code:plugin"]
-        == "PASS"
-    )
+    disabled = dc.claude_code_checks(tmp_path, "https://loom.test")
+    if ids == ["loom@loom"]:
+        assert _grades(disabled)["client:claude-code:plugin"] == "WARN"
+        assert "not installed" in _detail(disabled, "client:claude-code:plugin")
+        assert _grades(disabled)["client:claude-code:mcp"] == "WARN"
+    else:
+        assert _grades(disabled)["client:claude-code:plugin"] == "PASS"
     (tmp_path / ".claude" / "settings.json").unlink()
     record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
     assert (
