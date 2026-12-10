@@ -4,7 +4,8 @@
   "clickhouse": "latest in Docker, embedded Keeper, max_server_memory_usage 3 GiB, data on tmpfs",
   "postgres": "postgres:16 with one synchronous standby (FIRST 1), both on tmpfs, fsync off, synchronous_commit on",
   "embedder": "fake-ngram-3072",
-  "harness": "bench/scale_load.py drain, in its own process, no server or workers process on the stores"
+  "harness": "bench/scale_load.py drain, in its own process, no server or workers process on the stores",
+  "ended": "the two runs ClickHouse stopped give their reason in an earlier build's wording, its log line; the harness now writes voided: a pass stopped (<error>)"
  },
  "runs": {
   "ns500-i2-first": {
@@ -32,7 +33,6 @@
    },
    "gate_shape": true,
    "ended": "voided: pg_delivery: ClickHouse unavailable (OverloadedError status 503); pass stopped",
-   "backlog_left": 1,
    "verification": {
     "missing": {
      "memory": 500,
@@ -309,7 +309,6 @@
    },
    "gate_shape": true,
    "ended": "voided: pg_delivery: ClickHouse unavailable (OverloadedError status 503); pass stopped",
-   "backlog_left": 1,
    "shutdown_error": "",
    "verification": {
     "missing": {
@@ -683,7 +682,6 @@
    },
    "gate_shape": false,
    "ended": "voided: a pass failed (PostgresUnavailableError: the commit's answer was lost)",
-   "backlog_left": 1,
    "shutdown_error": "",
    "verification": {
     "missing": {
@@ -1167,7 +1165,6 @@
    },
    "gate_shape": false,
    "ended": "drained",
-   "backlog_left": 0,
    "shutdown_error": "",
    "verification": {
     "missing": {
@@ -1528,7 +1525,6 @@
    },
    "gate_shape": false,
    "ended": "drained",
-   "backlog_left": 0,
    "shutdown_error": "",
    "verification": {
     "missing": {
@@ -1889,7 +1885,6 @@
    },
    "gate_shape": false,
    "ended": "drained",
-   "backlog_left": 0,
    "shutdown_error": "",
    "verification": {
     "missing": {
@@ -2118,7 +2113,6 @@
    },
    "gate_shape": false,
    "ended": "drained",
-   "backlog_left": 0,
    "shutdown_error": "",
    "verification": {
     "missing": {
@@ -2423,7 +2417,6 @@
    },
    "gate_shape": false,
    "ended": "drained",
-   "backlog_left": 0,
    "shutdown_error": "",
    "verification": {
     "missing": {

@@ -20,17 +20,13 @@ PREFIX = "it-scale-drain-"
 
 def _plan(backlog: int, namespaces: int) -> list[tuple[str, str]]:
     """`drain_plan`'s scopes, in orgs minted for the session purge."""
-    orgs: dict[str, str] = {}
-    return [
-        (orgs.setdefault(org, unique_org("scale-drain")), namespace)
-        for org, namespace in drain.drain_plan(backlog, namespaces, "it")
-    ]
+    plan = drain.drain_plan(backlog, namespaces, "it")
+    orgs = {org: unique_org("scale-drain") for org in sorted({org for org, _ in plan})}
+    return [(orgs[org], namespace) for org, namespace in plan]
 
 
-async def _drain(
-    monkeypatch: pytest.MonkeyPatch, plan: list[tuple[str, str]], namespaces: int
-) -> dict[str, Any]:
-    """Stage `plan` in a database of its own and drain it; what the drain left there."""
+async def _drain(monkeypatch: pytest.MonkeyPatch, backlog: int, namespaces: int) -> dict[str, Any]:
+    """Stage a backlog in a database of its own and drain it; what the drain left there."""
     import asyncpg
 
     from server.core import pg
@@ -47,7 +43,7 @@ async def _drain(
         await ch.connect()
         probes = drain.Probes()
         try:
-            committed = await drain.stage(plan, namespaces)
+            committed = await drain.stage(_plan(backlog, namespaces), namespaces)
             t0 = time.time()
             with probes.installed():
                 passes, _, ended = await drain.drain_loop(
@@ -69,7 +65,7 @@ async def _drain(
 async def test_a_drain_publishes_every_staged_revision_through_the_real_pass(
     monkeypatch: pytest.MonkeyPatch, ch_client: Any
 ) -> None:
-    run = await _drain(monkeypatch, _plan(200, 4), 4)
+    run = await _drain(monkeypatch, 200, 4)
     passes = run["passes"]
     assert run["ended"] == "drained", passes
     assert run["left"] == {"owed": 0, "parked": 0, "outbox": 0}
@@ -97,16 +93,17 @@ async def test_a_cut_pass_drains_once_the_audit_rows_it_deferred_are_published(
     monkeypatch.setattr(settings, "pg_delivery_lease_seconds", 5)
     monkeypatch.setattr(settings, "pg_delivery_idle_interval_seconds", 1)
     publish_namespace = app._publish_namespace
-    groups: list[int] = []
+    cut = False
 
     async def cut_after_the_first(group: list[Any], run: Any) -> None:
+        nonlocal cut
         await publish_namespace(group, run)
-        if not groups:
+        if not cut:
             run.stop_at = 0.0
-        groups.append(len(group))
+            cut = True
 
     monkeypatch.setattr(app, "_publish_namespace", cut_after_the_first)
-    run = await _drain(monkeypatch, _plan(200, 4), 4)
+    run = await _drain(monkeypatch, 200, 4)
     passes = run["passes"]
     assert run["ended"] == "drained", passes
     assert run["left"] == {"owed": 0, "parked": 0, "outbox": 0}

@@ -459,11 +459,17 @@ def check_process() -> None:
 
 def check_same_stores(env: dict[str, str]) -> None:
     """Refuse an `--env` naming other stores than the worker's settings (`LOOM_ENV_FILE`):
-    the run would check and verify one pair of stores and drain another."""
+    the run would check and verify one pair of stores and drain another. The harness's
+    statements read the `loom` database, so the worker's must be that one too."""
     from server.settings import settings
 
-    harness = (env.get("LOOM_CH_HOST", "localhost"), int(env.get("LOOM_CH_PORT", "8123")), "loom")
-    worker = (settings.ch_host, settings.ch_port, settings.ch_database)
+    if settings.ch_database != "loom":
+        raise SystemExit(
+            f"the worker's settings name ClickHouse database {settings.ch_database}: "
+            "the harness reads only the loom database"
+        )
+    harness = (env.get("LOOM_CH_HOST", "localhost"), int(env.get("LOOM_CH_PORT", "8123")))
+    worker = (settings.ch_host, settings.ch_port)
     if harness != worker:
         raise SystemExit(
             f"--env names ClickHouse {harness}, the worker's settings {worker}: "

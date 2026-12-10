@@ -500,12 +500,12 @@ def test_an_env_naming_other_stores_than_the_workers_is_refused(
     monkeypatch.setattr(settings, "pg_dsn", "postgresql://pg-a/loom")
     same = {"LOOM_CH_HOST": "ch-a", "LOOM_PG_DSN": "postgresql://pg-a/loom"}
     drain.check_same_stores(same)
-    with pytest.raises(SystemExit, match="ClickHouse"):
+    with pytest.raises(SystemExit, match="LOOM_ENV_FILE"):
         drain.check_same_stores({**same, "LOOM_CH_HOST": "ch-b"})
     with pytest.raises(SystemExit, match="another Postgres"):
         drain.check_same_stores({**same, "LOOM_PG_DSN": "postgresql://pg-b/loom"})
     monkeypatch.setattr(settings, "ch_database", "other")
-    with pytest.raises(SystemExit, match="ClickHouse"):
+    with pytest.raises(SystemExit, match="reads only the loom database"):
         drain.check_same_stores(same)
 
 
