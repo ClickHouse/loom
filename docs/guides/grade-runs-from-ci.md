@@ -37,8 +37,9 @@ in one of three ways:
 2. **A coding agent the pipeline runs headless.** The plugin's hook stores the host's
    session id as the run's `session_id`. The pipeline passes the id in where the host
    takes one, or reads it from the host's machine-readable output.
-3. **Neither.** The pipeline puts a marker in the first prompt, which the hook stores as
-   the run's goal. It then finds the run by that marker and grades it by `run_id`:
+3. **Neither.** The pipeline puts a marker in the first 2,000 characters of the first
+   prompt, which the hook stores as the run's goal. It then finds the run by that marker
+   and grades it by `run_id`:
 
 ```console
 $ loom call run.list namespace=alice-home agent='*' q=build-4821 fields:='["run_id","session_id","status"]'
@@ -66,8 +67,8 @@ The answer says what the call did:
   completes is closed by the server after the idle time
   ([a run its client never completes](../features/runs.md#a-run-its-client-never-completes)),
   and a grade lands on it from then on.
-- **A repeat is safe.** The same verdict from the same source changes nothing and counts
-  in `unchanged`. Another verdict replaces the grade.
+- **A repeat is safe.** The same call sent again changes nothing and counts in
+  `unchanged`. Another verdict, source, reason or ref replaces the grade.
 - **Not graded** is `graded` and `unchanged` both 0: the job fails, or grades again
   later.
 
@@ -100,14 +101,14 @@ which holds no grade
 
 ## A person's session
 
-The closed runs still owed a verdict:
+The runs that hold no grade yet, the open ones included:
 
 ```console
 $ loom call run.list namespace=alice-home agent='*' grade=ungraded
 ```
 
-A person grades one of them with `run.grade` addressed by its `run_id`, or with the
-grade control the dashboard shows on a closed run.
+A person grades a closed one of them, whose `status` is not `active`, with `run.grade`
+addressed by its `run_id`, or with the grade control the dashboard shows on a closed run.
 
 ## What no client does
 

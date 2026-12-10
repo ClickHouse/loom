@@ -687,7 +687,7 @@ sets `proposal_policy.mode` to `auto`, failed counts can reject a proposal. Acce
 requires an independent human administrator using `memory.proposal_decide` with the hash
 of the reviewed content. See [writing memory](memory/writing.md).
 
-`run.list(grade="ungraded")` lists the closed runs still owed a verdict.
+`run.list(grade="ungraded")` lists the runs that hold no grade, the open ones included.
 
 ## A run its client never completes
 
