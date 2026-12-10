@@ -1767,9 +1767,10 @@ _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
 
 
 async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The reads behind `memory.proposals`: the count, the locate in either order and the
-    preview fetch, with and without the prefix, tags and keys, under the whole namespace or
-    a narrowed scope, and the keys that hold a page's hashes. The handlers case fills
+    """The reads behind `memory.proposals`: the count, the locate in either order, from
+    the start of the queue and from a cursor's position, and the preview fetch, with and
+    without the prefix, tags and keys, under the whole namespace or a narrowed scope, and
+    the keys that hold a page's hashes. The handlers case fills
     `count_only` and its stub locates no row, which leaves the filtered locate, the fetch
     and the comparison undriven. Then the reads of the
     sources a page states: the live threads, the kinds of the review candidates and the
@@ -1796,6 +1797,7 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=scope,
         cap=2000,
         oldest_first=c["order"] == "oldest",
+        after=(_DT.replace(tzinfo=None), _UUID) if c["cursor"] else None,
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
@@ -2112,6 +2114,7 @@ def cases() -> list[Case]:
                 "filters": (False, True),
                 "scope": ("namespace", "own_session"),
                 "order": ("newest", "oldest"),
+                "cursor": (False, True),
             },
         )
     )

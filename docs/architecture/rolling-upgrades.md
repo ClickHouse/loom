@@ -19,6 +19,45 @@ participants can remain live. ClickHouse-authority recovery uses the verified
 deployment's ClickHouse checks. Neither path treats an unknown authority as empty.
 See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline).
 
+## Captured memory and namespace restore
+
+### Captured-memory provenance
+
+Migration `176_captured_conflict_provenance.sql` adds captured provenance.
+
+A captured service-account token is issued only when every live replica advertises the
+resolver capability and its namespace uses `manual_review` as the general conflict
+policy. Captured writes check the live capability again, so a mixed rollout pauses them.
+The credential carries a signed format marker that N-1 rejects during JWT validation.
+N verifies the marker with the capture origin and grants only the token's ordinary roles.
+A descendant retains the format marker. Its signed descendant claim prevents it from
+asserting capture provenance. Once a captured credential has been issued, N requires
+`manual_review`, and its name and service-account record remain reserved after revocation
+or expiry. A replica can keep accepting a token until it refreshes its revocation snapshot.
+N-1 honors `manual_review` while that policy stays configured. Its namespace registration
+path can still change the policy after rollback. N serves captured updates through the
+separate captured policy. `tests/unit/test_provenance.py` covers credential validation and
+the live resolver gate.
+
+### Recoverable namespace restore
+
+Migration `177_namespace_restore_progress.sql` adds the restore journal and mutation marker.
+
+A restore checks the fleet for the batch protocol before preparing a target and
+before writing each batch. Builds without the protocol can still finish requests
+they already accepted, so prepare and retry after they have drained. The mutation
+marker on a memory version is internal. An older row builder does not write it,
+and a later version cannot serve as evidence of the restore's exact version.
+Keep the journal and authoritative revisions together when recovering a deployment.
+The snapshot ledger keeps counts. A captured snapshot carries its proof in the
+exported payload. Restore checks the original heads under the source and destination
+refusal fences. ClickHouse holds the Keeper fences through the admitted insert.
+PostgreSQL holds the advisory scope locks and the source heads on the destination
+transaction through commit. A captured revision that changed or was erased can no
+longer authorize a new restore batch. A PostgreSQL delivery can still publish a
+restore committed before source-only erasure, subject to the destination's refusal
+checks.
+
 ## The rules
 
 1. **Migrations are additive** and run at boot under the migration lock. N-1 keeps
@@ -3227,36 +3266,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_mcp_worker_setup_register.py` pins a new registration's
      fingerprint, and the mixed-version gate does not check this rule.
 
-175. **Captured-memory provenance** (migration `176_captured_conflict_provenance.sql`): a
-     captured service-account token is issued only when every live replica advertises the
-     resolver capability and its namespace uses `manual_review` as the general conflict
-     policy. Captured writes check the live capability again, so a mixed rollout pauses them.
-     The credential carries a signed format marker that N-1 rejects during JWT validation.
-     N verifies the marker with the capture origin and grants only the token's ordinary roles.
-     A descendant retains the format marker. Its signed descendant claim prevents it from
-     asserting capture provenance. Once a captured credential has been issued, N requires
-     `manual_review`, and its name and service-account record remain reserved after revocation
-     or expiry. A replica can keep accepting a token until it refreshes its revocation snapshot.
-     N-1 honors `manual_review` while that policy stays configured. Its namespace registration
-     path can still change the policy after rollback. N serves captured updates through the
-     separate captured policy. `tests/unit/test_provenance.py` covers credential validation and
-     the live resolver gate.
-
-176. **Recoverable namespace restore** (migration `177_namespace_restore_progress.sql`):
-     a restore checks the fleet for the batch protocol before preparing a target and
-     before writing each batch. Builds without the protocol can still finish requests
-     they already accepted, so prepare and retry after they have drained. The mutation
-     marker on a memory version is internal. An older row builder does not write it,
-     and a later version cannot serve as evidence of the restore's exact version.
-     Keep the journal and authoritative revisions together when recovering a deployment.
-     The snapshot ledger keeps counts. A captured snapshot carries its proof in the
-     exported payload. Restore checks the original heads under the source and destination
-     refusal fences. ClickHouse holds the Keeper fences through the admitted insert.
-     PostgreSQL holds the advisory scope locks and the source heads on the destination
-     transaction through commit. A captured revision that changed or was erased can no
-     longer authorize a new restore batch. A PostgreSQL delivery can still publish a
-     restore committed before source-only erasure, subject to the destination's refusal
-     checks.
+175. **The cursor of `memory.proposals`** (no migration): N answers `next_cursor` on a
+     listing that leaves proposals and reads the page after it when the value comes back
+     as `cursor`. N-1 does not know the field: it names `cursor` in `ignored_args`,
+     answers its first page again and carries no `next_cursor`. So while both builds
+     serve, a client that pages can get a first page for a cursor. Every client that
+     sent a cursor and finds it in `ignored_args` appends nothing of that answer and
+     stops: `loom proposals list` prints nothing of it, says after how many proposals the
+     list is cut and exits 1, and the dashboard's **Load more** leaves with a line that
+     says more proposals wait. A first page is asked with no `cursor` field, so N-1 names
+     nothing for it. Within one second N lists by id in the direction of `order` and N-1
+     by last write, so two pages read from the two builds can order the proposals of one
+     second differently; a cursor is only ever read by N. The cursor is computed for each
+     answer and stored nowhere, so nothing runs after the rollout and a rollback needs no
+     step; a cursor issued before a rollback is ignored by N-1 like any other.
+     `tests/unit/test_cli_proposals.py`, `tests/unit/test_proposals_listing.py` and
+     `frontend/src/views/admin/Proposals.test.tsx` check both sides, and the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

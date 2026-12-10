@@ -2399,3 +2399,216 @@ describe("a proposal's citations", () => {
     expect(within(dialog).getByRole("button", { name: "Accept reviewed fact" })).toBeEnabled();
   });
 });
+
+describe("more pages of proposals", () => {
+  const row = (n: number): MemoryProposal => ({ ...P, memory_id: `m${n}`, memory_key: `key_${n}` });
+  const bar = () => screen.getByRole("group", { name: "Proposal count and selection" });
+  const more = () => screen.getByRole("button", { name: "Load more" });
+  const keys = () => screen.getAllByRole("button", { name: /^key_\d+$/ }).map((b) => b.textContent);
+  const CUT = "More proposals wait. This deployment lists only the first page for now.";
+  const opinion = (memory_id: string, title = "Does not fit, the server says"): CuratorOpinion => ({
+    memory_id,
+    verdict: { code: "does_not_fit", title },
+    reason: { code: "not_durable", title: "True for one task only" },
+  });
+  const line = (key: string) =>
+    within(screen.getByRole("button", { name: key }).closest("tr") as HTMLElement).queryByTestId("proposal-opinion");
+
+  /** Renders the panel over a first page of `rows` that counts `total` and carries `cursor`. */
+  async function firstPage(rows: MemoryProposal[], total: number, cursor: string) {
+    listed = rows;
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: rows, total, next_cursor: cursor });
+    render(<ProposalsPanel />);
+    await screen.findAllByText(rows[0].memory_key);
+  }
+
+  /** Answers the next list read with `rows`, which the read by id then serves too. */
+  function nextPage(rows: MemoryProposal[], cursor = "", over: Partial<Listed> = {}) {
+    listed = [...listed, ...rows];
+    vi.mocked(api.listProposals).mockResolvedValueOnce({
+      proposals: rows,
+      total: rows.length,
+      ...(cursor ? { next_cursor: cursor } : {}),
+      ...over,
+    });
+  }
+
+  it("Load more appends the next page", async () => {
+    // Fails when the next page replaces the rows, is asked with another cursor or order
+    // than the list's, when the count stops saying that more wait, when the button stays
+    // after the queue ended, or when the focus it held goes anywhere but the first row the
+    // last page added.
+    await firstPage([row(1), row(2)], 5, "c1");
+    expect(within(bar()).getByText("the newest 2 of 5 proposals")).toBeInTheDocument();
+
+    // A read that fails keeps the rows and the button, and says so in a toast.
+    vi.mocked(api.listProposals).mockRejectedValueOnce(new Error("no answer"));
+    await userEvent.click(more());
+    await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(toastError).mock.calls[0][0]).toBe("Couldn't load more proposals");
+    expect(keys()).toEqual(["key_1", "key_2"]);
+    expect(more()).not.toHaveAttribute("aria-busy");
+
+    nextPage([row(3), row(4)], "c2");
+    await userEvent.click(more());
+    await screen.findByText("key_4");
+    expect(vi.mocked(api.listProposals).mock.calls.at(-1)?.[1]).toMatchObject({ order: "newest", cursor: "c1" });
+    expect(keys()).toEqual(["key_1", "key_2", "key_3", "key_4"]);
+    expect(within(bar()).getByText("the newest 4 of 5 proposals")).toBeInTheDocument();
+
+    // Past the count the first answer read, the toolbar says that more wait.
+    nextPage([row(5), row(6)], "c3");
+    await userEvent.click(more());
+    await screen.findByText("key_6");
+    expect(vi.mocked(api.listProposals).mock.calls.at(-1)?.[1]).toMatchObject({ cursor: "c2" });
+    expect(within(bar()).getByText("the newest 6 proposals, more below")).toBeInTheDocument();
+
+    // The last page: the button leaves, the focus it held goes to the first row the page
+    // added, and the count is the rows read.
+    nextPage([row(7), row(8)]);
+    await userEvent.click(more());
+    await screen.findByText("key_8");
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(within(bar()).getByText("8 proposals")).toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "key_7" }));
+  });
+
+  it("the button is busy while the next page is out", async () => {
+    // Fails when a second press sends a second read of the same page.
+    await firstPage([row(1)], 3, "c1");
+    const page = held();
+    vi.mocked(api.listProposals).mockImplementationOnce(() => page.answer);
+    await userEvent.click(more());
+    expect(more()).toHaveAttribute("aria-busy", "true");
+    await userEvent.click(more());
+    expect(api.listProposals).toHaveBeenCalledTimes(2);
+    await page.settle({ proposals: [row(2)], total: 2, next_cursor: "c2" });
+    expect(keys()).toEqual(["key_1", "key_2"]);
+    expect(more()).not.toHaveAttribute("aria-busy");
+  });
+
+  it("an ignored cursor shows the cut notice and appends nothing", async () => {
+    // Fails when the first page a server a release behind answered for a cursor is listed
+    // a second time, or when the button stays to ask for it again.
+    await firstPage([row(1), row(2)], 5, "c1");
+    nextPage([], "", { proposals: [row(1), row(2)], total: 5, ignored_args: ["cursor"] });
+    await userEvent.click(more());
+    const line = await notice(CUT);
+    expect(bar()).toContainElement(line);
+    expect(keys()).toEqual(["key_1", "key_2"]);
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+    expect(within(bar()).getByText("the newest 2 of 5 proposals")).toBeInTheDocument();
+
+    // The first page read again takes the notice away.
+    nextPage([], "", { proposals: [row(1), row(2)], total: 2 });
+    await userEvent.click(screen.getByRole("button", { name: "Oldest first" }));
+    await waitFor(() => expect(screen.queryByText(CUT)).toBeNull());
+  });
+
+  it("a decision reads the first page again", async () => {
+    // Fails when the read after a decision sends the cursor, or keeps the appended rows.
+    await firstPage([row(1), row(2)], 4, "c1");
+    nextPage([row(3), row(4)]);
+    await userEvent.click(more());
+    await screen.findByText("key_4");
+
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [row(2), row(3)], total: 3, next_cursor: "c9" });
+    await open("key_1");
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(keys()).toEqual(["key_2", "key_3"]));
+    const asked = vi.mocked(api.listProposals).mock.calls.at(-1)?.[1];
+    expect(asked).toMatchObject({ order: "newest" });
+    expect(asked).not.toHaveProperty("cursor");
+    // The first page's own cursor is the one Load more sends next.
+    expect(within(bar()).getByText("the newest 2 of 3 proposals")).toBeInTheDocument();
+    nextPage([row(4)]);
+    await userEvent.click(more());
+    await screen.findByText("key_4");
+    expect(vi.mocked(api.listProposals).mock.calls.at(-1)?.[1]).toMatchObject({ cursor: "c9" });
+  });
+
+  it("the opinions of a second page are read in their own call", async () => {
+    // Fails when the read after Load more names every listed row, which passes the 100
+    // ids one call takes, or when its answer replaces the first page's lines.
+    vi.mocked(curatorStatus)
+      .mockResolvedValueOnce({ opinions: { items: [opinion("m1")] } })
+      .mockResolvedValueOnce({ opinions: { items: [opinion("m3")] } });
+    await firstPage([row(1), row(2)], 4, "c1");
+    await waitFor(() => expect(line("key_1")).not.toBeNull());
+    expect(vi.mocked(curatorStatus).mock.calls[0][1]).toMatchObject({ memoryIds: ["m1", "m2"] });
+
+    nextPage([row(3), row(4)]);
+    await userEvent.click(more());
+    await waitFor(() => expect(line("key_3")).not.toBeNull());
+    expect(curatorStatus).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(curatorStatus).mock.calls[1][1]).toMatchObject({
+      sections: ["opinions"],
+      memoryIds: ["m3", "m4"],
+    });
+    expect(line("key_1")).not.toBeNull();
+    expect(line("key_2")).toBeNull();
+    expect(line("key_4")).toBeNull();
+  });
+
+  it.each<[string, Listed | Error]>([
+    ["fails", new Error("no answer")],
+    ["answers", { proposals: [row(3)], total: 1 }],
+  ])("a Load more read that %s after the panel left the page does nothing", async (_how, late) => {
+    // Fails when a panel that left the page keeps its Load more read: the read reports its
+    // failure on the view shown after it, or reads the opinions of rows nothing lists.
+    let settle: () => void = () => {};
+    const page = new Promise<Listed>((resolve, reject) => {
+      settle = () => (late instanceof Error ? reject(late) : resolve(late));
+    });
+    await firstPage([row(1), row(2)], 3, "c1");
+    await waitFor(() => expect(curatorStatus).toHaveBeenCalledTimes(1));
+    vi.mocked(api.listProposals).mockReturnValueOnce(page);
+    await userEvent.click(more());
+
+    cleanup();
+    await act(async () => {
+      settle();
+      await page.catch(() => {});
+    });
+    expect(toastError).not.toHaveBeenCalled();
+    expect(curatorStatus).toHaveBeenCalledTimes(1);
+  });
+
+  type Opinions = Awaited<ReturnType<typeof curatorStatus>>;
+  it.each<[string, Opinions | Error]>([
+    ["fails", new Error("no answer")],
+    ["answers", { opinions: { items: [opinion("m3", "Fits, the server said before")] } }],
+  ])("an appended page's opinions read that %s after a decision changes no line", async (_how, late) => {
+    // Fails when the first page read again leaves the opinions read of a page appended
+    // before the last one out: its answer clears or replaces the line of a row that the
+    // decision moved onto the first page.
+    let settle: () => void = () => {};
+    const second = new Promise<Opinions>((resolve, reject) => {
+      settle = () => (late instanceof Error ? reject(late) : resolve(late));
+    });
+    // The read for the second page stays out; a read that names m3 after it answers for m3.
+    vi.mocked(curatorStatus).mockImplementation((_scope, asked) =>
+      asked.memoryIds?.join() === "m3,m4"
+        ? second
+        : Promise.resolve({ opinions: { items: asked.memoryIds?.includes("m3") ? [opinion("m3")] : [] } }),
+    );
+    await firstPage([row(1), row(2)], 6, "c1");
+    nextPage([row(3), row(4)], "c2");
+    await userEvent.click(more());
+    await screen.findByText("key_4");
+    nextPage([row(5), row(6)]);
+    await userEvent.click(more());
+    await screen.findByText("key_6");
+
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: [row(2), row(3)], total: 5, next_cursor: "c9" });
+    await open("key_1");
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(line("key_3")).not.toBeNull());
+
+    await act(async () => {
+      settle();
+      await second.catch(() => {});
+    });
+    expect(line("key_3")).toHaveTextContent(/^Model opinion: Does not fit, the server says$/);
+  });
+});

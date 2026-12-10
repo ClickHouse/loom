@@ -356,6 +356,7 @@ def main() -> None:
         ("values-kind.yaml",),
         ("values-eks.yaml",),
         ("values-eks.yaml", "values-clickhouse-cloud.yaml"),
+        ("values-eks.yaml", "values-clickhouse-cloud.yaml", "values-cell.yaml"),
     ):
         for policy in (False, True):
             check_probe_changes_no_traffic_route_or_network_policy(overlay, policy)

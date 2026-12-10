@@ -3109,6 +3109,11 @@ fn memory_proposals() {
         "memory.proposals:total"
     );
     assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.proposals:next_cursor"
+    );
+    assert_eq!(
         encoded["policy"],
         serde_json::from_str::<serde_json::Value>(
             "{\"mode\":\"manual\",\"min_passes\":2,\"max_fails\":0,\"reject_after_fails\":0}"

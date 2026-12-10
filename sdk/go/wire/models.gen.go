@@ -10248,6 +10248,7 @@ type MemoryProposalsInput struct {
 	Only       *string   `json:"only,omitempty"`
 	Limit      *int64    `json:"limit,omitempty"`
 	Order      *string   `json:"order,omitempty"`
+	Cursor     *string   `json:"cursor,omitempty"`
 	CountOnly  *bool     `json:"count_only,omitempty"`
 }
 
@@ -10259,6 +10260,7 @@ type MemoryProposalsOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Proposals   *[]MemoryProposal  `json:"proposals,omitempty"`
 	Total       *int64             `json:"total,omitempty"`
+	NextCursor  *string            `json:"next_cursor,omitempty"`
 	Policy      *ProposalPolicy    `json:"policy,omitempty"`
 }
 
