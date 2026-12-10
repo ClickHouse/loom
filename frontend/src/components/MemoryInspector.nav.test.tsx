@@ -529,6 +529,7 @@ describe("the drawer footer: one row, two on a narrow drawer", () => {
       "Runs that read this",
       "This helped",
       "This misled",
+      "Report a problem…",
       "Mark as wrong…",
     ]);
   });

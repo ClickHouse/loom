@@ -277,4 +277,47 @@ describe("Import a folder", () => {
     expect(opened).not.toHaveBeenCalled();
     opened.mockRestore();
   });
+  // Fails if an import over a revision that names evidence does not say that the draft it
+  // stores names none, counts the entries otherwise than by the server's count (which
+  // holds the ones this reader is not answered), says the line of a revision that names
+  // none, or sends evidence of its own.
+  it("says an imported folder cites none", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue({
+      ...DRAFT,
+      evidence: [{ position: 1, kind: "run", namespace: "ns", id: "run-2f4d8f0c", available: true }],
+      evidence_count: 3,
+      evidence_withheld: true,
+    });
+    render(<ImportFolder onSaved={() => {}} />);
+    pick(FOLDER);
+    const dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    const line = await within(dialog).findByText("Revision 2 cites 3 entries; an imported folder cites none.");
+    // The read of the revision a save replaces asks for its evidence.
+    expect(vi.mocked(getLatestSkill).mock.calls[0][2]).toMatchObject({ includeEvidence: true });
+    // Under the line that names that revision.
+    const replaced = within(dialog).getByText(/saves a draft of/);
+    expect(replaced.compareDocumentPosition(line)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(await axeViolations(dialog)).toEqual([]);
+    await userEvent.click(saveButton(dialog));
+    await waitFor(() => expect(vi.mocked(saveSkill)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(saveSkill).mock.calls[0]).toHaveLength(3);
+    cleanup();
+
+    vi.mocked(getLatestSkill).mockResolvedValue({ ...DRAFT, evidence: [], evidence_count: 1, evidence_withheld: true });
+    render(<ImportFolder onSaved={() => {}} />);
+    pick(FOLDER);
+    const one = await screen.findByRole("dialog", { name: "Import a folder" });
+    expect(
+      await within(one).findByText("Revision 2 cites 1 entry; an imported folder cites none."),
+    ).toBeInTheDocument();
+    cleanup();
+
+    // A revision that names none, and an answer without the fields: no such line.
+    vi.mocked(getLatestSkill).mockResolvedValue(DRAFT);
+    render(<ImportFolder onSaved={() => {}} />);
+    pick(FOLDER);
+    const none = await screen.findByRole("dialog", { name: "Import a folder" });
+    await waitFor(() => expect(none).toHaveTextContent(/saves a draft of deploy-notes in ns on top of revision 2/));
+    expect(within(none).queryByText(/an imported folder cites none/)).toBeNull();
+  });
 });

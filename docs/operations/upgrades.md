@@ -193,6 +193,27 @@ slower store or many more parts make that likely. The build is the
 `MATERIALIZE INDEX embedding_dim_minmax` row in `system.mutations`: `parts_to_do` shows how
 far it has got, and `is_done` is 1 once it has run.
 
+## The refresh grant at boot
+
+Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on
+the Loom database ([deployment](./deployment.md)): a user erasure waits on the spend
+rollup's refresh with it. Before the upgrade, check the grant as that user:
+`CHECK GRANT SYSTEM REFRESH VIEW ON loom.*` must answer 1 (name the database
+`LOOM_CH_DATABASE` sets), or run `loom doctor` from the new image with the deployment's
+settings, whose `clickhouse_preflight` line fails with the `GRANT` to run. A
+`GRANT CURRENT GRANTS ON loom.*` from an admin covers it.
+
+Without it, the new pods stop at their preflight:
+
+- A rolling update of the web Deployment stalls while the old pods keep serving, until its
+  `progressDeadlineSeconds` marks the rollout failed.
+- With `cache.volume: existingClaim` the web Deployment uses the `Recreate` strategy: the
+  old pod stops first, and no op is served until an admin grants it.
+- With `workers.enabled` the workers StatefulSet has no progress deadline. Its pods are
+  replaced one at a time and the first new one stops, and with `workers.replicaCount: 1`
+  no background loop runs (erasure recovery, retention, embeddings, code indexing) until
+  an admin grants it.
+
 ## Upgrade procedure
 
 1. Read the release's [GitHub Release](https://github.com/ClickHouse/loom/releases) notes
@@ -791,12 +812,13 @@ newer build serves alone and the setting is raised
 index takes the same step before a rollback to a build without it: set
 `memory_vector_index_max_namespaces_per_org` to `0`, then run
 `SELECT count() FROM loom.memory_vectors` until it answers 0, with the
-`memory_vector_index` worker running (rule 173). Before rolling back to a build that cannot read a local embedder saved in
-Admin › Models, reset the model settings to the environment (Admin › Models, or
-`POST /v1/admin/models/reset`), once any model change in progress has finished: a
-queued, validating, rebuilding or failed change refuses the reset, and a failed one is
-retried (Retry in Admin › Models, or `POST /v1/admin/models/retry`) until it commits. The reset compares the saved model
-with the environment each process started with, not an edited `.env` file. Where that
+`memory_vector_index` worker running (rule 173). Before rolling back to a build that
+cannot read a local embedder saved in Admin › Models, reset the model settings to the
+environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
+progress has finished: a queued, validating, rebuilding or failed change refuses the
+reset, and a failed one is retried (Retry rebuild in Admin › Models, or
+`POST /v1/admin/models/retry`) until it commits. The reset compares the saved model with
+the environment each process started with, not an edited `.env` file. Where that
 environment already names the saved local model and its width (the standalone stack's
 `LOOM_EMBEDDING_MODEL=local`), the reset rebuilds nothing; otherwise it queues a rebuild
 to the environment's embedder, and the rollback waits for it to finish. The reset drops

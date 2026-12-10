@@ -22676,6 +22676,49 @@ pub struct CuratorCode {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CuratorReportedDocument {
+    pub source_uri: String,
+    pub count: Integer,
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorReports {
+    #[serde(default = "default_curator_reports_missing")]
+    pub missing: Integer,
+    #[serde(default = "default_curator_reports_incorrect")]
+    pub incorrect: Integer,
+    #[serde(default = "default_curator_reports_outdated")]
+    pub outdated: Integer,
+    #[serde(default = "default_curator_reports_oldest_at")]
+    pub oldest_at: Option<String>,
+    #[serde(default = "default_curator_reports_documents")]
+    pub documents: Vec<CuratorReportedDocument>,
+    #[serde(default = "default_curator_reports_not_listed")]
+    pub not_listed: Integer,
+    #[serde(default = "default_curator_reports_unavailable")]
+    pub unavailable: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CuratorFlagged {
+    #[serde(default = "default_curator_flagged_items")]
+    pub items: Vec<CuratorFinding>,
+    #[serde(default = "default_curator_flagged_unavailable")]
+    pub unavailable: String,
+    #[serde(default = "default_curator_flagged_partial")]
+    pub partial: Option<CuratorCode>,
+    #[serde(default = "default_curator_flagged_citing_unavailable")]
+    pub citing_unavailable: String,
+    #[serde(default = "default_curator_flagged_reports")]
+    pub reports: Option<CuratorReports>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CuratorFindings {
     #[serde(default = "default_curator_findings_items")]
     pub items: Vec<CuratorFinding>,
@@ -22859,7 +22902,7 @@ pub struct CuratorStatusOutput {
     #[serde(default = "default_curator_status_output_proposals")]
     pub proposals: Option<CuratorProposals>,
     #[serde(default = "default_curator_status_output_flagged")]
-    pub flagged: Option<CuratorFindings>,
+    pub flagged: Option<CuratorFlagged>,
     #[serde(default = "default_curator_status_output_stale")]
     pub stale: Option<CuratorFindings>,
     #[serde(default = "default_curator_status_output_primer")]
@@ -61485,6 +61528,8 @@ pub struct NamespaceSummaryOutput {
     pub distinct_agents: Integer,
     #[serde(deserialize_with = "required_nullable")]
     pub last_activity_at: Option<String>,
+    #[serde(default = "default_namespace_summary_output_served_7d")]
+    pub served_7d: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80228,6 +80273,45 @@ fn default_tune_apply_args_complete() -> bool {
 fn default_curator_finding_apply() -> Option<TuneApply> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_curator_flagged_items() -> Vec<CuratorFinding> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_curator_flagged_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_flagged_partial() -> Option<CuratorCode> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_flagged_citing_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_reports_missing() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_reports_incorrect() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_reports_outdated() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_reports_oldest_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_reports_documents() -> Vec<CuratorReportedDocument> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_curator_reports_not_listed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_curator_reports_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_curator_flagged_reports() -> Option<CuratorReports> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_curator_status_output_flagged() -> Option<CuratorFlagged> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_curator_findings_items() -> Vec<CuratorFinding> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -80239,9 +80323,6 @@ fn default_curator_findings_partial() -> Option<CuratorCode> {
 }
 fn default_curator_findings_citing_unavailable() -> String {
     serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_curator_status_output_flagged() -> Option<CuratorFindings> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_curator_status_output_stale() -> Option<CuratorFindings> {
     serde_json::from_str("null").expect("schema default")
@@ -85526,6 +85607,9 @@ fn default_namespace_snapshot_output_snapshot_type_row_hot_quota() -> Integer {
 }
 fn default_namespace_snapshot_output_snapshot_type_row_conflict_policy() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_namespace_summary_output_served_7d() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_taxonomy_community_top_entities() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")

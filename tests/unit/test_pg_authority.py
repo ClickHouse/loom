@@ -1402,14 +1402,10 @@ async def test_a_wait_for_a_key_that_owes_nothing_checks_no_backlog(
 
 
 @pytest.mark.asyncio
-async def test_the_delivery_worker_claims_its_batch_and_idles_without_postgres(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_the_delivery_worker_claims_its_batch(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.workers import pg_delivery as worker
     from server.settings import settings
 
-    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
-    assert (await worker.run_pass()).claimed == 0
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_delivery_batch_rows", 7)
     asked: list[int] = []

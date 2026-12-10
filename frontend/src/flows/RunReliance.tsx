@@ -22,6 +22,7 @@ import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
 import { MAX_RUN_NAMESPACES, runNamespaces } from "../lib/runNamespaces";
 import { type ShowMoreRows, useShowMore } from "../lib/useShowMore";
 import { versionTime } from "../lib/versionTime";
+import { ReportProblemButton } from "./ReportProblemButton";
 
 const TITLE = "What this run read";
 /** Rows drawn before the first Show more. */
@@ -39,6 +40,7 @@ const LABELS = new Map([
 ]);
 
 const HEADERS = [{ label: "Item" }, { label: "Revision" }, { label: "Recall and report" }, { label: "Last read" }];
+const ACTIONS = { label: <span className="sr-only">Actions</span> };
 /** The two columns the text adds: what the run was served, and what the item says today. */
 const TEXT_HEADERS = [{ label: "As served" }, { label: "Now" }];
 /** The other namespaces named in the line under the list; the rest are counted. */
@@ -49,6 +51,17 @@ const NONE: readonly string[] = [];
 type Placed = RunRelianceItem & { namespace: string };
 
 const itemId = (item: Placed) => `${item.namespace}:${item.kind}:${item.key}`;
+
+/** Whether a row offers a problem report: a memory or a document with a revision listed.
+ *  A report names a revision of an item, and a row without one shows none that was read. */
+const reportable = (item: RunRelianceItem) =>
+  (item.kind === "memory" || item.kind === "document") && item.revisions.length > 0;
+
+/** The run a report from this list names. */
+interface Run {
+  org: string;
+  id: string;
+}
 
 const others = (n: number) =>
   `${fmtInt(n)} other namespace${n === 1 ? "" : "s"} you can read ${n === 1 ? "was" : "were"}`;
@@ -86,7 +99,8 @@ type Load =
  *  other namespaces the signed-in person can read, so the list holds what the run was
  *  served from them; the server refuses the whole read when it may not read one.
  *  `ranAt` is the time the run completed, or started while it is open: the search
- *  page opens on it from "Search as of this run". */
+ *  page opens on it from "Search as of this run". A memory or document row offers
+ *  "Report a problem…", filed in the namespace that holds the item. */
 export function RunReliance({
   identity,
   runId,
@@ -110,6 +124,8 @@ export function RunReliance({
   const sent = alone ? "" : names.join("\n");
   const sessionRun = metadata?.session_run;
   const sessionReads = typeof sessionRun === "string" && SESSION_RUN.test(sessionRun);
+  // One object for each run: the rows are built again only when it changes.
+  const run = useMemo(() => ({ org, id: runId }), [org, runId]);
   const navigate = useStore((s) => s.navigate);
   // The instant as the search page's address takes it; none for a time that does not parse.
   const searchAt = parseChTime(ranAt)?.toISOString() ?? null;
@@ -174,6 +190,7 @@ export function RunReliance({
           ) : (
             <Answer
               answer={load.answer}
+              run={run}
               text={asServed}
               sessionReads={sessionReads}
               reach={reachOf(
@@ -204,11 +221,13 @@ function reachOf(
 
 function Answer({
   answer,
+  run,
   text,
   sessionReads,
   reach,
 }: {
   answer: RunRelianceResponse;
+  run: Run;
   text: boolean;
   sessionReads: boolean;
   reach: Reach;
@@ -228,7 +247,14 @@ function Answer({
   }
   return (
     <div className="space-y-2">
-      <Items items={answer.items} cut={answer.truncated} text={text} sessionReads={sessionReads} reach={reach} />
+      <Items
+        items={answer.items}
+        cut={answer.truncated}
+        run={run}
+        text={text}
+        sessionReads={sessionReads}
+        reach={reach}
+      />
       <CoverageLine coverage={answer.coverage} />
     </div>
   );
@@ -287,12 +313,14 @@ function Covers({ sessionReads, reach }: { sessionReads: boolean; reach: Reach }
 function Items({
   items: listed,
   cut,
+  run,
   text,
   sessionReads,
   reach,
 }: {
   items: RunRelianceItem[];
   cut: boolean;
+  run: Run;
   text: boolean;
   sessionReads: boolean;
   reach: Reach;
@@ -304,12 +332,15 @@ function Items({
   );
   // Drawn only when an item was read elsewhere: a run that read its own namespace keeps its columns.
   const elsewhere = items.some((item) => item.namespace !== home);
+  // Drawn only when a row offers a report: a run that read skills alone keeps its columns.
+  const reports = items.some(reportable);
   const headers = useMemo(
     () => [
       ...(elsewhere ? [HEADERS[0], { label: "Namespace" }, ...HEADERS.slice(1)] : HEADERS),
       ...(text ? TEXT_HEADERS : []),
+      ...(reports ? [ACTIONS] : []),
     ],
-    [elsewhere, text],
+    [elsewhere, text, reports],
   );
   const how: ShowMoreRows<Placed, HTMLTableElement> = {
     key: itemId,
@@ -326,8 +357,8 @@ function Items({
   const drawn = more.shown.length;
   // Click UI's Badge measures its text on every render: the rows change only with the items drawn.
   const rows = useMemo(
-    () => items.slice(0, drawn).map((item) => itemRow(item, home, elsewhere, text)),
-    [items, drawn, home, elsewhere, text],
+    () => items.slice(0, drawn).map((item) => itemRow(item, home, elsewhere, text, reports ? run : null)),
+    [items, drawn, home, elsewhere, text, reports, run],
   );
   return (
     <div className="space-y-2">
@@ -357,7 +388,7 @@ function Items({
   );
 }
 
-function itemRow(item: Placed, home: string, elsewhere: boolean, text: boolean): TableRowType {
+function itemRow(item: Placed, home: string, elsewhere: boolean, text: boolean, run: Run | null): TableRowType {
   const label = LABELS.get(item.state);
   return {
     id: itemId(item),
@@ -368,8 +399,37 @@ function itemRow(item: Placed, home: string, elsewhere: boolean, text: boolean):
       { label: label ? <Badge text={label} state="neutral" size="sm" ellipsisContent={false} /> : null },
       { label: <ListTime time={item.last_served_at} quiet className="text-text-muted" /> },
       ...(text ? [{ label: <AsServed item={item} /> }, { label: <Now item={item} /> }] : []),
+      ...(run ? [{ label: reportable(item) ? <ReportItem item={item} home={home} run={run} /> : null }] : []),
     ],
   };
+}
+
+/** "Report a problem…" on a row. The list holds what the run read, not what the item holds
+ *  now, so the write it hands over names no revision: the dialog reads the item and files
+ *  the revision it has now, with the revisions the run read of a document. A memory is
+ *  read under every agent, as its chip opens it. */
+function ReportItem({ item, home, run }: { item: Placed; home: string; run: Run }) {
+  // A memory's recorded version can be its search document's or a shared copy's, which
+  // memory.get never serves: only a document's revision shows a change. A revision on
+  // record without its number may be the one the document has now: the list then hands
+  // over no revisions, and the dialog does not say that the item changed.
+  const read =
+    item.kind !== "document" || item.revisions.some((revision) => revision.versions.length === 0)
+      ? null
+      : item.revisions.flatMap((revision) => revision.versions);
+  return (
+    <ReportProblemButton
+      place={{ org: run.org, namespace: item.namespace }}
+      target={
+        item.kind === "document" ? { kind: "document", uri: item.key } : { kind: "memory", key: item.key, agent: "*" }
+      }
+      read={{
+        write: item.kind === "document" ? { kind: "document", docId: "", revision: 0 } : { kind: "memory", sha256: "" },
+      }}
+      // A report names a run of its own namespace: the server refuses another's as not found.
+      run={{ id: item.namespace === home ? run.id : undefined, read }}
+    />
+  );
 }
 
 /** The item as the chip that opens it: a memory in the inspector, a document in the Library.

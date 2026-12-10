@@ -1090,7 +1090,7 @@ def request_cost_api_case(keeper_config_case, tmp_path, monkeypatch):
         async def extract(request):
             return marker
 
-        async def read_body(op, request, request_id, auth):
+        async def parse_body(op, request, request_id):
             return marker
 
         async def authorize(op, response, call, payload):
@@ -1117,7 +1117,7 @@ def request_cost_api_case(keeper_config_case, tmp_path, monkeypatch):
         originals = dict(
             _begin_request=begin,
             _extract_auth=extract,
-            _read_body=read_body,
+            _parse_body=parse_body,
             _authorize=authorize,
             _bind_context_and_policy=policy,
             _stamp_admitted_tenant=stamp,
@@ -1156,7 +1156,7 @@ def request_cost_api_case(keeper_config_case, tmp_path, monkeypatch):
             if selected and mode == "phases":
                 assert http._begin_request(marker, marker, marker) == "request-id"
                 assert await http._extract_auth(marker) is marker
-                assert await http._read_body(marker, marker, marker, marker) is marker
+                assert await http._parse_body(marker, marker, marker) is marker
                 assert await http._authorize(marker, marker, marker, marker) is marker
                 assert (
                     await http._bind_context_and_policy(marker, marker, marker, marker, marker)

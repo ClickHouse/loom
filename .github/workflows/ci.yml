@@ -1483,6 +1483,7 @@ jobs:
           tests/integration/test_router_directory_pg.py
           tests/integration/test_pg_online_index.py
           tests/integration/test_pg_newest_key_ids.py
+          tests/integration/test_pg_live_versions_by_ids.py
           tests/integration/test_pg_file_rows.py
           tests/integration/test_pg_delivery_barrier.py
           tests/integration/test_pg_owned_cleanup.py

@@ -340,6 +340,8 @@ credited inside a run or session, or once the consumer has posted `run.complete`
 `recent_recalls` counts `memory.search` calls alone, so it stays at 0 for that team too.
 What does move:
 
+- `namespace.summary`'s `served_7d`: the memories the namespace served to agents in the
+  last seven days, one for each key a read returned, context packs included.
 - `served_count` and `last_served_at`: the primer, prompt recall and `loom_search` add a
   served row for each key they return. `memory.for_file` names no agent, so the pre-edit
   block adds one only for a named consumer.

@@ -31,9 +31,7 @@ def clean_runtime(monkeypatch: pytest.MonkeyPatch):
     gate = ModelWorkGate()
     monkeypatch.setattr(runtime, "get_model_work_gate", lambda: gate)
     monkeypatch.setattr(runtime, "_refresh_calibration", AsyncMock())
-    install_provider_keys({})
     yield
-    install_provider_keys({})
     runtime.llm_client.reset()
     runtime.embedder.reset()
 

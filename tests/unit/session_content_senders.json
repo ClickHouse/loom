@@ -295,7 +295,7 @@
     },
     "sdk/python/loom/run.py:run.revision_runs:b9527c123bfb2df4285a:1": {
       "category": "explicit",
-      "reason": "Implements an explicit read of one item's served revisions: a kind, a key, a window, a limit and the run namespaces the caller names, no session content."
+      "reason": "Implements an explicit read of one item's served revisions: a kind and a key or the id of a problem report, a window, a limit and the run namespaces the caller names, no session content."
     },
     "sdk/python/loom/session.py:<dynamic>:a3d28128a7742f8176ef:1": {
       "category": "delivery",

@@ -3404,6 +3404,39 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_read_receipts_passages.py` check N's side, and the
      mixed-version gate checks both (`passage_receipts_across`).
 
+182. **Taking back a soft-deleted name asks the gate** (no migration): N decides whether
+     `code.repo.add`, `code.repo.add_branch` or `tracker.source.add` may register a
+     soft-deleted namespace again with the gate's ADMIN check for every signed-in
+     caller, as `namespace.register` does; N-1 reads the caller's raw grant there for any
+     caller but a delegated token. Until the rollout ends the two answer apart both ways:
+     an N-1 replica takes a restricted name back for a token that does not name it, or a
+     name for a scoped token whose own role there is below admin, which an N replica
+     refuses as taken; an N replica takes a name back for a caller the gate admits
+     without a grant there (an admin claim covering it, platform reach, a service
+     account through its creator), which an N-1 replica refuses as taken. Nothing is
+     written differently and a rollback needs no step. `tests/unit/test_namespace_claimable.py` checks N's side,
+     and the mixed-version gate does not check this rule.
+
+183. **A SQL user whose grant names its views** (migration `183_sql_runs_view.sql`, the
+     view `loom.sql_v1_runs`; the settings profile `loom_sql_surface_views`). N's
+     `loom sql-access grant` puts its user on the profile `loom_sql_surface_views` alone
+     and gives it `SELECT` on exactly the views its grant names. N-1 tells a SQL user of
+     the surface by the profile `loom_sql_surface` and gives every user it grants the five
+     views it knows, so it must not manage a user N granted: it finds no such profile on
+     that user, its `grant` refuses the name as a ClickHouse user that is not a SQL user
+     of the surface, and its `revoke` takes the user's scope rows away and leaves the
+     user to be dropped by hand. Manage a user N granted from N. A user N-1 created
+     keeps the first profile and its five views until N grants it; N recognises both
+     profiles. N's `grant` creates and alters both profiles with the same settings, and
+     N-1's alters only the first, so a changed read cap reaches the second profile at
+     the next `grant` run from N. The migration creates the view before either build
+     serves, and N-1 never names it: no N-1 user holds `SELECT` on it. The view stores
+     nothing, so a rollback leaves nothing to remove; a user N granted the runs view
+     keeps reading it until N revokes it.
+     `tests/integration/test_sql_surface_live_ch.py` runs N-1's recognition statement
+     against a user N created and against one N-1 created that N then granted, and the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

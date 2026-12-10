@@ -293,6 +293,34 @@ async def test_heads_by_ids_reads_every_id_in_one_statement(
 
 
 @pytest.mark.asyncio
+async def test_live_versions_by_ids_reads_the_scoped_live_heads(fake: _PG) -> None:
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    fake.rows = [
+        {"memory_id": uuid.UUID(a), "version": 7, "lapsed": False},
+        {"memory_id": uuid.UUID(b), "version": 4, "lapsed": True},
+    ]
+    found = await pg_memory.live_versions_by_ids("o", "n", [a, b], scope=OWN_SESSION)
+    # A lapsed `high` head is absent, as a read by id serves it to nobody.
+    assert found == {a: 7}
+    sql, args = fake.only()
+    assert args == ([uuid.UUID(a), uuid.UUID(b)], "o", "n", "u", "s")
+    assert "SELECT DISTINCT ON (memory_id) memory_id, version," in sql
+    assert "WHERE memory_id = ANY($1::uuid[]) AND org = $2 AND namespace = $3" in sql
+    assert "AND user_id = $4 AND session_id = $5" in sql
+    assert "tombstoned_at' IS NULL" in sql and "ORDER BY memory_id, version DESC" in sql
+    assert "JOIN" not in sql  # only the version is read: no counter row
+
+
+@pytest.mark.asyncio
+async def test_live_versions_by_ids_sends_nothing_it_cannot_store(fake: _PG) -> None:
+    mid = str(uuid.uuid4())
+    assert await pg_memory.live_versions_by_ids("o", "n", [], scope=WHOLE_NAMESPACE) == {}
+    assert await pg_memory.live_versions_by_ids(NUL, "n", [mid], scope=WHOLE_NAMESPACE) == {}
+    assert await pg_memory.live_versions_by_ids("o", NUL, [mid], scope=WHOLE_NAMESPACE) == {}
+    assert fake.calls == []
+
+
+@pytest.mark.asyncio
 async def test_erased_ids_and_decision_writers_skip_what_cannot_be_stored(fake: _PG) -> None:
     mid = uuid.uuid4()
     assert await pg_memory.erased_ids("o", NUL, [str(mid)]) == set()
