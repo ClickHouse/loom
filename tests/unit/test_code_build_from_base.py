@@ -98,8 +98,8 @@ async def test_a_copy_from_a_base_mid_commit_waits_for_the_next_pass(
         }
     )
     assert await seed.copy(repo, target, base) == "busy"
-    # Nothing was copied, so nothing is tombstoned: the next pass takes it whole.
-    assert repo.discarded == []
+    # An earlier try's rows are not left live under a branch that waits.
+    assert repo.discarded == ["code-feat"]
 
 
 class _HealRepo(_Repo):

@@ -393,6 +393,7 @@ async def copy(repo: Any, cfg: Any, base: Any) -> str:
                     if why == MID_COMMIT:
                         # The base publishes its head at the end of its commit: the next
                         # pass finds it settled, so the branch waits rather than gives up.
+                        await repo.seed_discard(org, ns)
                         return "busy"
                     await repo.seed_discard(org, ns)
                     return why
