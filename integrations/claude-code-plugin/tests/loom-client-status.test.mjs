@@ -487,6 +487,14 @@ test("pointers: an index the caller may not read warns with the server's reason,
     assert.deepEqual([section.own_remote_indexed, section.read_access, section.namespace], [false, reason, "code-x"]);
     assert.deepEqual(ops(), ["code.repos"], reason);
   }
+  // A token created from an account is refused by that account's grants, and the line names it.
+  const jwt = `h.${Buffer.from(JSON.stringify({ sub: "sa:t", creator: "ann" })).toString("base64url")}.s`;
+  const row = { unreadable_reason: "not_member", join_policy: "approval", my_status: "pending" };
+  const { check } = await pointersFixture(t, { repos: refused(row) });
+  assert.match(
+    (await check({ token: jwt })).detail,
+    /and the account that created this session's token is not a reader of it \(a maintainer approves readers\): /,
+  );
 });
 
 test("pointers: an index still being built, or stopped, warns with its stage and the test search", async (t) => {
