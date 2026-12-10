@@ -503,7 +503,7 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 | `state` | `str` | pending, processing, ready, partial, failed or cancelled. |
 | `stage` | `str` | Where a processing job is, or where it last ran: parse, embed or publish; empty once it published. |
 | `attempts` | `int` | Runs of the job so far, a retry after a transient failure included. |
-| `error_code` | `str` | Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`, `revision_conflict`, `too_large`, `no_text`, `retries_exhausted`, ...), or `retrying` while it waits for its next attempt; empty otherwise. |
+| `error_code` | `str` | Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`, `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`, ...), or `retrying` while it waits for its next attempt; empty otherwise. |
 | `error_message` | `str` | The failure in words, for a person; empty when it did not fail. |
 | `format` | `str` | The format the file was extracted as, empty before extraction. |
 | `coverage` | `dict[str, Any] \| None` | What the extraction covered (unit, total, extracted, failed, lost). |
