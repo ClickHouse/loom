@@ -122,7 +122,8 @@ jobs:
         with:
           node-version: "22.23.4"
       - name: Install the documentation builder
-        run: npm ci --prefix docs
+        # npm 10, bundled with Node 22, skips docs/package.json overrides on nested dependencies.
+        run: npx --yes npm@11.21.3 ci --prefix docs
       - name: Merge the successful exact head
         env:
           GH_TOKEN: ${{ github.token }}

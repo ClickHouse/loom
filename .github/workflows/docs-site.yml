@@ -39,7 +39,8 @@ jobs:
           package-manager-cache: false
       - name: Install docs dependencies
         working-directory: docs
-        run: npm ci --no-audit --no-fund
+        # npm 10, bundled with Node 22, skips docs/package.json overrides on nested dependencies.
+        run: npx --yes npm@11.21.3 ci --no-audit --no-fund
       - name: Run docs tests
         working-directory: docs
         run: npm test
