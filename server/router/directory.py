@@ -44,6 +44,7 @@ from server.router.limits import (
     MAX_RESERVATION_BYTES,
     json_exceeds,
 )
+from server.router.routing import covered
 from server.settings import settings
 
 # The directory's own migration lock: never the memory authority's.
@@ -106,12 +107,11 @@ REFUSAL_READ_MAX_S = _bound_s(REFUSAL_READ_STATEMENTS)
 # `serving` (begin, lock, row, other row, WAL, update, audit, read-back, commit); the first
 # cell's batch (begin, name and placement locks, lock, row, other row, WAL, insert,
 # placements elsewhere, count, audit, commit) and a later cell's (the placements and
-# spellings read in place of the one elsewhere, then the hosts read and the directory rows
-# after the count); removal adds other-row and WAL reads before deleting hosts/row and
-# auditing.
+# spellings read in place of the one elsewhere, then the directory rows after the count);
+# removal adds other-row and WAL reads before deleting hosts/row and auditing.
 OPERATOR_READ_STATEMENTS, ATTACH_READ_STATEMENTS = 3, 2
 ATTACH_CHANGE_STATEMENTS, ATTACH_PLACE_STATEMENTS, REMOVE_STATEMENTS = 9, 11, 9
-LATER_PLACE_STATEMENTS = 13
+LATER_PLACE_STATEMENTS = 12
 OPERATOR_READ_MAX_S = _bound_s(OPERATOR_READ_STATEMENTS)  # not a setting: derived
 RESTORE_READ_STATEMENTS = 7  # begin, index, cell lock, other, placements, audit, commit
 RESTORE_READ_MAX_S = _bound_s(RESTORE_READ_STATEMENTS)  # not a setting: derived
@@ -320,7 +320,10 @@ _CELL_FIELDS = tuple(name.strip() for name in CELL_COLUMNS.split(","))
 _REGISTERED = ("bucket", "bucket_prefix", "probe_url", "upstream_url")
 _RERUN = (*_REGISTERED, "keys_fp")
 _CELL_REGISTERED = f"SELECT {CELL_COLUMNS}, {', '.join(_RERUN)} FROM loom_router.cells"
-_ROUTING = "SELECT cell, host, state, is_first, issuers, upstream_url FROM loom_router.cells"
+_ROUTING = (
+    "SELECT cell, host, state, is_first, issuers, upstream_url, "
+    "current_fp->'fields'->>'org_host_suffix' AS org_host_suffix FROM loom_router.cells"
+)
 
 # Public administration identities are projected before driver materialization. The
 # generation is the update foundation's existing UUID, never a locally invented counter.
@@ -454,11 +457,32 @@ def cell_of(row: Any) -> Cell:
 
 async def routing() -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
     """What routing reads (`server.router.routing.build`): every cell's name, host,
-    state, first mark, issuers and upstream address, and every host alias."""
+    state, first mark, issuers, upstream address and the org host suffix its current
+    fingerprint carries, and every host alias."""
     async with _reading(), _connection() as conn:
         cells = await conn.fetch(f"{_ROUTING} ORDER BY cell")
         aliases = await conn.fetch("SELECT host, cell FROM loom_router.hosts")
     return [dict(r) for r in cells], [(str(r["host"]), str(r["cell"])) for r in aliases]
+
+
+_ORG_FEED = (
+    "SELECT f.org, f.seq, p.cell, d.state, d.legacy_name FROM loom_router.org_feed f "
+    "JOIN loom_router.placements p ON p.org = f.org "
+    "LEFT JOIN loom_router.org_directory d ON d.org = f.org "
+    "WHERE f.seq > $1 AND f.seq <= $2 ORDER BY f.seq LIMIT $3"
+)
+
+
+async def org_feed(after: int, limit: int, top: int | None = None) -> tuple[int, list[Any]]:
+    """The org feed past seq `after`, every cell's orgs, with each org's cell and its
+    directory row's state and legacy mark (None for a placement with no row): at most
+    `limit` entries up to seq `top`, and that top, the feed's highest seq when None. The
+    feed is in commit order, so a short page holds every entry up to the top."""
+    async with _reading(), _connection() as conn:
+        if top is None:
+            top = int(await conn.fetchval("SELECT coalesce(max(seq), 0) FROM loom_router.org_feed"))
+        rows = await conn.fetch(_ORG_FEED, after, top, limit)
+    return top, list(rows)
 
 
 async def credentials() -> dict[str, tuple[str, ...]]:
@@ -872,6 +896,10 @@ def _held_refusal(reg: Registration) -> str:
 
 
 async def _refuse_registration(conn: Any, reg: Registration) -> None:
+    # A cell host under the suffix would shadow the org host of an org of its first label.
+    suffix = cell_state.normalise_host(settings.org_host_suffix)
+    if covered(reg.host, suffix):
+        raise OperatorRefused(f"LOOM_ORG_HOST_SUFFIX covers {reg.host}")
     first = await conn.fetchrow("SELECT cell, state FROM loom_router.cells WHERE is_first")
     if refusal := _held_refusal(reg) or _order_refusal(reg, first):
         raise OperatorRefused(refusal)
@@ -1731,7 +1759,7 @@ async def update_configuration(
         if new:
             _refuse_new_placements(found.row, new, refusal, taken, variants, set(end_users))
         return await _configuration_commit(
-            conn, found, current, pending, new, action, registered=named, taken=taken
+            conn, found, current, pending, new, action, registered=named
         )
 
     return await _control_transaction(locked, seconds=CONTROL_MAX_S)
@@ -1800,7 +1828,7 @@ def _refuse_new_placements(
     new configured orgs break the name rule (`taken`: the reserved names), or whose new
     configured orgs spell a placed org another way (`variants`). An end-user issuer's exact
     org is exempt from the rule, as at a first sign-in in `place()`; `register_orgs` marks
-    one that breaks it `legacy_name`."""
+    one outside the label rule or in the built-in list `legacy_name`."""
     if reason := refusal(row):
         raise OperatorRefused(reason)
     if reason := _quota_refusal(row, len(new)):
@@ -1823,11 +1851,10 @@ async def _configuration_commit(
     action: str,
     *,
     registered: list[str],
-    taken: frozenset[str],
 ) -> Attaching:
     """Write the cell's accepted pair and its new placements, then a directory row (origin
     `config`) for each of `registered` placed on the cell that has none, whether placed now
-    or earlier by attach; `taken` is the reserved names."""
+    or earlier by attach."""
     accepted_issuers = sorted(
         {
             issuer
@@ -1857,7 +1884,7 @@ async def _configuration_commit(
         accepted_issuers if found.row.state == "serving" else [],
         action,
     )
-    await register_orgs(conn, found.row.cell, registered, "config", taken)
+    await register_orgs(conn, found.row.cell, registered, "config")
     return _attaching(written, found.other)
 
 
@@ -1877,11 +1904,16 @@ _HOSTS = "SELECT host FROM loom_router.cells"
 
 
 async def register_orgs(
-    conn: Any, cell_name: str, orgs: list[str], origin: org_names.OrgOrigin, taken: frozenset[str]
+    conn: Any, cell_name: str, orgs: list[str], origin: org_names.OrgOrigin
 ) -> list[str]:
     """Write a directory row (active, `origin`) for each of `orgs` placed on `cell_name`
     that has none, under their name locks, which the caller holds; `legacy_name` for a name
-    outside the rule or in `taken`, the reserved names. One statement. The orgs written."""
+    outside the label rule or in the built-in list. One statement. The orgs written.
+
+    The mark ignores LOOM_ORG_RESERVED_NAMES and the cells' and the shared host's labels,
+    which can change: routing checks the configured names on every refresh, and the host
+    labels keep only new orgs from a name. A placed org's mark does not depend on when its
+    row is written."""
     names = sorted(set(orgs))
     # The legacy names as text[], a type the connection knows: a bool[] parameter costs
     # asyncpg's type introspection, three statements more in a bounded transaction.
@@ -1893,7 +1925,7 @@ async def register_orgs(
         "ORDER BY n.org ON CONFLICT (org) DO NOTHING RETURNING org",
         names,
         [org_names.display_for(o) for o in names],
-        [o for o in names if org_names.legacy(o, taken)],
+        [o for o in names if org_names.legacy(o, org_names.BUILT_IN_RESERVED)],
         cell_name,
         ACTIVE,
         origin,
@@ -2046,7 +2078,7 @@ async def _later_batch(conn: Any, row: Cell, batch: list[str]) -> list[str]:
             raise OperatorRefused(f"configured org {org!r} is another spelling of org {variant!r}")
     extra = _placeable(row, _closed_refusal, unplaced, end_users - configured - held, variants)
     new = await _insert_placements(conn, row.cell, sorted({*unplaced, *extra}.intersection(batch)))
-    await register_orgs(conn, row.cell, batch, "config", await reserved_names(conn))
+    await register_orgs(conn, row.cell, batch, "config")
     return new
 
 

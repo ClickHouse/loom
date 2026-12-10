@@ -25,10 +25,19 @@ import { invalidateShared } from "./sharedReads";
  *              its creator's grant): no join changes it, a leave ends it
  *   open     — not joined; the rule admits a reader at once
  *   approval — not joined; a maintainer approves
- *   closed   — not joinable from here
+ *   closed   — not joinable from here: by the namespace's rule, or because the join of
+ *              the caller's own would admit nothing (`joinsThroughCreator`)
  */
 export type JoinState = "member" | "pending" | "held" | "open" | "approval" | "closed";
 export type JoinPolicy = "open" | "approval" | "closed";
+
+/** Whether a delegated token (whoami's `delegated`) is admitted by the account that created
+ *  it alone: everywhere but a restricted namespace its gate reads only that account's grant
+ *  (`authz._check_delegated`), so a join or request of the token's own admits nothing and
+ *  the account joins. */
+export function joinsThroughCreator(delegated: boolean, classification: string | undefined): boolean {
+  return delegated && classification !== "restricted";
+}
 
 export function joinState(input: {
   member: boolean;

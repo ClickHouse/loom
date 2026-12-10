@@ -436,6 +436,19 @@ def _phrase(status: int) -> str:
         return ""
 
 
+def _principal(args: argparse.Namespace) -> tuple[str, str] | None:
+    """The token and the org a command calls with, or None once it has printed why it
+    has none: an agent with no token, or a token that names no org and no `--org`."""
+    token, source = resolve_token(args.token)
+    if refused_for_agent(source):
+        return None
+    org = args.org or str(jwt_claims(token).get("org") or "")
+    if not org:
+        print("Could not infer org from the token; pass --org.", file=sys.stderr)
+        return None
+    return token, org
+
+
 def _call(
     args: argparse.Namespace,
     op: str,
@@ -448,13 +461,10 @@ def _call(
     """Call `op` and print its answer: as JSON, or through `show` for a command that
     words it. A refusal prints one line, or what `refused` makes of that line and the
     refusal's code."""
-    token, source = resolve_token(args.token)
-    if refused_for_agent(source):
+    principal = _principal(args)
+    if principal is None:
         return 2
-    org = args.org or str(jwt_claims(token).get("org") or "")
-    if not org:
-        print("Could not infer org from the token; pass --org.", file=sys.stderr)
-        return 2
+    token, org = principal
     request = {"org": org, "namespace": args.namespace, **body}
     # Only a command with its own wait passes one; the rest keep `post_op`'s.
     if timeout is None:
