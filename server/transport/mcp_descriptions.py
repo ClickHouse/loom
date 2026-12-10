@@ -1936,9 +1936,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "The tracker sources of an org: each configured source with its record-"
         "contract verdict, breaker state and freshness, and the tracker namespaces "
         "reading it — every namespace with its effective join rule (open / "
-        "approval / closed) and your own standing there (`member_role`, "
-        "`pending_role`, and `inherited_role` where you read it through your "
-        "creator's grant), so you know whether to join, request or open. "
+        "approval / closed), your own grant and request there (`member_role`, "
+        "`pending_role`) and the role you read it with (`held_role`, through "
+        "your creator's grant too), so you know whether to join, request or open. "
         "Org-level; never returns a user or password."
     ),
     "tracker.similar": (
