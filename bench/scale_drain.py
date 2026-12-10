@@ -2,7 +2,7 @@
 
 Stages a backlog of committed revisions nobody published, over `--namespaces`
 namespaces, then runs the real `pg_delivery.run_pass()` in this process, as the
-supervisor runs it, until the backlog reads zero: revisions published a second, from the
+supervisor runs it, until nothing is owed (`owed`): revisions published a second, from the
 first pass's start, with the waits between passes included. The verdict is read against
 a cell's write rate (`WRITE_RATE`, `PEAK_RATE`), from the gate's shape at the default
 settings (storage-authority.md, "Release gates"). Point it only at a ClickHouse and a
@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import logging
 import math
 import os
 import resource
@@ -146,14 +145,19 @@ async def stage(
     return committed
 
 
-class Probes(logging.Handler):
-    """What `DeliveryResult` does not say about a pass: the namespace groups its claims
-    formed (`publish_claims`), the groups it started and their seconds
-    (`_publish_namespace`), and whether its time ran out (`check_time`'s line) or
-    ClickHouse stopped it (a "pass stopped" line, which voids the run)."""
+async def owed() -> int:
+    """What the drain still owes: deliveries a search waits for, and audit outbox rows
+    (a re-claimed delivery defers its audit row there), parked ones aside."""
+    from server.memory.store import pg_memory
+
+    return (await pg_memory.backlog(1)).pending + (await pg_memory.outbox_backlog(1)).pending
+
+
+class Probes:
+    """What `DeliveryResult` does not say about a pass: the namespace groups it formed and
+    started, their seconds, whether its time ran out, and what stopped it, if anything."""
 
     def __init__(self) -> None:
-        super().__init__()
         self.voided = ""
         self.reset()
 
@@ -163,18 +167,12 @@ class Probes(logging.Handler):
         self.group_seconds = 0.0
         self.cut = False
 
-    def emit(self, record: logging.LogRecord) -> None:
-        text = record.getMessage()
-        if "the pass's time is up" in text:
-            self.cut = True
-        elif "pass stopped" in text:
-            self.voided = text
-
     @contextmanager
     def installed(self) -> Iterator[None]:
         from server.memory.app import pg_delivery as app
 
         publish_claims, publish_namespace = app.publish_claims, app._publish_namespace
+        check_time, stops_pass = app._Pass.check_time, app._stops_pass
 
         async def counted(claims: list[Any], **kwargs: Any) -> tuple[int, int]:
             self.formed += len({(c.org, c.namespace) for c in claims})
@@ -185,22 +183,37 @@ class Probes(logging.Handler):
             began = time.perf_counter()
             try:
                 await publish_namespace(group, run)
+            except app._Stopped as e:
+                if not self.cut:  # not the time limit: ClickHouse or Postgres stopped it
+                    self.voided = f"a pass stopped ({e.__cause__!r})"
+                raise
             finally:
                 self.group_seconds += time.perf_counter() - began
 
-        logger = logging.getLogger(app.__name__)
-        level = logger.level
-        # run_pass imports publish_claims at call time; publish_claims calls
-        # _publish_namespace as a module global.
+        def timed_out(run: app._Pass) -> None:
+            try:
+                check_time(run)
+            except app._Stopped:
+                self.cut = True
+                raise
+
+        async def outbox_stops(error: Exception) -> bool:
+            stops = await stops_pass(error)
+            if stops:
+                self.voided = f"the audit outbox stopped a pass ({error!r})"
+            return stops
+
+        # run_pass imports publish_claims at call time; the rest are module globals or
+        # a method, looked up when called.
         app.publish_claims, app._publish_namespace = counted, timed
-        logger.addHandler(self)
-        logger.setLevel(logging.INFO)
+        app._Pass.check_time = timed_out  # type: ignore[method-assign, assignment]
+        app._stops_pass = outbox_stops
         try:
             yield
         finally:
             app.publish_claims, app._publish_namespace = publish_claims, publish_namespace
-            logger.removeHandler(self)
-            logger.setLevel(level)
+            app._Pass.check_time = check_time  # type: ignore[method-assign]
+            app._stops_pass = stops_pass
 
 
 async def drain_loop(
@@ -212,15 +225,12 @@ async def drain_loop(
     now: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> tuple[list[dict[str, Any]], float, str]:
-    """Run passes as the supervisor does, each under its pass context and deadline and
-    followed by the wait it would take, until `owed()` reads zero: each pass's figures,
-    the seconds from the first pass's start to the last one's end, and why the loop
-    ended ("drained", "max_seconds", or what voided the run: a pass that failed, a
-    failed publish, or ClickHouse stopping a pass)."""
+    """Run passes as the supervisor does, with its deadline and waits, until `owed()`
+    reads zero; returns each pass's figures, the wall seconds, and why the loop ended."""
     from server.workers import pass_context, registry, supervisor
 
     spec = next(s for s in registry.enabled_workers() if s.name == "pg_delivery")
-    deadline = registry.pass_deadline_seconds("pg_delivery")
+    deadline = spec.deadline_seconds()
     passes: list[dict[str, Any]] = []
     start = now()
     while True:
@@ -240,6 +250,7 @@ async def drain_loop(
                 "claimed": result.claimed,
                 "published": result.published,
                 "failed": result.failed,
+                "published_audits": result.published_audits,
                 "groups_formed": probes.formed,
                 "groups_started": probes.started,
                 "group_seconds": round(probes.group_seconds, 4),
@@ -317,14 +328,8 @@ def fence_figures(
 
 
 def projection(passes: Sequence[dict[str, Any]], fence_s: float, lease_s: float) -> dict[str, Any]:
-    """The rate with the fences' time taken out of every group (derived, never the
-    verdict), from the cost of a group, so a pass cut at its time limit is not credited
-    with its whole batch. `c`: a group's seconds without the fences, over the passes
-    that claimed (claim_due and the audit outbox included, so the projection errs low). A
-    pass starts groups until `lease_s` has gone by, checking before each one, so it
-    starts at most floor(lease_s / c) + 1; past its groups formed, the projected pass is
-    cut too, and the rate an upper bound (the waits for the leases it releases are not
-    modelled)."""
+    """The rate with the fences' time taken out of every group, derived and never the
+    verdict; a projected pass still cut at `lease_s` makes it an upper bound."""
     claimed = [p for p in passes if p["claimed"]]
     groups = sum(p["groups_started"] for p in claimed)
     if not groups:
@@ -359,13 +364,9 @@ def verdict(rate: float) -> dict[str, Any]:
     return out
 
 
-def decision(
-    rate: float, projected: float, pass_rate: float, cpu_share: float, saturated: bool
-) -> str:
-    """The change a run's figures call for, read in order (results.md, "Delivery drain
-    rate")."""
-    if saturated:
-        return "a store or the host is saturated: a capacity problem, not a worker change"
+def decision(rate: float, projected: float, pass_rate: float, cpu_share: float) -> str:
+    """The change an unsaturated run's figures call for, read in order (results.md,
+    "Delivery drain rate")."""
     if rate >= WRITE_RATE:
         return "no change"
     if projected >= WRITE_RATE:
@@ -400,11 +401,8 @@ def delivery_settings() -> dict[str, Any]:
 
 
 async def postgres_profile(conn: Any) -> dict[str, Any]:
-    """Refuse, before anything is staged, a Postgres the run's figures would not be of:
-    another org's head, a delivery or an outbox row already owed, a recorded authority
-    other than postgres, no synchronous standby streaming or commits that do not wait
-    for it, or a client session but this one (a server or workers process would publish
-    the backlog too; the standby's walsender is no client). Returns the profile."""
+    """Refuse a Postgres the run's figures would not be of: other rows, another authority,
+    no synchronous standby, or another client session. Returns its profile."""
     await own_pg_stores(conn)
     owed = await conn.fetchval("SELECT count(*) FROM loom.memory_deliveries WHERE NOT settled")
     outbox = await conn.fetchval("SELECT count(*) FROM loom.audit_outbox")
@@ -459,6 +457,25 @@ def check_process() -> None:
         raise SystemExit(f"the embedder is {model}, not the fake one: the run would spend")
 
 
+def check_same_stores(env: dict[str, str]) -> None:
+    """Refuse an `--env` naming other stores than the worker's settings (`LOOM_ENV_FILE`):
+    the run would check and verify one pair of stores and drain another."""
+    from server.settings import settings
+
+    harness = (env.get("LOOM_CH_HOST", "localhost"), int(env.get("LOOM_CH_PORT", "8123")), "loom")
+    worker = (settings.ch_host, settings.ch_port, settings.ch_database)
+    if harness != worker:
+        raise SystemExit(
+            f"--env names ClickHouse {harness}, the worker's settings {worker}: "
+            "point LOOM_ENV_FILE at the same file"
+        )
+    if env.get("LOOM_PG_DSN", "") != settings.pg_dsn:
+        raise SystemExit(
+            "--env names another Postgres than the worker's settings: point LOOM_ENV_FILE "
+            "at the same file"
+        )
+
+
 def check_clickhouse(ch: Any, prefix: str) -> None:
     own_ch_stores(ch)
     mine = ch.query(
@@ -502,11 +519,13 @@ async def _sample(stop: asyncio.Event, pg_conn: Any, out: Samples) -> None:
 async def _pg_statements(conn: Any) -> tuple[str, int]:
     """Statements Postgres has run: pg_stat_statements' calls when it is loaded, else this
     database's committed transactions."""
+    import asyncpg
+
     try:
         return "pg_stat_statements", int(
             await conn.fetchval("SELECT coalesce(sum(calls), 0) FROM pg_stat_statements")
         )
-    except Exception:  # noqa: BLE001 — the extension is optional; commits are the fallback
+    except (asyncpg.UndefinedTableError, asyncpg.ObjectNotInPrerequisiteStateError):
         return "xact_commit", int(
             await conn.fetchval(
                 "SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()"
@@ -521,14 +540,9 @@ async def drain_backlog(
     import asyncpg
 
     from server.core.ch import set_query_tag
-    from server.memory.store import pg_memory
     from server.memory.workers import pg_delivery
 
     set_query_tag(TAG)
-
-    async def owed() -> int:
-        return (await pg_memory.backlog(1)).pending
-
     probes = Probes()
     heads = None
     if args.updates:
@@ -566,7 +580,6 @@ async def drain_backlog(
         "passes": passes,
         "wall_s": wall_s,
         "ended": ended,
-        "backlog_left": await owed(),
         "versions": {
             (r["org"], r["namespace"], r["memory_key"]): int(r["version"]) for r in committed
         },
@@ -673,7 +686,7 @@ def summarize(
     if gate_shape and not why:
         out["verdict"] = verdict(figures["drain_rate"])
         out["decision"] = decision(
-            figures["drain_rate"], projected["rate"], figures["pass_rate"], cpu_share, False
+            figures["drain_rate"], projected["rate"], figures["pass_rate"], cpu_share
         )
     return out
 
@@ -686,14 +699,15 @@ def drain(args: argparse.Namespace) -> None:
     from server.wiring import wire
 
     env = _env(args.env)
+    check_same_stores(env)
     apply_overrides(args)
     check_process()
     prefix = f"scale-drain-{args.run}-"
     plan = drain_plan(args.backlog, args.namespaces, args.run)
     ch = ch_client(env)
     check_clickhouse(ch, prefix)
-    dsn = env.get("LOOM_PG_DSN") or settings.pg_dsn
-    profile = _pg_run({**env, "LOOM_PG_DSN": dsn}, postgres_profile)
+    dsn = settings.pg_dsn
+    profile = _pg_run(env, postgres_profile)
     wire()
     orgs = sorted({org for org, _ in plan})
     measured: dict[str, Any] = {}
@@ -711,7 +725,7 @@ def drain(args: argparse.Namespace) -> None:
     t0, t1 = measured["window_s"]
     tally, ch_statements, insert_p90 = clickhouse_window(ch, t0, t1)
     checked = verify(ch, prefix, measured.pop("versions"))
-    checked["postgres"] = _pg_run({**env, "LOOM_PG_DSN": dsn}, postgres_after)
+    checked["postgres"] = _pg_run(env, postgres_after)
     delivery = delivery_settings()
     gate_shape = (
         args.backlog == GATE_BACKLOG
@@ -730,7 +744,6 @@ def drain(args: argparse.Namespace) -> None:
         "postgres": profile,
         "gate_shape": gate_shape,
         "ended": measured["ended"],
-        "backlog_left": measured["backlog_left"],
         "shutdown_error": shutdown,
         "verification": checked,
         **summarize(
@@ -771,9 +784,8 @@ def apply_overrides(args: argparse.Namespace) -> None:
 
 
 def exit_reason(out: dict[str, Any]) -> str:
-    """Why the run exits non-zero, or "": a drain that did not finish, a revision not
-    published or a delivery left owed or parked (a refused publish is a defect, not a
-    rate), a gate run with no verdict, or a failing verdict."""
+    """Why the run exits non-zero, or "": the drain did not finish or left work undone, or
+    a gate run has no verdict or a failing one."""
     checked = out["verification"]
     failures = [
         *([] if out["ended"] == "drained" else [f"the drain ended: {out['ended']}"]),

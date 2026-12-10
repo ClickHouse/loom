@@ -4,7 +4,6 @@ a fake clock."""
 from __future__ import annotations
 
 import argparse
-import logging
 from types import SimpleNamespace
 from typing import Any
 
@@ -13,7 +12,7 @@ import pytest
 from bench import scale_drain as drain
 from bench import scale_load
 from server.memory.app import pg_delivery as app
-from server.memory.store import pg_memory
+from server.memory.store import pg_memory, pg_publish
 from server.memory.workers.pg_delivery import DeliveryResult
 from server.settings import settings
 from server.workers import pass_context
@@ -63,9 +62,6 @@ def _passes(clock: Clock, results: list[dict[str, Any]], owed: list[int]) -> tup
     async def run_pass() -> DeliveryResult:
         r = dict(results.pop(0))
         clock.t += r.pop("seconds", 1.0)
-        line = r.pop("line", "")
-        if line:
-            logging.getLogger(app.__name__).warning(line)
         result = DeliveryResult(**r)
         if not result.claimed and not result.published_audits:
             pass_context.mark_idle()
@@ -132,7 +128,7 @@ async def test_a_pass_claiming_nothing_while_leases_run_waits_and_the_loop_ends_
     passes, _, ended = await _loop(clock, results, [2, 2, 2, 0])
     assert ended == "drained" and len(passes) == 4
     assert clock.sleeps == [2.0, 10.0, 10.0]
-    # published < claimed with failed 0 and no time-is-up line is not a cut
+    # published < claimed with failed 0 and check_time never raising is not a cut
     assert not passes[0]["cut"]
 
 
@@ -145,16 +141,87 @@ async def test_max_seconds_ends_the_loop_with_the_backlog_left() -> None:
     assert drain.exit_reason(out).startswith("the drain ended: max_seconds")
 
 
-async def test_a_pass_stopped_line_or_a_failed_publish_voids_the_run() -> None:
-    stopped = {
-        "claimed": 5,
-        "published": 0,
-        "line": "pg_delivery: ClickHouse unavailable; pass stopped",
-    }
-    _, _, ended = await _loop(Clock(), [stopped], [5])
-    assert ended.startswith("voided:") and "pass stopped" in ended
+async def test_a_failed_publish_voids_the_run() -> None:
     _, _, ended = await _loop(Clock(), [{"claimed": 5, "published": 4, "failed": 1}], [1])
     assert ended == "voided: 1 failed publishes"
+
+
+async def _release(claims: list[Any]) -> None:
+    pass
+
+
+async def test_clickhouse_stopping_a_namespace_voids_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The one-by-one path stops with no log line: the probe reads the _Stopped itself.
+    async def publish(group: list[Any], run: Any) -> None:
+        raise app._Stopped from ConnectionError("refused")
+
+    monkeypatch.setattr(app, "_publish_namespace", publish)
+    monkeypatch.setattr(pg_memory, "release", _release)
+    claims = [SimpleNamespace(org="o", namespace="n", seq=1)]
+
+    async def run_pass() -> DeliveryResult:
+        landed, failed = await app.publish_claims(claims)  # type: ignore[arg-type]
+        return DeliveryResult(claimed=1, published=landed, failed=failed)
+
+    async def owed() -> int:
+        return 1
+
+    clock = Clock()
+    probes = drain.Probes()
+    with probes.installed():
+        passes, _, ended = await drain.drain_loop(
+            run_pass, owed, probes, max_seconds=60, now=clock.now, sleep=clock.sleep
+        )
+    assert len(passes) == 1 and not passes[0]["cut"]
+    assert ended == "voided: a pass stopped (ConnectionError('refused'))"
+
+
+async def test_the_audit_outbox_stopping_a_pass_voids_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], float]:
+        return [{"seq": 1}], 0.0
+
+    async def publish_audits(rows: list[dict[str, Any]], start_by: float) -> Exception:
+        return pg_publish.ClaimExpired("start_by passed")
+
+    monkeypatch.setattr(pg_memory, "claim_outbox", claim_outbox)
+    monkeypatch.setattr(app, "_publish_audits", publish_audits)
+    probes = drain.Probes()
+    with probes.installed():
+        assert await app.publish_audit_outbox(10) == 0
+    assert probes.voided == "the audit outbox stopped a pass (ClaimExpired('start_by passed'))"
+    assert app._stops_pass.__name__ == "_stops_pass"  # restored
+
+
+async def test_the_time_running_out_inside_a_namespace_is_a_cut_not_a_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def publish(group: list[Any], run: Any) -> None:
+        run.stop_at = 0.0
+        run.check_time()
+
+    monkeypatch.setattr(app, "_publish_namespace", publish)
+    monkeypatch.setattr(pg_memory, "release", _release)
+    claims = [SimpleNamespace(org="o", namespace="n", seq=1)]
+    probes = drain.Probes()
+    with probes.installed():
+        await app.publish_claims(claims)  # type: ignore[arg-type]
+    assert probes.cut and probes.voided == ""
+    assert app._Pass.check_time.__name__ == "check_time"  # restored
+
+
+async def test_the_drain_owes_the_audit_outbox_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A cut pass's re-claimed deliveries defer their audit rows: the drain waits for them.
+    async def backlog(cap: int) -> Any:
+        return SimpleNamespace(pending=0)
+
+    async def outbox_backlog(cap: int) -> Any:
+        return SimpleNamespace(pending=1)
+
+    monkeypatch.setattr(pg_memory, "backlog", backlog)
+    monkeypatch.setattr(pg_memory, "outbox_backlog", outbox_backlog)
+    assert await drain.owed() == 1
 
 
 async def test_a_failed_pass_voids_the_run_and_keeps_the_passes_before_it() -> None:
@@ -195,7 +262,7 @@ async def test_the_probes_count_groups_formed_and_started_and_read_the_cut(
     with probes.installed():
         landed, failed = await app.publish_claims(claims)  # type: ignore[arg-type]
     assert (landed, failed) == (2, 0)
-    assert (probes.formed, probes.started, probes.cut) == (3, 2, True)
+    assert (probes.formed, probes.started, probes.cut, probes.voided) == (3, 2, True, "")
     assert released == claims
     assert app.publish_claims.__name__ == "publish_claims"  # restored
 
@@ -251,12 +318,11 @@ def test_the_projection_of_an_uncut_pass_and_of_one_namespace() -> None:
 
 
 def test_the_decision_names_the_fences_before_concurrency() -> None:
-    assert drain.decision(50, 150, 60, 0.2, False).startswith("drop the KeeperMap fences")
-    assert drain.decision(50, 80, 60, 0.2, False).startswith("concurrent passes")
-    assert drain.decision(50, 80, 130, 0.2, False).startswith("set the delivery interval")
-    assert drain.decision(50, 80, 60, 0.95, False).endswith("worker shards")
-    assert drain.decision(120, 300, 200, 0.2, False) == "no change"
-    assert drain.decision(50, 150, 60, 0.2, True).startswith("a store or the host")
+    assert drain.decision(50, 150, 60, 0.2).startswith("drop the KeeperMap fences")
+    assert drain.decision(50, 80, 60, 0.2).startswith("concurrent passes")
+    assert drain.decision(50, 80, 130, 0.2).startswith("set the delivery interval")
+    assert drain.decision(50, 80, 60, 0.95).endswith("worker shards")
+    assert drain.decision(120, 300, 200, 0.2) == "no change"
 
 
 @pytest.mark.parametrize(
@@ -390,7 +456,9 @@ async def test_a_postgres_the_figures_would_not_be_of_is_refused(
         await drain.postgres_profile(FakePg(**answers))
 
 
-async def test_the_standbys_walsender_is_not_a_client_session() -> None:
+async def test_the_standbys_walsender_is_not_a_client_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     # The count reads client backends only: a walsender is no client.
     sql: list[str] = []
     pg = FakePg()
@@ -400,7 +468,7 @@ async def test_the_standbys_walsender_is_not_a_client_session() -> None:
         sql.append(statement)
         return await fetchval(statement, *args)
 
-    setattr(pg, "fetchval", seen)  # noqa: B010 — a method swapped on one instance
+    monkeypatch.setattr(pg, "fetchval", seen)
     await drain.postgres_profile(pg)
     (activity,) = [s for s in sql if "pg_stat_activity" in s]
     assert "backend_type = 'client backend'" in activity
@@ -421,6 +489,24 @@ def test_a_clickhouse_with_another_orgs_rows_or_this_runs_is_refused() -> None:
     with pytest.raises(SystemExit, match="already have rows"):
         drain.check_clickhouse(FakeCh(other=0, mine=1), "scale-drain-r1-")
     drain.check_clickhouse(FakeCh(other=0), "scale-drain-r1-")
+
+
+def test_an_env_naming_other_stores_than_the_workers_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "ch_host", "ch-a")
+    monkeypatch.setattr(settings, "ch_port", 8123)
+    monkeypatch.setattr(settings, "ch_database", "loom")
+    monkeypatch.setattr(settings, "pg_dsn", "postgresql://pg-a/loom")
+    same = {"LOOM_CH_HOST": "ch-a", "LOOM_PG_DSN": "postgresql://pg-a/loom"}
+    drain.check_same_stores(same)
+    with pytest.raises(SystemExit, match="ClickHouse"):
+        drain.check_same_stores({**same, "LOOM_CH_HOST": "ch-b"})
+    with pytest.raises(SystemExit, match="another Postgres"):
+        drain.check_same_stores({**same, "LOOM_PG_DSN": "postgresql://pg-b/loom"})
+    monkeypatch.setattr(settings, "ch_database", "other")
+    with pytest.raises(SystemExit, match="ClickHouse"):
+        drain.check_same_stores(same)
 
 
 def test_another_authority_or_a_providers_embedder_is_refused(

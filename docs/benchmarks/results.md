@@ -1660,14 +1660,16 @@ no paid call is made, and a provider's `embed_many` latency per namespace adds t
 figure below. The harness then runs the real `pg_delivery.run_pass()` in its own process
 as the supervisor runs it, each pass under its pass context and deadline and followed by
 the wait `next_interval_seconds` gives (the interval, or the idle interval after a pass
-that found nothing), until the backlog reads zero or `--max-seconds` (3,600) runs out.
+that found nothing), until nothing is owed or `--max-seconds` (3,600) runs out. Owed
+counts the deliveries a search waits for and the audit outbox's rows: a delivery claimed
+again after a cut pass released it defers its audit row to the outbox.
 
-- **Drain rate**: revisions published over the time from the first pass's start until the
-  backlog read zero, the waits between passes included. **Pass rate**: over the passes'
-  own seconds.
+- **Drain rate**: revisions published over the time from the first pass's start until
+  nothing was owed, the waits between passes included. **Pass rate**: over the passes' own
+  seconds.
 - **Groups**: wrappers on `publish_claims` and `_publish_namespace` count the namespaces
-  each pass's claims form and those it starts, one at a time; `check_time`'s log line marks
-  a pass cut a lease into it, which releases the claims it did not start.
+  each pass's claims form and those it starts, one at a time; one on `check_time` marks a
+  pass cut a lease into it, which releases the claims it did not start.
 - **Fences**: `system.query_log`'s statements in the window on `loom._migration_lock`, the
   KeeperMap table that `refusals.publication` fences each memory send and each
   search-document send with; their summed `query_duration_ms`, so the round trips to them
@@ -1681,8 +1683,9 @@ that found nothing), until the backlog reads zero or `--max-seconds` (3,600) run
 The harness refuses stores holding another org's rows, deliveries or outbox rows already
 owed, a recorded authority other than Postgres, a Postgres with no synchronous standby
 streaming or with commits that do not wait for it, another client session on it (a server
-or workers process would publish the backlog too), and a provider's embedder. It voids a
-run in which a pass failed, a publish failed, or ClickHouse stopped a pass, and exits
+or workers process would publish the backlog too), a provider's embedder, and an `--env`
+naming other stores than the worker's settings (`LOOM_ENV_FILE`). It voids a run in which
+a pass failed, a publish failed, or ClickHouse or Postgres stopped a pass, and exits
 non-zero unless every staged revision is in `loom.memory` and `loom.memory_embeddings` at
 its version with no delivery owed or parked and the audit outbox empty. A run whose
 1-minute load passed half the host's cores, or whose ClickHouse inserts' p90 passed 100 ms,
