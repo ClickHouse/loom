@@ -678,8 +678,8 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
     before the first is `serving`, a first cell with no upstream to copy, a credential hash
     any cell holds as current or next, a deployment id or host another cell holds, a bucket
     prefix that shares objects with another cell's in a bucket of the same name, and on a
-    later cell a root-secret fingerprint another cell records or a configured org placed in
-    another cell.
+    later cell a root-secret fingerprint another cell records, a configured or exact
+    end-user org placed in another cell, or another spelling of a placed configured org.
     A later cell also publishes its verified current and next reservation in this transaction;
     exact reruns retain that pair and its root-secret fingerprint, and never fill a missing
     old reservation."""

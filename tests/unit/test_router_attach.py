@@ -1072,8 +1072,7 @@ def test_a_later_cell_judges_an_end_user_org_against_its_whole_pair(
     # Another spelling of the configured 'acme', which a later batch places.
     r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["Acme"]})
     assert r.status_code == 200 and r.json()["placed"] == 0
-    # The two configured orgs fill the quota, so the end-user org waits for room.
-    later.cells["eu-2"]["placements_max"] = 2
+    # The configured orgs are placed; 'Acme' stays unplaced as another spelling of 'acme'.
     r = _later(client, "attach/place", {"deployment_id": "dep-2", "orgs": ["acme", "jit-org"]})
     assert r.status_code == 200 and r.json()["placed"] == 2
     assert later.placements == {"acme": "eu-2", "jit-org": "eu-2"}

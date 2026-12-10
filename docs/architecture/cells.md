@@ -1914,14 +1914,14 @@ the configured orgs of both values of its pair (`oidc_jit_org`, the `self_signup
 cell with signup on, its code and tracker orgs) and its end-user issuers' exact orgs; a
 trailing-star pattern's orgs cannot be listed and are placed at their first sign-in. The
 tenancy rows follow the placements, so a refused batch leaves no org held on the cell that
-another cell holds. A configured or end-user org another cell took between registration
-and attach refuses the attach, naming the org and the cell; the recovery is the one a
+another cell holds. A configured or end-user org another cell took between registration and
+attach refuses the attach, naming the org and the cell; the recovery is the one a
 reservation names ([the cell's own row](#the-cells-own-row)). A rerun finds the placements
-held and places nothing. Once it is serving, `loom cell update` finds every configured org held, a create of
-one of them answers 409 `ORG_EXISTS`, and its JIT, self-signup and workers serve its
-configured orgs (the cell's `org_directory_sync` applies their directory rows within its
-interval). A later cell serves the orgs it places itself, as a single deployment does; the
-first cell keeps placing every created org (`org.create`, self-service sign-up).
+held and places nothing. Once it is serving, `loom cell update` finds every configured org
+held, a create of one of them answers 409 `ORG_EXISTS`, and its JIT, self-signup and workers
+serve its configured orgs (the cell's `org_directory_sync` applies their directory rows
+within its interval). A later cell serves the orgs it places itself, as a single deployment
+does; the first cell keeps placing every created org (`org.create`, self-service sign-up).
 
 This changes nothing in a ClickHouse-only deployment: it runs no router and no cells, and
 `loom cell attach` refuses it ("a cell keeps its state in Postgres").
