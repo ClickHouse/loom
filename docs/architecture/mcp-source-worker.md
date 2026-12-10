@@ -166,6 +166,20 @@ the stored access token with that audience, under the same checks as an operator
 token: a resource id or a reply that holds it is refused. The check before each upstream
 request reads the binding record alone.
 
+A token record that holds a refresh token and has 60 seconds or less to its `expires_at`
+is refreshed at the profile's reviewed token endpoint before it is used. A refresh
+rewrites the token record, over the version the load read, and never the binding record:
+the generation stays, so every grant, the account and its sources hold. A reply that
+passes the check of the first token is stored and used. A grant the endpoint refuses as
+`invalid_grant` is recorded by rewriting the token record expired and without its refresh
+token, so that load and every later one answer `reconnect` and none presents the refused
+token again. Any other failure of the endpoint writes nothing: a token that has not
+expired is used and an expired one answers `unavailable`. A refresh whose write the
+mount refuses uses the record another replica stored, and answers `reconnect` when the
+record is gone. Each process runs one refresh a connection at a time, apart from the
+read that started it, so a token the endpoint rotated is stored even when that read has
+ended.
+
 Every record write names the version it replaces, so a path that already holds a record,
 of any binding, is never overwritten by a create, and of two writers over one version of
 a token record one is refused. A token record whose current version is deleted or
@@ -208,8 +222,10 @@ profile without one has the same digest under a build that knows no block.
 
 ## What it does not do
 
-The worker runs no local server commands, refreshes no token and keeps no copy of a
-document after it replies. It acquires an OAuth grant only through a profile's reviewed
-authorization block, at Loom's signed request: it reads no authorization server's
-metadata, registers no client and calls no address a server names. It does not index,
+The worker runs no local server commands and keeps no copy of a document after it
+replies. It acquires an OAuth grant only through a profile's reviewed authorization
+block, at Loom's signed request, and refreshes only a token a person authorized through
+such a block, at that block's token endpoint: it reads no authorization server's
+metadata, registers no client and calls no address a server names. It refreshes no token
+an operator provisioned and none ahead of a read. It does not index,
 store or cache what it reads, and it does not log request or document content.
