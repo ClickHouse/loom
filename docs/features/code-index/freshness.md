@@ -47,7 +47,8 @@ empty.
 
 An entry another Loom instance indexes has no mirror here, and no host counts commits
 for it. Its `lag_commits` (`fast_tier_lag` in the status ops) is how far the remote tip
-was ahead of the indexed commit when its last shipment was built, `clone_head` is that
+was ahead of the indexed commit when its last shipment was built, and -1 (unknown) while
+the next shipment is half applied, `clone_head` is that
 tip, and `clone_fetched_at` is when the shipment was applied. It is never stale by age:
 `fetch_overdue` is always false, and `stale` turns true with that lag
 ([repositories.md](repositories.md#operator-configured-repositories)). It is stale,

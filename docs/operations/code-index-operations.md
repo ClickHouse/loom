@@ -1502,7 +1502,8 @@ What to watch:
 
 - `code.index_status`: `git_head` is the commit of the last applied shipment,
   `state.index_shipment` its batch id and what it was, `fast_tier_lag` how far the
-  remote tip was ahead when it was built, and `tier_health` the `ingest` tier's last
+  remote tip was ahead when it was built (-1 while the next shipment is half applied),
+  and `tier_health` the `ingest` tier's last
   outcome. `state.index_shipment_unfinished` names the batch whose apply began and has
   not reached its end, with its commit. It names a batch while it is being applied
   (`code.paths_status` says `pending`), and goes on naming one whose apply failed or

@@ -182,7 +182,8 @@ class CodeIndexStatusOutput(BaseModel):
     # poller fetch (<= interval old); *_lag = first-parent commits between a
     # watermark and that tip, -1 when a watermark is unset or the clone is
     # unreadable. 0 everywhere == converged. For an entry another Loom instance
-    # indexes it is the remote tip that instance saw at its last shipment.
+    # indexes it is the remote tip that instance saw at its last shipment, and the
+    # fast tier's lag is -1 (unknown) while a shipment is half applied.
     clone_head: str = ""
     # When the ingest pass last fetched this entry's mirror (the `clone_head`
     # row's updated_at, ISO-8601 UTC; '' with no fetch on record). The lags below

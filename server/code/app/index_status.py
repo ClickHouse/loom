@@ -37,7 +37,12 @@ from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.spans import set_code_span_attributes
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.repos import externally_indexed
-from server.code.domain.index.state import SHIPMENT_KEY, IndexState, shown_detail
+from server.code.domain.index.state import (
+    SHIPMENT_KEY,
+    IndexState,
+    shipment_unfinished,
+    shown_detail,
+)
 from server.code.store.index import CodeRepo
 from server.core.background import create_deferred_task
 from server.core.ch import sequential_reads
@@ -402,6 +407,8 @@ async def _repo_status(cfg: Any, *, state: IndexState | None = None) -> CodeInde
         # commits, so every replica answers alike.
         clone_head = published_clone_head(state, cfg.git_branch)
         lags.update(published_lags(state, {k: val(k) for k in lags}, clone_head))
+        if shipment_unfinished(state, external=externally_indexed(cfg)):
+            lags["git_head"] = -1  # rows of two commits: how far behind is not known
     else:
         clone_head, lags = await _clone_lags(cfg, state, lags, val)
     # The entry's own tier is the headline; every tier with a watermark is
@@ -702,7 +709,6 @@ async def _read_worker_passes(client: Any, days: int) -> dict[str, dict[str, Any
 
 async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStatusOutput:
     from server.code.domain.index.repos import externally_indexed, repo_for_namespace
-    from server.code.domain.index.state import shipment_unfinished
 
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
@@ -725,6 +731,8 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     st.unit_risk_rows, st.unit_risk_at = await unit_risk_summary_cached(
         org, ns, published=state.get("unit_risk_summary")
     )
+    if shipment_unfinished(state, external=external):
+        st.fast_tier_lag = -1  # this call's read, whatever the cached status counted
     st.build_commit = settings.build_commit
     cat = code_op_catalogue()
     st.ops, st.request_fields = cat.ops, cat.request_fields
@@ -1111,7 +1119,6 @@ async def handle_code_coverage(input: CodeCoverageInput) -> CodeCoverageOutput:
     gaps."""
 
     from server.code.domain.index.repos import externally_indexed, repo_for_namespace
-    from server.code.domain.index.state import shipment_unfinished
 
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
