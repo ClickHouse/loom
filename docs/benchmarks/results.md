@@ -1847,11 +1847,13 @@ user's), so the slowed send holds back the writes that share a stripe with it an
 forget of its user. With every user id at `'-'` a forget therefore waits for every write in
 flight in its org: `memory.delete` reached 4,191 and 3,187 ms at p99 in those runs, against
 1,531 and 1,651 ms with the writes spread, where under Postgres the `'-'` runs show no such
-rise.
+rise. The gate bars no latency; narrowing a forget's exclusion to its own namespace and user
+id is the open follow-up the [release gates](../architecture/storage-authority.md#release-gates)
+name.
 
-A saturated host stalls every statement, which is why such a run gives no verdict. The run
-under `excluded_runs` in the same file, taken before the harness recorded the host's cores
-and memory stall, ran at a load of 33.5 on the 32 cores: a send held its fence 21.3 s, a
+A saturated host stalls statements unpredictably, which is why such a run gives no verdict.
+The run under `excluded_runs` in the same file, taken before the harness recorded the host's
+cores and memory stall, ran at a load of 33.5 on the 32 cores: a send held its fence 21.3 s, a
 `memory.bulk_set` took 37.3 s, `memory.set` and `memory.search` each answered one
 `BACKEND_UNAVAILABLE`, and the run's window outlasted its 90 seconds by 22.6 s. No run in
 the table stalled: its slowest fence hold was under 0.8 s.

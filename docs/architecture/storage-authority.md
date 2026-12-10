@@ -2030,3 +2030,14 @@ over 200 ms on `scope_generations` or `memory_current` is a commit queued behind
 generation row or heads: a commit advances its namespace's generation before it locks its
 heads, so one held by a search-document send keeps the namespace's other commits waiting. A
 503 or an `ADMISSION_CONTENDED` is a write refused under load that a caller has to retry.
+
+The gate bars no latency, and it leaves one cost open in both authorities: a forget's. A
+forget keeps out every write its refusal could miss through its user's refusal scope, which
+names no namespace. Under the ClickHouse authority it takes every stripe of that scope's
+`memory_refusal/` fence (`refusals.fence_names`), under Postgres the scope's advisory lock
+exclusively (`refusals.lock_postgres`). Where writes leave the user id at `'-'`, a forget
+therefore waits for every write in flight in its organization, which the ClickHouse
+authority's `'-'` runs show in `memory.delete`'s p99. Its refusal binds only the writes of its
+own namespace and user id, and narrowing the exclusion to those is the follow-up. No writer
+takes a fence stripe or a lock of that pair, so the change alters what every writer takes,
+and has to hold while builds N-1 and N serve side by side.
