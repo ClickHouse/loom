@@ -1070,9 +1070,7 @@ async def place_one(
     conn: Any, org: str, cell_name: str, candidate: Cell, refusal: Callable[[Cell], str]
 ) -> None:
     """Judge the locked row and insert the placement, counted only when written."""
-    if reason := refusal(candidate):
-        raise PlacementRefused(reason)
-    if reason := _quota_refusal(candidate, 1):
+    if reason := placement_reason(candidate, refusal):
         raise PlacementRefused(reason)
     inserted = await conn.fetchval(
         "INSERT INTO loom_router.placements (org, cell) VALUES ($1, $2) "
@@ -1085,6 +1083,11 @@ async def place_one(
     await conn.execute(
         "UPDATE loom_router.cells SET placed = placed + 1 WHERE cell = $1", cell_name
     )
+
+
+def placement_reason(candidate: Cell, refusal: Callable[[Cell], str]) -> str:
+    """Why the cell may not take one new org ('' when it may): `refusal`, then its quota."""
+    return refusal(candidate) or _quota_refusal(candidate, 1)
 
 
 @asynccontextmanager
@@ -1242,6 +1245,12 @@ def begin_refusal(found: Attaching, begin: Begin) -> str:
     }
     if reason := fingerprints.registration_pair_refusal(
         registered, begin.current_fp, begin.next_fp
+    ):
+        return reason
+    if reason := fingerprints.suffix_refusal(
+        [begin.current_fp, begin.next_fp],
+        cell_state.normalise_host(settings.org_host_suffix),
+        held=[row.current_fp, row.next_fp],
     ):
         return reason
     # Compared as JSON, not as Python values, where `false == 0` and `1 == 1.0`: a rerun
@@ -1689,6 +1698,12 @@ async def update_configuration(
     except fingerprints.ConfigurationRefused as error:
         raise OperatorRefused(error.reason) from None
     accepted = [value for value in (current, pending) if value is not None]
+    if reason := fingerprints.suffix_refusal(
+        accepted,
+        cell_state.normalise_host(settings.org_host_suffix),
+        held=[expected.values.get("current_fp"), expected.values.get("next_fp")],
+    ):
+        raise OperatorRefused(reason)
     desired_orgs, prior_orgs, end_users = _configured_names(accepted, expected)
     named = sorted({*desired_orgs, *prior_orgs, *end_users})
     _refuse_long(named)

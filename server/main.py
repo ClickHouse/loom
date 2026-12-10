@@ -21,16 +21,18 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from server import __version__, boot
+from server.auth import org_host
 from server.auth.public_url import (
     cors_origin_list,
     host_header_allowed,
     origin_matches_host,
+    own_origin,
     same_origin,
 )
 from server.auth.single_user import bind_http_socket
 from server.code.app.index.repo_modes import repo_umask
+from server.core import org_quota, retirement
 from server.core import readiness as _readiness
-from server.core import retirement
 from server.core.ch import get_client, probe_reader_user
 from server.core.errors import classified
 from server.core.logging_config import configure_logging
@@ -308,6 +310,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         track(task)
     probe_listener = boot.start_probe_listener()
     track(boot.start_runtime_overrides())
+    track(org_quota.start_refresh_loop())
     track(boot.start_transfer_scratch_sweep())
     await probe_reader_user(ch)
     from server.insights.app import analysis as _analysis
@@ -435,7 +438,7 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 def _own_origin(origin: str, request: Request) -> bool:
     if settings.public_base_url.strip():
-        return same_origin(origin, settings.public_base_url.strip().rstrip("/"))
+        return same_origin(origin, own_origin(request))
     return origin_matches_host(origin, request.headers.get("host", ""))
 
 
@@ -482,14 +485,25 @@ def web_refusal(request: Request) -> Response | None:
 
 async def _web_gate(request: Request, call_next: Any) -> Response:
     """Runs before any route handler; the auth mode is read per request. It binds the
-    local address the request arrived on, which decides whether a call without a token
-    can act as the single user (`server.auth.single_user.bind_http_socket`)."""
+    request's host org (`server.auth.org_host`; 421 for a host under the suffix it does
+    not serve) and the local address the request arrived on, which decides whether a
+    call without a token can act as the single user
+    (`server.auth.single_user.bind_http_socket`)."""
     bind_http_socket(request.scope.get("server"))
-    refusal = web_refusal(request)
-    if refusal is not None:
-        return refusal
-    response: Response = await call_next(request)
-    return response
+    org = org_host.org_of(request.headers.get("host", ""))
+    if org is None:
+        return _refused(
+            421, code="MISDIRECTED_REQUEST", message="this server serves no org at this host"
+        )
+    bound = org_host.bind(org)
+    try:
+        refusal = web_refusal(request)
+        if refusal is not None:
+            return refusal
+        response: Response = await call_next(request)
+        return response
+    finally:
+        org_host.unbind(bound)
 
 
 async def _response_headers(request: Request, call_next: Any) -> Response:

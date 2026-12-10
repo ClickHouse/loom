@@ -3,7 +3,8 @@ credential:
 
 - `POST /cells/v1/cells/<cell>/orgs/create`, `.../orgs/update`, `GET .../orgs/get?name=`
   and `GET .../orgs?after=&limit=&state=&cell=&origin=`: the platform's org
-  administration, for the first cell only;
+  administration, for the first cell only, but for a get of an org placed on the calling
+  cell;
 - `GET .../orgs/changes?after=`: the feed of the calling cell's own orgs;
 - `POST .../orgs/claimed`: a cell spends the owner claim of an org placed on it;
 - `POST .../orgs/backfill`, `.../orgs/reconciled` and `.../orgs/carry`: a cell registers
@@ -39,6 +40,10 @@ _CLAIM_TTL_MAX_S = 30 * 86400  # not a setting: org_owner_claim_ttl_hours' upper
 # A create of the build before owner claims names only the first four.
 _CREATE_KEYS = {"name", "display_name", "origin", "actor"}
 _CLAIM_KEYS = {"nonce", "owner_claim_sha256", "owner_claim_ttl_s"}
+# `any_cell: true` says the first cell hands the owner the placed cell's host, so the org
+# may go to a later cell; a first cell of the build before sends no such key, and its
+# creates stay on the first cell.
+_ANY_CELL = "any_cell"
 _BAD_CLAIM = "an owner claim is a SHA-256 in hex and a lifetime in seconds"
 
 
@@ -118,8 +123,12 @@ class OrgRoutes:
 
     async def create(self, request: Request) -> JSONResponse:
         body = await self._body(request)
-        if body is None or not _CREATE_KEYS <= set(body) <= _CREATE_KEYS | _CLAIM_KEYS:
+        allowed = _CREATE_KEYS | _CLAIM_KEYS | {_ANY_CELL}
+        if body is None or not _CREATE_KEYS <= set(body) <= allowed:
             return _refused(400, "a create names name, display_name, origin and actor")
+        any_cell = body.get(_ANY_CELL, False)
+        if type(any_cell) is not bool:
+            return _refused(400, "a create's any_cell is true or false")
         name = cell_state.named_org(body["name"])
         shown = _text(body, "display_name", org_names.DISPLAY_NAME_MAX_BYTES)
         actor = _text(body, "actor", _ACTOR_MAX)
@@ -150,6 +159,7 @@ class OrgRoutes:
                 refusal=self._placement_refusal,
                 nonce=nonce,
                 claim=claim,
+                any_cell=any_cell,
             )
 
         return await self._call(request, work)

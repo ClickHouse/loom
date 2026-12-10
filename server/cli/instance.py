@@ -86,6 +86,7 @@ def _cmd_import(args: argparse.Namespace) -> int:
     from server.cli._ch import check_acceptance, run_connected
     from server.cli.instance_bundle import Bundle, BundleError, TransferRefused
     from server.cli.instance_import import apply, plan_import
+    from server.core import org_quota
     from server.core.ch import sequential_reads
     from server.identity.domain.instance_map import MapError, load_map
     from server.memory.app.blacklist_guard import whole_checks
@@ -107,6 +108,9 @@ def _cmd_import(args: argparse.Namespace) -> int:
             return await _plan_and_apply(ch)
 
     async def _plan_and_apply(ch: Any) -> int:
+        # The check and the writes are held to the target orgs' limits, which this process
+        # has not read.
+        await org_quota.load_once()
         try:  # a record the bundle's reader refuses: named as `Bundle.open` names its refusal
             planned = await plan_import(ch, bundle, rules)
         except TransferRefused as e:

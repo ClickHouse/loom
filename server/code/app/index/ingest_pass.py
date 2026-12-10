@@ -755,6 +755,7 @@ async def _maybe_reconcile(
                     "took_ms": found.took_ms,
                     "by_tree": getattr(found, "by_tree", 0),
                     "gone": len(gone_paths),
+                    "dropped": len(getattr(found, "dropped", ()) or ()),
                     "gone_tombstoned": len(gone_stats),
                     "tree_ms": getattr(found, "tree_ms", 0),
                     "healed": healed.files if healed else 0,

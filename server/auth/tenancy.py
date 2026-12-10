@@ -188,7 +188,7 @@ def refused_because(e: PermissionError, auth: AuthorizationClaims | None) -> str
 
     if isinstance(e, authz.ActedForRefused):
         return "the subject this token acts for is refused there"
-    return authz.unwielded_note("the token is for another org", authz.wielding_admits(auth))
+    return authz.unwielded_note("the token is for another org", authz.wielding_admits(auth), auth)
 
 
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:
@@ -516,7 +516,7 @@ def _raise_router_refusal(
     if status == 409 and code == "ORG_EXISTS":
         raise OrgExistsError(reason, org)
     if status == 409 and code == "CELL_FULL":
-        raise CellFullError(reason, settings.cell)
+        raise CellFullError(reason)
     if status == 409 and code == "PRECONDITION_FAILED":
         raise PreconditionFailedError(reason, reason="version")
     if status == 409 and code == "OWNER_CLAIM_SPENT":

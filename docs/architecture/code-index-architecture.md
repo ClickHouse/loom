@@ -605,6 +605,11 @@ Watermarks say which commits were walked, not whether every row is current.
 and `indexed_commit`. One `git ls-tree -r <head>` marks a path stale when its blob
 differs and gone when it is absent. Rows without a blob fall back to one
 `git diff --name-only` per distinct commit, up to `LOOM_CODE_RECONCILE_MAX_COMMITS`.
+The entry's rules, not the row, say what its namespace holds: an indexed path the
+scope refuses — a branch a worker of an earlier build bootstrapped under `.loomignore`
+before the row's `ignore_file` was readable, a prefix list or ignore file narrowed
+since — is reported `dropped` and judged gone with the paths head lacks, so the heal
+tombstones it instead of re-indexing it.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to

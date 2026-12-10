@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -37,7 +37,13 @@ def env():
     from server.tasks.app import revision_runs as h
 
     fake = _FakeCH()
-    with patch.object(h, "get_client", return_value=fake), patch.object(h, "_now", lambda: NOW):
+    # The caller administers nothing here, so no problem report is read.
+    no_reports = AsyncMock(return_value=None)
+    with (
+        patch.object(h, "get_client", return_value=fake),
+        patch.object(h, "_now", lambda: NOW),
+        patch.object(h.reports_app, "reports_on_item", no_reports),
+    ):
         yield fake, h
 
 

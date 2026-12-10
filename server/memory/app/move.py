@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
+from server.core import org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError
@@ -232,7 +233,10 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
             sensitivity=source.sensitivity,
         )
     try:
-        set_out = await write_mod.handle_memory_set(set_input)
+        # Without a redirect the source is deleted next: the move adds no head, so it
+        # is admitted whatever the org holds.
+        with org_quota.retiring(0 if input.keep_redirect else 1):
+            set_out = await write_mod.handle_memory_set(set_input)
     except ChecksRequiredError as e:
         # The request named a row, not a value: the hash of a `high` row stays unserved.
         e.mark_value_carried(False)

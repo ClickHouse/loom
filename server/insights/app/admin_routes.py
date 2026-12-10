@@ -55,6 +55,8 @@ from server.insights.app.admin_models import (
     SettingsHistoryOutput,
     SettingsListInput,
     SettingsListOutput,
+    TenantQuotaSetInput,
+    TenantQuotaSetOutput,
     TokenMintInput,
     TokenMintOutput,
     WorkersStatusOutput,
@@ -109,6 +111,7 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
                 "message": unwielded_note(
                     f"this admin endpoint requires the {needed.name} role",
                     authz.wielding_admits(info),
+                    info,
                 ),
             },
         )
@@ -699,6 +702,41 @@ async def admin_ratelimit_set(
     )
 
 
+@admin_router.post("/v1/admin/tenant_quota.set")
+async def admin_tenant_quota_set(
+    input: TenantQuotaSetInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> TenantQuotaSetOutput:
+    """Set or clear an org's own limit on what it holds (docs/architecture/org-quotas.md).
+
+    Body shapes:
+      {org, unit, limit}        — install: the org is held to `limit` in `unit`
+      {org, unit, clear: true}  — remove: the deployment's default applies again
+    """
+    from server.core import org_quota
+    from server.core import runtime_overrides as ro
+    from server.core.errors import PreconditionFailedError
+
+    set_query_tag("admin.tenant_quota_set")
+    await admit_org(info, input.org, "set a quota for")
+    if input.unit in org_quota.COUNTED_UNITS and not org_quota.counted():
+        raise PreconditionFailedError(
+            f"the {input.unit} limit is not enforced under the Postgres authority yet; "
+            "nothing was stored",
+            reason="quota_not_enforced",
+        )
+    key = (input.org, input.unit)
+    previous = org_quota.own_limit(*key)
+    if input.limit is None:  # clear: true
+        await ro.clear(ro.TENANT_QUOTA, key)
+        org_quota.clear_limit(*key)
+    else:
+        await ro.put(ro.TENANT_QUOTA, key, {"limit": input.limit})
+        org_quota.set_limit(*key, input.limit)
+    return TenantQuotaSetOutput(
+        ok=True, org=input.org, unit=input.unit, limit=input.limit, previous=previous
+    )
+
+
 @admin_router.post("/v1/admin/settings.list")
 async def admin_settings_list(input: SettingsListInput) -> SettingsListOutput:
     """Every setting with its value in force in this process, its default, where
@@ -1175,6 +1213,7 @@ def refuse_foreign_org(info: AuthInfo | None, org: str, action: str) -> None:
                 "message": unwielded_note(
                     f"cannot {action} org {org!r} from org {info.org!r}",
                     authz.wielding_admits(info),
+                    info,
                 ),
             },
         )

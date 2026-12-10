@@ -1,6 +1,7 @@
 {{- if .Values.alerts.prometheusRule.enabled }}
-# Alerts on the failing code-index tiers, on an audit verifier that falls behind and on
-# retention changes that do not reach their rows,
+# Alerts on the failing code-index tiers, on an audit verifier that falls behind, on
+# retention changes that do not reach their rows and on an org usage measure that is not
+# taken,
 # for a deployment that exports Loom's metrics over OTLP into Prometheus (the
 # Prometheus Operator's PrometheusRule).
 # The gauge reports exactly the tiers the `code_tier_failing` health problem reports,
@@ -79,6 +80,19 @@ spec:
           annotations:
             summary: {{ "{{ $labels.table }}: the table's retention TTL cannot be installed" | quote }}
             description: {{ "The reconcile pass has not installed the planned TTL of {{ $labels.table }} for 30 minutes, so no retention change reaches that table. The runbook is in docs/operations/monitoring.md (Retention restamp behind)." | quote }}
+    # Every process that holds an org limit reports how old the last count of the orgs'
+    # live memories and sources it read is; it grows when the measure worker fails or
+    # none runs it, and the limits then count from an old measure.
+    - name: loom-org-usage
+      rules:
+        - alert: LoomOrgUsageStale
+          expr: max(loom_org_usage_measure_age_s) > 1800
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ "The org limits count from a measure older than 30 minutes" | quote }}
+            description: {{ "The org_usage_measure worker has not counted the orgs' live memories and sources for {{ $value | humanizeDuration }}. The runbook is in docs/operations/monitoring.md (Org usage measure behind)." | quote }}
 ---
 # The usage meter's alerts (docs/operations/billing.md): totals a process could not land,
 # increments lost, model spend made for no org, and requests answered with no admission.

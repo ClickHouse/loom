@@ -1,10 +1,11 @@
 """Handlers of the `org.*` operations: a platform admin's org administration. The first cell
 of a router serves them from the router's org directory with its own router credential
-(docs/architecture/cells.md, "The org directory"); with the router unreachable they answer
-503 and the cell keeps serving from its loom.orgs. With no router under the ClickHouse
-authority, the ClickHouse-only default, every process serves them from the deployment's own
-directory in ClickHouse (`server.auth.local_orgs`). A Postgres deployment with no router has
-no directory: every org op answers 503 `ORG_REGISTRY_UNAVAILABLE`."""
+(docs/architecture/cells.md, "The org directory"), and an org's own cell serves
+`remove_org_admin` for it; with the router unreachable they answer 503 and the cell keeps
+serving from its loom.orgs. With no router under the ClickHouse authority, the
+ClickHouse-only default, every process serves them from the deployment's own directory in
+ClickHouse (`server.auth.local_orgs`). A Postgres deployment with no router has no
+directory: every org op answers 503 `ORG_REGISTRY_UNAVAILABLE`."""
 
 from __future__ import annotations
 
@@ -37,9 +38,10 @@ from server.operations.base import Role
 from server.settings import settings
 
 
-def _admin() -> str:
+def _admin(*, any_cell: bool = False) -> str:
     """The calling platform admin's actor: a token that wields `platform_admin`; refused for
-    anyone else, with auth off, and on a cell that is not a router's first or a Postgres
+    anyone else, with auth off, and on a cell that is not a router's first (unless
+    `any_cell`: `remove_org_admin`, which the org's own cell serves) or a Postgres
     deployment with no router (503, retryable while this cell has not read its cell
     state)."""
     auth = current_auth()
@@ -49,7 +51,9 @@ def _admin() -> str:
         or not auth.has_role(Role.PLATFORM_ADMIN)
     ):
         refused = "the org ops need a token that wields platform_admin, on a server with auth on"
-        raise AuthInsufficientError(authz.unwielded_note(refused, authz.wielding_admits(auth)))
+        raise AuthInsufficientError(
+            authz.unwielded_note(refused, authz.wielding_admits(auth), auth)
+        )
     if org_admins.local():
         return writer_actor()
     if not settings.cell:
@@ -64,7 +68,7 @@ def _admin() -> str:
             "this cell has not yet read whether it is the first cell, which serves the "
             "org ops: retry"
         )
-    if not first:
+    if not first and not any_cell:
         raise OrgRegistryUnavailableError(
             f"cell {settings.cell!r} is not the first cell, which serves the org ops"
         )
@@ -75,17 +79,24 @@ def _org(row: dict[str, Any]) -> Org:
     return Org(name=row["org"], **{k: row[k] for k in Org.model_fields if k != "name"})
 
 
+def _claim_url(row: dict[str, Any]) -> str:
+    """Where the org's owner claims it: at its cell's host, which a router's row answers,
+    else from LOOM_PUBLIC_BASE_URL, never a Host; a path alone where none is set."""
+    if row.get("host"):
+        return f"https://{row['host']}{org_claims.CLAIM_PATH}"
+    return f"{settings.public_base_url.strip().rstrip('/')}{org_claims.CLAIM_PATH}"
+
+
 def _with_claim(row: dict[str, Any], claim: str) -> OrgClaimed:
-    # From LOOM_PUBLIC_BASE_URL, never a Host; a path alone where none is set (no cell).
-    url = f"{settings.public_base_url.strip().rstrip('/')}{org_claims.CLAIM_PATH}"
-    return OrgClaimed(**_org(row).model_dump(), owner_claim=claim, claim_url=url)
+    return OrgClaimed(**_org(row).model_dump(), owner_claim=claim, claim_url=_claim_url(row))
 
 
 async def handle_create(inp: OrgCreateInput) -> OrgClaimed:
-    """Create an active org, on the first cell under a router, with a one-time owner claim.
-    The same name and display name answer the org created before, at any age, with the same
-    claim while it is unredeemed and unexpired; anything else that holds the name answers
-    409 `ORG_EXISTS`. With no router, an org already in use that has no row gets one."""
+    """Create an active org with a one-time owner claim, under a router on the open cell
+    with the most room. The same name and display name answer the org created before, at
+    any age, with the same claim while it is unredeemed and unexpired; anything else that
+    holds the name answers 409 `ORG_EXISTS`. With no router, an org already in use that has
+    no row gets one. The placement rule is docs/architecture/cells.md, "Where new orgs go"."""
     actor = _admin()
     shown = inp.display_name or inp.name
     if reason := org_names.label_refusal(inp.name) or org_names.display_name_refusal(shown):
@@ -101,7 +112,7 @@ async def handle_get(inp: OrgGetInput) -> Org:
 async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
     """At its version: rename an org's display name, reissue its owner claim, or revoke an
     org admin a claim made, ending its org admin tokens in the org. One change a call."""
-    actor = _admin()
+    actor = _admin(any_cell=bool(inp.remove_org_admin))
     changes = [inp.display_name is not None, inp.reissue_owner_claim, bool(inp.remove_org_admin)]
     if sum(changes) != 1:
         raise ValidationError(
@@ -120,10 +131,9 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
 
 
 async def _remove_admin(name: str, version: int, subject: str, actor: str) -> dict[str, Any]:
-    """Revoke `subject`'s org admin row of org `name`, which this cell holds (every org a
-    claim made is placed on the first cell in this release), and end the tokens carrying
-    org_admin in `name` that were issued to the subject before it. A repeat answers the
-    same."""
+    """Revoke `subject`'s org admin row of org `name`, which only the org's own cell holds,
+    and end the tokens carrying org_admin in `name` that were issued to the subject before
+    it. A repeat answers the same."""
     row = await org_claims.directory_row(name)
     if row["version"] != version:
         raise PreconditionFailedError(
@@ -131,8 +141,10 @@ async def _remove_admin(name: str, version: int, subject: str, actor: str) -> di
             reason="version",
         )
     if row["cell"] != settings.cell:
+        at = f" at {row['host']}" if row.get("host") else ""
         raise PreconditionFailedError(
-            f"org {name!r} is placed on cell {row['cell']!r}, which holds its org admins",
+            f"org {name!r} is placed on cell {row['cell']!r}, which holds its org admins: "
+            f"send the update to that cell{at}",
             reason="cell",
         )
     revoked_at = await org_admins.revoke(name, subject)

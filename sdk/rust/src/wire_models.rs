@@ -5585,6 +5585,12 @@ pub struct MemorySearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub reviewed_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub read_scope: Option<MemorySearchInputReadScope>,
     #[serde(
         default,
@@ -5918,6 +5924,7 @@ impl MemorySearchInput {
             exclude_keys: None,
             kinds_first: None,
             quality_filter: None,
+            reviewed_only: None,
             read_scope: None,
             entity_filter: None,
             category: None,
@@ -6108,6 +6115,10 @@ impl MemorySearchInput {
     }
     pub fn quality_filter(mut self, quality_filter: bool) -> Self {
         self.quality_filter = Some(quality_filter);
+        self
+    }
+    pub fn reviewed_only(mut self, reviewed_only: bool) -> Self {
+        self.reviewed_only = Some(reviewed_only);
         self
     }
     pub fn read_scope(mut self, read_scope: MemorySearchInputReadScope) -> Self {
@@ -33977,6 +33988,8 @@ pub struct KnowledgeSourceSync {
     pub skipped: Integer,
     #[serde(default = "default_knowledge_source_sync_error")]
     pub error: String,
+    #[serde(default = "default_knowledge_source_sync_cut_reason")]
+    pub cut_reason: String,
     #[serde(default = "default_knowledge_source_sync_pending_extract")]
     pub pending_extract: Integer,
     #[serde(default = "default_knowledge_source_sync_last_extracted_at")]
@@ -53161,6 +53174,12 @@ pub struct MemorySearchTraceInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub reviewed_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub read_scope: Option<MemorySearchTraceInputReadScope>,
     #[serde(
         default,
@@ -53494,6 +53513,7 @@ impl MemorySearchTraceInput {
             exclude_keys: None,
             kinds_first: None,
             quality_filter: None,
+            reviewed_only: None,
             read_scope: None,
             entity_filter: None,
             category: None,
@@ -53687,6 +53707,10 @@ impl MemorySearchTraceInput {
     }
     pub fn quality_filter(mut self, quality_filter: bool) -> Self {
         self.quality_filter = Some(quality_filter);
+        self
+    }
+    pub fn reviewed_only(mut self, reviewed_only: bool) -> Self {
+        self.reviewed_only = Some(reviewed_only);
         self
     }
     pub fn read_scope(mut self, read_scope: MemorySearchTraceInputReadScope) -> Self {
@@ -67698,6 +67722,26 @@ impl RunRetractCreditInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct RunRevisionRunsReport {
+    pub report_id: String,
+    pub state: String,
+    #[serde(default = "default_run_revision_runs_report_target_version")]
+    pub target_version: String,
+    #[serde(default = "default_run_revision_runs_report_resolution_revision")]
+    pub resolution_revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RunRevisionRunsReports {
+    pub open: Integer,
+    pub closed: Integer,
+    #[serde(default = "default_run_revision_runs_reports_ids")]
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RunRevisionRunsFlag {
     pub code: String,
     pub title: String,
@@ -67745,6 +67789,10 @@ pub struct RunRevisionRunsRevision {
     pub runs_elsewhere: Integer,
     #[serde(default = "default_run_revision_runs_revision_runs_ambiguous")]
     pub runs_ambiguous: Integer,
+    #[serde(default = "default_run_revision_runs_revision_reports")]
+    pub reports: Option<RunRevisionRunsReports>,
+    #[serde(default = "default_run_revision_runs_revision_resolved_reports")]
+    pub resolved_reports: Option<Vec<String>>,
     #[serde(default = "default_run_revision_runs_revision_flags")]
     pub flags: Vec<RunRevisionRunsFlag>,
     #[serde(default = "default_run_revision_runs_revision_runs_listed")]
@@ -67760,6 +67808,10 @@ pub struct RunRevisionRunsOutput {
     pub found: bool,
     pub kind: String,
     pub key: String,
+    #[serde(default = "default_run_revision_runs_output_report")]
+    pub report: Option<RunRevisionRunsReport>,
+    #[serde(default = "default_run_revision_runs_output_reason")]
+    pub reason: String,
     pub since: String,
     pub until: String,
     #[serde(default = "default_run_revision_runs_output_revisions")]
@@ -67768,6 +67820,10 @@ pub struct RunRevisionRunsOutput {
     pub revisions_total: Option<Integer>,
     #[serde(default = "default_run_revision_runs_output_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_run_revision_runs_output_reports_on_other_revisions")]
+    pub reports_on_other_revisions: Option<Integer>,
+    #[serde(default = "default_run_revision_runs_output_reports_truncated")]
+    pub reports_truncated: bool,
     pub statement: String,
 }
 
@@ -67803,7 +67859,18 @@ pub struct RunRevisionRunsInput {
         deserialize_with = "present_value"
     )]
     pub kind: Option<RunRevisionRunsInputKind>,
-    pub key: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub key: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub report_id: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -67829,13 +67896,19 @@ pub struct RunRevisionRunsInput {
     )]
     pub run_namespaces: Option<Vec<String>>,
 }
+impl Default for RunRevisionRunsInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl RunRevisionRunsInput {
-    pub fn new(key: impl Into<String>) -> Self {
+    pub fn new() -> Self {
         Self {
             org: None,
             namespace: None,
             kind: None,
-            key: key.into(),
+            key: None,
+            report_id: None,
             since: None,
             until: None,
             limit: None,
@@ -67852,6 +67925,14 @@ impl RunRevisionRunsInput {
     }
     pub fn kind(mut self, kind: RunRevisionRunsInputKind) -> Self {
         self.kind = Some(kind);
+        self
+    }
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+    pub fn report_id(mut self, report_id: impl Into<String>) -> Self {
+        self.report_id = Some(report_id.into());
         self
     }
     pub fn since(mut self, since: impl Into<String>) -> Self {
@@ -81424,6 +81505,9 @@ fn default_knowledge_source_sync_skipped() -> Integer {
 fn default_knowledge_source_sync_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_sync_cut_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_sync_pending_extract() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -81443,7 +81527,7 @@ fn default_knowledge_source_sync_extract_error() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_inspect_output_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_document_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -81557,7 +81641,7 @@ fn default_knowledge_source_entry_created_at() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_entry_sync() -> KnowledgeSourceSync {
-    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
+    serde_json::from_str("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").expect("schema default")
 }
 fn default_knowledge_source_entry_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")
@@ -85744,6 +85828,18 @@ fn default_run_retract_credit_output_more() -> bool {
 fn default_run_retract_credit_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_run_revision_runs_report_target_version() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_revision_runs_report_resolution_revision() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_run_revision_runs_output_report() -> Option<RunRevisionRunsReport> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_revision_runs_output_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_run_revision_runs_revision_versions() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -85771,6 +85867,15 @@ fn default_run_revision_runs_revision_runs_elsewhere() -> Integer {
 fn default_run_revision_runs_revision_runs_ambiguous() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_run_revision_runs_reports_ids() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_run_revision_runs_revision_reports() -> Option<RunRevisionRunsReports> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_revision_runs_revision_resolved_reports() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_run_revision_runs_revision_flags() -> Vec<RunRevisionRunsFlag> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -85787,6 +85892,12 @@ fn default_run_revision_runs_output_revisions_total() -> Option<Integer> {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_run_revision_runs_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_run_revision_runs_output_reports_on_other_revisions() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_run_revision_runs_output_reports_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_search_output_coverage() -> Option<Coverage> {

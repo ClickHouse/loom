@@ -219,6 +219,7 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "last_synced_at": _iso(NOW),
         "status": "failed",
         "reason": "rate_limited",
+        "cut_reason": "rate_limited",
         "verified_at": "",
         "copies_expired_at": "",
         "next_due_at": detail["not_before"],
@@ -231,6 +232,31 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
     waiting = _ended({}, listing="partial", error="access_revoked")
     shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
     assert (shown["next_due_at"], shown["removed"]) == ("", 0)
+
+
+@pytest.mark.parametrize(
+    ("listing", "error", "expected"),
+    [
+        ("partial", "", "reader_bound"),
+        ("complete", "", ""),
+        *[
+            (listing, code, "rate_limited" if code == "rate_limited" else "")
+            for code in schedule.ERROR_CODES
+            for listing in ("complete", "partial")
+        ],
+    ],
+)
+def test_the_cut_reason_follows_the_ended_turn(listing: str, error: str, expected: str) -> None:
+    """Fails when a listing that goes on shows no reader bound, a turn that failed for
+    another cause than the rate limit shows a reason, or a partial listing that ended
+    with an error keeps the reader bound: the error ended it, not the reader."""
+    detail = _ended({}, listing=listing, error=error)
+    shown = schedule.shown(detail, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown["cut_reason"] == expected
+    assert schedule.cut_reason_of(schedule.turn_state(detail)) == expected
+    # The turn after it, complete and without an error, shows none.
+    after = _ended(detail, now=NOW + timedelta(seconds=INTERVAL))
+    assert schedule.shown(after, version=VERSION, interval=INTERVAL, now=NOW)["cut_reason"] == ""
 
 
 DAY = schedule.SILENT_SECONDS

@@ -100,7 +100,9 @@ admins on every transport.
 Rules:
 
 - An org holds at most `LOOM_CODE_SELF_SERVICE_MAX_REPOS` (20) active self-service
-  entries, branches included (`REPO_QUOTA`). A branch already indexed, under any
+  entries, branches included, or the limit a platform admin set for it with
+  `/v1/admin/tenant_quota.set` (unit `code_repos`; [org quotas](../../architecture/org-quotas.md)).
+  An add past it answers 409 `REPO_QUOTA`. A branch already indexed, under any
   namespace, or whose namespace holds data or grants you do not administer, is refused
   with `REPO_EXISTS`; join an index instead. A branch of an operator-configured entry
   with no first index yet is refused with `REPO_NOT_INDEXED` until `loom code backfill`
@@ -116,7 +118,10 @@ Rules:
   rules (`path_prefixes`, `exclude`, `embed_exclude`, `exclude_generated`), its compiler
   tiers (`scip_producer`, `scip_extra_producers`, `scip_ts_projects`), what it takes in
   (`include_contrib`, `include_contrib_paths`, `ignore_file`), `depends_on` and `forge`.
-  A tier switched off on the entry stays off on its branches.
+  A tier switched off on the entry stays off on its branches. The row says all of it,
+  so a branch is indexed the way its entry is even where a worker of an earlier build
+  bootstraps it first: a path the rules refuse is measured `dropped` at the reconcile
+  and retired, never settled as a row of the branch.
 - Admin grants flow between a repository's branches in one direction. The operator's
   entries pass their admins to every branch of the repository, and a branch added here
   passes its admins only to other standard branches added here. A restricted branch

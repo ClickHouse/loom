@@ -86,6 +86,7 @@ def _require_scope_authority(scope: str, verb: str, row_org: str | None = None) 
                 f"principal has {[r.name for r in auth.wielded_roles]} "
                 "(namespace-scoped patterns need only the op's own role)",
                 authz.wielding_admits(auth),
+                auth,
             )
         )
     if scope == "org" and row_org is not None and not authz.may_act_in_org(auth, row_org):

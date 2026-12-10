@@ -15,6 +15,7 @@ from typing import Any
 
 from server.core.datetimes import as_aware_utc
 from server.knowledge.domain.mcp_worker_source import copied_at
+from server.knowledge.domain.sources import CUT_RATE_LIMITED, CUT_READER_BOUND
 
 OK = "ok"
 IMPORTING = "importing"
@@ -320,12 +321,23 @@ def ended(
     return after
 
 
+def cut_reason_of(state: TurnState) -> str:
+    """Which bound cut an assigned source's ended turn short; '' when it ran to its end.
+    A partial listing is the worker's or its reader's own bound: the commit says only
+    that the listing goes on."""
+    if state.turn_partial:
+        return CUT_READER_BOUND
+    if state.status == FAILED and state.reason == "rate_limited":
+        return CUT_RATE_LIMITED
+    return ""
+
+
 def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime) -> dict[str, Any]:
     """What every reader of the namespace sees of an assigned source's sync: the waiting
-    request, the last turn's end, status and reason, when the source was last verified
-    and when its next turn is due ('' while a person must act), when its copies were
-    last retired for their age, and the turn's counts and the copies it retired as the
-    sync block names them."""
+    request, the last turn's end, status and reason, which bound cut that turn short,
+    when the source was last verified and when its next turn is due ('' while a person
+    must act), when its copies were last retired for their age, and the turn's counts
+    and the copies it retired as the sync block names them."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -337,6 +349,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "last_synced_at": state.turn_ended_at,
         "status": state.status,
         "reason": state.reason,
+        "cut_reason": cut_reason_of(state),
         "verified_at": state.verified_at,
         "copies_expired_at": state.copies_expired_at,
         "next_due_at": ""
@@ -369,6 +382,7 @@ __all__ = [
     "TurnState",
     "backoff_seconds",
     "claimed_full",
+    "cut_reason_of",
     "due",
     "due_at",
     "ended",
