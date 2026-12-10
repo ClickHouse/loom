@@ -1692,20 +1692,20 @@ def test_the_guides_report_line_runs_as_printed(
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("LOOM_API_KEY", team.token)
 
-    def same_window() -> tuple[int, dict[str, Any], dict[str, Any]] | None:
-        """The command's answer between two HTTP answers of one window: each call reads
-        up to its own second."""
-        before = team.ok("run.revision_runs", report_id=report_id)
-        capsys.readouterr()
-        code = cli.main(argv)
-        out = capsys.readouterr().out
-        after = team.ok("run.revision_runs", report_id=report_id)
-        return (code, json.loads(out), before) if code == 0 and before == after else None
+    def windowless(answer: dict[str, Any]) -> dict[str, Any]:
+        """The answer with the two times of its window named, in its fields and in its
+        sentences: each call reads up to its own second."""
+        text = json.dumps(answer, sort_keys=True)
+        text = text.replace(answer["since"], "<since>").replace(answer["until"], "<until>")
+        return dict(json.loads(text))
 
-    code, from_cli, over_http = wait_until(same_window, description="one window for both")
+    over_http = team.ok("run.revision_runs", report_id=report_id)
+    capsys.readouterr()
+    code = cli.main(argv)
+    from_cli = json.loads(capsys.readouterr().out)
 
     assert code == 0
-    assert from_cli == over_http
+    assert windowless(from_cli) == windowless(over_http)
     assert (over_http["found"], over_http["key"]) == (True, KEY)
     assert over_http["report"]["report_id"] == report_id
 
