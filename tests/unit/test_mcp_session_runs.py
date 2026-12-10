@@ -526,7 +526,7 @@ def test_call_tool_stamps_writes_only_and_binds_the_ledger_run() -> None:
     stamp_at = call.index("_stamp_session_run(op, arguments, defaults, mcp_session_id)")
     validate_at = call.index("_named_input(")
     authorized_at = call.index("await _authorize_call(")
-    slot_at = call.index("_tenant_slot_refusal(call, slots)")
+    slot_at = call.index("_hold_tenant_slot(call, slots)")
     admitted_at = call.index("await _admission_refusal(call)")
     begin_at = call.index("await _bind_session_run(op, defaults, mcp_session_id, run_caller)")
     held_at = call.index("input_obj = await _input_with_readable_run(call)")

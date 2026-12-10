@@ -466,7 +466,7 @@ async def _call_tool(
         stamped_run,
     )
     with ExitStack() as slots:
-        refused = _tenant_slot_refusal(call, slots) or await _admission_refusal(call)
+        refused = _hold_tenant_slot(call, slots) or await _admission_refusal(call)
         if refused is not None:
             # RATE_LIMITED (org slot or namespace tier), AUTH_INSUFFICIENT (read scope) or
             # POLICY_FORBIDDEN
@@ -515,7 +515,7 @@ async def _call_tool(
             start = time.perf_counter()
             try:
                 with (
-                    _handler_slot(op, input_obj),
+                    _handler_starts(op, input_obj),
                     llm_free.serving(op),
                     hint_naming(toolset, schema_profile) as namer,
                 ):
@@ -547,7 +547,7 @@ async def _call_tool(
             )
 
 
-def _tenant_slot_refusal(call: _AdmittedCall, slots: ExitStack) -> dict[str, Any] | None:
+def _hold_tenant_slot(call: _AdmittedCall, slots: ExitStack) -> dict[str, Any] | None:
     """A call whose token names no org (a wildcard-org token's, or one with no token) takes
     its org's slot once the target is authorized, as HTTP does; an org token's came with the
     early charge (`mcp._charged_call`). Held in `slots` until the call ends. The refusal
@@ -563,9 +563,9 @@ def _tenant_slot_refusal(call: _AdmittedCall, slots: ExitStack) -> dict[str, Any
 
 
 @contextmanager
-def _handler_slot(op: Operation, input_obj: Any) -> Iterator[None]:
+def _handler_starts(op: Operation, input_obj: Any) -> Iterator[None]:
     """The handler runs, so the early charge is spent. The org's slot is already held
-    (`mcp._charged_call`, `_tenant_slot_refusal`), so a long-poll that moves to the held
+    (`mcp._charged_call`, `_hold_tenant_slot`), so a long-poll that moves to the held
     pools counts against its org's held share."""
     tenant_slots.hold_long_poll(op, input_obj)
     ratelimit.keep_charge()
