@@ -33941,6 +33941,25 @@ pub struct KnowledgeSourceWorker {
     pub connection_id: Option<String>,
     #[serde(default = "default_knowledge_source_worker_connection_generation")]
     pub connection_generation: String,
+    #[serde(default = "default_knowledge_source_worker_status")]
+    pub status: Option<String>,
+    #[serde(default = "default_knowledge_source_worker_last_synced_at")]
+    pub last_synced_at: Option<String>,
+    #[serde(default = "default_knowledge_source_worker_requested_at")]
+    pub requested_at: Option<String>,
+    #[serde(default = "default_knowledge_source_worker_resources")]
+    pub resources: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceAssignment {
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub generation: Integer,
+    pub profile_digest: String,
+    pub selection: String,
+    pub changed_since: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33952,6 +33971,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub credential_mode: String,
     #[serde(default = "default_knowledge_source_inspect_output_owned_by_caller")]
     pub owned_by_caller: bool,
+    #[serde(default = "default_knowledge_source_inspect_output_paused")]
+    pub paused: bool,
     #[serde(default = "default_knowledge_source_inspect_output_access")]
     pub access: String,
     #[serde(default = "default_knowledge_source_inspect_output_crawl_options")]
@@ -33990,6 +34011,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub mine_decisions: bool,
     #[serde(default = "default_knowledge_source_inspect_output_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
+    #[serde(default = "default_knowledge_source_inspect_output_assignment")]
+    pub assignment: Option<KnowledgeSourceAssignment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34045,6 +34068,8 @@ pub struct KnowledgeSourceEntry {
     pub credential_mode: String,
     #[serde(default = "default_knowledge_source_entry_owned_by_caller")]
     pub owned_by_caller: bool,
+    #[serde(default = "default_knowledge_source_entry_paused")]
+    pub paused: bool,
     #[serde(default = "default_knowledge_source_entry_access")]
     pub access: String,
     #[serde(default = "default_knowledge_source_entry_crawl_options")]
@@ -34596,6 +34621,8 @@ pub struct KnowledgeSourceRemoveOutput {
     pub name: String,
     #[serde(default = "default_knowledge_source_remove_output_documents_pending")]
     pub documents_pending: Integer,
+    #[serde(default = "default_knowledge_source_remove_output_copies")]
+    pub copies: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34717,6 +34744,8 @@ pub struct KnowledgeSourceSyncNowOutput {
     pub enabled: bool,
     #[serde(default = "default_knowledge_source_sync_now_output_starts_after")]
     pub starts_after: String,
+    #[serde(default = "default_knowledge_source_sync_now_output_copies")]
+    pub copies: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34792,6 +34821,12 @@ pub struct KnowledgeSourceUpdateOutput {
     pub removed: Vec<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_knowledge_source_update_output_probe")]
     pub probe: KnowledgeSourceProbe,
+    #[serde(default = "default_knowledge_source_update_output_copies")]
+    pub copies: String,
+    #[serde(default = "default_knowledge_source_update_output_copies_withheld_at")]
+    pub copies_withheld_at: String,
+    #[serde(default = "default_knowledge_source_update_output_copies_delete_at")]
+    pub copies_delete_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34852,6 +34887,12 @@ pub struct KnowledgeSourceUpdateInput {
         deserialize_with = "present_nullable"
     )]
     pub mine_decisions: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub paused: Option<Option<bool>>,
 }
 impl KnowledgeSourceUpdateInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -34866,6 +34907,7 @@ impl KnowledgeSourceUpdateInput {
             crawl_options: None,
             include: None,
             mine_decisions: None,
+            paused: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -34920,6 +34962,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn mine_decisions_null(mut self) -> Self {
         self.mine_decisions = Some(None);
+        self
+    }
+    pub fn paused(mut self, paused: bool) -> Self {
+        self.paused = Some(Some(paused));
+        self
+    }
+    pub fn paused_null(mut self) -> Self {
+        self.paused = Some(None);
         self
     }
     pub async fn send(
@@ -80320,6 +80370,9 @@ fn default_knowledge_source_inspect_output_credential_mode() -> String {
 fn default_knowledge_source_inspect_output_owned_by_caller() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_paused() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_access() -> String {
     serde_json::from_str("\"namespace\"").expect("schema default")
 }
@@ -80476,13 +80529,31 @@ fn default_knowledge_source_worker_connection_id() -> Option<String> {
 fn default_knowledge_source_worker_connection_generation() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_worker_status() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_last_synced_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_requested_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_resources() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_worker() -> Option<KnowledgeSourceWorker> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_assignment() -> Option<KnowledgeSourceAssignment> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_credential_mode() -> String {
     serde_json::from_str("\"shared\"").expect("schema default")
 }
 fn default_knowledge_source_entry_owned_by_caller() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_entry_paused() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_entry_access() -> String {
@@ -80612,6 +80683,9 @@ fn default_push_status_output_last_delivery_at() -> String {
 fn default_knowledge_source_remove_output_documents_pending() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_remove_output_copies() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_rotate_output_crawl_proof() -> Option<KnowledgeSourceCrawlProof> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -80628,6 +80702,9 @@ fn default_knowledge_source_sync_now_output_enabled() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_sync_now_output_starts_after() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_sync_now_output_copies() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_update_output_crawl_proof() -> Option<KnowledgeSourceCrawlProof> {
@@ -80654,6 +80731,15 @@ fn default_knowledge_source_update_output_probe() -> KnowledgeSourceProbe {
         "{\"documents\":0,\"more\":false,\"sample\":[],\"checked\":0,\"sampled\":false}",
     )
     .expect("schema default")
+}
+fn default_knowledge_source_update_output_copies() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_update_output_copies_withheld_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_update_output_copies_delete_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_worker_claim_output_retry_after_s() -> Integer {
     serde_json::from_str("0").expect("schema default")

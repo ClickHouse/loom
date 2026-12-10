@@ -7,10 +7,13 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from server.auth.context import current_auth
 from server.core import tenant_slots
 from server.core.ch import sequential_reads
 from server.embedding import get_embedder
+from server.identity.domain.read_scope import pin_read_filters
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+from server.memory.app import scan_ceiling
 from server.memory.app.search import past_time, pg_validation, term_leg
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.assemble import _assemble_final_hits
@@ -76,6 +79,7 @@ from server.memory.app.search.telemetry import (
 )
 from server.memory.app.search.vector_legs import _run_vector_legs
 from server.memory.app.search.verdict import _calibrate_final_hits, _verdict_after_guidance
+from server.memory.domain.search_sql import reads_whole_namespace
 from server.observability import degradations
 
 
@@ -176,6 +180,19 @@ async def _run_retrieval_stages(
     _clock.mark("assemble")
     await _maybe_iterative_retry(ctx)
     _clock.mark("iterative_retry")
+
+
+async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutput:
+    """The memory.search op: a search that reads the whole namespace past
+    `search_scope_ceiling_rows` is refused before any slot or model call. Only the op is
+    bounded; the ops that search inside call `handle_memory_search`. A parked page serves
+    kept hits and reads no vectors. The filters are judged as the read settles them: a
+    `-` or empty user or session names none."""
+    if not input.page:
+        settled, _ = pin_read_filters(input, current_auth())
+        if reads_whole_namespace(settled):
+            scan_ceiling.refuse_search(input.org, input.namespace)
+    return await handle_memory_search(input)
 
 
 async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:

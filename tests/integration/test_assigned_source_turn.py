@@ -268,7 +268,7 @@ async def test_a_host_worker_imports_an_assigned_source_until_its_registrant_rem
     remove = {"org": org, "namespace": HOME, "name": NAME, "confirm": NAME}
     removed = _post(base, administrator, "knowledge.source.remove", remove)
     assert removed.status_code == 200, removed.text[:300]
-    assert removed.json() == {"name": NAME, "documents_pending": 0}
+    assert removed.json() == {"name": NAME, "documents_pending": 0, "copies": "retiring"}
     assert uri not in _hits(base, member, org)
     got = _post(base, member, "knowledge.get", {"org": org, "namespace": HOME, "source_uri": uri})
     assert got.status_code == 200 and got.json()["found"] is False, got.text[:300]
