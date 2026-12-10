@@ -1709,6 +1709,8 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     # A request's read of the proposals it names.
     await store.opinion_rows(ORG, NS, limit=1, ids=[pin], ch=ch)
     await store.opinion_texts(ORG, NS, [{"id": pin, "version": 1}], chars=2000, ch=ch)
+    # The plan of `curator.opinions_request`: the pending proposals among the ids named.
+    await store.chosen_rows(ORG, NS, [pin], ch=ch)
 
 
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:

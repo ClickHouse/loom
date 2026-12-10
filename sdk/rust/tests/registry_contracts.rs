@@ -15059,6 +15059,44 @@ fn curator_status() {
     );
 }
 #[test]
+fn curator_opinions_request() {
+    let value: clickhouse_loom::CuratorOpinionsRequestInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_ids\":[]}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CuratorOpinionsRequestOutput =
+        serde_json::from_str("{\"dry_run\":false,\"starts_within_s\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["asked"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "curator.opinions_request:asked"
+    );
+    assert_eq!(
+        encoded["passed_over"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "curator.opinions_request:passed_over"
+    );
+    assert_eq!(
+        encoded["estimate"],
+        serde_json::from_str::<serde_json::Value>("{\"calls\":0,\"usd\":0.0,\"priced\":true}")
+            .unwrap(),
+        "curator.opinions_request:estimate"
+    );
+    assert_eq!(
+        encoded["request_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "curator.opinions_request:request_id"
+    );
+    assert_eq!(
+        encoded["state"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "curator.opinions_request:state"
+    );
+}
+#[test]
 fn skill_check() {
     let value: clickhouse_loom::SkillCheckInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"files\":[]}").unwrap();
