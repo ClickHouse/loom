@@ -39,11 +39,11 @@ async def _ch_connected():
 
 
 async def _seed(model: str) -> None:
-    """In each org one old semantic memory with no embedding row and no entities (an
-    orphan and an unentitied key), among episodic rows that are neither. In the first org,
-    filler that sorts after its keys: memories in a later namespace, and embedding rows
-    in the same namespace, agent, user and session with later memory keys, so a statement
-    bounded by the org alone, or by the embedding table's first four key columns, reads
+    """In each org one old semantic memory with no embedding row and no entities (an orphan
+    and an unentitied key), among episodic rows that are neither. In the first org, filler
+    that sorts after its keys: memories in a later namespace, and embedding rows in the same
+    namespace, agent, user and session with later memory keys, so a read bounded by the org
+    alone, or a read of the embedding table bounded by its first four key columns, takes
     many more granules than one slice."""
     from server.core.ch import get_client
 
@@ -191,7 +191,13 @@ async def test_one_walk_reaches_every_org_old_orphan_and_unentitied_key(
     )
     await key_slices.agent_keys_through(ORGS[0], key_slice.after, key_slice.upto, ch=recorder)
     assert len(recorder.calls) == 3
-    for sql, params in recorder.calls:
+    # The orphan scan's embedding side on its own as well: in the join, ClickHouse can carry
+    # the memory side's key range across the equality conditions, which would hide a loose
+    # bound on this side.
+    orphan_sql, orphan_params = recorder.calls[0]
+    inner = orphan_sql.split("LEFT ANTI JOIN (", 1)[1].split(") AS e", 1)[0]
+    assert "FROM loom.memory_embeddings" in inner
+    for sql, params in [*recorder.calls, (inner, orphan_params)]:
         read = _granules(ch_client, sql, params)
         assert read, sql
         for table, selected in read:

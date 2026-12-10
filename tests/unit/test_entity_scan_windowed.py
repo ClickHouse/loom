@@ -174,14 +174,15 @@ async def test_an_empty_slice_moves_the_walk_and_reads_nothing_else(
 
 
 async def _passes_failing(
-    monkeypatch: pytest.MonkeyPatch, repo: _Repo, fails: Any, passes: int
+    monkeypatch: pytest.MonkeyPatch, repo: _Repo, fails: Any, passes: int, window: int = 0
 ) -> list[Any]:
-    """`passes` entity passes over `repo` with no window, where the model call for the
-    key `fails(key, attempt)` names raises; the slice each backlog read took."""
+    """`passes` entity passes over `repo`, where the model call raises for a value that
+    `fails(value, attempt)` names (a slice key's value is its key, a fresh row's is "v");
+    the slice each backlog read took."""
     import server.memory.store as memory_repo
 
     _patch(monkeypatch, repo)
-    monkeypatch.setattr(settings, "entity_extract_recent_seconds", 0)
+    monkeypatch.setattr(settings, "entity_extract_recent_seconds", window)
     attempts: dict[str, int] = {}
 
     async def rows(keys: list[dict[str, Any]], **kw: Any) -> list[dict[str, Any]]:
@@ -209,7 +210,7 @@ async def _passes_failing(
     supervised = Passes("entity_extractor")
     for _ in range(passes):
         await supervised.run(lambda: w.run_pass(w.EntityExtractorConfig(batch_size=2)))
-    return [k["key_slice"] for k in repo.key_calls]
+    return [k["key_slice"] for k in repo.key_calls if "key_slice" in k]
 
 
 @pytest.mark.asyncio
@@ -221,6 +222,17 @@ async def test_a_key_left_after_an_llm_error_has_its_slice_read_again(
     first, second = KeySlice("o", None, ("n", "a", "u", "s", "end1")), repo.ends[-1]
     # pass 1 reads the slice and k1 fails; pass 2 reads it again; pass 3 moves on
     assert read == [first, first, KeySlice("o", second, None)]
+
+
+@pytest.mark.asyncio
+async def test_a_fresh_row_that_keeps_failing_leaves_the_walk_to_move_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _Repo(fresh=[_key(0, "fresh")], slices=[[_key(1)], [_key(9)]])
+    read = await _passes_failing(monkeypatch, repo, lambda value, n: value == "v", 2, 7200)
+    # k1 was written in pass 1: pass 2 moves on, though the fresh k0 failed in both
+    first = KeySlice("o", None, ("n", "a", "u", "s", "end1"))
+    assert read == [first, KeySlice("o", first.upto, None)]
 
 
 @pytest.mark.asyncio

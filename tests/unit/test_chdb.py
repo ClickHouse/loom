@@ -1020,7 +1020,10 @@ async def test_the_repair_walk_reaches_every_old_key_on_the_engine(
             ch=recording,
         )
         sql, params = recording.calls[0]
-        plan = await client.query_all(f"EXPLAIN indexes = 1 {sql}", params)
+        # The embedding side on its own: in the join, the memory side's key range can carry
+        # across the equality conditions and hide a loose bound here.
+        inner = sql.split("LEFT ANTI JOIN (", 1)[1].split(") AS e", 1)[0]
+        plan = await client.query_all(f"EXPLAIN indexes = 1 {inner}", params)
         lines = [str(next(iter(r.values()))).strip(" │├└─") for r in plan]
         embeddings = lines[lines.index("ReadFromMergeTree (loom.memory_embeddings)") :]
         granules = embeddings[embeddings.index("PrimaryKey") :]

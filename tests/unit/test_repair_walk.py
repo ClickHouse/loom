@@ -353,7 +353,7 @@ async def test_every_slice_statement_names_its_org_and_a_column_by_column_range(
 
 
 @pytest.mark.asyncio
-async def test_a_pass_sends_at_most_one_bound_and_one_slice_read(
+async def test_a_pass_sends_at_most_one_bound_one_slice_and_one_count_read(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The embedding worker's passes over the whole walk: each pass reads one slice end

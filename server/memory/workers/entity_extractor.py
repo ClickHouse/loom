@@ -27,7 +27,7 @@ from server.memory.domain.graph_quality import canonical_entity_text
 from server.memory.domain.repair_walk import Key, key_of
 from server.memory.domain.sensitivity import value_reads_high
 from server.memory.domain.trust import subject_of
-from server.memory.store.rows import IDENTITY_COLUMNS, identity_key
+from server.memory.store.rows import IDENTITY_COLUMNS, IdentityKey, identity_key
 from server.memory.workers import repair_walk
 from server.observability.budget import namespaces_over_cap
 from server.observability.genai import staged
@@ -202,21 +202,18 @@ class _QueuedSlice:
     # A key was left for another attempt (an LLM error, an unparseable reply, a failed
     # read): the slice is read again once the queue has drained.
     again: bool = False
+    # The keys this pass took from the queue: only their failure has the slice read again.
+    in_pass: set[IdentityKey] = field(default_factory=set)
 
 
 _queued: _QueuedSlice | None = None
 
 
-def _swap_queued(new: _QueuedSlice | None) -> _QueuedSlice | None:
-    """Make `new` the queued slice; returns the one it replaces."""
-    global _queued
-    old, _queued = _queued, new
-    return old
-
-
-def _read_slice_again() -> None:
-    """Have the slice of the queued keys read again: a key was left for another attempt."""
-    if _queued is not None:
+def _read_slice_again(row: dict[str, Any] | None = None) -> None:
+    """Have the queued slice read again: `row`, one of the keys this pass took from it, was
+    left for another attempt; with no row, a read of its keys failed. A fresh row from
+    outside the slice does not count: the windowed read retries it."""
+    if _queued is not None and (row is None or identity_key(row) in _queued.in_pass):
         _queued.again = True
 
 
@@ -255,6 +252,8 @@ async def _next_candidates(cfg: EntityExtractorConfig, refused: list[str]) -> li
     key it no longer serves is dropped and its slot goes unused this pass."""
     import server.memory.store as memory_repo
 
+    if _queued is not None:
+        _queued.in_pass.clear()
     recent = int(settings.entity_extract_recent_seconds)
     # An org whose model calls are switched off, or that is not active, keeps its rows.
     off = await customer.switched_off_orgs() | set(refused)
@@ -279,6 +278,8 @@ async def _next_candidates(cfg: EntityExtractorConfig, refused: list[str]) -> li
         while len(rows) + len(keys) < cfg.batch_size and _backlog_keys:
             k = _backlog_keys.popleft()
             key = identity_key(k)
+            if _queued is not None:
+                _queued.in_pass.add(key)
             if key in taken:
                 continue
             taken.add(key)
@@ -301,7 +302,8 @@ async def _fill_backlog(cfg: EntityExtractorConfig, off: frozenset[str]) -> None
     once."""
     import server.memory.store as memory_repo
 
-    queued = _swap_queued(None)
+    global _queued
+    queued, _queued = _queued, None
     step = None
     reads = 1
     if queued is not None:
@@ -329,7 +331,7 @@ async def _fill_backlog(cfg: EntityExtractorConfig, off: frozenset[str]) -> None
         await _walk.finish(step, stopped_at=stopped_at)
         return
     _backlog_keys.extend(interleave_by_namespace(keys))
-    _swap_queued(_QueuedSlice(step, stopped_at, reads))
+    _queued = _QueuedSlice(step, stopped_at, reads)
 
 
 async def run_pass(
@@ -398,7 +400,7 @@ async def run_pass(
                 result.skipped_switched_off += 1
                 continue
             except Exception as e:  # noqa: BLE001 — one row's failure must not stop the pass
-                _read_slice_again()
+                _read_slice_again(r)
                 result.failures.append(
                     f"{r['org']}/{r['namespace']}/{r['memory_key']}: {type(e).__name__}: {e}"
                 )
@@ -431,7 +433,7 @@ async def run_pass(
                     item=r["memory_key"],
                 )
                 if streak < settings.memory_entity_extract_parse_fail_max:
-                    _read_slice_again()
+                    _read_slice_again(r)
                     log.warning(
                         "entity_extractor: unparseable LLM reply for %s/%s/%s "
                         "(attempt %d/%d); leaving row for another attempt",
