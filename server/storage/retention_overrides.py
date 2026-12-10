@@ -4,7 +4,9 @@ per-namespace overrides from loom.namespaces.
 Two layers stack: global env vars (LOOM_RETENTION_<TABLE>_DAYS,
 LOOM_TIERING_<TABLE>_WARM_DAYS) are the default for any row whose
 (org, namespace) has no override; per-namespace overrides are rows in
-loom.namespaces with non-zero `retention_days` / `warm_days`.
+loom.namespaces with non-zero `retention_days` / `warm_days`. Under the
+Postgres authority each org's default retention (`fetch_org_defaults`) sits
+between them: it applies to the org's namespaces that have no value of their own.
 
 Each managed table gets ONE `ALTER TABLE … MODIFY TTL`. With overrides
 present, the TTL uses `multiIf` to dispatch on (org, namespace) — first

@@ -306,8 +306,8 @@ async def read_recent(
 
 async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
     """The processes of every deployment sharing this ClickHouse that run a schema
-    below `migration`, stopped ones included while their row is kept: the milliseconds
-    since the newest of their beats, and whether one of them is live, both judged in
+    below `migration`, stopped ones included: the milliseconds since the newest of their
+    beats, kept for good (`_prune`), and whether one of them is live, both judged in
     ClickHouse. With no such process the age is the time since the epoch."""
     row = await ch.query_one(
         f"""
@@ -352,7 +352,9 @@ def live_hosts() -> int | None:
 
 
 async def _prune(ch: Any) -> None:
-    """Drop the KeeperMap keys of processes gone an hour. Leader only."""
+    """Drop the KeeperMap keys of processes gone an hour, but the newest of each schema
+    version: `read_below` tells from it when an older build last ran, however long ago
+    that was. Leader only."""
     global _pruned_at
     if time.monotonic() - _pruned_at < _PRUNE_EVERY_S:
         return
@@ -361,7 +363,10 @@ async def _prune(ch: Any) -> None:
     try:
         await ch.execute(
             "ALTER TABLE loom.instances DELETE "
-            f"WHERE heartbeat_at < now64(3) - toIntervalSecond({PRUNE_AFTER_S})"
+            f"WHERE heartbeat_at < now64(3) - toIntervalSecond({PRUNE_AFTER_S}) "
+            "AND (schema_version, heartbeat_at) NOT IN "
+            "(SELECT schema_version, max(heartbeat_at) FROM loom.instances "
+            "GROUP BY schema_version)"
         )
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("instance row sweep failed: %s", e)

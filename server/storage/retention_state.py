@@ -117,13 +117,16 @@ async def older_build_live(ch: Any) -> bool:
 async def walks_trusted_after(ch: Any) -> datetime | None:
     """The time a backfill walk must start after to trust the stamps: the last beat of
     any process of an older build, by this process's clock, plus the clock margin.
-    None while one is live. A process that stopped, crashed or held the lease all along
-    still sends a walk that started before its last beat back to the start."""
+    None while one is live, or while that time is still ahead: a walk started then
+    would not count. A process that stopped, crashed or held the lease all along still
+    sends a walk that started before its last beat back to the start, however long
+    ago it stopped: the leader keeps the newest row of each schema version
+    (`instances._prune`)."""
     from server.core import instances
     from server.core.datetimes import naive_utc_now
 
     age_ms, live = await instances.read_below(ch, RESTAMP_MIGRATION)
-    if live:
+    if live or age_ms < CLOCK_MARGIN_S * 1000:
         return None
     last_beat = naive_utc_now() - timedelta(milliseconds=age_ms)
     return last_beat + timedelta(seconds=CLOCK_MARGIN_S)

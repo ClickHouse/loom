@@ -67,7 +67,7 @@ async def _run_pass() -> dict[str, Any]:
                 markers[key] = store.Marker(*key)
                 await store.write_marker(markers[key], ch=ch)
         if since is None:
-            rec.outcome = {"waiting": "a live process runs an older build"}
+            rec.outcome = {"waiting": "a process of an older build is live or just stopped"}
             return rec.outcome
         warm = await retention_overrides.warm_volume_tables(ch, settings)
         wanted = {

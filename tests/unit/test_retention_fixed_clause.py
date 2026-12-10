@@ -249,6 +249,21 @@ async def test_a_walk_counts_only_after_the_last_beat_of_an_older_build(
 
 @pytest.mark.stamp_clauses
 @pytest.mark.asyncio
+async def test_no_walk_starts_while_an_older_build_stopped_inside_the_clock_margin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A walk started then would begin before the time it must start after."""
+    from server.core import instances
+
+    async def stopped_just_now(ch: Any, migration: int) -> tuple[int, bool]:
+        return 1_000, False
+
+    monkeypatch.setattr(instances, "read_below", stopped_just_now)
+    assert await retention_state.walks_trusted_after(_NoReads()) is None
+
+
+@pytest.mark.stamp_clauses
+@pytest.mark.asyncio
 async def test_a_table_that_walks_again_names_each_org_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -275,6 +290,7 @@ async def test_a_table_that_walks_again_names_each_org_default(
     monkeypatch.setattr(retention_state, "holds", no_holds)
     settings_obj = _FakeSettings()
     settings_obj.retention_agent_events_days = 30
+    settings_obj.retention_audit_log_days = 90
     own = [{"org": "o", "namespace": "own", "retention_days": 7, "warm_days": 0}]
     plan = await retention_overrides._plan(settings_obj, _NoReads(), own)
     events = plan.alters["loom.agent_events"][0]
@@ -287,7 +303,8 @@ async def test_a_table_that_walks_again_names_each_org_default(
     assert "INTERVAL 400 DAY" in events
     # A table that reads its stamps carries the org default there; audit_log never.
     assert "multiIf" not in plan.alters["loom.conversations"][0]
-    assert "400" not in plan.alters.get("loom.audit_log", ("",))[0]
+    audit = plan.alters["loom.audit_log"][0]
+    assert "INTERVAL 90 DAY" in audit and "400" not in audit
 
 
 @pytest.mark.stamp_clauses

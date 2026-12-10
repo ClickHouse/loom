@@ -235,8 +235,8 @@ directory; the clause then has the same size for any number of namespaces. There
 
 - **An org default.** `org.set_retention` (an org admin) sets the retention of every
   namespace of the org without its own `retention_days`; `org.retention` reads it. It
-  answers 409 on a ClickHouse-only deployment and until the backfill and the rollout are
-  done.
+  answers 409 on a ClickHouse-only deployment and while a process of an older build is
+  live. A table whose backfill still runs applies the default at the next reconcile pass.
 - **A lengthening holds at the next pass.** The TTL holds the rows of a lengthened
   namespace, or of a lengthened org default's namespaces, at the new value until their
   restamp. The hold list is bounded: past `LOOM_RETENTION_HOLD_PAIRS_PER_ORG` namespaces

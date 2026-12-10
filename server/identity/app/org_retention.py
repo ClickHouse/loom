@@ -32,8 +32,7 @@ from server.settings import settings
 
 async def handle_org_set_retention(input: OrgSetRetentionInput) -> OrgRetentionOutput:
     """Set the org's default retention. Refused (409) on a ClickHouse-only deployment,
-    and until every live process runs this release and every table under namespace
-    retention reads its stamps: an older build's TTL ignores an org default.
+    and while a process of an older build is live: its TTL ignores an org default.
     A lengthening a full hold list cannot take answers 503 with a Retry-After."""
     from server.auth.grant_claims import org_retention_change, retention_clauses_change
     from server.storage import retention_admission
@@ -89,7 +88,7 @@ async def handle_org_set_retention(input: OrgSetRetentionInput) -> OrgRetentionO
 
 
 async def _refuse_before_switch(ch: Any) -> None:
-    from server.storage import retention_overrides, retention_state
+    from server.storage import retention_state
 
     if not retention_state.stamped_clauses():
         raise PreconditionFailedError(
@@ -97,25 +96,13 @@ async def _refuse_before_switch(ch: Any) -> None:
             "deployment each table's TTL names its namespaces; set each namespace's "
             "retention_days instead"
         )
-    # First: while an older build is live no table reads its stamps, which would read
-    # as still backfilling.
+    # An older build's lease holder installs a clause without the org defaults. A table
+    # that still names each namespace (its backfill running, or a hold list past its
+    # cap) carries them in N's clause, so it needs no refusal.
     if await retention_state.older_build_live(ch):
         raise PreconditionFailedError(
             "an org default needs every live process at this release; a process of an "
             "older build is live"
-        )
-    warm = await retention_overrides.warm_volume_tables(ch, settings)
-    stamped = await retention_overrides.reading_stamps(settings, ch, fresh=True)
-    waiting = sorted(
-        t.table
-        for t in retention_overrides.TARGETS
-        if retention_overrides.stamp_targets(t.table, warm) and t.table not in stamped
-    )
-    if waiting:
-        raise PreconditionFailedError(
-            "an org default needs every table under namespace retention to read its "
-            "retention stamps; still backfilling, or holding more lengthenings than the "
-            f"clause takes: {', '.join(waiting)}"
         )
 
 
