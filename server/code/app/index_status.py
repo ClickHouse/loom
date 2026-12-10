@@ -741,19 +741,25 @@ async def handle_code_index_status(input: CodeIndexStatusInput) -> CodeIndexStat
     entry = repo_for_namespace(org, ns)
     cfg = entry or _adhoc_repo(org, ns)
 
-    # The same 30 s status `code.repos` serves, on
-    # a copy — the fields below are this call's, not the cached row's.
-    st = (await _repo_status_cached(cfg)).model_copy()
+    external = externally_indexed(entry)
+    if not external:
+        # The same 30 s status `code.repos` serves, on
+        # a copy — the fields below are this call's, not the cached row's.
+        st = (await _repo_status_cached(cfg)).model_copy()
+    read = await _state_for_status(org, ns, external=external)
+    state = read if read is not None else {}
+    if external and read is not None:
+        # the whole answer of this one read, not the kept status with fields replaced;
+        # only its compiler candidates are taken, without the notes of its reads
+        with degradations.scoped():
+            candidates = (await _repo_status_cached(cfg)).compiler_candidates
+        st = await _repo_status(entry, state=read, candidates=candidates)
+    elif external:  # unread: the kept status answers, as for an entry indexed here
+        st = (await _repo_status_cached(cfg)).model_copy()
     # The two stats fields come from the rows the
     # graph-stats pass published (a few kB of state), not from two FINAL
     # counts over the large tables; a namespace without a row counts once
     # and publishes for everyone.
-    external = externally_indexed(entry)
-    read = await _state_for_status(org, ns, external=external)
-    state = read if read is not None else {}
-    if external and read is not None:
-        # the whole answer of this one read, not the kept status with fields replaced
-        st = await _repo_status(entry, state=read, candidates=st.compiler_candidates)
     st.symbol_stats_rows, st.symbol_stats_at = await symbol_stats_summary_cached(
         org, ns, published=state.get("symbol_stats_summary")
     )

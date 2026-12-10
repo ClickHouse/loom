@@ -1321,6 +1321,51 @@ async def test_an_entry_is_not_searchable_while_its_first_shipment_is_half_appli
         index_status.reset_repo_status_cache()
 
 
+async def test_a_shipped_entry_s_status_names_no_note_of_the_kept_status_s_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer of a shipped entry whose state read succeeds takes only the compiler
+    candidates of the kept status: a read that failed while that status was built is
+    not named by an answer that did not make it."""
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app import index_status
+
+    state: dict[str, Any] = {"git_head": {"value": HEAD, "detail": "", "updated_at": None}}
+
+    class Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            return dict(state)
+
+        async def table_counts(self, org: str, ns: str, **kw: Any) -> dict[str, int]:
+            return {}
+
+        async def live_paths_present(self, org: str, ns: str, paths: list[str]) -> set[str]:
+            raise ConnectionError("the tree did not answer")  # the kept status's read
+
+        async def live_paths_named(self, org: str, ns: str, name: str, *, limit: int) -> list[str]:
+            return []
+
+    async def nothing(*args: Any, **kw: Any) -> Any:
+        return {}
+
+    async def calibrated(org: str, ns: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(index_status, "CodeRepo", Repo)
+    monkeypatch.setattr(index_status, "_worker_passes_from_ledger", nothing)
+    monkeypatch.setattr(index_status, "_calibration_warnings", calibrated)
+    asked = CodeIndexStatusInput(org=ORG, namespace=NS)
+    index_status.reset_repo_status_cache()
+    try:
+        for _ in range(2):  # the kept status built, then served from the cache
+            degradations.begin()
+            out = await index_status.handle_code_index_status(asked)
+            assert out.git_head == HEAD
+            assert not [n for n in degradations.current() if "compiler_inference" in n]
+    finally:
+        index_status.reset_repo_status_cache()
+
+
 async def test_a_mirror_command_refuses_an_externally_indexed_entry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
