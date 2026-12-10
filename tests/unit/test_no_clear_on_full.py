@@ -100,6 +100,7 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/index/bootstrap.py::_MIRROR_JOBS": _PER_MIRROR,
     "server/code/app/index/compiler_tier.py::_unsandboxed_logged": _FOLLOW_UP_KEYED,
     "server/code/app/index/compiler_tier.py::_unshared_logged": _PER_MIRROR,
+    "server/code/app/index/id_seed.py::_SEEDS": "per-namespace: the seeds of the branches built from a base, replaced whole by each refresh",
     "server/code/app/index/ingest_headers.py::_sibling_includes": _FOLLOW_UP_KEYED,
     "server/code/app/index/ingest_resolve.py::_IN_FLIGHT": _IN_FLIGHT,
     "server/code/app/index/ingest_resolve.py::_LIVE_PATHS_CACHE": _FOLLOW_UP_KEYED,
