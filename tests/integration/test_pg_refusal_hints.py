@@ -15,6 +15,8 @@ from typing import Any
 
 import pytest
 
+from server.cli.instance_bundle import BundleWriter
+from server.cli.instance_export import _deletion_refusals
 from server.core import pg
 from server.memory.domain import refusals as domain
 from server.memory.store import refusals
@@ -150,9 +152,6 @@ async def test_the_writer_hints_a_long_literal_it_stores_without_its_mark(conn: 
 async def test_the_export_leaves_out_hint_rows(
     conn: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.cli.instance_bundle import BundleWriter
-    from server.cli.instance_export import _deletion_refusals
-
     literal = _row("literal", LONG, "4" * 64)
     async with conn.transaction():
         await refusals.insert_postgres(conn, [literal])
