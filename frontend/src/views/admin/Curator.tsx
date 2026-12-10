@@ -132,13 +132,13 @@ const MODEL: Record<string, string> = {
 
 const usd = (amount: number) => `$${amount.toFixed(4)}`;
 
-/** What the curator spent in 24 hours against its share of the namespace's daily cost cap. */
+/** What the curator spent over the cap's window against its share of the namespace's daily cost cap. */
 function spent(budget: CuratorBudget): string {
   if (budget.unavailable) return "The curator's spend could not be read.";
   const own = usd(budget.curator_spent_24h_usd);
   return budget.cap_usd > 0
-    ? `The curator spent ${own} of its ${usd(budget.curator_cap_usd)} share of the daily cost cap in the last 24 hours.`
-    : `The curator spent ${own} in the last 24 hours. This namespace has no daily cost cap.`;
+    ? `The curator spent ${own} of its ${usd(budget.curator_cap_usd)} share of the daily cost cap over the current hour and the 24 before it.`
+    : `The curator spent ${own} over the current hour and the 24 before it. This namespace has no daily cost cap.`;
 }
 
 /** The model work of a pass that ran in `assist` mode: how it ended, its calls and what

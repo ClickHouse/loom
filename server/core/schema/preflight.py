@@ -43,8 +43,9 @@ GRANTS: dict[Need, str] = {
     "read": "SELECT",
 }
 # A server refreshes the code views with it after a purge, and tolerates a
-# refusal (the scheduled refresh removes the rows anyway), so a missing one is
-# a warning.
+# refusal (the scheduled refresh removes the rows anyway). A user erasure waits
+# on the spend rollup's refresh with it: without it every retry fails the same
+# way and the erasure is abandoned. Missing, it is a warning that says so.
 REFRESH_GRANT = "SYSTEM REFRESH VIEW"
 # The system tables the migration runner reads (and the preflight's own): a
 # refused one would fail a migration halfway, so it stops a migrating boot.
@@ -511,7 +512,9 @@ def warnings(server: Server) -> str:
     if server.no_refresh:
         parts.append(
             f"may not {REFRESH_GRANT} on {quote(database_name())}.*, so purged code stays in the "
-            "refreshable views until their next scheduled refresh"
+            "refreshable views until their next scheduled refresh, and user erasures fail at "
+            "agent_events.scrub and are abandoned until an admin grants it; request them again "
+            "after"
         )
     if server.no_telemetry_read:
         parts.append(

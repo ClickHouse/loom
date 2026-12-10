@@ -64,7 +64,7 @@ class _PG:
         raise AssertionError(sql)
 
     async def execute(self, sql: str, org: str) -> str:
-        assert sql == tenancy._ADD
+        assert sql == cell.TENANCY_ADD
         self.held.add(org)
         self.writes.append(org)
         return "INSERT 0 1"

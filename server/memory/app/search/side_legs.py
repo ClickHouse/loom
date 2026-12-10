@@ -103,6 +103,7 @@ def _launch_entity_boost(
                 user_id=input.user_id,
                 query_entities=ctx.effective_entity_filter,
                 embedder=embedder,
+                actual_work=actual_work,
             )
         )
         _entity_boost_task.add_done_callback(_retain_task_result)

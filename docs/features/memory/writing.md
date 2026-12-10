@@ -472,6 +472,20 @@ are empty for every other proposal. A proposal rewritten at the key of a run's p
 names neither: text that a writer proposed there again, or revised, is the writer's and
 not the rule's. A server a release behind answers neither field.
 
+Each listed proposal names the other keys under which a pending proposal holds the same
+text: `same_text_keys` lists up to five of them in key order, and `same_text_total` counts
+all of them, also past the five listed. Equal text means an equal stored `content_sha256`:
+the listing reads no text for it and groups nothing by meaning, so two wordings of one
+fact do not name each other. Only pending proposals are compared, across the whole
+namespace, whatever `prefix`, `tags`, `memory_keys` or `limit` the listing was sent with.
+Two pending rows under one key are one key. A `high` row is left out: it names no key and
+no row names it. A token narrowed below the namespace is named only the keys of rows
+inside its read scope, and its total counts only those rows. When the comparison cannot be
+read, both fields stay empty, the answer's `degraded` names `same_text_unread`, and the
+listing still answers. Accepting both proposals stays possible: `memory.proposal_decide`
+reads neither field. `count_only` compares nothing. A server a release behind answers
+neither field.
+
 `memory.proposals` reads ClickHouse. Under the Postgres authority a write is published there
 after its commit, and the `memory.set` of a key with no live row can answer before that: its
 proposal is listed once it is published
@@ -520,6 +534,7 @@ does not know.
 | `untested`           | No graded run relied on it    | no graded pass or fail                                         | none             |
 | `stale`              | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0      | none             |
 | `source_unavailable` | Source cannot be read         | `source.state` is `unavailable`                                | none             |
+| `same_text_pending`  | Same text also proposed       | another key's pending proposal holds the same text             | none             |
 
 Advice is not a decision: it changes nothing `memory.proposal_decide` allows. `only="ready"`
 filters on `ready`, so a proposal whose advice a blocker emptied stays in that listing with
@@ -794,16 +809,19 @@ scheduled job:
 ```console
 $ loom proposals list --namespace platform-team
 deploy_window  process:release-bot      3d  2 pass, 0 fail  accept  2 found, 1 unchecked  satisfied  -            <listed hash>
+deploy_day     process:release-bot      3d  0 pass, 0 fail  -       -                     -          -            <listed hash>
 standup_time   human:alice@example.com  4h  2 pass, 0 fail  -       -                     missing    unavailable  <listed hash>
-2 pending
+3 pending
 $ loom proposals show deploy_window --namespace platform-team
 deploy_window
   proposer        process:release-bot
   proposed        2027-01-12 09:00:00.000 (3d ago)
   source          run <run id> (readable); class extracted
+  same text       also proposed under deploy_day
   graded runs     2 pass, 0 fail
   advice          accept
     Meets the evidence thresholds
+    Same text also proposed
   citations       2 found, 1 unchecked (superseded 1)
     runbooks/deploys.md @4  found
     runbooks/freeze.md @2  unchecked (superseded)
@@ -830,7 +848,10 @@ each pending proposal under the key whole, with the `content_sha256` that
 `memory.get_by_id` answered for that read: the command computes no hash. Under the
 `proposed` line it prints the `source`: the `kind`, the `refs` when there are any, the
 `state` in brackets (`not checked` for an empty state) and the `source_class`; a
-proposal with no trace prints `not recorded` in place of the kind and the state. Above
+proposal with no trace prints `not recorded` in place of the kind and the state. Under
+the source, for a proposal whose `same_text_total` is above 0, it prints the
+`same_text_keys` (`same text       also proposed under <key>, <key>`), then the total in
+brackets (`(7 keys)`) when the server counted more keys than it listed. Above
 the hash it prints the `advice` with the `title` of each entry of `advice_reasons`, and the
 `checks`: the suite, its revision, the state, the cases by outcome, and `required` where
 the suite is required. Under the advice it prints the citations of a proposal that has a
@@ -865,8 +886,8 @@ Standup starts at half past nine
 
 The advice, its reasons, the citation counts and the checks are the ones
 `memory.proposals` answered: the command derives none of them, and prints `-` for an
-advice, a citation check or checks the server did not send, and no source line for an
-answer with no `source`. `accept` and `reject` send the key with the hash given in `--sha256`
+advice, a citation check or checks the server did not send, no source line for an
+answer with no `source`, and no same-text line for an answer with no `same_text_total`. `accept` and `reject` send the key with the hash given in `--sha256`
 and fill none from a read, so a key with no hash is not sent.
 Without `--apply` a decision prints the keys and hashes it would send, or with `--json`
 the operation's arguments, and sends nothing. `--from <file>` (`-` for standard

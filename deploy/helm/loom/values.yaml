@@ -321,7 +321,9 @@ mustMatchChange:
   publish: ""
 
 # Separate background-workers Deployment (LOOM_SERVES_TRAFFIC=false). Off: the
-# web pods elect one leader that runs the workers in a child process.
+# web pods elect one leader that runs the workers in a child process. With `enabled`
+# off the chart switches the compiler tiers off on the web pods unless env, extraEnv
+# or settingsFile turns one on (docs/operations/kubernetes.md#compiler-tiers).
 workers:
   enabled: false
   # One leader runs the workers; a second pod is a warm standby that takes the

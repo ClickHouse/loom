@@ -105,6 +105,8 @@ def _ch(
         # First: the results statement counts its sets, and the count route follows.
         .on(_RESULTS, groups if callable(groups) else _of_keys)
         .on(_SUITES, suites if callable(suites) else list(suites))
+        # No two keys hold one text.
+        .on("groupArraySorted", [])
         .on("count()", [{"n": len(rows)}])
         .on("FROM loom.memory FINAL", rows)
         .on(_PAIRS, _previews)

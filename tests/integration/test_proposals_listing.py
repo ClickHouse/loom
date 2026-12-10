@@ -1,7 +1,8 @@
 """`memory.proposals` answers each returned proposal's own preview, whatever page is cut:
 the text is read after the page is located, by the located row. `order` names the end of
 the queue the listing and its page start from. Each row names the source its writer
-stated and whether the caller can still read it."""
+stated and whether the caller can still read it, and the other keys whose pending
+proposal holds the same text."""
 
 from __future__ import annotations
 
@@ -615,6 +616,150 @@ async def test_a_page_of_500_proposals_with_sources_stays_inside_the_budget(
         f"\nmemory.proposals, {_STRESS_ROWS} proposals with sources, {_STRESS_READS} calls:"
         f" p50 {sorted(took)[len(took) // 2] * 1000:.0f} ms, p95 {p95 * 1000:.0f} ms,"
         f" budget {budget * 1000:.0f} ms"
+    )
+    assert p95 <= budget, (
+        f"a page of 500 took {p95 * 1000:.0f} ms at p95, budget {budget * 1000:.0f} ms"
+    )
+
+
+_SAME = "Refunds are paid within fourteen days of the request"
+
+
+def _same_text(proposal: dict[str, Any]) -> tuple[list[str], int]:
+    return proposal["same_text_keys"], proposal["same_text_total"]
+
+
+async def _propose_a_pair(desk: _Desk) -> None:
+    """Two pending proposals of one text, `refund_window` then `refund_window_copy`, and
+    one of another text, each listed."""
+    for key in ("refund_window", "refund_window_copy"):
+        await desk.propose(key, "", value=_SAME)
+    await desk.propose("standup_time", "")
+
+    async def listed() -> bool:
+        return len(await desk.listed()) == 3
+
+    # Under the Postgres authority a proposal is listed once its write is published.
+    await eventually(listed, description="the three proposals listed")
+
+
+async def test_a_key_filter_still_names_the_other_key(desk: _Desk) -> None:
+    """Fails when a listing narrowed to one key of a pair, which returns no row of the
+    other key, does not name that key, or when a proposal of another text is marked."""
+    await _propose_a_pair(desk)
+    for narrowed in ({"memory_keys": ["refund_window"]}, {"prefix": "refund_window", "limit": 1}):
+        answer = await desk.call("memory.proposals", {"order": "oldest", **narrowed})
+        [row] = answer["proposals"]
+        assert row["memory_key"] == "refund_window", narrowed
+        assert _same_text(row) == (["refund_window_copy"], 1), narrowed
+        assert _reasons(row)[-1] == "same_text_pending" and "degraded" not in answer
+        assert row["advice_reasons"][-1]["title"] == "Same text also proposed"
+    alone = (await desk.listed())["standup_time"]
+    assert _same_text(alone) == ([], 0) and "same_text_pending" not in _reasons(alone)
+    # A count compares nothing and answers no row.
+    counted = await desk.call("memory.proposals", {"count_only": True})
+    assert counted["total"] == 3 and counted["proposals"] == []
+
+
+async def test_a_pair_split_by_the_limit_is_named_on_both_rows(desk: _Desk) -> None:
+    """Fails when a page that holds one row of a pair does not name the key of the row
+    on the other page."""
+    await _propose_a_pair(desk)
+    pages = {}
+    for order in ("oldest", "newest"):
+        answer = await desk.call(
+            "memory.proposals", {"prefix": "refund_window", "order": order, "limit": 1}
+        )
+        [pages[order]] = answer["proposals"]
+    assert pages["oldest"]["memory_key"] == "refund_window"
+    assert pages["newest"]["memory_key"] == "refund_window_copy"
+    assert _same_text(pages["oldest"]) == ([pages["newest"]["memory_key"]], 1)
+    assert _same_text(pages["newest"]) == ([pages["oldest"]["memory_key"]], 1)
+
+
+_ONE_TEXT_KEYS = 2000
+
+
+async def test_a_queue_at_the_scan_cap_with_one_text_lists_five_keys_and_the_total(
+    desk: _Desk, ch_client: Any
+) -> None:
+    """Fails when a row of a page of 500, in a queue of 2,000 pending proposals that hold
+    one text under 2,000 keys, lists more than five keys or a total short of the other
+    1,999, when one call compares the hashes in more than one statement, or when the
+    listing is over the op's budget at the 95th percentile of 20 calls."""
+    assert _ONE_TEXT_KEYS == settings.memory_proposals_scan_cap
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    version = int(now.timestamp() * 1_000_000_000)
+    keys = [f"same_{i:04d}" for i in range(_ONE_TEXT_KEYS)]
+    # Written straight to the store, as no op writes 2,000 proposals inside this test's time.
+    ch_client.insert(
+        "loom.memory",
+        [
+            [desk.org, desk.namespace, "release-bot", str(uuid.uuid4()), key, "lesson"]
+            + [json.dumps(_SAME), "proposed", "process:seed", "cd" * 32, now, version + i]
+            for i, key in enumerate(keys)
+        ],
+        column_names=[
+            "org",
+            "namespace",
+            "agent",
+            "memory_id",
+            "memory_key",
+            "memory_type",
+            "value",
+            "status",
+            "actor",
+            "content_sha256",
+            "created_at",
+            "version",
+        ],
+    )
+
+    async def page() -> httpx.Response:
+        r = await past_rate_limit(
+            lambda: desk.client.post(
+                "/v1/memory.proposals",
+                json={**desk.scope, "limit": 500},
+                headers={"Authorization": f"Bearer {desk.tokens['writer']}"},
+            )
+        )
+        assert r.status_code == 200, r.text[:400]
+        return r
+
+    async def every_key_counted() -> bool:
+        answer = (await page()).json()
+        return answer["total"] == _ONE_TEXT_KEYS and all(
+            p["same_text_total"] == _ONE_TEXT_KEYS - 1 for p in answer["proposals"]
+        )
+
+    await eventually(every_key_counted, max_wait=60, description="2,000 keys of one text counted")
+    took, requests = [], []
+    for _ in range(_STRESS_READS):
+        started = time.perf_counter()
+        r = await page()
+        took.append(time.perf_counter() - started)
+        requests.append(r.headers["X-Request-Id"])
+        answer = r.json()
+        assert len(answer["proposals"]) == 500 and "degraded" not in answer
+        for p in answer["proposals"]:
+            # The first five keys in key order, without the row's own.
+            assert p["same_text_keys"] == [k for k in keys[:6] if k != p["memory_key"]][:5]
+            assert p["same_text_total"] == _ONE_TEXT_KEYS - 1
+            assert _reasons(p)[-1] == "same_text_pending"
+    ch_client.command("SYSTEM FLUSH LOGS query_log")
+    compared = ch_client.query(
+        "SELECT count() FROM system.query_log WHERE type = 'QueryFinish'"
+        " AND position(log_comment, {rid:String}) > 0"
+        " AND position(query, {needle:String}) > 0",
+        parameters={"rid": requests[-1], "needle": "groupArraySorted"},
+    ).result_rows
+    assert compared == [(1,)], "one call compares its page's hashes in one statement"
+    p95 = sorted(took)[math.ceil(len(took) * 0.95) - 1]
+    budget = OP_BUDGETS_P99_MS["memory.proposals"] * settings.latency_budget_multiplier / 1000
+    print(
+        f"\nmemory.proposals, a page of 500 of {_ONE_TEXT_KEYS} proposals of one text,"
+        f" {_STRESS_READS} calls: p50 {sorted(took)[len(took) // 2] * 1000:.0f} ms,"
+        f" p95 {p95 * 1000:.0f} ms, budget {budget * 1000:.0f} ms"
     )
     assert p95 <= budget, (
         f"a page of 500 took {p95 * 1000:.0f} ms at p95, budget {budget * 1000:.0f} ms"

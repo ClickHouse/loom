@@ -113,8 +113,11 @@ is checked, on every boot, for `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`,
 `loom.*`, with boot migrations on or off: besides the migrations, it sets retention TTLs,
 compacts and rebuilds provider tables. Without `SYSTEM REFRESH VIEW` on `loom.*` it boots
 with a warning: purged code stays in the refreshable views until their next scheduled
-refresh. `GRANT CURRENT GRANTS ON loom.*` from an admin covers all of them. The process
-that migrates also needs `CREATE DATABASE`, `CREATE TABLE`, `CREATE VIEW`, `INSERT` and
+refresh, and user erasures, whose `agent_events.scrub` step waits on the spend rollup's
+refresh, are abandoned until an admin grants it; request them again after
+([cost budgets](../architecture/cost-budgets.md#erasure)).
+`GRANT CURRENT GRANTS ON loom.*` from an admin covers all of them. The process that
+migrates also needs `CREATE DATABASE`, `CREATE TABLE`, `CREATE VIEW`, `INSERT` and
 `SELECT` on `loom_telemetry.*` (`GRANT CURRENT GRANTS ON loom_telemetry.*`), the database
 of the request SLI rollup. Only the replica-version and system-table reads and the
 `loom_telemetry` grants, which only migrations need, relax while nothing is pending or
@@ -842,7 +845,7 @@ search abstains.
 | `LOOM_MEMORY_SEARCH_TRUST_WEIGHT`             | `0.0`                                                                     | Weight of provenance (`source_class`, `verified`) in ranking; `0` is off.                                                                                                                                                                                                                                                     |
 | `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | `true`                                                                    | Keeps unattested `external` rows out of `memory.ask` synthesis; they still appear as hits.                                                                                                                                                                                                                                    |
 | `LOOM_ENTITY_EXTRACT_ENABLED`                 | `true`                                                                    | Background LLM entity tagging. Turn it off to save LLM spend on a quiet instance.                                                                                                                                                                                                                                             |
-| `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`                                                                     | Per-namespace rolling 24-hour LLM spend cap; `0` disables. A namespace overrides it with `daily_cost_cap_usd`.                                                                                                                                                                                                                |
+| `LOOM_DEFAULT_DAILY_COST_CAP_USD`             | `1.0`                                                                     | Per-namespace LLM spend cap over the current hour and the 24 before it; `0` disables. A namespace overrides it with `daily_cost_cap_usd`.                                                                                                                                                                                     |
 
 The fallback gates apply when adaptive thresholds are off or the embedder is a fake. If
 you pin `LOOM_ADAPTIVE_THRESHOLDS=false`, re-bench them after every embedder change.

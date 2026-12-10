@@ -185,6 +185,18 @@ def _source(row: Mapping[str, Any]) -> list[str]:
     return [f"  source          {named} ({_line(state) if state else 'not checked'}){stamped}"]
 
 
+def _same_text(row: Mapping[str, Any]) -> list[str]:
+    """The line for the other keys whose pending proposal holds the same text, with
+    their total when the server counted more than it listed. No line for a row with
+    none, and for an answer without the field."""
+    total = row.get("same_text_total") or 0
+    if not isinstance(total, int) or total <= 0:
+        return []
+    keys = [_line(key) for key in row.get("same_text_keys") or []]
+    more = f" ({total} keys)" if total > len(keys) else ""
+    return [f"  same text       also proposed under {', '.join(keys)}{more}"]
+
+
 def _source_mark(row: Mapping[str, Any]) -> str:
     """`unavailable` for a proposal whose stated source cannot be read, else `-`."""
     return "unavailable" if _mapping(row.get("source")).get("state") == "unavailable" else "-"
@@ -312,9 +324,10 @@ def render_list(answer: Mapping[str, Any]) -> str:
 
 
 def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
-    """One proposal: who proposed it and when, the source its writer stated, its graded
-    runs, the server's advice, citation check, contradictions and checks, and the hash
-    of this read, then the value whole. A value that is not text is printed as JSON."""
+    """One proposal: who proposed it and when, the source its writer stated, the other
+    keys that hold its text, its graded runs, the server's advice, citation check,
+    contradictions and checks, and the hash of this read, then the value whole. A value
+    that is not text is printed as JSON."""
     value = read.get("value")
     text = value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=False)
     head = [
@@ -322,6 +335,7 @@ def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
         f"  proposer        {_line(row.get('actor') or '-')}",
         f"  proposed        {_line(row.get('created_at'))} ({_age(row.get('created_at'))} ago)",
         *_source(row),
+        *_same_text(row),
         f"  graded runs     {_graded(row)}",
         *_evidence(row, read.get("namespace")),
         f"  content_sha256  {_line(read.get('content_sha256') or '-')}",

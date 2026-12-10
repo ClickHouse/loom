@@ -846,6 +846,10 @@ ClickHouse retrieves and ranks; Postgres says what is current
   carries the identity and version it was read at. Its precedent fast path, which would
   answer before retrieval from ClickHouse's write marks, is off; a precedent is reused
   only against the checked pool.
+- **Duplicates.** Whether a fact hit is a `duplicate`, and which canonical it names, is read
+  from its key's head before the window is cut, so a duplicate verdict is hidden from its
+  commit on. The canonical that takes the duplicate's slot is read from ClickHouse, and
+  validation judges it against its own head.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A parked page is checked the
@@ -949,6 +953,14 @@ are `ReplacingMergeTree(version)` and every row keeps its revision's version, so
 collapses into the first and a late one never outranks a newer write. Only the current
 token's holder clears a target, so an overtaken publisher cannot mark a newer claim's
 work done.
+
+The worker's rate is bounded before anything is sent: a pass claims at most
+`LOOM_PG_DELIVERY_BATCH_ROWS` and the next starts `LOOM_PG_DELIVERY_INTERVAL_SECONDS` after
+it, so it publishes at most batch / (pass seconds + interval) revisions a second, 250 at the
+defaults for a pass that took no time. Over a backlog spread over many namespaces, as a
+cell's is after an outage, a pass publishes a namespace at a time and stops starting them a
+lease into it, so the time one namespace's publish takes sets the rate
+([delivery drain rate](../benchmarks/results.md#delivery-drain-rate)).
 
 ### Only durable revisions are published
 
@@ -1959,3 +1971,14 @@ synchronous standby, the fake embedder, concurrency 5, 30 s per op
 | Parts                     | new parts of `loom.memory` and `loom.memory_embeddings` while `memory.set` runs: at most 1000 / `LOOM_PG_PUBLISH_INTERVAL_MS` a second each, per serving process and month of `created_at` written |
 | `memory.search` latency   | p99 at most 1.15 × the control's                                                                                                                                                                   |
 | Errors                    | no 5xx but explicit overload answers                                                                                                                                                               |
+| Delivery drain rate       | revisions `pg_delivery` publishes a second: below 116 fails; 116 to 347 passes below peak, recording (347 − rate) × 3,600, the backlog a peak hour adds; 347 or more keeps up at peak              |
+
+The delivery drain rate is read over 20,000 new keys' deliveries interleaved over 500
+namespaces, so each claim batch spans 500 namespaces, from the worker's first pass until
+nothing is owed (no delivery a search waits for and no audit outbox row), the waits between
+passes included, at the default `LOOM_PG_DELIVERY_*` settings on this release's publish
+path, with the harness alone on stores it does not saturate ([how it is
+measured](../benchmarks/results.md#delivery-drain-rate)). It is a drain, not an op mix: the
+concurrency and time per op do not apply, and it has no control, since its thresholds are
+absolute. They are a cell's write rate: a billion requests a day, a fifth of them writes,
+over 20 cells is 116 a second, and 347 at a peak of three times that.

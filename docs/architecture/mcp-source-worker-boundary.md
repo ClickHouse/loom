@@ -468,6 +468,13 @@ A connection the worker wrote is linked to a Loom account by an
 needs a grant like any other. The worker serves the two routes only to a holder of the
 issuer's grant key; no Loom operation calls them.
 
+The worker refreshes a token that is about to expire at the profile's reviewed token
+endpoint when a read loads it. A refresh rewrites the token record alone: the binding
+record is not written, so the connection's generation, the Loom account and its sources
+with their stored copies stay as they are, and Loom takes no part in it. A refresh the
+authorization server refuses ends the token: the account reads `reconnect` until the
+person authorizes again.
+
 ## Source registration
 
 Two experimental operations let a collection writer register a live source on their own

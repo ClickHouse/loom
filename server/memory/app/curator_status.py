@@ -309,11 +309,11 @@ async def _running(org: str, ns: str) -> _Running:
 
 
 async def _budget(org: str, ns: str) -> CuratorBudget:
-    """The namespace's daily cost cap and its spend of the last 24 hours, with the
-    curator's share of each: the read the cap gates make (`budget_snapshot`), for the
-    operation the model step's calls are recorded under. The spend is read for a
-    namespace with no cap too. A cap or a spend that cannot be read says so, in the
-    section and in `degraded`, and shows no figure."""
+    """The namespace's daily cost cap and its spend over the current hour and the 24
+    before it, with the curator's share of each: the read the cap gates make
+    (`budget_snapshot`), for the operation the model step's calls are recorded under.
+    The spend is read for a namespace with no cap too. A cap or a spend that cannot be
+    read says so, in the section and in `degraded`, and shows no figure."""
     try:
         snapshot = await budget_snapshot(org, ns, operation=gates.OPERATION, read_uncapped=True)
     except Exception as e:  # noqa: BLE001 — an unread budget is said, never shown as nothing spent

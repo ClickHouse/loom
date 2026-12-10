@@ -819,6 +819,17 @@ settings:
   # [restart]
   # tenancy_mode_cache_s: 5.0
 
+  # Make this cell's org registry required: once every live process runs its gate and
+  # the router's org directory holds every org placed here, an org with no registry row
+  # answers 404 ORG_NOT_FOUND. Needs LOOM_CELL; never undone once set on the cell.
+  # [live]
+  # org_registry_required: false
+
+  # Comma-separated org names, beside the built-in list (www, api, admin, ...) and the
+  # cells' own host labels, that only a platform admin's org.create may take; read by
+  # the router. "" = the built-in list alone. [live]
+  # org_reserved_names: ""
+
   # Placement calls one cell may make in a minute, and apart from them its placement
   # reads, counted by each router replica. [restart]
   # router_placements_per_minute: 60
@@ -4394,7 +4405,7 @@ settings:
   # = cosine only. [live]
   # memory_ask_recency_weight: 0.2
 
-  # Fraction of the namespace's 24 h cost cap at which the cascade routes every ask
+  # Fraction of the namespace's daily cost cap at which the cascade routes every ask
   # cheap, with no escalation. 0 = off. [live]
   # memory_ask_synth_budget_cheap_ratio: 0.7
 
@@ -4766,10 +4777,9 @@ settings:
   # normal ones. [live]
   # memory_search_fanout_max_namespaces: 32
 
-  # Seconds memory.search's reranker endpoint (a named endpoint of
-  # rerank_endpoints_json, or builtin:cohere) may take to answer; past it the search
-  # keeps its input order and says so in `degraded`. builtin:openai is an LLM call and
-  # waits llm_request_timeout_s. [live]
+  # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
+  # builtin:cohere or builtin:openai) may take to answer, connect included; past it the
+  # search keeps its input order and says so in `degraded`. [live]
   # memory_search_rerank_timeout_s: 8.0
 
   # Places a search hit moves down within the served results when its linked code
@@ -4930,11 +4940,13 @@ settings:
   # [live]
   # memory_search_floor_mode: "readmit"
 
-  # Per-attempt bound (seconds) on the query embedding; after the retries the search
-  # answers 503 EMBED_TIMEOUT. 0 = unbounded. [live]
+  # Per-attempt bound (seconds) on every embed a search makes. After the retries the
+  # query embed answers 503 EMBED_TIMEOUT, a side leg's embed (sub-query, set-expansion
+  # phrase, date-difference operand) drops its leg, and an entity's embed drops that
+  # entity's boost. 0 = unbounded. [live]
   # memory_search_embed_bound_s: 2.5
 
-  # Retries of a query embedding after a timed-out first attempt, each bounded by
+  # Retries of a search's embed after a timed-out first attempt, each bounded by
   # `memory_search_embed_bound_s`. [live]
   # memory_search_embed_bound_retries: 1
 
@@ -5609,13 +5621,14 @@ settings:
   # traffic_class_registry_ttl_seconds: 300
 
   # Daily LLM spend cap per namespace, USD: the workers and request steps that check it
-  # skip or refuse their model work once the rolling 24 h cost reaches it. Overridden
-  # per namespace by loom.namespaces.daily_cost_cap_usd; 0.0 disables on both tiers.
-  # [restart]
+  # skip or refuse their model work once the cost of the current hour and the 24 before
+  # it reaches it. Overridden per namespace by loom.namespaces.daily_cost_cap_usd; 0.0
+  # disables on both tiers. [restart]
   # default_daily_cost_cap_usd: 1.0
 
-  # Separate rolling-24h cap per named user_id within a namespace, USD; 0 disables it. A
-  # namespace's daily_user_cost_cap_usd overrides this default when positive. [live]
+  # Separate daily cap per named user_id within a namespace, over the same hours, USD; 0
+  # disables it. A namespace's daily_user_cost_cap_usd overrides this default when
+  # positive. [live]
   # default_daily_user_cost_cap_usd: 0.0
 
   # Fraction of a cap that warns its namespace's configured inbox on the next check.

@@ -111,16 +111,16 @@ class CollectionBudgetSetInput(BaseModel):
         ge=0,
         le=1_000_000,
         allow_inf_nan=False,
-        description="Collection cap in USD per rolling 24 hours, at most 1,000,000; "
-        "0 inherits the server default, omit keeps it, null is refused.",
+        description="Collection cap in USD over the current hour and the 24 before it, at "
+        "most 1,000,000; 0 inherits the server default, omit keeps it, null is refused.",
     )
     daily_user_cost_cap_usd: float | None = Field(
         default=None,
         ge=0,
         le=1_000_000,
         allow_inf_nan=False,
-        description="Named-user cap in USD per rolling 24 hours, at most 1,000,000; "
-        "0 inherits the server default, omit keeps it, null is refused.",
+        description="Named-user cap in USD over the current hour and the 24 before it, at "
+        "most 1,000,000; 0 inherits the server default, omit keeps it, null is refused.",
     )
     budget_alert_inbox: str | None = Field(
         default=None,
