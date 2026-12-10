@@ -67,9 +67,9 @@ def _a_later_second(pair: _Run) -> None:
     wait_until(later, max_wait=10, description="a second after the newest write")
 
 
-def _hand_copy(pair: _Run, key: str, text: str, target_agent: str = "-", **source: Any) -> None:
+def _hand_copy(pair: _Run, key: str, text: str, target_agent: str = "-") -> None:
     """A source memory the rule does not select, copied into the destination by hand."""
-    pair.write(key, text, tags=[], **source)
+    pair.write(key, text, tags=[])
     body = {"from_org": pair.org, "from_namespace": pair.source, "to_namespace": pair.team}
     ok(
         pair.base,
@@ -79,8 +79,8 @@ def _hand_copy(pair: _Run, key: str, text: str, target_agent: str = "-", **sourc
     )
 
 
-def _at(pair: _Run, key: str, agent: str = "-") -> dict[str, Any]:
-    return {**pair.scope, "agent": agent, "memory_key": key}
+def _at(pair: _Run, key: str) -> dict[str, Any]:
+    return {**pair.scope, "agent": "-", "memory_key": key}
 
 
 def test_the_documented_query_counts_a_removed_hand_copy_and_a_removed_rule_copy(
