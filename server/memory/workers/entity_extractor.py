@@ -209,6 +209,14 @@ class _QueuedSlice:
 _queued: _QueuedSlice | None = None
 
 
+def _swap_queued(new: _QueuedSlice | None) -> _QueuedSlice | None:
+    """Make `new` the queued slice; returns the one it replaces. Apart from `_fill_backlog`
+    because a function that reads a LIVE setting may not assign a global."""
+    global _queued
+    old, _queued = _queued, new
+    return old
+
+
 def _read_slice_again(row: dict[str, Any] | None = None) -> None:
     """Have the queued slice read again: `row`, one of the keys this pass took from it, was
     left for another attempt; with no row, a read of its keys failed. A fresh row from
@@ -302,8 +310,7 @@ async def _fill_backlog(cfg: EntityExtractorConfig, off: frozenset[str]) -> None
     once."""
     import server.memory.store as memory_repo
 
-    global _queued
-    queued, _queued = _queued, None
+    queued = _swap_queued(None)
     step = None
     reads = 1
     if queued is not None:
@@ -331,7 +338,7 @@ async def _fill_backlog(cfg: EntityExtractorConfig, off: frozenset[str]) -> None
         await _walk.finish(step, stopped_at=stopped_at)
         return
     _backlog_keys.extend(interleave_by_namespace(keys))
-    _queued = _QueuedSlice(step, stopped_at, reads)
+    _swap_queued(_QueuedSlice(step, stopped_at, reads))
 
 
 async def run_pass(
