@@ -48,8 +48,8 @@ _SLOT = struct.Struct("<Qdd")  # key hash, tokens, last refill
 SLOT_STRIDE = 32
 PROBE_WINDOW = 64
 MIN_SLOTS = 64
-# The per-process memo's bound, the in-process limiter's MAX_BUCKETS: a large table costs
-# no more Python memory per process than per-process buckets do.
+# The per-process memo's bound, the in-process limiter's MAX_BUCKETS.
+# not a setting: it bounds Python memory per process; no caller's limit depends on it
 MAX_MEMO = 10_000
 
 
