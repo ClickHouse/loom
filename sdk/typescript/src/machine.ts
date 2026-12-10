@@ -182,16 +182,25 @@ export class MachineLogin implements TokenProvider {
     return [body.access_token, this.#now() + (Number.isFinite(expiresIn) ? expiresIn : 3600) * 1000];
   }
 
-  /** The token endpoint the server names itself by, which a bot reaching it by another URL must still sign for. */
+  /** The token endpoint the server names itself by, which a bot reaching it by another URL must
+   *  still sign for. An org host's 404 names the issuer to sign for instead. */
   async #assertionAudience(): Promise<string> {
     if (!this.#tokenEndpoint) {
+      const what = `bot ${this.clientId}: server metadata`;
       const res = await this.#get(`${this.baseUrl}/.well-known/oauth-authorization-server`, {
         headers: { Accept: "application/json" },
       });
-      if (!res.ok) throw answerError(`bot ${this.clientId}: server metadata`, res.status);
-      const meta = await bodyObject(res, `bot ${this.clientId}: server metadata`);
-      if (typeof meta.token_endpoint !== "string") throw new AuthError("server metadata names no token_endpoint");
-      this.#tokenEndpoint = meta.token_endpoint;
+      // An org host hands sign-in to the deployment's own host, whose token endpoint is the
+      // one a bot signs for; it still takes the grant itself.
+      const own = res.status === 404 ? (await bodyObject(res, what)).authorization_server : undefined;
+      if (typeof own === "string" && own) {
+        this.#tokenEndpoint = `${trimTrailingSlashes(own)}/oauth/token`;
+      } else {
+        if (!res.ok) throw answerError(what, res.status);
+        const meta = await bodyObject(res, what);
+        if (typeof meta.token_endpoint !== "string") throw new AuthError("server metadata names no token_endpoint");
+        this.#tokenEndpoint = meta.token_endpoint;
+      }
     }
     return this.#tokenEndpoint;
   }
