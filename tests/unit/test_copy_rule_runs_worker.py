@@ -20,7 +20,10 @@ from server.settings import settings
 from server.workers import pass_context
 
 ORG, TEAM = "acme", "team"
+# The pass's bound of runs in these tests, set by the `world` fixture.
+MAX_RUNS = 10
 RAN = UnattendedRun("recorded", outcome="ran")
+WAITING = UnattendedRun("recorded", outcome="waiting", reason="deferred")
 FAILED = UnattendedRun("recorded", outcome="failed", reason="error")
 REFUSED = UnattendedRun("recorded", outcome="refused", reason="conditions_unreadable")
 RAISES = RuntimeError("the claim was lost")
@@ -36,10 +39,6 @@ IDLE = {
     "stopped_at": "",
     "still_due": 0,
 }
-
-
-def _max_runs() -> int:
-    return settings.copy_rule_runs_max_runs_per_pass
 
 
 class _World:
@@ -90,6 +89,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     # The pass's own clock, not the process's: the event loop reads the real one.
     monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: w.clock))
     monkeypatch.setattr(settings, "copy_rule_runs_enabled", True)
+    monkeypatch.setattr(settings, "copy_rule_runs_max_runs_per_pass", MAX_RUNS)
     return w
 
 
@@ -128,7 +128,7 @@ async def test_a_pass_counts_each_run_by_what_it_recorded(world: _World) -> None
         "retries": 1,
     }
     assert [run["rule_id"] for run in world.ran] == world.due
-    assert world.limits == [_max_runs() + 1]
+    assert world.limits == [MAX_RUNS + 1]
     assert world.fleet == [COPY_RULE_RUNS_MIGRATION]
 
 
@@ -161,23 +161,23 @@ async def test_a_pass_that_is_turned_off_or_waits_for_the_rollout_reads_no_rule(
 
 
 async def test_a_pass_stops_at_its_bound_of_runs_and_says_work_was_left(world: _World) -> None:
-    world.due = [f"rule-{n:03d}" for n in range(_max_runs() + 30)]
+    world.due = [f"rule-{n:03d}" for n in range(MAX_RUNS + 30)]
     done = await worker.run_pass()
     assert done == {
         **IDLE,
-        "rules": _max_runs(),
-        "runs": _max_runs(),
-        "ran": _max_runs(),
+        "rules": MAX_RUNS,
+        "runs": MAX_RUNS,
+        "ran": MAX_RUNS,
         "stopped_at": "runs",
         "still_due": 1,
     }
-    assert [run["rule_id"] for run in world.ran] == world.due[: _max_runs()]
+    assert [run["rule_id"] for run in world.ran] == world.due[:MAX_RUNS]
     assert world.behind == [{"despite_failures": True}]
     # Exactly the bound due: every one runs, nothing is left and the pass is not behind.
     del world.ran[:]
-    world.due = world.due[: _max_runs()]
+    world.due = world.due[:MAX_RUNS]
     done = await worker.run_pass()
-    assert (done["runs"], done["stopped_at"], done["still_due"]) == (_max_runs(), "", 0)
+    assert (done["runs"], done["stopped_at"], done["still_due"]) == (MAX_RUNS, "", 0)
     assert world.behind == [{"despite_failures": True}]
 
 
@@ -211,6 +211,10 @@ async def test_a_pass_starts_no_run_after_its_seconds(world: _World) -> None:
         pytest.param(
             lambda n, last: RAN if n == last else FAILED, True, False, id="failed_and_ran"
         ),
+        # A deferral comes out of the evaluation, so it is progress too.
+        pytest.param(
+            lambda n, last: WAITING if n == last else FAILED, True, False, id="failed_and_waiting"
+        ),
         # A store outage records `failed` runs: no pass every minute against it.
         pytest.param(lambda n, last: FAILED, False, False, id="all_failed"),
         pytest.param(
@@ -226,8 +230,8 @@ async def test_a_pass_stopped_at_its_bound_is_behind_only_when_it_moved_work(
 ) -> None:
     """A pass that left due rules is behind when a run reached the evaluation (`ran` or
     `waiting`) or every recorded run was refused, even when another run raised."""
-    world.due = [f"rule-{n:03d}" for n in range(_max_runs() + 5)]
-    world.answers = {rule: answer(n, _max_runs() - 1) for n, rule in enumerate(world.due)}
+    world.due = [f"rule-{n:03d}" for n in range(MAX_RUNS + 5)]
+    world.answers = {rule: answer(n, MAX_RUNS - 1) for n, rule in enumerate(world.due)}
     done = await worker.run_pass()
     assert (done["stopped_at"], done["still_due"]) == ("runs", 1)
     assert world.behind == ([{"despite_failures": True}] if behind else [])

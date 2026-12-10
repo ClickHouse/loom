@@ -48,16 +48,9 @@ async def run_pass() -> dict[str, Any]:
         done = rec.outcome = await _pass()
         if not done.get("runs"):
             pass_context.mark_idle()
-        # Work was left and the pass moved it: a run reached the evaluation (`ran` or
-        # `waiting`), or every recorded run was refused and none failed. The next pass
-        # comes soon, even when another rule's run raised. Most refusals are decided
-        # before live memory is read (the stored conditions, the owner's standing), so
-        # they are recorded while that store is down: failed runs beside refusals wait
-        # the interval, and a store that is down is not retried every minute.
-        elif done.get("stopped_at") and (
-            done.get("ran", 0) + done.get("waiting", 0) > 0
-            or (done.get("runs", 0) > 0 and done.get("failed", 0) == 0)
-        ):
+        # A down store records failed runs and the refusals decided before live memory
+        # is read, so refusals count as progress only when no run failed.
+        elif done["stopped_at"] and (done["ran"] + done["waiting"] or not done["failed"]):
             pass_context.mark_behind(despite_failures=True)
     return done
 
