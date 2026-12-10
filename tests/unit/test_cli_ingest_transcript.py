@@ -20,6 +20,9 @@ from server.cli import shell
 
 
 class _Resp:
+    def __init__(self, payload: dict[str, Any] | None = None) -> None:
+        self._payload = payload or {}
+
     def __enter__(self) -> _Resp:
         return self
 
@@ -27,7 +30,7 @@ class _Resp:
         return None
 
     def read(self) -> bytes:
-        return b"{}"
+        return json.dumps(self._payload).encode()
 
 
 class _Server:
@@ -37,6 +40,8 @@ class _Server:
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
 
     def urlopen(self, req: Any, timeout: float = 0) -> _Resp:
+        if req.full_url.endswith("/v1/ops.capabilities"):
+            return _Resp({"ops": [{"name": "conversation.import"}]})
         body = json.loads(req.data)
         self.rows.setdefault((body["thread_id"], body["msg_id"]), body)
         return _Resp()
@@ -493,7 +498,10 @@ def test_jsonl_file_ingest_is_an_import_that_counts_only_stored_turns(
             return json.dumps(self._payload).encode()
 
     def urlopen(req: Any, timeout: float = 0) -> _Answer:
-        ops.append(req.full_url.rsplit("/v1/", 1)[1])
+        op = req.full_url.rsplit("/v1/", 1)[1]
+        if op == "ops.capabilities":
+            return _Answer({"ops": [{"name": "conversation.import"}]})
+        ops.append(op)
         body = json.loads(req.data)
         bodies.append(body)
         key = (body["thread_id"], body["msg_id"])

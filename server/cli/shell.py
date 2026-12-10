@@ -781,7 +781,7 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
     nor extracted; a window with no other turn to write is left out whole, so no
     run queues it.
     """
-    from server.cli._local_sessions import extraction_windows, window_messages
+    from server.cli._local_sessions import can_carry, extraction_windows, window_messages
     from server.cli._transcript_exports import redact_head
 
     code, sess, state = _session_to_import(run, file)
@@ -837,12 +837,14 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
         if mine(window) and not window_messages(mine(window), redact):
             if n == len(windows):
                 break  # too little yet: it waits, unwritten, for the turns that follow
-            carry = window
-            continue
+            if can_carry(mine(window)):
+                carry = window
+                continue
         *head, last = fresh
         code = write(head)
         if code != 0 or run.tally.logging_disabled:
             return code
+        state.own.update(t.msg_id for t in head)  # a carried window does not send them again
         msgs = window_messages(mine(window), redact)  # after the write: it may refuse turns
         if msgs:
             code = _queue_window(run, file, msgs)
@@ -852,8 +854,9 @@ def _ingest_one_local_session(run: _LocalRun, file: SessionFile) -> int:
             # The server refused turns of it: too little is left, so it is not marked.
             if n == len(windows):
                 break
-            carry = window
-            continue
+            if can_carry(mine(window)):
+                carry = window
+                continue
         code = write([last], {_WINDOW_END: window[-1].msg_id})
         if code != 0 or run.tally.logging_disabled:
             return code
@@ -1058,6 +1061,9 @@ def _import_session_file(
         ],
         None,
     )
+    cap_code = _check_export_append_support(base, headers)
+    if cap_code != 0:
+        return cap_code
     tally = _ImportTally()
     code = _import_turns(
         stamped,

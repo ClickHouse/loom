@@ -1168,6 +1168,38 @@ def test_a_window_left_too_little_by_another_agents_batch_joins_the_next(
     assert len(server.extracts) == 1
 
 
+def test_windows_too_big_to_carry_are_marked_not_chained(
+    tmp_path: Path, server: _FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Three windows of assistant turns only have no prompt to extract from and are too
+    big to join one another (a request holds 400 messages): the first two are stored and
+    marked, the closing one waits as any too-little closing window does, nothing is
+    queued, and a rerun writes nothing."""
+    start = datetime(2026, 10, 1, tzinfo=UTC)
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "-tmp-my-app" / "sess-long.jsonl",
+        [
+            {
+                "type": "assistant",
+                "sessionId": "sess-long",
+                "cwd": "/tmp/my-app",
+                "uuid": f"t{i:03d}",
+                "timestamp": (start + timedelta(seconds=i)).isoformat(),
+                "message": {"content": f"step {i} of the run, working through the cache code"},
+            }
+            for i in range(600)
+        ],
+    )
+    assert _run(monkeypatch, "--yes") == 0
+    assert server.extracts == []
+    assert len(server.stored["ingest-cli"]) == 400
+    imports = len(server.imports)
+
+    assert _run(monkeypatch, "--yes") == 0
+    assert len(server.imports) == imports
+    assert server.extracts == []
+
+
 def test_a_wildcard_agent_is_refused(
     tmp_path: Path,
     server: _FakeServer,

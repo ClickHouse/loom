@@ -563,6 +563,15 @@ def extraction_windows(
     return windows
 
 
+def can_carry(window: Sequence[ExportTurn]) -> bool:
+    """Whether a window left too little to extract may join the next one: only a small
+    one, so the two together stay within one request (up to 1.5 times the window)."""
+    return (
+        len(window) <= _WINDOW_TURNS // 2
+        and sum(len(t.content) for t in window) <= _WINDOW_CHARS // 2
+    )
+
+
 def window_messages(
     window: Sequence[ExportTurn], redact_fn: Callable[[str, int], str] | None = None
 ) -> list[dict[str, str]]:

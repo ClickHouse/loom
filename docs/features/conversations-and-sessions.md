@@ -287,7 +287,8 @@ rewound fork stay out. The command names the matched projects and asks before se
   carrying the window's end in its metadata, and a rerun resumes after the newest
   mark: a window whose queueing failed is queued again, a finished session queues
   nothing, and turns a session gained after its import are queued in new windows. A
-  window left with too little to extract joins the next window; the closing window, and
+  window of at most half a window's size left with too little to extract joins the next
+  window; the closing window, and
   a closing prompt with no reply yet, are not written, so a later run stores and
   extracts them with the turns that follow.
 - Each session goes into its own thread, the id the plugins log it under, so
