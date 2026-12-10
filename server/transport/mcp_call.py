@@ -11,6 +11,8 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -22,7 +24,7 @@ from server.code.api.models_symbol import CodeSymbolInput
 from server.code.app.common import schedule_code_trace_validation_failure
 from server.code.app.repo_scope import session_repo_tag
 from server.code.domain.scope import apply_code_scope, current_code_scope
-from server.core import admission, llm_free, request_work
+from server.core import llm_free, ratelimit, request_work, tenant_slots
 from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
@@ -131,13 +133,12 @@ async def _ratelimit_retry_once(
     wait = float(rl.retry_after_s or 0.0)
     if wait <= 0 or wait > float(_settings.mcp_ratelimit_retry_max_wait_s):
         return rl
-    # Sleep in the held pool when it has room, so sleeping calls do not fill the request
-    # pool, and run the handler back in the request pool.
-    running = admission.current()
-    moved = running is not None and running.hold()
+    # Sleep in the held pools when they have room, the process's and the org's, so
+    # sleeping calls fill neither request pool, and run the handler back in them.
+    moved = tenant_slots.to_held()
     await asyncio.sleep(wait)
-    if moved and running is not None:
-        running.unhold()
+    if moved:
+        tenant_slots.to_request()
     return gates.rate_limit(op, auth, target, traffic_class)
 
 
@@ -373,13 +374,14 @@ async def _call_tool(
 ) -> dict[str, Any]:
     """One MCP `tools/call`, in phases (each below this function, in order):
     resolve the tool → session-content admission → bind the caller's identity →
-    stamp the session run's id → argument refusal + validation → authorization → admission (traffic
-    class, policy, rate limit) → the session run begins → stamp admitted trace
-    identity → idempotency replay (only for an admitted caller) → capture consent
-    (so a replay skips its lookup) → the handler → success telemetry → the
-    response. Every phase that can end the call returns its response and this
-    function returns it at once, so no gate runs after a refusal and none runs
-    after the handler."""
+    stamp the session run's id → argument refusal + validation → authorization →
+    admission (traffic class, namespace rate tier, audit row and registration, read
+    scope, policy) → the session run begins → stamp admitted trace identity →
+    idempotency replay (only for an admitted caller) → capture consent (so a replay
+    skips its lookup) → the handler → success telemetry → the response. The early rate
+    charge and the org's in-flight slot come before all of these (`mcp._charged_call`).
+    Every phase that can end the call returns its response and this function returns it
+    at once, so no gate runs after a refusal and none runs after the handler."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -437,7 +439,7 @@ async def _call_tool(
     if isinstance(validated, dict):
         return validated  # misspelled-argument refusal, or VALIDATION_FAILED
     input_obj = validated
-    admission.hold_long_poll(op, input_obj)
+    tenant_slots.hold_long_poll(op, input_obj)
 
     target = await _authorize_call(req_id, op, input_obj, arguments, auth, request_id)
     if isinstance(target, dict):
@@ -464,7 +466,7 @@ async def _call_tool(
     )
     refused = await _admission_refusal(call)
     if refused is not None:
-        return refused  # POLICY_FORBIDDEN, AUTH_INSUFFICIENT (read scope) or RATE_LIMITED
+        return refused  # RATE_LIMITED, AUTH_INSUFFICIENT (read scope) or POLICY_FORBIDDEN
 
     await _bind_session_run(op, defaults, mcp_session_id, run_caller)
     # Names the user a scoped read binds, and a stamped run its handler can read.
@@ -502,7 +504,7 @@ async def _call_tool(
         start = time.perf_counter()
         try:
             with (
-                gates.tenant_slot(auth, target),
+                _handler_slot(auth, target),
                 llm_free.serving(op),
                 hint_naming(toolset, schema_profile) as namer,
             ):
@@ -532,6 +534,16 @@ async def _call_tool(
         return await _success_response(
             call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint, toolset=toolset
         )
+
+
+@contextmanager
+def _handler_slot(auth: Any, target: Any) -> Iterator[None]:
+    """The handler runs, so the early charge is spent. The org's slot was taken with that
+    charge (`mcp._charged_call`); a wildcard-org token's is its target org's, known once
+    authorized."""
+    with nullcontext() if ratelimit.caller_org(auth) else gates.tenant_slot(auth, target):
+        ratelimit.keep_charge()
+        yield
 
 
 async def _session_content_refusal(req_id: Any, op: Operation, auth: Any) -> dict[str, Any] | None:
@@ -979,6 +991,7 @@ async def _idempotency_gate(
         # The lookup that answered it, as a handler's run is timed.
         elapsed_ms = int((time.perf_counter() - start) * 1000)
         request_work.mark_replayed()  # no handler ran: the usage meter bills it once
+        ratelimit.keep_charge()  # a stored answer replayed spends the early charge
         _emit_mcp_event(
             op.name, arguments, elapsed_ms, success=True, error_code="", request_id=request_id
         )
@@ -1099,8 +1112,9 @@ async def _authorize_call(
     request_id: str,
 ) -> gates.Target | dict[str, Any]:
     """Phase 5 of `_call_tool`: the shared authorization target and gate
-    (server/transport/gates.py) — role / namespace check, restricted-access
-    audit, first-write registration. Returns the target, or the refusal
+    (server/transport/gates.py), the role / namespace check; what an admitted call
+    leaves comes after the namespace rate tier (`_admission_refusal`). Returns the
+    target, or the refusal
     response: AUTH_INSUFFICIENT (a code/tracker index says how to get in),
     IDENTITY_INCOMPLETE, WRONG_CELL, ORG_SUSPENDED or ORG_NOT_FOUND. Any other error
     propagates, a LoomServerError ledgered first."""
@@ -1187,18 +1201,23 @@ class _AdmittedCall:
 
 
 async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
-    """Phase 6 of `_call_tool`: the traffic class, the read scope (which may
-    rewrite `call.input_obj`), the history policy gate, then the rate
-    limiter — HTTP's order after authorization. Returns the refusal
-    response, or None to run the handler. The classifier and the limiter
-    FAIL OPEN (gates); the policy gate turns only PolicyForbiddenError, and
-    the read-scope gate only AuthInsufficientError and
+    """Phase 6 of `_call_tool`: the traffic class, the namespace rate tier, what an
+    admitted call leaves (`gates.admitted`), the read scope (which may rewrite
+    `call.input_obj`), then the history policy gate — HTTP's order after
+    authorization. Returns the refusal response, or None to run the handler. The
+    classifier and the limiter FAIL OPEN (gates); the policy gate turns only
+    PolicyForbiddenError, and the read-scope gate only AuthInsufficientError and
     IdentityIncompleteError, into a refusal."""
     req_id, op, input_obj, arguments = call.req_id, call.op, call.input_obj, call.arguments
     auth, request_id, target = call.auth, call.request_id, call.target
     # Published for the ClickHouse settings composer, the ask handler's tier
     # policy and the ledger row; keys the limiter below.
     traffic_class, _source = await gates.traffic_class(op, auth, target, arguments)
+    refused = await _namespace_tier_refusal(call, traffic_class)
+    if refused is not None:
+        return refused
+    # A call the namespace tier refused leaves no audit row and registers nothing.
+    await gates.admitted(op, auth, target, transport="mcp")
 
     # Read scope first, as HTTP: the policy never evaluates a rule for a user the
     # token is not pinned to, and it sees the pinned input.
@@ -1228,6 +1247,14 @@ async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
                 "structuredContent": e.to_detail(),
             },
         )
+    return None
+
+
+async def _namespace_tier_refusal(call: _AdmittedCall, traffic_class: str) -> dict[str, Any] | None:
+    """The namespace rate tier (`gates.rate_limit`), with one bounded wait; the refusal
+    response, or None."""
+    req_id, op, arguments = call.req_id, call.op, call.arguments
+    auth, request_id, target = call.auth, call.request_id, call.target
     rl = gates.rate_limit(op, auth, target, traffic_class)
     if rl is not None and not rl.allowed:
         # Wait out the hint once and re-check. The SDK honours Retry-After;

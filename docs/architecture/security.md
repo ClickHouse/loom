@@ -1442,9 +1442,11 @@ downloads everything else, PDF and SVG included.
 
 ## Rate limiting
 
-`server/core/ratelimit.py` keeps token buckets per (namespace, op class) and per (org, op
-class), plus an optional per-actor tier (`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket
-refuses, none is decremented.
+`server/core/ratelimit.py` keeps token buckets per (namespace, op class), per (org, op
+class) and per (org, credential, op class), plus an optional per-actor tier
+(`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket refuses, none is decremented. The org and
+credential buckets are drawn from the verified token before authorization reads anything,
+so a caller that earns only refusals still spends its own credential's budget.
 
 | Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                                                       |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

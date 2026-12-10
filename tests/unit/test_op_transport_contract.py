@@ -48,6 +48,7 @@ from pydantic import BaseModel
 import server.transport.mcp_call as mcp_call
 import server.transport.mcp_outcome as mcp_outcome
 from server.auth.jwt import AuthInfo, TokenError
+from server.core import ratelimit
 from server.operations.base import Operation, Role
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -294,10 +295,14 @@ def _patched_app(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
     monkeypatch.setattr(authz, "is_org_readable_code_namespace", _no)
     monkeypatch.setattr(authz, "_lookup_grant", _none)
     monkeypatch.setattr(member_writes, "is_member", _no)
-    monkeypatch.setattr("server.transport.gates._admitted", _none)
+    monkeypatch.setattr("server.transport.gates.admitted", _none)
     monkeypatch.setattr("server.auth.personal_namespace.ensure_personal_namespace_cached", _none)
     monkeypatch.setattr(access_refusal, "is_plane_op", lambda name: False)
     monkeypatch.setattr(gates, "rate_limit", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "server.transport.gates.charge_call",
+        lambda op_name, *a: ratelimit.CallerCharge(None, op_name, "", None),
+    )
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", NAMESPACE)

@@ -1,7 +1,11 @@
 """Each org's in-flight requests in this process, capped at its share of
-LOOM_TENANT_MAX_CONCURRENT_REQUESTS. The transports hold a slot around every op
-(`server.transport.gates.tenant_slot`); a route outside the op registry that does comparable
-work (an upload) holds one around its own.
+LOOM_TENANT_MAX_CONCURRENT_REQUESTS and never below LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS,
+and its held calls, capped at its share of LOOM_TENANT_MAX_CONCURRENT_HELD. The transports
+hold a slot from a call's early rate charge until it ends (`hold`); a route outside the op
+registry that does comparable work (an upload) holds one around its own. A slot is of the
+kind the request holds in the process pools (`server.core.admission`): a held call (a stream
+route, an assistant answer, a long-poll moved by `hold_long_poll`) counts against the held
+cap, so agents waiting on their inboxes never take their org's request slots.
 
 Each org's requests scanning memory vectors in this process, capped the same way at its
 share of LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS (`vector_scan`). A request holds one slot while
@@ -23,6 +27,7 @@ from __future__ import annotations
 import contextvars
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
 
 from server.core import admission
 from server.core.errors import RateLimitedError
@@ -30,6 +35,8 @@ from server.settings import settings
 
 # Requests each org has running in this process (org -> count).
 _IN_FLIGHT: dict[str, int] = {}
+# Held calls each org has running in this process (org -> count).
+_HELD: dict[str, int] = {}
 # Requests each org has scanning memory vectors in this process (org -> count).
 _VECTOR_SCANS: dict[str, int] = {}
 _SCANNING = "requests scanning memory vectors"
@@ -65,8 +72,18 @@ def _share(configured: int) -> int:
 
 
 def inflight_cap() -> int:
-    """This process's share of LOOM_TENANT_MAX_CONCURRENT_REQUESTS; 0 = no cap."""
-    return _share(int(settings.tenant_max_concurrent_requests))
+    """This process's share of LOOM_TENANT_MAX_CONCURRENT_REQUESTS, at least
+    LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS; 0 = no cap. The floor bounds only how many run
+    at once: the org and subject rate tiers bound their rate across the deployment."""
+    share = _share(int(settings.tenant_max_concurrent_requests))
+    return max(int(settings.tenant_min_in_flight_per_process), share) if share else 0
+
+
+def held_cap() -> int:
+    """This process's share of LOOM_TENANT_MAX_CONCURRENT_HELD; 0 = no cap. No floor above
+    one: each held call re-reads ClickHouse while it waits, so the count across the
+    deployment is what bounds an org's load on it."""
+    return _share(int(settings.tenant_max_concurrent_held))
 
 
 def vector_scan_cap() -> int:
@@ -92,6 +109,30 @@ def _give_back(slots: dict[str, int], org: str) -> None:
         del slots[org]
 
 
+def _take(slots: dict[str, int], org: str) -> None:
+    slots[org] = slots.get(org, 0) + 1
+
+
+class _Slot:
+    """The running request's tenant slot: its org and the counts it is in."""
+
+    __slots__ = ("counts", "org")
+
+    def __init__(self, org: str, counts: dict[str, int]) -> None:
+        self.org = org
+        self.counts = counts
+
+    def move(self, counts: dict[str, int]) -> None:
+        _take(counts, self.org)
+        _give_back(self.counts, self.org)
+        self.counts = counts
+
+
+_SLOT: contextvars.ContextVar[_Slot | None] = contextvars.ContextVar(
+    "loom_tenant_slot", default=None
+)
+
+
 @contextmanager
 def hold(org: str | None) -> Iterator[None]:
     """Hold one of `org`'s in-flight slots, released however the block ends, and start the
@@ -108,25 +149,84 @@ def hold(org: str | None) -> Iterator[None]:
         scans.admitted = running.admitted
     _REQUEST_SCANS.set(scans)
     try:
-        cap = inflight_cap()
+        # A held call (a stream route, an assistant answer) counts against the held cap.
+        inside = admission.current()
+        held = inside is not None and inside.slot == admission.HELD
+        counts, cap = (_HELD, held_cap()) if held else (_IN_FLIGHT, inflight_cap())
         # A request made inside an admitted one (`admission.Admission.nested`) runs in the
         # outer request's slot and takes none of its own.
-        inside = admission.current()
         if not org or cap <= 0 or (inside is not None and inside.nested):
             yield
             return
-        _refuse_when_full(_IN_FLIGHT, org, cap, "requests running")
-        _IN_FLIGHT[org] = _IN_FLIGHT.get(org, 0) + 1
+        _refuse_when_full(counts, org, cap, "held calls running" if held else "requests running")
+        slot = _Slot(org, counts)
+        _take(counts, org)
+        outer_slot = _SLOT.get()
+        _SLOT.set(slot)
         try:
             yield
         finally:
-            _give_back(_IN_FLIGHT, org)
+            _SLOT.set(outer_slot)
+            _give_back(slot.counts, org)
     finally:
         # A task the request started and did not join keeps this object, as does the
         # starting context when the block ended in another: their scans then count on the
         # outer request, or run as a worker's do when there is none.
         scans.ended = True
         _REQUEST_SCANS.set(outer)
+
+
+def hold_until_answered(org: str | None) -> None:
+    """Hold one of `org`'s held slots until the running request's answer has been sent
+    (its admission's release in `server.transport.body_limit`), for a route that returns
+    its stream before streaming it (task.watch, knowledge.download). RateLimitedError (429
+    RATE_LIMITED) when the org's held share is all in use. Outside an admitted request
+    nothing is counted."""
+    running = admission.current()
+    cap = held_cap()
+    if not org or cap <= 0 or running is None or running.nested:
+        return
+    _refuse_when_full(_HELD, org, cap, "held calls running")
+    _take(_HELD, org)
+    running.on_release(lambda: _give_back(_HELD, org))
+
+
+def to_held() -> bool:
+    """Move the running request from the request pools to the held pools: its process slot
+    and its org's slot, both or neither. Declined, leaving it a request, when either held
+    pool is full. True when it moved."""
+    running = admission.current()
+    if running is None or running.slot != admission.REQUESTS:
+        return False
+    slot = _SLOT.get()
+    if slot is not None and slot.counts is _IN_FLIGHT:
+        cap = held_cap()
+        if cap and _HELD.get(slot.org, 0) >= cap:
+            return False
+    if not running.hold():
+        return False
+    if slot is not None and slot.counts is _IN_FLIGHT:
+        slot.move(_HELD)
+    return True
+
+
+def to_request() -> None:
+    """Move a call `to_held` moved back to the request pools, when the process's has
+    room; else it stays held."""
+    running = admission.current()
+    if running is None or running.slot != admission.HELD:
+        return
+    running.unhold()
+    slot = _SLOT.get()
+    if running.slot == admission.REQUESTS and slot is not None and slot.counts is _HELD:
+        slot.move(_IN_FLIGHT)
+
+
+def hold_long_poll(op: Any, payload: Any) -> None:
+    """Move a validated long-poll (an op whose input waits `wait_seconds` above 0) to the
+    held pools (`to_held`); when they are full it waits as a request."""
+    if "wait_seconds" in op.input_model.model_fields and getattr(payload, "wait_seconds", 0) > 0:
+        to_held()
 
 
 @contextmanager

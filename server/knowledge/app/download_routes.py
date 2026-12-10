@@ -15,6 +15,7 @@ from server.auth.authz import check_acted_for, check_authorized
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
+from server.core import ratelimit, tenant_slots
 from server.core.ch import sequential_reads
 from server.identity.app.restricted_access import note_restricted_access
 from server.knowledge.app import copy_freshness
@@ -51,6 +52,27 @@ async def knowledge_download(
     auth = await verify_bearer_header(request.headers.get("Authorization"), acts_for_end_users=True)
     if auth is None and settings.auth_actually_required():
         raise missing_bearer()
+    # knowledge.get's org and credential buckets, once per download, before anything is
+    # read; the org's held slot until the stream ends.
+    cls = str(getattr(auth, "traffic_class", "") or "") if auth is not None else ""
+    with ratelimit.charged(ratelimit.charge_route("knowledge.get", auth, traffic_class=cls)):
+        token_org = ratelimit.caller_org(auth)
+        tenant_slots.hold_until_answered(token_org)
+        return await _authorized(request, auth, org, namespace, source_uri, inline, cls, token_org)
+
+
+async def _authorized(
+    request: Request,
+    auth: Any,
+    org: str,
+    namespace: str,
+    source_uri: str,
+    inline: bool,
+    cls: str,
+    token_org: str | None,
+) -> Response:
+    """The download once its early charge is drawn: authorization, the namespace's bucket,
+    the audit row, then the file."""
     try:
         if auth is not None:
             auth = effective_auth(auth, request.headers.get("X-Loom-On-Behalf-Of") or "")
@@ -68,9 +90,21 @@ async def knowledge_download(
             status_code=403,
             detail={"code": "AUTH_INSUFFICIENT", "message": str(e)},
         ) from e
+    if not token_org:
+        tenant_slots.hold_until_answered(org)  # a wildcard-org token's, once authorized
+    ratelimit.admit_route(
+        "knowledge.get",
+        namespace,
+        org=token_org or org,
+        actor=getattr(auth, "subject", None),
+        label="knowledge.download",
+        traffic_class=cls,
+        org_tier=not ratelimit.org_charged(),
+    )
     await note_restricted_access(
         auth, op="knowledge.download", org=org, namespace=namespace, transport="http"
     )
+    ratelimit.keep_charge()
 
     from server.knowledge.app import source_downloads
 

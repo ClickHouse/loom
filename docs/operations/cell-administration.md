@@ -202,3 +202,34 @@ Keep outcome files private. They contain public target identities, command argum
 completion hashes and result digests, with no access token or private key. Command arguments
 can still contain sensitive setting values or blacklist text. Preserve the file and its
 sibling lock location for the lifetime of the run.
+
+## Size a hosted cell's admission
+
+A cell serving thousands of orgs on many processes needs other admission figures than the
+single-org default. Set the live ones on every cell with `loom cell each ... -- settings
+set`; the others go in each cell's deployment configuration.
+
+| Setting                           | Hosted value | Why                                                                                                                                                                                                                         |
+| --------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_RATELIMIT_SUBJECT_FRACTION` | `0.5`        | Live. One credential never spends more than half its org's rate budget. The default 1.0 keeps a single-tenant deployment's one busy token uncapped.                                                                         |
+| `LOOM_RATELIMIT_SHARED`           | `on`         | Every process, a single-worker pod included, keeps its buckets in the shared table, so the in-process 10,000-bucket bound never applies.                                                                                    |
+| `LOOM_RATELIMIT_SHARED_SLOTS`     | `1048576`    | Thousands of orgs × op classes × credentials exceed the default 16,384 slots. 32 MiB per host; the per-process memo stays at 10,000 keys. Every process of a host must agree, so change it with a full restart of the host. |
+| `LOOM_TENANT_MAX_CONCURRENT_HELD` | sized below  | Live. One org's held calls across the cell.                                                                                                                                                                                 |
+| `LOOM_MAX_IN_FLIGHT_HELD`         | sized below  | Live. Every org's held calls in one process.                                                                                                                                                                                |
+
+Each held call (a `task.pull` or `task.updates` long-poll, a `task.watch` stream) re-reads
+ClickHouse every 2 s while it waits. Size the two held figures against the reads per second
+the cell's ClickHouse service absorbs:
+
+- one org's held re-reads are at most `LOOM_TENANT_MAX_CONCURRENT_HELD` / 2 per second;
+  set it to the reads per second one org may cause, times 2;
+- every org's are at most `LOOM_MAX_IN_FLIGHT_HELD` × processes / 2 per second; at 320
+  processes the default 1024 allows about 164,000, so lower it, or the process count, to
+  what the service absorbs.
+
+A long-poll past either figure waits as an ordinary request and is never refused, so
+lowering them moves waiting agents into the request pools rather than failing them.
+
+An org's request share per process is never below `LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS`
+(16), so across a large cell one org can have up to 16 × processes requests in flight;
+its org and credential rate buckets bound how fast it sends them.

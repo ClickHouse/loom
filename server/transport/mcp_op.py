@@ -430,6 +430,28 @@ def invalid_private_request_id(req: dict[str, Any]) -> bool:
     return True
 
 
+def _listed() -> dict[str, Operation]:
+    """The ops `loom_op` names, by name; a hidden op is not here."""
+    return {op.name: op for op in ALL_OPERATIONS if not is_hidden(op.name)}
+
+
+def _named(by_name: dict[str, Operation], name: str) -> Operation | None:
+    return by_name.get(name) or by_name.get(name.replace("_", ".", 1))
+
+
+def op_of(req: Any) -> tuple[Operation | None, Any]:
+    """The op a `tools/call` names and its arguments, read without a store: `loom_op`'s
+    `op` as `route` resolves it, else the tool's own op. (None, arguments) for a call
+    that names no op (`loom_op` help, an unknown name, `loom_activate`)."""
+    params = req.get("params") if isinstance(req, dict) else None
+    if not isinstance(params, dict):
+        return None, None
+    name, args = params.get("name"), params.get("arguments")
+    if name == LOOM_OP_TOOL_NAME and isinstance(args, dict):
+        return _named(_listed(), str(args.get("op") or "").strip()), args.get("arguments")
+    return TOOLS_BY_NAME.get(str(name or "")), args
+
+
 def route(
     req: Any, *, toolset: str | None, auth: Any, schema_profile: str | None = None
 ) -> tuple[Any, dict[str, Any] | None]:
@@ -460,8 +482,8 @@ def route(
         invocation.name_call("loom_op.help")
         return req, _result(req.get("id"), catalog(str(args.get("query") or ""), toolset=toolset))
     # a hidden op is not here, so its name gets hidden_refusal
-    by_name = {op.name: op for op in ALL_OPERATIONS if not is_hidden(op.name)}
-    op = by_name.get(name) or by_name.get(name.replace("_", ".", 1))
+    by_name = _listed()
+    op = _named(by_name, name)
     writes = routes_writes(toolset)
     if op is None and (hidden := hidden_refusal(name, toolset, schema_profile)) is not None:
         emit_token_refusal(name, auth, error_code="OP_NOT_ON_MCP")

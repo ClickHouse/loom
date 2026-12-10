@@ -21,11 +21,13 @@ deployment's and live in loom.runtime_overrides (`adopt`).
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -230,8 +232,53 @@ def actor_fraction() -> float:
     return frac if frac > 0 else 1.0
 
 
-# Cap to prevent unbounded growth from misbehaving tenants
+def subject_fraction() -> float:
+    """LOOM_RATELIMIT_SUBJECT_FRACTION: a credential's share of its org's bucket."""
+    frac = float(settings.ratelimit_subject_fraction)
+    return frac if 0 < frac <= 1 else 1.0
+
+
+def caller_org(auth: Any) -> str | None:
+    """The org a verified token acts in, or None for none or a wildcard-org token (`*`)."""
+    org = str(getattr(auth, "org", "") or "").strip() if auth is not None else ""
+    return org if org and org != "*" else None
+
+
+def caller_credential(auth: Any) -> str | None:
+    """The credential a call's subject bucket is keyed on: the bearer's own subject, which
+    is the end-user issuer for an end user's token and the trusted caller behind an
+    `X-Loom-On-Behalf-Of`. None with no token and for a trusted caller, which acts for
+    its users and is bounded by its org's bucket."""
+    if auth is None:
+        return None
+    credential = str(getattr(auth, "impersonated_by", "") or getattr(auth, "subject", "") or "")
+    if not credential or credential in settings.trusted_callers_set:
+        return None
+    return credential
+
+
+# Cap to prevent unbounded growth from misbehaving tenants. Past it the least recently
+# used bucket goes first.
 MAX_BUCKETS = 10_000
+
+
+def _lru_get(
+    buckets: dict[tuple[str, ...], TokenBucket], key: tuple[str, ...]
+) -> TokenBucket | None:
+    """The bucket at `key`, moved to the end of the eviction order."""
+    bucket = buckets.pop(key, None)
+    if bucket is not None:
+        buckets[key] = bucket
+    return bucket
+
+
+def _lru_put(
+    buckets: dict[tuple[str, ...], TokenBucket], key: tuple[str, ...], bucket: TokenBucket
+) -> None:
+    """Store a new bucket, evicting the least recently used one at MAX_BUCKETS."""
+    if len(buckets) >= MAX_BUCKETS:
+        buckets.pop(next(iter(buckets)))
+    buckets[key] = bucket
 
 
 # Traffic classes. `production` and `interactive` draw from
@@ -344,6 +391,10 @@ class TokenBucket:
             return True
         return False
 
+    def give_back(self, cost: float = 1.0) -> None:
+        self._refill()
+        self.tokens = min(self.capacity, self.tokens + cost)
+
     def seconds_until_available(self, cost: float = 1.0) -> float:
         self._refill()
         if self.tokens >= cost:
@@ -389,6 +440,21 @@ def effective_divisor(*, shared: bool) -> int:
     return replica_count() if shared else effective_replicas()
 
 
+def _resize(buckets: dict[tuple[str, ...], TokenBucket]) -> None:
+    """Size each live bucket to the limit its key has now, keeping its fill."""
+    for b in buckets.values():
+        limit = b.limit_of() if b.limit_of is not None else None
+        if limit is not None:
+            b.capacity, b.rate = limit.capacity, limit.rate
+            b.tokens = min(b.tokens, b.capacity)
+
+
+def _shared_key(tier: str, *parts: str, cls: str) -> str:
+    """A bucket's key in the host-shared table: the tier, its parts, then the carved-out
+    traffic class when there is one."""
+    return "\0".join((tier, *parts, cls) if cls else (tier, *parts))
+
+
 def _wants_table(mode: str, workers: int) -> bool:
     """Whether LOOM_RATELIMIT_SHARED puts this server's buckets in a shared table."""
     return mode == "on" or (mode == "auto" and workers > 1)
@@ -428,6 +494,8 @@ class Limiter:
         self._org_overrides: dict[tuple[str, str], Limit] = {}
         self._actor_buckets: dict[tuple[str, ...], TokenBucket] = {}
         self._actor_overrides: dict[tuple[str, str, str], Limit] = {}
+        # (org or '*', credential, op_class): the credential's share of its org's bucket.
+        self._subject_buckets: dict[tuple[str, ...], TokenBucket] = {}
         # Unusable override rows already warned about, said once per row.
         self._unusable_warned: set[tuple[str, tuple[str, ...], str]] = set()
         # Host-shared table. Resolved lazily from settings on
@@ -516,7 +584,10 @@ class Limiter:
             self._restore_default(self._ns_buckets, key, DEFAULT_LIMITS, skip=1)
         for key in self._org_overrides.keys() - org.keys():
             self._restore_default(self._org_buckets, key, DEFAULT_ORG_LIMITS)
+        changed = org != self._org_overrides
         self._ns_overrides, self._org_overrides = ns, org
+        if changed:
+            _resize(self._subject_buckets)  # a share of the org's limit
 
     @property
     def shared_active(self) -> bool:
@@ -584,6 +655,14 @@ class Limiter:
         ns = self._ns_limit_for(namespace, op_class, traffic_class)
         return Limit(capacity=max(1.0, ns.capacity * frac), rate=ns.rate * frac)
 
+    def _subject_limit_for(self, org: str, op_class: str, traffic_class: str = "") -> Limit:
+        """A credential's share of its org's limit (already replica- and class-scaled)."""
+        base = self._org_limit_for(org, op_class, traffic_class)
+        frac = subject_fraction()
+        if frac >= 1.0:
+            return base
+        return Limit(capacity=max(1.0, base.capacity * frac), rate=base.rate * frac)
+
     @staticmethod
     def _key(*parts: str, traffic_class: str) -> tuple[str, ...]:
         cls = bucket_class(traffic_class)
@@ -593,13 +672,11 @@ class Limiter:
         self, org: str, namespace: str, actor: str, op_class: str, traffic_class: str = ""
     ) -> TokenBucket | None:
         key = self._key(org, namespace, actor, op_class, traffic_class=traffic_class)
-        bucket = self._actor_buckets.get(key)
+        bucket = _lru_get(self._actor_buckets, key)
         if bucket is None:
             limit = self._actor_limit_for(namespace, actor, op_class, traffic_class)
             if limit is None:
                 return None
-            if len(self._actor_buckets) >= MAX_BUCKETS:
-                self._actor_buckets.pop(next(iter(self._actor_buckets)))
             bucket = TokenBucket(
                 limit,
                 clock=self._clock,
@@ -607,7 +684,19 @@ class Limiter:
                     self._actor_limit_for, namespace, actor, op_class, traffic_class
                 ),
             )
-            self._actor_buckets[key] = bucket
+            _lru_put(self._actor_buckets, key, bucket)
+        return bucket
+
+    def _bucket(
+        self,
+        buckets: dict[tuple[str, ...], TokenBucket],
+        key: tuple[str, ...],
+        limit_of: Callable[[], Limit],
+    ) -> TokenBucket:
+        bucket = _lru_get(buckets, key)
+        if bucket is None:
+            bucket = TokenBucket(limit_of(), clock=self._clock, limit_of=limit_of)
+            _lru_put(buckets, key, bucket)
         return bucket
 
     def _ns_bucket(
@@ -615,26 +704,27 @@ class Limiter:
     ) -> TokenBucket:
         # Keyed on (org, namespace): two orgs' same-named namespaces are two
         # tenants and never share a budget. Overrides stay keyed on the name.
-        key = self._key(org, namespace, op_class, traffic_class=traffic_class)
-        bucket = self._ns_buckets.get(key)
-        if bucket is None:
-            if len(self._ns_buckets) >= MAX_BUCKETS:
-                self._ns_buckets.pop(next(iter(self._ns_buckets)))
-            limit_of = functools.partial(self._ns_limit_for, namespace, op_class, traffic_class)
-            bucket = TokenBucket(limit_of(), clock=self._clock, limit_of=limit_of)
-            self._ns_buckets[key] = bucket
-        return bucket
+        return self._bucket(
+            self._ns_buckets,
+            self._key(org, namespace, op_class, traffic_class=traffic_class),
+            functools.partial(self._ns_limit_for, namespace, op_class, traffic_class),
+        )
 
     def _org_bucket(self, org: str, op_class: str, traffic_class: str = "") -> TokenBucket:
-        key = self._key(org, op_class, traffic_class=traffic_class)
-        bucket = self._org_buckets.get(key)
-        if bucket is None:
-            if len(self._org_buckets) >= MAX_BUCKETS:
-                self._org_buckets.pop(next(iter(self._org_buckets)))
-            limit_of = functools.partial(self._org_limit_for, org, op_class, traffic_class)
-            bucket = TokenBucket(limit_of(), clock=self._clock, limit_of=limit_of)
-            self._org_buckets[key] = bucket
-        return bucket
+        return self._bucket(
+            self._org_buckets,
+            self._key(org, op_class, traffic_class=traffic_class),
+            functools.partial(self._org_limit_for, org, op_class, traffic_class),
+        )
+
+    def _subject_bucket(
+        self, org: str, credential: str, op_class: str, traffic_class: str = ""
+    ) -> TokenBucket:
+        return self._bucket(
+            self._subject_buckets,
+            self._key(org, credential, op_class, traffic_class=traffic_class),
+            functools.partial(self._subject_limit_for, org, op_class, traffic_class),
+        )
 
     def check(
         self,
@@ -644,6 +734,7 @@ class Limiter:
         org: str | None = None,
         actor: str | None = None,
         traffic_class: str = "",
+        org_tier: bool = True,
     ) -> CheckResult:
         """Try to acquire one token from the namespace bucket AND (if provided)
         the org and actor buckets. If any bucket is empty, none is decremented —
@@ -664,22 +755,81 @@ class Limiter:
         production, interactive and an unclassified check draw from the base
         bucket the configured caps bound. A refusal in one class's bucket
         spends nothing in another's.
+
+        `org_tier=False` keys the namespace bucket on `org` but leaves the org bucket
+        out: the request's early charge (`check_caller`) already drew it.
         """
         op_class = op_class_for(op_name)
         cls = bucket_class(traffic_class)
         store = self._store()
         if store is not None:
             return self._check_shared(
-                store, namespace, op_class, org=org, actor=actor, traffic_class=cls
+                store,
+                namespace,
+                op_class,
+                org=org,
+                actor=actor,
+                traffic_class=cls,
+                org_tier=org_tier,
             )
         self._follow_divisor()
         buckets: list[TokenBucket] = [self._ns_bucket(org or "", namespace, op_class, cls)]
-        if org:
+        if org and org_tier:
             buckets.append(self._org_bucket(org, op_class, cls))
         if actor:
             ab = self._actor_bucket(org or "", namespace, actor, op_class, cls)
             if ab is not None:
                 buckets.append(ab)
+        return self._acquire(buckets)
+
+    def check_caller(
+        self, org: str | None, credential: str | None, op_name: str, *, traffic_class: str = ""
+    ) -> CheckResult | None:
+        """The early charge, made from the token before any gate work: one token from the
+        org bucket and the credential's subject bucket, both or neither. `org` is None
+        for a wildcard-org token, whose subject key names '*' and whose org bucket the
+        namespace tier draws once the target org is authorized. None when neither tier
+        applies (no token)."""
+        op_class = op_class_for(op_name)
+        cls = bucket_class(traffic_class)
+        store = self._store()
+        if store is not None:
+            entries: list[tuple[str, Limit]] = []
+            if org:
+                entries.append(self._org_entry(org, op_class, cls))
+            if credential:
+                entries.append(
+                    (
+                        _shared_key("subject", org or "*", credential, op_class, cls=cls),
+                        self._subject_limit_for(org or "*", op_class, cls),
+                    )
+                )
+            return self._acquire_shared(store, entries) if entries else None
+        self._follow_divisor()
+        buckets: list[TokenBucket] = []
+        if org:
+            buckets.append(self._org_bucket(org, op_class, cls))
+        if credential:
+            buckets.append(self._subject_bucket(org or "*", credential, op_class, cls))
+        return self._acquire(buckets) if buckets else None
+
+    def refund(self, org: str, op_name: str, *, traffic_class: str = "") -> None:
+        """Give back the org token an early charge took, capped at the bucket's size, for
+        a call refused before its handler ran. A bucket evicted since is left alone."""
+        op_class = op_class_for(op_name)
+        cls = bucket_class(traffic_class)
+        store = self._store()
+        if store is not None:
+            key, lim = self._org_entry(org, op_class, cls)
+            store.refund(key, lim.capacity, lim.rate)
+            return
+        bucket = self._org_buckets.get(self._key(org, op_class, traffic_class=cls))
+        if bucket is not None:
+            bucket.give_back()
+
+    @staticmethod
+    def _acquire(buckets: list[TokenBucket]) -> CheckResult:
+        """One token from every bucket, or from none."""
 
         def _result(b: TokenBucket, *, allowed: bool, wait: float) -> CheckResult:
             return CheckResult(
@@ -715,12 +865,13 @@ class Limiter:
         old, self._divisor = self._divisor, n
         if not old:
             return
-        for buckets in (self._ns_buckets, self._org_buckets, self._actor_buckets):
-            for b in buckets.values():
-                limit = b.limit_of() if b.limit_of is not None else None
-                if limit is not None:
-                    b.capacity, b.rate = limit.capacity, limit.rate
-                    b.tokens = min(b.tokens, b.capacity)
+        for buckets in (
+            self._ns_buckets,
+            self._org_buckets,
+            self._actor_buckets,
+            self._subject_buckets,
+        ):
+            _resize(buckets)
 
     def _check_shared(
         self,
@@ -731,6 +882,7 @@ class Limiter:
         org: str | None,
         actor: str | None,
         traffic_class: str = "",
+        org_tier: bool = True,
     ) -> CheckResult:
         """The same three tiers, acquired together in the host-shared table.
         Keys carry the tier name so a namespace and an org with the same
@@ -738,22 +890,26 @@ class Limiter:
         namespaces never share one, and the traffic class as a trailing
         component for the carved-out class (`bench`)."""
         cls = bucket_class(traffic_class)
-        suffix = f"\0{cls}" if cls else ""
         o = org or ""
         entries: list[tuple[str, Limit]] = [
             (
-                f"ns\0{o}\0{namespace}\0{op_class}{suffix}",
+                _shared_key("ns", o, namespace, op_class, cls=cls),
                 self._ns_limit_for(namespace, op_class, cls),
             )
         ]
-        if org:
-            entries.append(
-                (f"org\0{org}\0{op_class}{suffix}", self._org_limit_for(org, op_class, cls))
-            )
+        if org and org_tier:
+            entries.append(self._org_entry(org, op_class, cls))
         if actor:
             al = self._actor_limit_for(namespace, actor, op_class, cls)
             if al is not None:
-                entries.append((f"actor\0{o}\0{namespace}\0{actor}\0{op_class}{suffix}", al))
+                entries.append((_shared_key("actor", o, namespace, actor, op_class, cls=cls), al))
+        return self._acquire_shared(store, entries)
+
+    def _org_entry(self, org: str, op_class: str, cls: str) -> tuple[str, Limit]:
+        return _shared_key("org", org, op_class, cls=cls), self._org_limit_for(org, op_class, cls)
+
+    @staticmethod
+    def _acquire_shared(store: SharedBucketStore, entries: list[tuple[str, Limit]]) -> CheckResult:
         res = store.check([(k, lim.capacity, lim.rate) for k, lim in entries])
         lim = entries[res.binding][1]
         remaining = res.remaining[res.binding]
@@ -780,10 +936,12 @@ class Limiter:
         fan-out across all of the org's namespaces for this op class."""
         self._org_overrides[(org, op_class)] = limit
         self._apply_override(self._org_buckets, (org, op_class), limit)
+        _resize(self._subject_buckets)
 
     def clear_org_limit(self, org: str, op_class: str) -> None:
         self._org_overrides.pop((org, op_class), None)
         self._restore_default(self._org_buckets, (org, op_class), DEFAULT_ORG_LIMITS)
+        _resize(self._subject_buckets)
 
     def set_actor_limit(self, namespace: str, actor: str, op_class: str, limit: Limit) -> None:
         """Install a per-(namespace, actor) override for one op_class. Creates
@@ -836,6 +994,7 @@ class Limiter:
         self._ns_buckets.clear()
         self._org_buckets.clear()
         self._actor_buckets.clear()
+        self._subject_buckets.clear()
         if self._shared is not None:
             self._shared.reset()
 
@@ -844,6 +1003,7 @@ class Limiter:
         self._ns_buckets.clear()
         self._org_buckets.clear()
         self._actor_buckets.clear()
+        self._subject_buckets.clear()
         self._ns_overrides.clear()
         self._org_overrides.clear()
         self._actor_overrides.clear()
@@ -866,18 +1026,25 @@ def admit_route(
     actor: str | None,
     label: str = "",
     traffic_class: str = "",
+    org_tier: bool = True,
 ) -> None:
     """The rate-limit buckets of `op_name`, drawn for a route that serves it outside
     the op dispatcher, as the transports draw them for the op in `traffic_class` (''
     for a route that does not classify its calls): RATE_LIMITED when one is empty; a
     limiter that fails admits the request, as it admits an op, and its log names `label`
-    (the route) or the op."""
+    (the route) or the op. `org_tier=False` when the request's early charge drew the org
+    bucket."""
     from server.core import fail_open
     from server.core.errors import RateLimitedError
 
     try:
         rl = get_limiter().check(
-            namespace, op_name, org=org, actor=actor or None, traffic_class=traffic_class
+            namespace,
+            op_name,
+            org=org,
+            actor=actor or None,
+            traffic_class=traffic_class,
+            org_tier=org_tier,
         )
     except Exception as e:  # noqa: BLE001 — the limiter fails open: the request is admitted
         fail_open.note("rate_limit", label or op_name, e)
@@ -885,3 +1052,111 @@ def admit_route(
     if not rl.allowed:
         wait = max(1, int(rl.retry_after_s + 0.99))
         raise RateLimitedError("rate limit exceeded; retry later", retry_after_s=wait)
+
+
+class CallerCharge:
+    """One request's early charge (`Limiter.check_caller`). Its org token is given back
+    (`settle`) when the call is refused before its handler starts; once the handler
+    starts, or a stored answer is replayed, it is kept. The subject token is never given
+    back: it pays for the gate work the refused call caused."""
+
+    __slots__ = ("kept", "op_name", "org", "result", "settled", "traffic_class")
+
+    def __init__(
+        self, org: str | None, op_name: str, traffic_class: str, result: CheckResult | None
+    ) -> None:
+        self.org = org
+        self.op_name = op_name
+        self.traffic_class = traffic_class
+        self.result = result  # None: no tier applied, or the limiter failed (admitted)
+        self.kept = False
+        self.settled = False
+
+    @property
+    def refused(self) -> bool:
+        return self.result is not None and not self.result.allowed
+
+    @property
+    def retry_after_s(self) -> int:
+        return max(1, int(self.result.retry_after_s + 0.99)) if self.result is not None else 1
+
+    @property
+    def drew_org(self) -> bool:
+        """Whether this charge took a token from the org bucket."""
+        return bool(self.org) and self.result is not None and self.result.allowed
+
+    def settle(self) -> None:
+        if self.kept or self.settled or not self.drew_org or self.org is None:
+            return
+        self.settled = True
+        try:
+            get_limiter().refund(self.org, self.op_name, traffic_class=self.traffic_class)
+        except Exception as e:  # noqa: BLE001 — a lost refund costs the org one token, never the call
+            from server.core import fail_open
+
+            fail_open.note("rate_limit", self.op_name, e)
+
+
+_CHARGE: contextvars.ContextVar[CallerCharge | None] = contextvars.ContextVar(
+    "loom_caller_charge", default=None
+)
+
+
+def charge_caller(
+    op_name: str, *, org: str | None, credential: str | None, traffic_class: str = ""
+) -> CallerCharge:
+    """Draw the early charge for a call to `op_name`. A limiter that fails admits the
+    call, as the namespace tier does."""
+    from server.core import fail_open
+
+    try:
+        result = get_limiter().check_caller(org, credential, op_name, traffic_class=traffic_class)
+    except Exception as e:  # noqa: BLE001 — the limiter fails open: the request is admitted
+        fail_open.note("rate_limit", op_name, e)
+        result = None
+    return CallerCharge(org, op_name, traffic_class, result)
+
+
+@contextmanager
+def charged(charge: CallerCharge) -> Iterator[CallerCharge]:
+    """`charge` as the running request's for the block; its org token is given back when
+    the block ends before `keep_charge`."""
+    token = _CHARGE.set(charge)
+    try:
+        yield charge
+    finally:
+        _CHARGE.reset(token)
+        charge.settle()
+
+
+def keep_charge() -> None:
+    """The running request's handler started (or its stored answer is replayed): its
+    early charge is kept."""
+    charge = _CHARGE.get()
+    if charge is not None:
+        charge.kept = True
+
+
+def org_charged() -> bool:
+    """Whether the running request's early charge drew its org bucket, so a later draw
+    leaves the org tier out."""
+    charge = _CHARGE.get()
+    return charge is not None and charge.drew_org
+
+
+def charge_route(op_name: str, auth: Any, *, traffic_class: str = "") -> CallerCharge:
+    """The early charge for a route served outside the op dispatcher, from its verified
+    token: RATE_LIMITED when the org or the credential's bucket is empty."""
+    from server.core.errors import RateLimitedError
+
+    charge = charge_caller(
+        op_name,
+        org=caller_org(auth),
+        credential=caller_credential(auth),
+        traffic_class=traffic_class,
+    )
+    if charge.refused:
+        raise RateLimitedError(
+            "rate limit exceeded; retry later", retry_after_s=charge.retry_after_s
+        )
+    return charge
