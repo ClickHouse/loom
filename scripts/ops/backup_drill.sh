@@ -111,7 +111,8 @@ dir_bytes() {
 # environment, never an argument): section [drill] for the copy, section
 # [drill_restore] for the scratch database with the cell's tenancy marker,
 # which goes in the file because its options override PGOPTIONS. Prints the
-# host, port, database, scratch database and user, one a line.
+# host, port, database, user and scratch database, one a line; the scratch
+# name is never empty, so $(...) strips no empty last line.
 pg_service_file() {
   "$PYTHON" -I - "$1" <<'PY'
 import os
@@ -153,7 +154,7 @@ def conninfo(name):
 
 
 def address(info):
-    return info.get("host", "").lower(), info.get("port", "5432"), info.get("dbname", "")
+    return info.get("host", ""), info.get("port", "5432"), info.get("dbname", "")
 
 
 def serving_addresses(dsn):
@@ -186,7 +187,9 @@ def serving_addresses(dsn):
 drill = conninfo("LOOM_PG_DRILL_DSN")
 db = drill.get("dbname") or sys.exit("LOOM_PG_DRILL_DSN names no database")
 serving = os.environ.get("LOOM_PG_DSN")
-if serving and address(drill) in serving_addresses(serving):
+drill_host, port, dbname = address(drill)
+# Host names compare without case; the printed target keeps the case as written.
+if serving and (drill_host.lower(), port, dbname) in serving_addresses(serving):
     sys.exit("LOOM_PG_DRILL_DSN names the host, port and database of LOOM_PG_DSN, the serving cell")
 scratch = f"{db}_drill"
 # Postgres cuts a longer name to 63 bytes, which can make it the copy's own name.
@@ -200,7 +203,7 @@ text = "".join(
 )
 with os.fdopen(os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
     f.write(text)
-print(*address(drill), scratch, drill.get("user", ""), sep="\n")
+print(*address(drill), drill.get("user", ""), scratch, sep="\n")
 PY
 }
 
@@ -266,8 +269,8 @@ if [[ $POSTGRES -eq 1 ]]; then
     read -r PG_HOST
     read -r PG_PORT
     read -r PG_DB
-    read -r PG_DRILL_DB
     read -r PG_USER
+    read -r PG_DRILL_DB
   } <<<"$target"
   export PGSERVICEFILE="$SCRATCH/pg_service.conf"
   echo "  ${PG_HOST:-local socket}:${PG_PORT} database ${PG_DB} user ${PG_USER:-default}"

@@ -379,6 +379,12 @@ def test_the_host_matches_in_any_case_between_netloc_and_query(
     assert _pg_calls(sandbox) == []
 
 
+def test_a_socket_dsn_without_a_user_prints_its_target_as_written(sandbox: Path) -> None:
+    r = _drill(sandbox, "--postgres", LOOM_PG_DRILL_DSN="postgres:///cell?host=/run/PG")
+    assert r.returncode == 0, r.stderr
+    assert "  /run/PG:5432 database cell user default\n" in r.stdout
+
+
 @pytest.mark.parametrize(
     "serving",
     [
