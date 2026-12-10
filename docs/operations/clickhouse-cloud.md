@@ -218,9 +218,9 @@ same way at its next migration; turning it back on clears it.
 
 The hold ends one cell at a time, when a run of `scripts/ops/vector_codes_recall.py`
 without `--org` exits 0 on that cell
-([measure codes-first recall](deployment.md#measure-codes-first-recall)). Then set both
-values, with the ceiling the run's last line prints, in a values file of that cell alone,
-for example `cell-a.yaml`:
+([measure codes-first recall](deployment.md#measure-codes-first-recall)). Then add both
+values, with the ceiling the run's last line prints, to the cell's own values file, the one
+that already sets its `LOOM_CELL` and router URL (`cell-a.yaml` below):
 
 ```yaml
 settingsFile:
@@ -231,7 +231,7 @@ settingsFile:
 and pass it after the overlay at this and every later upgrade of the cell:
 
 ```bash
-helm upgrade loom deploy/helm/loom -f deploy/helm/loom/values-eks.yaml \
+helm upgrade loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml \
   -f deploy/helm/loom/values-clickhouse-cloud.yaml \
   -f deploy/helm/loom/values-cell.yaml -f cell-a.yaml \
   --set publicBaseUrl=https://loom.example.com --set clickhouse.host=... \

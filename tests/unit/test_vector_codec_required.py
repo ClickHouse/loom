@@ -4,7 +4,9 @@ before."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -101,6 +103,10 @@ def _baseline_and_renumber(journal: Path) -> dict[str, str]:
     return ledger
 
 
+def _case(case: str) -> pytest.ParameterSet:
+    return pytest.param(functools.partial(_ledger, case=case), id=case)
+
+
 def _main(
     monkeypatch: pytest.MonkeyPatch, ch: _Database, journal: Path, width: int | None, *args: str
 ) -> int:
@@ -132,18 +138,26 @@ def test_a_codec_that_cannot_be_on_refuses_before_any_statement(
 
 @pytest.mark.parametrize("dry", [False, True], ids=["run", "dry-run"])
 @pytest.mark.parametrize(
-    "ledger", ["pending", "partly applied", "nothing pending", "baselined or renamed"]
+    "build",
+    [
+        _case("pending"),
+        _case("partly applied"),
+        _case("nothing pending"),
+        pytest.param(_baseline_and_renumber, id="baselined or renamed"),
+    ],
 )
 def test_a_plain_install_refuses_whatever_is_pending(
-    monkeypatch, settings_override, capsys, journal: Path, ledger: str, dry: bool
+    monkeypatch,
+    settings_override,
+    capsys,
+    journal: Path,
+    build: Callable[[Path], dict[str, str]],
+    dry: bool,
 ) -> None:
     """The flag asserts the install's layout, so it is also the check an operator runs
     before adopting it: `LOOM_VECTOR_CODEC_REQUIRED=true loom migrate --dry-run`."""
     settings_override(vector_codec_required=True)
-    renamed = ledger == "baselined or renamed"
-    ch = _Database(
-        "writable", _baseline_and_renumber(journal) if renamed else _ledger(journal, ledger)
-    )
+    ch = _Database("writable", build(journal))
     rc = _main(monkeypatch, ch, journal, None, *(["--dry-run"] if dry else []))
     err = capsys.readouterr().err
     assert rc == 1
@@ -187,17 +201,28 @@ def test_a_coded_install_applies_every_vector_column_coded(
 
 
 @pytest.mark.parametrize(
-    ("ledger", "recorded"),
-    [("nothing pending", set()), ("baselined or renamed", {"003_baseline.sql", "005_extra.sql"})],
+    ("build", "recorded"),
+    [
+        pytest.param(
+            functools.partial(_ledger, case="nothing pending"), set(), id="nothing pending"
+        ),
+        pytest.param(
+            _baseline_and_renumber,
+            {"003_baseline.sql", "005_extra.sql"},
+            id="baselined or renamed",
+        ),
+    ],
 )
 def test_a_coded_install_with_no_statement_to_run_passes(
-    monkeypatch, settings_override, capsys, journal: Path, ledger: str, recorded: set[str]
+    monkeypatch,
+    settings_override,
+    capsys,
+    journal: Path,
+    build: Callable[[Path], dict[str, str]],
+    recorded: set[str],
 ) -> None:
     settings_override(vector_codec_required=True)
-    renamed = ledger == "baselined or renamed"
-    ch = _Database(
-        "writable", _baseline_and_renumber(journal) if renamed else _ledger(journal, ledger)
-    )
+    ch = _Database("writable", build(journal))
     assert _main(monkeypatch, ch, journal, 1024) == 0
     assert ch.commands == []
     assert {a[1][0][0] for a in ch.inserts} == recorded

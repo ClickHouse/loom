@@ -22,7 +22,11 @@ def test_the_cell_values_gate_passes() -> None:
     helm_cell_values.main()
 
 
-@pytest.mark.parametrize("overlays", [helm_cell_values.CELL, helm_cell_values.CLICKHOUSE_ONLY_CELL])
+@pytest.mark.parametrize(
+    "overlays",
+    [helm_cell_values.CELL, helm_cell_values.CLICKHOUSE_ONLY_CELL],
+    ids=["postgres cell", "clickhouse-only cell"],
+)
 def test_the_cell_settings_file_loads_without_an_unknown_key(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, overlays: tuple[str, ...]
 ) -> None:
@@ -43,7 +47,11 @@ def test_a_cell_that_names_no_bucket_refuses_to_start(tmp_path: Path) -> None:
         Settings.model_validate(values)
 
 
-@pytest.mark.parametrize("overlays", [helm_cell_values.CELL, helm_cell_values.CLICKHOUSE_ONLY_CELL])
+@pytest.mark.parametrize(
+    "overlays",
+    [helm_cell_values.CELL, helm_cell_values.CLICKHOUSE_ONLY_CELL],
+    ids=["postgres cell", "clickhouse-only cell"],
+)
 def test_a_cell_requires_codes_and_holds_codes_first_off_in_both_modes(
     tmp_path: Path, overlays: tuple[str, ...]
 ) -> None:
