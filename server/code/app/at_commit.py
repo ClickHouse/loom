@@ -20,7 +20,10 @@ The commit must be one the indexed head contains, on the mirror of the namespace
 repository entry; the indexed head's full sha needs no mirror. The index is not at its
 head while a shipped index is half applied (`shipment_unfinished`): the head is then
 read as any other commit is, and for an entry another Loom instance indexes, which has
-no mirror on any host, it is refused as that commit is. A namespace with no indexed
+no mirror on any host, it is refused as that commit is. A shipment can also begin once
+the head is resolved, so an answer at the head of such an entry is confirmed after its
+last read of index rows (`confirm`) and refused when a shipment was applied in between:
+its rows would be of two commits under one. A namespace with no indexed
 head is refused before any mirror read, and one no entry indexes is refused with
 `mirrors.NO_ENTRY_MIRROR`: it reads no mirror, the scalar entry's (`LOOM_CODE_*`) included. A
 commit the mirror lacks or places outside the head, an abbreviation that matches more than
@@ -41,14 +44,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from server.code.app.common import ShipmentWatch, shipment_marks
 from server.code.app.index import commit_coverage, gitrepo, mirrors
 from server.code.app.index.bootstrap import fetches_into
 from server.code.app.spans import code_span
 from server.code.app.symbol.test_links import Links
 from server.code.domain.index.repos import externally_indexed, repo_for_namespace
-from server.code.domain.index.state import SHIPMENT_UNFINISHED_KEY, shipment_unfinished
 from server.code.domain.index.test_gate import is_test_path
-from server.core.ch import sequential_reads
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.settings import settings
 
@@ -65,10 +67,24 @@ _HALF_APPLIED = "the index is not at its head while a shipped index is half appl
 
 
 @dataclass(frozen=True)
+class _Shipped:
+    """An entry another Loom instance indexes, found at its head: where its shipment
+    marks are read, and the marks read before the answer's rows."""
+
+    repo: Any
+    org: str
+    ns: str
+    marks: ShipmentWatch
+
+
+@dataclass(frozen=True)
 class AtCommit:
     sha: str  # the commit answered as of, in full
     head: str  # the indexed head the rows were read at
     git_dir: str
+    # set for the head of an entry another Loom instance indexes, which `confirm` reads;
+    # not part of which commit this is
+    shipped: _Shipped | None = field(default=None, compare=False)
 
     @property
     def past(self) -> bool:
@@ -121,17 +137,36 @@ def _refused(op: str, why: str) -> ValidationError:
     return ValidationError(f"{op}: `at_commit` reads the namespace's git mirror: {why}")
 
 
-async def _half_applied(repo: Any, org: str, ns: str, cfg: Any) -> bool:
-    """Whether the index is not at its head: another Loom instance indexes the entry,
-    and its state names a shipment that is not applied to its end
-    (`shipment_unfinished`). That shipment's rounds are live under the head, so a read
-    at the head would be served rows that are not the head's. The row is read
-    sequentially consistent: another process applies the shipment."""
+async def _shipped(repo: Any, org: str, ns: str, cfg: Any) -> _Shipped | None:
+    """The shipment marks of an entry another Loom instance indexes, as they are before
+    an answer at its head reads a row; None for an entry this deployment indexes
+    itself. One sequentially consistent statement (`shipment_marks`): another process
+    applies the shipments. A failed read is the caller's error: nothing is served at a
+    head that cannot be told from a half-applied one."""
     if not externally_indexed(cfg):
-        return False
-    with sequential_reads():
-        rows = await repo.state_rows(org, ns, [SHIPMENT_UNFINISHED_KEY])
-    return shipment_unfinished(rows, external=True)
+        return None
+    return _Shipped(repo, org, ns, await shipment_marks(repo, org, ns))
+
+
+async def confirm(at: AtCommit | None, *, op: str) -> None:
+    """Refuse an answer at the head of an entry another Loom instance indexes when a
+    shipment was applied while its rows were read. `resolve` found the index at its
+    head; a shipment that began after that wrote rows of its own commit under an
+    answer that names the head. An answer's handler awaits this after its last read of
+    index rows. It reads the marks again (one statement) and compares them with the
+    ones `resolve` read (`ShipmentWatch.moved`). It reads nothing for a commit below
+    the head, for an entry this deployment indexes itself, and for no `at_commit`.
+
+    A refusal, as when the shipment had begun before the commit was resolved: the same
+    call an instant later is refused there."""
+    if at is None or at.shipped is None:
+        return
+    shipped = at.shipped
+    if shipped.marks.moved(await shipment_marks(shipped.repo, shipped.org, shipped.ns)):
+        raise ValidationError(
+            f"{op}: at_commit {at.sha[:12]}: a shipped index was applied while this answer "
+            "was read, so its rows are not that commit's alone"
+        )
 
 
 async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit | None:
@@ -144,9 +179,14 @@ async def resolve(repo: Any, org: str, ns: str, at: str, *, op: str) -> AtCommit
         if not head:
             raise ValidationError(f"{op}: at_commit {at}: the namespace has no indexed head")
         cfg = repo_for_namespace(org, ns)
-        half_applied = at == head.lower() and await _half_applied(repo, org, ns, cfg)
+        shipped = await _shipped(repo, org, ns, cfg) if at == head.lower() else None
+        if shipped is not None and shipped.marks.head:
+            head = shipped.marks.head  # as that statement read it: a shipment may have ended
+        # The marks name a shipment that is not applied to its end: its rounds are live
+        # under the head, so a read at the head would be served rows that are not its own.
+        half_applied = shipped is not None and shipped.marks.unfinished
         if at == head.lower() and not half_applied:
-            return AtCommit(sha=head, head=head, git_dir="")
+            return AtCommit(sha=head, head=head, git_dir="", shipped=shipped)
         if cfg is None:
             raise _refused(op, mirrors.NO_ENTRY_MIRROR)
         # A gap `history_dir` closes on this host (a clone, a fetch of the head) is a retry.

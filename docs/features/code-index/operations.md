@@ -997,7 +997,9 @@ of the namespace's repository entry; `at_commit` equal to the indexed head's ful
 reads no mirror. For an entry another Loom instance indexes that holds only while no
 shipped index is half applied: until the shipment is applied to its end the index is
 not at its head, and the head is refused as any other commit of such an entry is. A
-namespace no entry indexes is refused for any other commit with
+shipment can begin once the head is resolved, so the answer is also refused (422) when a
+shipment was applied while its rows were read. A namespace no entry indexes is refused
+for any other commit with
 `no_git_mirror: the namespace has no repository entry` and reads no mirror, the scalar
 entry's (`LOOM_CODE_*`) included. A namespace with no indexed head, a commit the mirror
 lacks or places outside the indexed head, an abbreviation that matches more than one

@@ -113,3 +113,21 @@ async def across(repo, org, ns, watch, read):
     return block, held, out, as_of, await as_of_beside(index_as_of, repo, org, ns)
 """
     assert _direct_references(ast.parse(source)) == ["", "bare", "qualified"]
+
+
+def test_a_module_that_resolves_at_commit_confirms_it_after_its_reads() -> None:
+    """`at_commit.resolve` finds an entry another Loom instance indexes at its head before
+    the answer reads a row; `at_commit.confirm` asks again after the last one. A module
+    that resolves a commit and never confirms it serves the head over whatever a shipment
+    wrote in between."""
+    app = SERVER / "code" / "app"
+    resolving, confirming = set(), set()
+    for file in sorted(app.rglob("*.py")):
+        text = file.read_text()
+        name = file.relative_to(app).as_posix()
+        if "at_commit.resolve(" in text:
+            resolving.add(name)
+        if "at_commit.confirm(" in text:
+            confirming.add(name)
+    assert resolving == {"coverage.py", "lead.py", "symbol/gate.py", "symbol/symbol.py"}
+    assert resolving <= confirming

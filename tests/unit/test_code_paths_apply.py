@@ -42,7 +42,7 @@ from server.code.domain.index import state as index_state
 from server.code.workers import paths_apply as worker
 from server.core.ch import sequential_reads_active
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, ValidationError
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
@@ -3018,3 +3018,58 @@ async def test_code_ask_keys_its_abstain_cache_by_a_settled_head_alone(
     across, early, head = await ask._head_before(answers, ORG, here)  # type: ignore[arg-type]
     assert across.watch is None and (early["commit"], head) == (A, A)
     assert await across.after() == early
+
+
+async def test_an_answer_at_the_indexed_head_is_refused_when_a_shipment_begins_under_it(
+    env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements
+) -> None:
+    """`at_commit` naming the indexed head is served from the index, because the index
+    is at that commit. `code.tests_for` resolves it with no shipment unfinished; then a
+    shipment begins and its first round is live when the tests are read. The answer
+    would name the head over rows of two commits, so it is refused once its rows are
+    read. The same call an instant later is refused where the commit is resolved."""
+    from server.code.api.models_testing import CodeTestsForInput
+    from server.code.app import coverage
+
+    delta = await _at_a_then_a_delta(env)
+    begins: list[str] = []
+
+    async def tests_for_facets(
+        org: str, ns: str, pairs: list[tuple[str, str]], *, limit: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        if begins:
+            await _half(env, begins.pop())
+        rows = sorted(str(r["path"]) for r in env.store.live("code_files", org, ns))
+        return [{"path": path, "ordinals": [1]} for path in rows], len(rows)
+
+    env.store.tests_for_facets = tests_for_facets
+    monkeypatch.setattr(coverage, "CodeRepo", lambda: answers)
+    monkeypatch.setattr(coverage, "schedule_code_trace", lambda **row: None)
+    asked = CodeTestsForInput(
+        org=ORG, namespace=NS, facets=[{"kind": "function", "name": "f"}], at_commit=A
+    )
+    out = await coverage.handle_code_tests_for(asked)  # nothing is applied across it
+    assert out.at_commit == {"sha": A, "head": A, "dropped": 0}
+    assert [t["path"] for t in out.tests] == ["src/a.py"]
+    # the head, the marks before the read, the marks after it, and the block's own
+    assert answers.issued == [
+        "state_rows",
+        "get_state",
+        "state_rows",
+        "tests_for_facets",
+        "state_rows",
+        "all_state",
+    ]
+
+    begins.append(delta)
+    with pytest.raises(ValidationError) as overtaken:
+        await coverage.handle_code_tests_for(asked)
+    assert overtaken.value.message == (
+        f"code.tests_for: at_commit {A[:12]}: a shipped index was applied while this answer "
+        "was read, so its rows are not that commit's alone"
+    )
+    with pytest.raises(ValidationError) as half_applied:
+        await coverage.handle_code_tests_for(asked)
+    assert "the index is not at its head while a shipped index is half applied" in (
+        half_applied.value.message
+    )

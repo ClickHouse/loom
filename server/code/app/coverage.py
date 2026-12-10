@@ -1129,6 +1129,7 @@ async def handle_code_tests_for(input: Any) -> Any:
         # carried these names: a statement removed after it matches nothing at the head
         elif not past:
             verdict = "no_match"
+    await at_commit.confirm(at, op="code.tests_for")  # after the last read of index rows
     paths = [str(t["path"]) for t in tests]
     trace_run_id = new_trace_run_id()
     schedule_code_trace(
