@@ -61,20 +61,26 @@ def test_a_namespace_is_claimable_only_when_free_or_taken_back_by_its_admin(
     assert asyncio.run(registration.namespace_claimable("acme", "code-x")) is claimable
 
 
+@pytest.mark.parametrize("caller", ["a delegated token", "a token of its own"])
 @pytest.mark.parametrize("classification", ["standard", "restricted"])
 @pytest.mark.parametrize(
     ("verdict", "claimable"),
     [(True, True), (False, False), (None, False)],
     ids=["the gate admits it", "the gate refuses it", "the gate could not verify"],
 )
-def test_a_delegated_token_takes_back_a_soft_deleted_name_as_its_gate_admits_admin(
-    monkeypatch: pytest.MonkeyPatch, verdict: bool | None, claimable: bool, classification: str
+def test_a_signed_in_caller_takes_back_a_soft_deleted_name_as_the_gate_admits_admin(
+    monkeypatch: pytest.MonkeyPatch,
+    verdict: bool | None,
+    claimable: bool,
+    classification: str,
+    caller: str,
 ) -> None:
-    """The admin grant goes to the token's creator (`admin_grantee`), so the gate decides
-    the take-back as for any other admin act of the token: its creator's grant within its
-    own claim (`authz._check_delegated`, whose factors `test_delegated_role.py` checks).
-    A grant of the token's own there takes nothing back. A restricted row is handed to
-    the gate's snapshot first: the row may be newer than it."""
+    """The gate decides the take-back as it decides `namespace.register`: the token's
+    claim, a restricted row's two factors, and for a delegated token its creator's grant
+    (`authz._check_delegated`, whose factors `test_delegated_role.py` checks). The
+    subject's raw grant decides nothing, so a writer token, or one whose claim leaves a
+    restricted row out, takes nothing back. A restricted row is handed to the gate's
+    snapshot first: the row may be newer than it."""
     from tests.unit.principals import acting_as, principal
 
     asked: list[Role] = []
@@ -88,12 +94,12 @@ def test_a_delegated_token_takes_back_a_soft_deleted_name_as_its_gate_admits_adm
         asked.append(role)
         return verdict
 
-    async def _own(*_a: Any, **_k: Any) -> Role | None:
-        raise AssertionError("a delegated token's own grant takes nothing back")
+    async def _raw(*_a: Any, **_k: Any) -> Role | None:
+        raise AssertionError("a signed-in caller's raw grant takes nothing back")
 
     monkeypatch.setattr(registration, "namespace_row", _row)
     monkeypatch.setattr("server.auth.authz.row_reach", _reach)
-    monkeypatch.setattr("server.auth.authz.grant_role_for", _own)
+    monkeypatch.setattr("server.auth.authz.grant_role_for", _raw)
     monkeypatch.setattr(
         "server.auth.fail_closed.note_answered_unverified", lambda: marked.append(True)
     )
@@ -101,7 +107,8 @@ def test_a_delegated_token_takes_back_a_soft_deleted_name_as_its_gate_admits_adm
         "server.identity.app.namespace_classification.note_restricted",
         lambda org, namespace: noted.append(namespace),
     )
-    with acting_as(principal("admin", org="acme", subject="sa:t", creator="ann")):
+    extra = {"subject": "sa:t", "creator": "ann"} if caller == "a delegated token" else {}
+    with acting_as(principal("admin", org="acme", **{"subject": "alice", **extra})):
         assert asyncio.run(registration.namespace_claimable("acme", "code-x")) is claimable
     assert asked == [Role.ADMIN]
     assert marked == ([True] if verdict is None else [])

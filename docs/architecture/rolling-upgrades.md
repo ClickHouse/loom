@@ -3404,6 +3404,16 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_read_receipts_passages.py` check N's side, and the
      mixed-version gate checks both (`passage_receipts_across`).
 
+182. **Taking back a soft-deleted name asks the gate** (no migration): N decides whether
+     `code.repo.add`, `code.repo.add_branch` or `tracker.source.add` may register a
+     soft-deleted namespace again with the gate's ADMIN check for every signed-in
+     caller, as `namespace.register` does; N-1 reads the caller's raw grant there for any
+     caller but a delegated token. Until the rollout ends, a token whose claim stops
+     below admin, or a `*` token on a restricted name, can take a name back on an N-1
+     replica that an N replica refuses as taken. Nothing is written differently and a
+     rollback needs no step. `tests/unit/test_namespace_claimable.py` checks N's side,
+     and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
