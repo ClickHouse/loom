@@ -1097,14 +1097,19 @@ for the head of every overlap row. A publish is decided by what the read capture
 the writers' clocks: the definition rows the answer is built from are digested when they are
 read and read again after them, so a row that moves under the read is caught whatever
 version its worker stamped, and every commit those rows name must be the head's, so a row
-that had already landed before the read began is caught too; the files are compared, one
-way, with the blobs
-the head's tree holds at exactly the manifest's paths, so a row whose blob is not the head's
-is another commit's file while a file the index declines to hold — a binary, a path outside
-the configured prefixes — is not, and a path the diff reports as missing on a side because the file was deleted is asked of the same tree: one the tree
-still holds, with the blob the deletion retired, was deleted by a commit the head does not
-name yet. Without the repository's mirror on the serving process,
-the tree comparison is left out and the definition capture and head checks stand.
+that had already landed before the read began is caught too. A retirement leaves neither
+trace, so for the paths it read definitions for the read also asks the store whether their
+definition chunks are all tombstones while the file row still declares chunks: a publish
+tombstones a path's chunks and symbols before its file row, so that pair is a publish in
+progress whatever clock wrote it. The files are compared, one way, with the blobs the head's
+tree holds at exactly the manifest's paths, so a row whose blob is not the head's is another
+commit's file while a file the index declines to hold — a binary, a path outside the
+configured prefixes — is not, and a path the diff reports as missing on a side because the
+file was deleted is asked of the same tree: one the tree still holds, with the blob the
+deletion retired, was deleted by a commit the head does not name yet. Where the serving
+process holds no mirror the tree comparison is left out and the definition capture and head
+checks stand; where it holds one and the tree cannot be listed within the 2 s budget, the
+read did not complete and `heads_stable` is false.
 
 Both namespaces are authorized before any read, failing closed: one the caller cannot read
 refuses the call, as in every named fan-out. `overlaps: true` adds the other namespaces of

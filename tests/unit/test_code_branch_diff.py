@@ -71,6 +71,8 @@ class FakeRepo:
         self.row_writes: dict[str, list[tuple[str, str, int, bool]]] = {}
         # the newest row of a deleted path is a tombstone, holding the blob it retired
         self.deleted: dict[str, dict[str, tuple[str, str]]] = {}
+        # the paths a publish has retired the definitions of while its file row is still live
+        self.retired: dict[str, set[str]] = {}
         # the commit each path's newest row names; the files of a fixture sit at the head
         self.row_commit: dict[str, dict[str, str]] = {
             ns: {path: H[ns] for path in rows} for ns, rows in files.items() if ns in H
@@ -103,6 +105,22 @@ class FakeRepo:
             self.head_set_at[ns] = self.tick()
         else:
             self.state.setdefault(ns, {})[key] = value
+
+    def retire_definitions(self, ns: str, path: str) -> None:
+        """A publish between its tombstones and its file row: the path's chunks and symbols
+        are tombstones, the file row is still live at the head's blob. Written by a worker
+        whose clock trails the head's, so it adds no row version and the version count cannot
+        see it, as `tombstone_file` writes it (chunks, symbols, then the file row)."""
+        self.symbols.setdefault(ns, {}).pop(path, None)
+        for key in [k for k in self.fps.get(ns, {}) if k[0] == path]:
+            self.fps[ns].pop(key)
+        self.retired.setdefault(ns, set()).add(path)
+
+    async def paths_with_retired_definitions(self, org, ns, paths, model=""):
+        self.reads.append(f"retired:{ns}")
+        live = self.files.get(ns, {})
+        gone = self.retired.get(ns, set())
+        return {p for p in paths if p in gone and p in live}
 
     async def rows_after_head(self, org, ns, head, prefix, embedding_model):
         self.reads.append(f"rows:{ns}")
@@ -656,6 +674,98 @@ async def test_a_tombstone_neither_manifest_holds_is_not_read_and_does_not_matte
     fake.write_files(FEATURE, {"same.py": None}, "e" * 40)
     out = await branch_diff.handle_code_branch_diff(call())
     assert not out.heads_stable and any("same.py" in paths for paths in asked)
+
+
+@pytest.mark.asyncio
+async def test_a_tree_listing_that_fails_is_not_agreement(world, monkeypatch) -> None:
+    """The file leg asks the head's tree for the blobs at the manifest's paths. A listing that
+    runs out of the divergence budget, as a large tree does, used to come back as no mirror
+    does, so the leg stopped judging exactly when it could not read: a failed read answered as
+    agreement. A read that did not complete is not an index that agrees with its head."""
+    from server.code.app.index import gitrepo, mirrors
+
+    fake, _ = world
+
+    async def present(cfg) -> str:
+        return "/x/w.git"
+
+    async def timed_out(git_dir: str, head: str, paths, timeout_s: float = 0.0):
+        raise gitrepo.GitTimedOut(f"git ls-tree timed out after {timeout_s}s")
+
+    async def fetched(git_dir: str, shas, *, timeout_s=None):
+        return []
+
+    monkeypatch.setattr(mirrors, "present_dir", present)
+    monkeypatch.setattr(gitrepo, "tree_blobs_at", timed_out)
+    monkeypatch.setattr(gitrepo, "missing_commits", fetched)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.head.git_head == H[FEATURE] and "lib.py" in out.files_changed
+    assert out.files_added == ["new.py"]
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_head_the_mirror_has_not_fetched_leaves_the_leg_out(world, monkeypatch) -> None:
+    """A mirror behind the index cannot be asked about a commit it does not have, and the leg
+    is out of the fence exactly as it is without a mirror: the heads, the capture and the
+    ancestry stand, and a head that is not there is not a read that failed."""
+    from server.code.app.index import gitrepo, mirrors
+
+    fake, _ = world
+
+    async def present(cfg) -> str:
+        return "/x/w.git"
+
+    async def not_a_tree(git_dir: str, head: str, paths, timeout_s: float = 0.0):
+        raise gitrepo.GitError("git ls-tree -r -z rc=128: fatal: not a tree object")
+
+    async def unfetched(git_dir: str, shas, *, timeout_s=None):
+        return list(shas)
+
+    monkeypatch.setattr(mirrors, "present_dir", present)
+    monkeypatch.setattr(gitrepo, "tree_blobs_at", not_a_tree)
+    monkeypatch.setattr(gitrepo, "missing_commits", unfetched)
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.head.git_head == H[FEATURE] and out.files_added == ["new.py"]
+    assert out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_a_publish_that_retired_a_live_paths_definitions_is_not_settled(world) -> None:
+    """A publish tombstones a path's chunks and symbols before its file row: between the two
+    the path is still live in the manifest at the head's blob, its definitions are already
+    tombstones, and a writer whose clock trails the head's leaves no version for the count to
+    see. The rows the capture read are equal either side of the read, so only the retirement
+    itself says the pair is mid-publish."""
+    fake, _ = world
+    fake.retire_definitions(FEATURE, "lib.py")
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.head.git_head == H[FEATURE] and "lib.py" in out.files_changed
+    assert not out.heads_stable
+
+
+@pytest.mark.asyncio
+async def test_the_retirement_read_is_bounded_by_the_paths_the_read_judged(world) -> None:
+    """A retirement at a path the diff does not report cannot change the answer, so the read is
+    put to the paths the definitions were read for, not to every path a manifest holds; one at
+    a path that is in the read makes the pair unstable."""
+    fake, _ = world
+    asked: list[list[str]] = []
+    original = fake.paths_with_retired_definitions
+
+    async def record(org, ns, paths, model=""):
+        asked.append(sorted(paths))
+        return await original(org, ns, paths, model)
+
+    fake.paths_with_retired_definitions = record
+    fake.retire_definitions(FEATURE, "same.py")  # live on both sides, absent from the diff
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert out.heads_stable
+    assert all("same.py" not in paths for paths in asked)
+    assert any("lib.py" in paths for paths in asked)
+    fake.retire_definitions(FEATURE, "lib.py")
+    out = await branch_diff.handle_code_branch_diff(call())
+    assert not out.heads_stable
 
 
 @pytest.mark.asyncio

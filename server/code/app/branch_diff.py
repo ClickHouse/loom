@@ -12,10 +12,13 @@ reads, when that side was partway through publishing a commit before or after th
 the rows the answer is built from were not the rows the read captured: definitions whose
 `code_symbols` or `code_chunks` rows changed under the read, or name a commit the head does
 not contain (another commit's either way, whatever version its writer stamped it with), or
-files the head's tree does not hold at the manifest's paths. A file the index declines to
-hold — a binary, a path outside the configured prefixes — is not a publish. Where the
-serving process holds no mirror of the repository, the tree and ancestry legs are left out
-and the rest stands.
+whose rows on a path with a live file row are all tombstones (a publish between its chunk
+tombstones and its file row), or files the head's tree does not hold at the manifest's paths.
+A file the index declines to hold — a binary, a path outside the configured prefixes — is
+not a publish. Where the serving process holds no mirror of the repository, or one that has
+not fetched the head, the tree and ancestry legs are left out and the rest stands; a head the
+mirror holds whose tree git cannot list within the divergence budget is a read that did not
+complete, and `heads_stable` is false.
 
 Both namespaces are authorized before any read (fail closed: one unreadable side refuses
 the call). `overlaps` adds the other namespaces of the repository that Loom itself looks up;
@@ -211,10 +214,13 @@ async def _published_heads(
 
 async def _head_tree(org: str, ns: str, head: str, paths: list[str]) -> dict[str, str] | None:
     """Blob ids at `head` of exactly `paths` — the manifest's paths and the deleted ones — from
-    the mirror this process holds, None when it holds none or git cannot read it (a head the
-    mirror lacks): the fence then keeps the evidence it has. One listing scoped to the
-    directory those paths share, holding one entry per path asked, bounded by the divergence
-    budget."""
+    the mirror this process holds, None when it holds none, or holds one behind the index that
+    has not fetched `head`: a mirror cannot be asked about a commit it does not have, and the
+    legs that read rows stand without it, as they do for a process with no mirror at all. A
+    head the mirror holds whose listing fails or runs out of the divergence budget raises
+    `gitrepo.GitError`, which `_tree_holds` reads as a fence it could not check and never as one
+    that agreed. One listing scoped to the directory those paths share, holding one entry per
+    path asked."""
     from server.code.app.index import gitrepo, mirrors
     from server.code.domain.index.repos import repo_for_namespace
 
@@ -226,9 +232,26 @@ async def _head_tree(org: str, ns: str, head: str, paths: list[str]) -> dict[str
         return await gitrepo.tree_blobs_at(
             git_dir, head, paths, timeout_s=settings.code_branch_diff_divergence_timeout_s
         )
-    except gitrepo.GitError as e:
-        logger.debug("code.branch.diff: tree of %s at %s: %s", ns, head[:12], e)
-        return None
+    except gitrepo.GitError:
+        if await _head_not_fetched(git_dir, head):
+            return None
+        raise
+
+
+async def _head_not_fetched(git_dir: str, head: str) -> bool:
+    """Whether the mirror lacks `head` itself — one `cat-file`, and only ever asked after a
+    listing failed: a rev it does not hold is not a read that failed. Bounded by the same
+    divergence budget the listing had, and False when that cannot be answered either (a
+    `cat-file` that stalls included), so the caller keeps the failure it had and answers
+    unstable."""
+    from server.code.app.index import gitrepo
+
+    try:
+        return head in await gitrepo.missing_commits(
+            git_dir, [head], timeout_s=settings.code_branch_diff_divergence_timeout_s
+        )
+    except gitrepo.GitError:
+        return False
 
 
 def _holds_tree(
@@ -332,7 +355,12 @@ async def _settled(
     read ran is another commit's however its writer stamped it; and the commits those rows
     name, asked of git against the head, so a row that had already landed before the read
     began — N-1's shape, it writes a round's chunks before its file rows — is another
-    commit's too. `manifests` is the file manifest the read judged
+    commit's too. A retirement is neither: its rows have left the set the digest and the
+    commits are read from, so the paths the read took definitions from are asked what the
+    store holds for them now — a path whose definition chunks are all tombstones while its
+    file row is still live is a publish between its chunk tombstones and its file row, and
+    the version count sees it only when its writer's clock is ahead of this one. `manifests`
+    is the file manifest the read judged
     the files by, compared with the blobs `head`'s tree holds at exactly those paths: a row
     whose path the tree does not hold, or whose blob differs, is a file of another commit,
     and a tree path with no row is one the index declines to hold (see `_holds_tree`). A
@@ -340,8 +368,9 @@ async def _settled(
     (the other manifest holds them, this one lacks them) and whose newest row is a tombstone
     are asked of the same tree: one it still holds as the file the tombstone retired was
     deleted by a commit the head does not name yet, whichever clock stamped the tombstone. A mirror
-    this process does not hold, or a head git cannot read, leaves the tree leg out, as
-    before; the capture leg does not depend on git."""
+    this process does not hold leaves the tree leg out, as before, and the capture leg does not
+    depend on git; a mirror it holds whose tree git cannot list is a read that failed, and
+    answers unstable."""
     after, publishing = await _published_heads(repo, org, list(heads))
     if publishing or after != tuple(heads.values()):
         return False
@@ -368,6 +397,18 @@ async def _settled(
         )
         if any(outside):
             return False
+        if manifests:
+            retired = await asyncio.gather(
+                *(
+                    repo.paths_with_retired_definitions(
+                        org, n, [p for p in held.paths if p in manifests[n]], model
+                    )
+                    for n, held in sides
+                    if n in manifests
+                )
+            )
+            if any(retired):
+                return False
     if manifests:
         held = await asyncio.gather(
             *(
@@ -401,14 +442,23 @@ async def _tree_holds(
 ) -> bool:
     """Whether the head's tree agrees with the index about the files the read judged by: the
     live rows of `manifest` and the `missing` paths that are deleted (their newest row a
-    tombstone), both asked of one listing of the tree (see `_holds_tree`). True when this
-    process holds no mirror or git cannot read the head. The tombstones are read for exactly
-    `missing`, in batches, so a path no manifest holds costs nothing however many a long
-    history has left."""
+    tombstone), both asked of one listing of the tree (see `_holds_tree`). False when this
+    process holds the head and the listing of its tree failed: a read that could not be
+    completed is not an index that agrees with its head, and `heads_stable` answers whether the
+    reads held still. The leg is left out only where it cannot be asked — no mirror, or one
+    that has not fetched `head` — which `_head_tree` decides and the caller can see. The
+    tombstones are read for exactly `missing`, in batches, so a path no manifest holds costs
+    nothing however many a long history has left."""
+    from server.code.app.index import gitrepo
+
     deleted = (
         await repo.file_manifest(org, ns, paths=sorted(missing), deleted=True) if missing else {}
     )
-    tree = await _head_tree(org, ns, head, sorted({*manifest, *deleted}))
+    try:
+        tree = await _head_tree(org, ns, head, sorted({*manifest, *deleted}))
+    except gitrepo.GitError as e:
+        logger.debug("code.branch.diff: tree of %s at %s: %s", ns, head[:12], e)
+        return False
     return tree is None or _holds_tree(manifest, tree, None, deleted)
 
 

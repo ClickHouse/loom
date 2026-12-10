@@ -613,6 +613,65 @@ class FilesMixin(CodeRepoBase):
                 digests[path] = f"{chunks}:{symbols}"
         return digests, tuple(sorted(commits))
 
+    async def paths_with_retired_definitions(
+        self, org: str, ns: str, paths: list[str], embedding_model: str
+    ) -> set[str]:
+        """The `paths` whose definitions are all tombstones while their file row is still live:
+        a publish that retired a path's chunks and symbols and has not retired its file row
+        yet. `code.branch.diff` asks it of the paths it took definitions from, after the read,
+        because a retirement contributes nothing to the capture — its rows have left the live
+        set the digest and the commits are read from — and the version count misses a writer
+        whose clock trails the head's. Every commit that writes a path rewrites its chunks and
+        its file row, so a live file row over definition chunks that are all tombstones is a
+        publish in progress, whatever clock stamped the tombstones.
+
+        A chunk row here is one `definition_capture` counts: `content_hash != ''` and tagged
+        with a definition, so a path with no definition chunk before a publish is judged by
+        the chunks a publish would have retired. The file row's `chunk_count` selects the
+        paths whose file declares definitions: a file that indexes none says `0` there and is
+        left alone, as a path no live file row holds is.
+
+        Two reads per 500 paths, and both are ranges of a key: the chunk rows under
+        `embedding_model` at exactly those paths, then the file rows of the paths the count
+        left with no live definition chunk (usually none, so the second statement is usually
+        not run). Nothing is read outside `paths`, and no column of a whole namespace is
+        scanned: the cost is the chunk rows of the paths asked about, under one model.
+        """
+        retired: set[str] = set()
+        if not paths:
+            return retired
+        for batch in _batched(sorted(set(paths)), 500):
+            rows = await self._ch.query_all(
+                """
+                SELECT path,
+                       countIf(tombstoned_at IS NULL) AS live,
+                       countIf(tombstoned_at IS NOT NULL) AS gone
+                FROM loom.code_chunks FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND embedding_model = {model:String}
+                  AND path IN {paths:Array(String)}
+                  AND content_hash != '' AND notEmpty(symbol_ids)
+                GROUP BY path
+                HAVING gone > 0 AND live = 0
+                """,
+                {"org": org, "ns": ns, "model": embedding_model, "paths": batch},
+            )
+            suspects = [str(r["path"]) for r in rows]
+            if not suspects:
+                continue
+            declares = await self._ch.query_all(
+                """
+                SELECT path
+                FROM loom.code_files FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND path IN {paths:Array(String)}
+                  AND tombstoned_at IS NULL AND chunk_count > 0
+                """,
+                {"org": org, "ns": ns, "paths": suspects},
+            )
+            retired.update(str(r["path"]) for r in declares)
+        return retired
+
     async def file_rows_for_paths(
         self, org: str, ns: str, paths: list[str]
     ) -> dict[str, dict[str, Any]]:
