@@ -103,6 +103,11 @@ dev = [
   "pytest-randomly>=3.15",
   # The unit job spreads the suite over the runner's cores (`-n auto`).
   "pytest-xdist>=3.6",
+  # tests/integration/test_worker_disconnect.py serves the source worker's revoke route
+  # in this environment, and the worker's client imports these three.
+  "mcp>=1.30.0,<2",
+  "jsonschema>=4.20",
+  "referencing>=0.37.0",
   # The ratchets count mypy errors and ruff findings per file; a new release
   # moves those counts with no code change, so both are pinned.
   "mypy==2.3.1",
