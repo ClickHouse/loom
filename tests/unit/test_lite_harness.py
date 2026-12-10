@@ -232,3 +232,12 @@ def test_lite_markers_skip_only_under_the_harness(
     result = pytester.runpytest("-p", "no:randomly", "-rs")
     result.assert_outcomes(passed=1, skipped=2)
     result.stdout.fnmatch_lines(["*while chdb-core reports a zero serverUUID()*"])
+
+
+def test_the_harness_gives_pytest_no_settings_source() -> None:
+    # An exported dotenv or settings file could declare the Postgres authority, which a
+    # Lite run has no Postgres for.
+    from tests.integration._lite_server import _SUITE_ENV
+
+    assert _SUITE_ENV["LOOM_ENV_FILE"] == ""
+    assert _SUITE_ENV["LOOM_SETTINGS_FILE"] == ""

@@ -77,8 +77,9 @@ _SUITE_ENV = {
     # CI's auth-off server) and open sign-up (off there).
     "LOOM_ASSISTANT_ENABLED": "false",
     "LOOM_SELF_SIGNUP": "off",
-    # No checkout .env: the run names everything it uses.
+    # No checkout .env or settings file: the run names everything it uses.
     "LOOM_ENV_FILE": "",
+    "LOOM_SETTINGS_FILE": "",
 }
 _CH_USER = "loom"
 
