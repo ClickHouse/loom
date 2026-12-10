@@ -10,7 +10,7 @@ const NEEDED_FOR: Record<string, string> = {
 
 /** Who can change a prerequisite, by the server's role code; a code this build has no
  *  words for is shown as it is. */
-const CHANGED_BY: Record<string, string> = {
+export const CHANGED_BY: Record<string, string> = {
   operator: "An operator of this deployment",
   org_admin: "An org admin",
   namespace_admin: "A namespace admin",

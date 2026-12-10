@@ -44,6 +44,7 @@ import type { SuiteResults } from "../../api/suiteResults";
 import { ProposalChecks, requiredHold } from "./ProposalChecks";
 import { ChecksCell, checksUnread, hasChecksColumn, withChecksHeader } from "./ProposalChecksCell";
 import { ProposalCitations, ReviewCitations, readCitations, type CitationRead } from "./ProposalCitations";
+import { OPINIONS_MAX, OPINIONS_OVER, ProposalOpinionsRequest } from "./ProposalOpinionsRequest";
 import { ProposalSameText } from "./ProposalSameText";
 import { ProposalSourceRow } from "./ProposalSource";
 
@@ -428,8 +429,13 @@ export function ProposalsPanel() {
   const [batch, setBatch] = useState<Batch | null>(null);
   // Counts the plans opened: each starts with no reason typed, no text read and no result.
   const [batchNo, setBatchNo] = useState(0);
+  // The selected rows a request for the model's opinions was opened on, in the list's order.
+  const [asking, setAsking] = useState<string[] | null>(null);
+  const askReason = callReason("curator.opinions_request", roleRead, whoami, identity.namespace);
   // Escape clears the selection only while no dialog is over the list.
-  const selection = useRowSelection(batchable, { enabled: review === null && batch === null });
+  const selection = useRowSelection(batchable, {
+    enabled: review === null && batch === null && asking === null,
+  });
   const selected = selection.selected;
   // The bar stays over the skeleton, the rows and a failed read; an empty answer takes it away.
   const barShown = !!error || rows?.length !== 0;
@@ -470,7 +476,9 @@ export function ProposalsPanel() {
   // The column is drawn only when a listed row has checks to show, or they could not be read.
   const checksColumn = hasChecksColumn(rows ?? [], unreadChecks);
   // The rows are one tab stop; the dialog over them owns the keys while it is open.
-  const rowNav = useRowNav({ enabled: review === null && batch === null && (rows?.length ?? 0) > 0 });
+  const rowNav = useRowNav({
+    enabled: review === null && batch === null && asking === null && (rows?.length ?? 0) > 0,
+  });
 
   // One wrapper in every state, so the focus a decision gives it survives an empty answer.
   return (
@@ -566,6 +574,7 @@ export function ProposalsPanel() {
           panel.current?.focus();
         }}
       />
+      <ProposalOpinionsRequest ids={asking} scope={scope} onClose={() => setAsking(null)} />
       {notice && (
         <Alert
           role="status"
@@ -617,6 +626,12 @@ export function ProposalsPanel() {
                         icon: "check",
                         reason: acceptReason ?? (selected.size > ACCEPT_MAX ? ACCEPT_OVER : null),
                         onClick: () => openBatch("accept"),
+                      },
+                      {
+                        label: "Get opinions…",
+                        icon: "sparkle",
+                        reason: askReason ?? (selected.size > OPINIONS_MAX ? OPINIONS_OVER : null),
+                        onClick: () => setAsking((rows ?? []).map((p) => p.memory_id).filter((id) => selected.has(id))),
                       },
                     ],
                   }
