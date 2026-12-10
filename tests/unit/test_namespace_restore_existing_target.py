@@ -1029,6 +1029,55 @@ async def test_later_capture_batch_rechecks_target_policy(resumable_restore, mon
     assert [row["memory_key"] for row in ch.rows_for("loom.memory")] == ["key-0"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.suite_gate
+async def test_restore_rechecks_suite_holds_before_admitting_each_batch(
+    resumable_restore, monkeypatch
+) -> None:
+    from server.core.errors import ChecksRequiredError
+    from server.memory.domain.suite_gate import Check, SuiteAnswer
+    from server.memory.store import suite_gate
+
+    ch, inp = resumable_restore
+    holds = False
+
+    async def read_pairs(org: str, namespace: str, pairs: Any, _ch: Any) -> SuiteAnswer:
+        answered = frozenset((org, namespace, key, digest) for key, digest in pairs)
+        return SuiteAnswer(
+            answered=answered,
+            checks={
+                pair: Check(
+                    suite="restore", revision=1, state="missing", passed=0, failed=0, unavailable=0
+                )
+                for pair in answered
+                if holds and pair[2] == "key-1"
+            },
+        )
+
+    async def commit(rows: Any, *, ch: Any, before_write: Any) -> None:
+        await before_write()
+        await ch.insert("loom.memory", rows)
+
+    async def publish(rows: Any, _mutation: str, *, ch: Any) -> None:
+        nonlocal holds
+        if rows[0]["memory_key"] == "key-0":
+            holds = True
+
+    monkeypatch.setattr(suite_gate, "read_pairs", read_pairs)
+    monkeypatch.setattr(namespace_snapshot.memory_snapshot, "commit_restore_batch", commit)
+    monkeypatch.setattr(namespace_snapshot.memory_snapshot, "queue_restore_embeddings", publish)
+    with pytest.raises(ChecksRequiredError) as refused:
+        await namespace_snapshot.handle_namespace_restore(inp)
+    assert [hold.memory_key for hold in refused.value.held] == ["key-1"]
+    assert [row["memory_key"] for row in ch.rows_for("loom.memory")] == ["key-0"]
+    attempts = ch.rows_for("loom.namespace_restore_progress")
+    assert [row["batch"] for row in attempts if row["event"] == "attempt"] == [0]
+
+    holds = False
+    assert (await namespace_snapshot.handle_namespace_restore(inp)).restored
+    assert [row["memory_key"] for row in ch.rows_for("loom.memory")] == ["key-0", "key-1", "key-2"]
+
+
 # ------------------------------------------------- a required regression suite
 
 _HELD_KEY, _HELD_TEXT = "metric/net_revenue/definition", "Net revenue is gross less refunds."
