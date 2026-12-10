@@ -4270,6 +4270,12 @@ type Coverage struct {
 	Summary         string               `json:"summary"`
 }
 
+// CuratorAsked is a model used by Loom operations.
+type CuratorAsked struct {
+	MemoryID  string `json:"memory_id"`
+	MemoryKey string `json:"memory_key"`
+}
+
 // CuratorBudget is a model used by Loom operations.
 type CuratorBudget struct {
 	CapUsd             *float64 `json:"cap_usd,omitempty"`
@@ -4315,6 +4321,13 @@ type CuratorDrafts struct {
 	Cap         *int64          `json:"cap,omitempty"`
 	Items       *[]CuratorDraft `json:"items,omitempty"`
 	Unavailable *string         `json:"unavailable,omitempty"`
+}
+
+// CuratorEstimate is a model used by Loom operations.
+type CuratorEstimate struct {
+	Calls  *int64            `json:"calls,omitempty"`
+	Usd    Optional[float64] `json:"usd,omitempty"`
+	Priced *bool             `json:"priced,omitempty"`
 }
 
 // CuratorFinding is a model used by Loom operations.
@@ -4377,6 +4390,37 @@ type CuratorOpinions struct {
 	Withheld    *[]CuratorWithheldOpinion `json:"withheld,omitempty"`
 	Unavailable *string                   `json:"unavailable,omitempty"`
 	Request     Optional[CuratorRequest]  `json:"request,omitempty"`
+}
+
+// CuratorOpinionsRequestInput is the request to curator.opinions_request.
+type CuratorOpinionsRequestInput struct {
+	Org       string   `json:"org"`
+	Namespace string   `json:"namespace"`
+	MemoryIds []string `json:"memory_ids"`
+	DryRun    *bool    `json:"dry_run,omitempty"`
+}
+
+// CuratorOpinionsRequestOutput is the response from curator.opinions_request.
+type CuratorOpinionsRequestOutput struct {
+	IgnoredArgs   *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored      *bool                `json:"mirrored,omitempty"`
+	Degraded      *[]string            `json:"degraded,omitempty"`
+	DryRun        bool                 `json:"dry_run"`
+	Asked         *[]CuratorAsked      `json:"asked,omitempty"`
+	PassedOver    *[]CuratorPassedOver `json:"passed_over,omitempty"`
+	Estimate      *CuratorEstimate     `json:"estimate,omitempty"`
+	StartsWithinS int64                `json:"starts_within_s"`
+	RequestID     *string              `json:"request_id,omitempty"`
+	State         *string              `json:"state,omitempty"`
+}
+
+// CuratorPassedOver is a model used by Loom operations.
+type CuratorPassedOver struct {
+	MemoryID  string  `json:"memory_id"`
+	MemoryKey *string `json:"memory_key,omitempty"`
+	Code      string  `json:"code"`
+	Title     string  `json:"title"`
 }
 
 // CuratorPrimer is a model used by Loom operations.

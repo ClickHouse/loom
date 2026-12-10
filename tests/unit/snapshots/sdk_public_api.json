@@ -703,6 +703,10 @@
         "curator": {
           "class": "CuratorOps",
           "methods": {
+            "opinions_request": [
+              "body",
+              "options"
+            ],
             "status": [
               "body",
               "options"

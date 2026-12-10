@@ -217,6 +217,22 @@ async def _landed_lookback(org: str, namespace: str) -> list[dict[str, Any]]:
         return await _lookback(org, namespace)
 
 
+def _opinion_keys(lookback: Sequence[Mapping[str, Any]]) -> set[tuple[str, str, int]]:
+    """What the rows of `lookback` hold an opinion on: each as the proposal's id, the
+    hash prefix of its content and the guide's revision."""
+    return {
+        (o.memory_id, o.hash_prefix, o.guide_revision) for m in lookback for o in _opinions_of(m)
+    }
+
+
+async def opinion_keys(org: str, namespace: str) -> set[tuple[str, str, int]]:
+    """What the namespace's lookback holds an opinion on, as of every write that
+    landed: a proposal whose id, hash prefix and guide revision are in it is not asked
+    about again. The step's selection and the plan of `curator.opinions_request` both
+    read it here, so a request names no proposal the worker would pass over."""
+    return _opinion_keys(await _landed_lookback(org, namespace))
+
+
 async def _under_cap(org: str, namespace: str) -> bool:
     """Whether the step may spend more in the namespace (`gates.under_cap`). The calls
     finished so far are flushed first, so the read sees them."""
@@ -234,9 +250,7 @@ async def _eligible(org: str, namespace: str, guide_revision: int) -> list[dict[
     if not rows:
         return []
     passes = await _landed_lookback(org, namespace)
-    asked = {
-        (o.memory_id, o.hash_prefix, o.guide_revision) for m in passes for o in _opinions_of(m)
-    }
+    asked = _opinion_keys(passes)
     unanswered = {key for m in passes for key in _unanswered_of(m)}
     todo = [
         {**r, "hash_prefix": hash_prefix(r["content_sha256"])} for r in rows if r["content_sha256"]
@@ -270,11 +284,7 @@ async def _chosen(
         for r in await store.opinion_rows(org, namespace, limit=len(ids), ids=ids)
         if r["content_sha256"]
     }
-    asked = {
-        (o.memory_id, o.hash_prefix, o.guide_revision)
-        for metadata in await _landed_lookback(org, namespace)
-        for o in _opinions_of(metadata)
-    }
+    asked = await opinion_keys(org, namespace)
     return [
         rows[memory_id]
         for memory_id, prefix in chosen
@@ -383,7 +393,7 @@ async def run_step(
     for row in todo:
         text = texts.get(row["id"])
         if not text:
-            continue  # rewritten, decided or marked high since it was listed
+            continue  # empty, or rewritten, decided or marked high since it was listed
         taken = {"memory_id": row["id"], "hash_prefix": row["hash_prefix"]}
         # The mark is its writer's word, and a deployment can leave every row unmarked:
         # the text is read here, whatever the row says.
