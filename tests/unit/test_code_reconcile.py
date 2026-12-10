@@ -805,6 +805,107 @@ async def test_the_missing_count_keeps_only_the_paths_the_backfill_did_not_take_
     assert detail["unindexable"] == {}
 
 
+@pytest.mark.asyncio
+async def test_a_full_refusal_cache_still_counts_the_path_it_dropped(monkeypatch):
+    """The refusal cache keeps 2,000 paths. A pass that refuses 2,001 answers only
+    the ones it can still record; the dropped path is missing to the next measure of
+    the same commit, so it stays in the count."""
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import HealResult
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 2001)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+
+    def _Cfg(*_a: Any, **_k: Any) -> Any:
+        return repo_config(
+            org="o", namespace="n", git_dir="/git", embed_reuse_from="", path_prefixes=("",)
+        )
+
+    class _Found:
+        stale: list[str] = []
+        stale_count, paths_total, commits_distinct, commits_checked = 0, 2001, 1, 1
+        commits_failed, truncated, took_ms = 0, False, 1
+        missing = {f"asset{i:04d}.bin": f"b{i:04d}" for i in range(2001)}
+
+    dropped = next(iter(_Found.missing))
+
+    async def find(*a, **k):
+        return _Found()
+
+    async def do_heal(repo, cfg, head, paths, **k):
+        return HealResult(files=len(paths), attempted=len(paths), skipped_paths=list(paths))
+
+    repo = _Repo([])
+    with (
+        patch("server.code.app.index.reconcile.find_stale_paths", new=find),
+        patch("server.code.app.index.reconcile.heal", new=do_heal),
+        patch(
+            "server.embedding.embedder.get_embedder",
+            new=lambda: type("E", (), {"model_name": "m"})(),
+        ),
+    ):
+        await w._maybe_reconcile(repo, _Cfg(), HEAD, ingest_budget.CodeIngestResult())
+    detail = json.loads(repo.state["reconcile"]["detail"])
+    assert len(detail["unindexable"]) == 2000, "the cache is full: the oldest refusal is dropped"
+    assert dropped not in detail["unindexable"]
+    assert detail["missing"] == 1, "the dropped path needs another pass"
+    assert detail["backfilled"] == 0
+
+
+@pytest.mark.asyncio
+async def test_the_count_does_not_subtract_a_path_that_was_never_ingested(monkeypatch):
+    """`skipped_paths` holds both files the ingest refused (counted in `files`)
+    and paths whose source could not be read (not counted). Only the former is a
+    refused entry the cache records; subtracting both over-counts what is owed."""
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget as ingest_budget
+    from server.code.app.index.reconcile import HealResult
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_reconcile_enabled", True)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 10)
+    monkeypatch.setattr(settings, "code_ingest_dependents_enabled", False)
+
+    def _Cfg(*_a: Any, **_k: Any) -> Any:
+        return repo_config(
+            org="o", namespace="n", git_dir="/git", embed_reuse_from="", path_prefixes=("",)
+        )
+
+    class _Found:
+        stale: list[str] = []
+        stale_count, paths_total, commits_distinct, commits_checked = 0, 3, 1, 1
+        commits_failed, truncated, took_ms = 0, False, 1
+        missing = {"a.bin": "b1", "b.bin": "b2", "c.bin": "b3"}
+
+    async def find(*a, **k):
+        return _Found()
+
+    async def do_heal(repo, cfg, head, paths, **k):
+        return HealResult(
+            files=2,
+            attempted=3,
+            skipped_paths=["b.bin", "c.bin"],
+        )
+
+    repo = _Repo([])
+    with (
+        patch("server.code.app.index.reconcile.find_stale_paths", new=find),
+        patch("server.code.app.index.reconcile.heal", new=do_heal),
+        patch(
+            "server.embedding.embedder.get_embedder",
+            new=lambda: type("E", (), {"model_name": "m"})(),
+        ),
+    ):
+        await w._maybe_reconcile(repo, _Cfg(), HEAD, ingest_budget.CodeIngestResult())
+    detail = json.loads(repo.state["reconcile"]["detail"])
+    assert detail["missing"] == 0, "one file indexed and two refusals recorded answer all three"
+    assert set(detail["unindexable"]) == {"b.bin", "c.bin"}
+    assert detail["backfilled"] == 0
+
+
 def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

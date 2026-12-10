@@ -607,12 +607,17 @@ async def _backfill_missing(
     return backfilled, refused, kept
 
 
-def _owed_after_backfill(found: int, backfilled: Any) -> int:
-    """The missing paths still owed: the backfill settled every path it took on and did
-    not fail, so only the untried and the failed stay counted."""
+def _owed_after_backfill(
+    found: int, backfilled: Any, refused: dict[str, str], kept: dict[str, str]
+) -> int:
+    """The missing paths still owed: the files the backfill indexed, and the refusals
+    the cache still records, were answered. A refusal the 2,000-path cap dropped is
+    missing to the next measure of the same commit, so it stays counted."""
     if backfilled is None:
         return found
-    return max(0, found - (backfilled.attempted - backfilled.errors))
+    indexed = backfilled.attempted - backfilled.errors - len(refused)
+    recorded = sum(1 for p in refused if p in kept)
+    return max(0, found - (indexed + recorded))
 
 
 async def _maybe_reconcile(
@@ -729,8 +734,11 @@ async def _maybe_reconcile(
                     "chunks_moved": healed.chunks_moved if healed else 0,
                     "symbols_moved": healed.symbols_moved if healed else 0,
                     "heal_errors": healed.errors if healed else 0,
-                    # A refused file was taken on and answered; only untried and failed stay owed.
-                    "missing": _owed_after_backfill(len(found.missing), backfilled),
+                    # Indexed files and refusals the cache still records are answered;
+                    # untried, failed and dropped refusals stay owed.
+                    "missing": _owed_after_backfill(
+                        len(found.missing), backfilled, refused, unindexable
+                    ),
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": unindexable,
                     "dependents_drained": drained.files if drained else 0,
