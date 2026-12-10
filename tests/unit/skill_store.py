@@ -159,6 +159,13 @@ class Skills:
         self.memories_fail = False
         self.scopes_asked: list[str] = []
         self.claimed = False
+        # The run and the memory pairs each read asked about, whether a memory read was
+        # made with sequential consistency, and whether one without it is expected: a
+        # usage report's is.
+        self.runs_asked: list[list[tuple[str, str]]] = []
+        self.memories_asked: list[list[tuple[str, str]]] = []
+        self.strong_asked: list[bool] = []
+        self.weak_reads = False
         # The subjects that hold a live admin grant on the namespace (one who saves
         # nothing, so a draft has someone to publish it unless a test says otherwise),
         # what each count of them was asked (the subjects it leaves out, and whether
@@ -436,6 +443,7 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
         return namespace in auth.namespaces and any(r >= role for r in auth.roles)
 
     async def existing_run_ids(org: str, pairs: set[tuple[str, str]]) -> set[tuple[str, str]]:
+        store.runs_asked.append(sorted(pairs))
         store.evidence_reads.append(("run", store.claimed))
         if store.runs_fail:
             raise RuntimeError("the run ledger read failed")
@@ -444,7 +452,9 @@ def install(monkeypatch: pytest.MonkeyPatch) -> Skills:
     async def live_or_merged(
         org: str, pairs: Sequence[tuple[str, str]], *, strong: bool
     ) -> dict[tuple[str, str], bool]:
-        assert strong, "evidence is read with sequential consistency"
+        assert strong or store.weak_reads, "evidence is read with sequential consistency"
+        store.strong_asked.append(strong)
+        store.memories_asked.append(list(pairs))
         store.evidence_reads.append(("memory", store.claimed))
         if store.memories_fail:
             raise RuntimeError("the memory head read failed")

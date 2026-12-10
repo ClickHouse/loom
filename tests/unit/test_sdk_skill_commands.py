@@ -620,6 +620,88 @@ def test_show_names_an_open_draft_over_a_published_revision(
     assert len(server.calls) == 1
 
 
+MEMORY_ID = "0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11"
+
+
+def _entry(position: int, kind: str, id: str, available: bool) -> dict[str, Any]:
+    entry = {"position": position, "kind": kind, "namespace": "journal", "id": id}
+    return {**entry, "available": available}
+
+
+def test_show_prints_evidence_and_who_can_read_the_rest(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if `--evidence` does not ask for the evidence, an entry is printed without
+    its stored position or its state, the withheld entries are not counted with the
+    savers who could read them, a revision with none prints no line, or a `show`
+    without the flag asks for or prints any of it."""
+    cited = _draft(
+        evidence_count=4,
+        evidence=[_entry(1, "run", "run-2f4d8f0c", True), _entry(3, "memory", MEMORY_ID, False)],
+        evidence_withheld=True,
+        contributors=["alice@example.com", "sa:drafter"],
+        history=[{"act": "save", "revision": 3, "at": "2030-01-01T00:00:00", "actor": "a"}],
+    )
+    server.answers["skill.get"] = cited
+    assert cli.main(["skill", "show", "team/runbook", "--revision", "3", "--evidence"]) == 0
+    out = capsys.readouterr().out
+    assert server.calls[0][1]["include_evidence"] is True
+    # After the history, one line an entry, then the entries left out.
+    assert out.endswith(
+        "  2030-01-01T00:00:00  save     revision 3  a\n"
+        "\n"
+        "evidence:\n"
+        "  1. run journal run-2f4d8f0c  available\n"
+        f"  3. memory journal {MEMORY_ID}  gone\n"
+        "  2 more entries are in namespaces this token cannot read; alice@example.com, "
+        "sa:drafter could read them when they saved this revision.\n"
+    )
+
+    one = {**cited, "evidence_count": 1, "evidence": [], "contributors": ["alice@example.com"]}
+    server.answers["skill.get"] = one
+    assert cli.main(["skill", "show", "team/runbook", "--revision", "3", "--evidence"]) == 0
+    assert capsys.readouterr().out.endswith(
+        "evidence:\n"
+        "  1 more entry is in namespaces this token cannot read; alice@example.com could "
+        "read them when they saved this revision.\n"
+    )
+
+    server.answers["skill.get"] = _draft(evidence_count=0, evidence=[], evidence_withheld=False)
+    assert cli.main(["skill", "show", "team/runbook", "--revision", "3", "--evidence"]) == 0
+    assert capsys.readouterr().out.endswith("\nevidence: none\n")
+
+    # `--json` prints the answer as it is.
+    server.answers["skill.get"] = cited
+    assert cli.main(["skill", "show", "team/runbook", "--evidence", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == cited
+
+    # Without the flag nothing is asked and nothing printed.
+    server.calls.clear()
+    assert cli.main(["skill", "show", "team/runbook", "--revision", "3"]) == 0
+    assert "evidence" not in capsys.readouterr().out
+    assert "include_evidence" not in server.calls[0][1]
+
+
+def test_show_says_when_the_server_answers_no_evidence(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server one release behind serves the read and names the flag in
+    `ignored_args`. Fails if the command prints `evidence: none` as if the revision
+    cited nothing, says nothing on standard error, or changes its exit code."""
+    server.answers["skill.get"] = _draft(ignored_args=["include_evidence"])
+    assert cli.main(["skill", "show", "team/runbook", "--revision", "3", "--evidence"]) == 0
+    streams = capsys.readouterr()
+    assert streams.err == "This server answers no evidence: it is one release behind.\n"
+    assert "evidence" not in streams.out and streams.out.startswith(DRAFT_NOTICE)
+
+    server.answers["skill.get"] = {"found": False, "ignored_args": ["include_evidence"]}
+    assert cli.main(["skill", "show", "team/runbook", "--evidence"]) == 1
+    assert capsys.readouterr().err == (
+        "This server answers no evidence: it is one release behind.\n"
+        "loom skill show: no such skill\n"
+    )
+
+
 def test_show_prints_forked_changed_or_withheld() -> None:
     """Fails when a fork that holds its original's text, one whose text changed since
     and one whose original the caller cannot read print the same line or none, the line

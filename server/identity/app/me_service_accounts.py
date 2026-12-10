@@ -21,7 +21,7 @@ from server.auth.context import caller_org
 from server.auth.default_namespace import auth_off_subject
 from server.auth.delegation import Delegated, ceiling_role, delegate
 from server.auth.jwt import AuthInfo
-from server.auth.public_url import public_base_url
+from server.auth.public_url import own_origin
 from server.auth.self_signup import AGENT_NAME_PREFIX
 from server.auth.service_accounts import hand_down_lineage, revoked_row
 from server.code.domain.index.repos import derived_once
@@ -534,7 +534,7 @@ async def _create_token(
         # The token is minted and listed: hand it over without a name rather than
         # fail, or a retry would mint a second one. Each call resolves it.
         saves_to = None
-    mcp_url = f"{public_base_url(request)}/mcp"
+    mcp_url = f"{own_origin(request)}/mcp"
     return {
         "token": minted,
         "name": name,

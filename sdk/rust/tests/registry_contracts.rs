@@ -4594,7 +4594,7 @@ fn knowledge_source_inspect() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.inspect:created_at"
     );
-    assert_eq!(encoded["sync"], serde_json::from_str::<serde_json::Value>("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").unwrap(), "knowledge.source.inspect:sync");
+    assert_eq!(encoded["sync"], serde_json::from_str::<serde_json::Value>("{\"requested_at\":\"\",\"last_synced_at\":\"\",\"status\":\"\",\"reason\":\"\",\"verified_at\":\"\",\"copies_expired_at\":\"\",\"silent\":false,\"copies_withheld_at\":\"\",\"copies_delete_at\":\"\",\"copies_withheld\":null,\"next_due_at\":\"\",\"documents_seen\":0,\"changed\":0,\"removed\":0,\"unconverted\":0,\"unconverted_reasons\":{},\"skipped\":0,\"error\":\"\",\"cut_reason\":\"\",\"pending_extract\":0,\"last_extracted_at\":\"\",\"extracted\":0,\"flagged_pinned\":0,\"unextracted\":0,\"extract_error\":\"\"}").unwrap(), "knowledge.source.inspect:sync");
     assert_eq!(
         encoded["documents"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
@@ -10112,8 +10112,7 @@ fn run_get() {
 #[test]
 fn run_reliance() {
     let value: clickhouse_loom::RunRelianceInput =
-        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"run_id\":\"sample\"}")
-            .unwrap();
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     let value: clickhouse_loom::RunRelianceOutput =
@@ -10130,6 +10129,11 @@ fn run_reliance() {
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "run.reliance:truncated"
     );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.reliance:coverage"
+    );
 }
 #[test]
 fn run_list() {
@@ -10144,6 +10148,11 @@ fn run_list() {
         encoded["total"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "run.list:total"
+    );
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.list:coverage"
     );
 }
 #[test]
@@ -15088,6 +15097,44 @@ fn curator_status() {
     );
 }
 #[test]
+fn curator_opinions_request() {
+    let value: clickhouse_loom::CuratorOpinionsRequestInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"memory_ids\":[]}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CuratorOpinionsRequestOutput =
+        serde_json::from_str("{\"dry_run\":false,\"starts_within_s\":1}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["asked"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "curator.opinions_request:asked"
+    );
+    assert_eq!(
+        encoded["passed_over"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "curator.opinions_request:passed_over"
+    );
+    assert_eq!(
+        encoded["estimate"],
+        serde_json::from_str::<serde_json::Value>("{\"calls\":0,\"usd\":0.0,\"priced\":true}")
+            .unwrap(),
+        "curator.opinions_request:estimate"
+    );
+    assert_eq!(
+        encoded["request_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "curator.opinions_request:request_id"
+    );
+    assert_eq!(
+        encoded["state"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "curator.opinions_request:state"
+    );
+}
+#[test]
 fn skill_check() {
     let value: clickhouse_loom::SkillCheckInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"files\":[]}").unwrap();
@@ -15330,6 +15377,21 @@ fn skill_get() {
         encoded["forked_from"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "skill.get:forked_from"
+    );
+    assert_eq!(
+        encoded["evidence_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "skill.get:evidence_count"
+    );
+    assert_eq!(
+        encoded["evidence"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "skill.get:evidence"
+    );
+    assert_eq!(
+        encoded["evidence_withheld"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "skill.get:evidence_withheld"
     );
     assert_eq!(
         encoded["history"],

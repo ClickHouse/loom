@@ -363,8 +363,8 @@ def test_the_note_is_one_rule(repository: None) -> None:
     narrow = replace(session, write_namespaces=("personal",))
     assert not admits(narrow, Role.WRITER, HOME, "team", known=True)
     assert admits(narrow, Role.VIEWER, HOME, "team", known=True)
-    assert authz.unwielded_note("refused.", True) == f"refused. {authz.UNWIELDED_NOTE}"
-    assert authz.unwielded_note("refused.", False) == "refused."
+    assert authz.unwielded_note("refused.", True, None) == f"refused. {authz.UNWIELDED_NOTE}"
+    assert authz.unwielded_note("refused.", False, None) == "refused."
 
 
 async def test_a_write_on_a_repository_it_reads_gets_no_note_on_either_transport(

@@ -65,7 +65,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from server.auth import tenancy
+from server.auth import org_host, tenancy
 from server.code.app.common import (
     NoCodeNamespaceError,
     gate_default_refused,
@@ -117,8 +117,9 @@ async def session_content(op: Operation, auth: AuthInfo | None) -> None:
 
 
 def _token_org(auth: AuthInfo | None) -> str | None:
+    """The verified token's org; for a `*` token, the org of the request's host, if any."""
     org = present(getattr(auth, "org", None)) if auth is not None else None
-    return None if org == "*" else org
+    return (org_host.current() or None) if org == "*" else org
 
 
 @dataclass(frozen=True, slots=True)
@@ -668,12 +669,14 @@ def rate_limit(
     charge did not draw it), or None when it does not apply or the limiter itself failed
     (FAILS OPEN). A call that names no namespace draws only the org tier here, and only
     for a wildcard-org token, whose early charge cannot draw it."""
-    from server.core.ratelimit import get_limiter, org_charged
+    from server.core.ratelimit import caller_org, get_limiter, org_charged
 
     org = _rate_limit_org(auth, target)
     try:
         if target.named_namespace is None:
-            if auth is None or not org or _token_org(auth):
+            # `charge_call` drew a named org's bucket; a `*` token's (its org
+            # host's, else the target's) is drawn here.
+            if auth is None or not org or caller_org(auth):
                 return None
             return get_limiter().check_caller(org, None, op.name, traffic_class=traffic)
         return get_limiter().check(

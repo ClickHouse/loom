@@ -421,6 +421,9 @@ def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
     for name, f in fields.items():
         if name == "memory_keys" and "memory_key" in fields:
             continue  # an op taking either names one key
+        if name == "run_id" and "request_id" in fields:
+            out[name] = "canary"  # an op taking either names a run
+            continue
         if name == "namespace_scope" and _literal_without(f.annotation, hints[name]):
             # context.pack names only a wider scope: unset, it reads the deployment's
             # default scope

@@ -181,6 +181,7 @@ class MemoryRow(BaseModel):
     actor: str = ""
     source_class: str = ""
     capture_origin: str = ""
+    restore_mutation_id: str = Field(default="", exclude=True)
     # Write-time lock. '' = unlocked; a past lock_until means
     # the lock lapsed. Read through
     # server/memory/domain/lock.effective_mode, never the raw column.
@@ -950,6 +951,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         actor=row.get("actor", "") or "",
         source_class=row.get("source_class", "") or "",
         capture_origin=row.get("capture_origin", "") or "",
+        restore_mutation_id=row.get("restore_mutation_id", "") or "",
         evidence=row.get("evidence", "") or "",
         sensitivity=str(row.get("sensitivity", "") or ""),
         lock_mode=row.get("lock_mode", "") or "",

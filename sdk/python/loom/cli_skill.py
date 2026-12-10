@@ -7,7 +7,8 @@ folder, report which revisions were fetched, and fork a skill into another names
 page, or stops after `--limit` rows, and reads no row it does not print. `show` prints
 one skill as `skill.get` answers it: the server's notice, where its text lives (built
 into the server, a declared repository, or Loom alone), for a fork where it was forked
-from (`lineage_line`), `SKILL.md`, then the files beside it. Exit 0 when the skill is
+from (`lineage_line`), `SKILL.md`, then the files beside it, and with `--evidence` the
+runs and memories the revision cites (`evidence_lines`). Exit 0 when the skill is
 printed, 1 when there is no such skill.
 
 `diff` reads two revisions with their files, or one revision and a folder, compares
@@ -33,7 +34,8 @@ and the content hash. Exit 0 when the package rules pass, 1 on a refusal, 2 when
 folder cannot be read (nothing is sent).
 
 `save` reads a folder and, without `--apply`, only reads the server: the check report,
-the revision the save would write and the one it would replace. With `--apply` it sends
+the revision the save would write and the one it would replace, with what the save does
+to the evidence that revision cites (`evidence_drop_line`). With `--apply` it sends
 the folder to `skill.save` with the `--expected-revision` given, 0 when none is: the
 number is never filled from a read, so a save never replaces a revision its writer has
 not seen. Exit 0 when the save would be accepted or was stored, 1 on a refusal or a
@@ -72,6 +74,7 @@ import difflib
 import json
 import shlex
 import sys
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -169,6 +172,10 @@ A revision that is a fork prints one line more: the skill and revision it was fo
 from, that its text changed since it was forked, or that the original is in a namespace
 this token cannot read.
 
+--evidence prints the runs and memories the revision cites as what it was built from,
+one line an entry: its position, kind, namespace and id, and available or gone. An
+entry in a namespace this token cannot read is counted and not printed.
+
 Exit 0 when the skill is printed, 1 when there is no such skill, 2 when the server does
 not serve skill.get.
 """
@@ -206,7 +213,8 @@ moved past N, and the command prints the revision it holds.
 run:<namespace>:<run id> or memory:<namespace>:<memory id>; repeat it, 50 times at most.
 The server stores the ids alone, refuses the save when one names no row this token can
 read, and publishes the revision only while each row still exists. To drop an entry,
-save the same folder again without its flag.
+save the same folder again without its flag. A save keeps no entry of the revision it
+replaces: when the two cite other entries, the plan says how many each cites.
 
 A saved revision is a draft: the namespace's writers read it, and no session is served
 it until an administrator other than its author, signed in as a person, publishes it.
@@ -365,6 +373,11 @@ def add_parser(sub: Any) -> None:
     )
     show.add_argument(
         "--history", action="store_true", help="list every act recorded on a namespace's skill"
+    )
+    show.add_argument(
+        "--evidence",
+        action="store_true",
+        help="list the runs and memories the revision cites, and whether each exists",
     )
     _caller_flags(show)
     check = _action(actions, "check", "check a folder and list the operations it names", _HELP)
@@ -643,13 +656,40 @@ def no_publisher_line(code: object, namespace: object) -> str:
     return _NO_PUBLISHER.get(str(code or ""), "").replace("{namespace}", str(namespace))
 
 
-def render_show(answer: dict[str, Any], waits: str = "") -> str:
+def evidence_lines(answer: dict[str, Any]) -> list[str]:
+    """The evidence of the revision a `skill.get` with `include_evidence` answered: one
+    line an entry the caller may read, with the position a refused publish names, then
+    how many entries were withheld and who could read them when they saved. Nothing for
+    an answer that holds no revision of a namespace's skill."""
+    if answer.get("kind") != "team" or not answer.get("revision"):
+        return []
+    count = int(answer.get("evidence_count") or 0)
+    if not count:
+        return ["evidence: none"]
+    entries = answer.get("evidence") or []
+    lines = ["evidence:"]
+    for e in entries:
+        state = "available" if e.get("available") else "gone"
+        lines.append(
+            f"  {e.get('position')}. {e.get('kind')} {e.get('namespace')} {e.get('id')}  {state}"
+        )
+    more = count - len(entries)
+    if answer.get("evidence_withheld") and more > 0:
+        are = "1 more entry is" if more == 1 else f"{more} more entries are"
+        savers = ", ".join(str(name) for name in answer.get("contributors") or [])
+        could = f"; {savers} could read them when they saved this revision" if savers else ""
+        lines.append(f"  {are} in namespaces this token cannot read{could}.")
+    return lines
+
+
+def render_show(answer: dict[str, Any], waits: str = "", *, evidence: bool = False) -> str:
     """One skill as text: the notice, the source, the lineage of a fork, `SKILL.md`, then
     each file's path, size and digest, and its text where the answer carries it. The text
     of a revision that is not published follows a line that says so; a skill with nothing
     published and no revision named prints its state. A draft shown says why it may have
     nobody to publish it. An open draft that is not the revision shown is named, with
-    `waits`, that sentence of the draft, under it."""
+    `waits`, that sentence of the draft, under it. With `evidence`, the lines of
+    `evidence_lines` come last."""
     parts = [_shown(answer.get("notice"))] if answer.get("notice") else []
     if reason := no_publisher_line(answer.get("no_publisher"), answer.get("namespace")):
         parts.append(_shown(reason))
@@ -682,6 +722,8 @@ def render_show(answer: dict[str, Any], waits: str = "") -> str:
     history = answer.get("history") or []
     if history:
         parts += ["", "history:", *(_shown(_history_line(entry)) for entry in history)]
+    if evidence and (cited := evidence_lines(answer)):
+        parts += ["", *(_shown(line) for line in cited)]
     return "\n".join(parts)
 
 
@@ -859,13 +901,20 @@ def _show(args: argparse.Namespace, server: str | None) -> int:
         fields["revision"] = args.revision
     if args.history:
         fields["history"] = True
+    if args.evidence:
+        fields["include_evidence"] = True
     answer = _read(args, server, fields, namespace or None)
     if answer is None:
         return 2
+    # A server without the field serves the read and answers no evidence.
+    ignored = "include_evidence" in (answer.get("ignored_args") or [])
     if args.json:
         print(json.dumps(answer, indent=2))
     elif answer.get("found"):
-        print(render_show(answer, _open_draft_waits(args, server, answer)))
+        waits = _open_draft_waits(args, server, answer)
+        print(render_show(answer, waits, evidence=args.evidence and not ignored))
+    if ignored:
+        print("This server answers no evidence: it is one release behind.", file=sys.stderr)
     if not answer.get("found"):
         print("loom skill show: no such skill", file=sys.stderr)
         return 1
@@ -890,10 +939,13 @@ def _check(args: argparse.Namespace, server: str | None) -> int:
     return 0 if answer.get("ok") else 1
 
 
-def _replaced(args: argparse.Namespace, server: str | None, name: str) -> dict[str, Any] | None:
-    """The skill's latest revision as the server answers it to this caller: its number,
-    state, author and when it was saved. An empty mapping when the namespace holds no
-    such skill; None when the server does not serve a read."""
+def _latest_read(
+    args: argparse.Namespace, server: str | None, name: str, *, evidence: bool = False
+) -> tuple[int, dict[str, Any]] | None:
+    """The number of the skill's latest revision and what `skill.get` answers this
+    caller for it, with its history; `evidence` asks for the rows it cites too. 0 and
+    an empty answer when the namespace holds no such skill; None when the server does
+    not serve a read."""
     # One page holds every skill of a namespace: the query keeps each skill whose name
     # or description holds `name`, and 200 is the op's largest page and the most skills
     # a namespace holds.
@@ -910,11 +962,27 @@ def _replaced(args: argparse.Namespace, server: str | None, name: str) -> dict[s
     rows = [s for s in listed.get("skills") or [] if s.get("name") == name]
     latest = int(rows[0].get("latest_revision") or 0) if rows else 0
     if not latest:
-        return {}
-    fields = {"name": name, "revision": latest, "history": True}
+        return 0, {}
+    fields: dict[str, Any] = {"name": name, "revision": latest, "history": True}
+    if evidence:
+        fields["include_evidence"] = True
     got = _read(args, server, fields, args.namespace)
-    if got is None:
-        return None
+    return None if got is None else (latest, got)
+
+
+def _replaced(args: argparse.Namespace, server: str | None, name: str) -> dict[str, Any] | None:
+    """The mapping of `replaced_of` for the skill's latest revision; None when the
+    server does not serve a read."""
+    read = _latest_read(args, server, name)
+    return None if read is None else replaced_of(*read)
+
+
+def replaced_of(latest: int, got: dict[str, Any]) -> dict[str, Any]:
+    """The skill's latest revision as the server answered it to this caller: its number,
+    state, author and when it was saved. An empty mapping when the namespace holds no
+    such skill."""
+    if not latest:
+        return {}
     acts = got.get("history") or []
     saved = [h for h in acts if h.get("act") == "save" and h.get("revision") == latest]
     return {
@@ -949,6 +1017,42 @@ def evidence_entries(values: list[str]) -> list[dict[str, str]] | str:
     return entries
 
 
+def _entry_key(entry: dict[str, Any]) -> tuple[str, str, str]:
+    """An entry as the server compares it: a memory's id in its canonical form."""
+    kind, id = str(entry.get("kind")), str(entry.get("id"))
+    if kind == "memory":
+        try:
+            id = str(uuid.UUID(id))
+        except ValueError:
+            pass
+    return kind, str(entry.get("namespace")), id
+
+
+def replaced_evidence_count(got: dict[str, Any]) -> int | None:
+    """How many entries the revision a save would replace cites, from a read that asked
+    for its evidence; None when the server answered no count: one a release behind
+    ignores the flag."""
+    if "include_evidence" in (got.get("ignored_args") or []) or "evidence_count" not in got:
+        return None
+    return int(got["evidence_count"])
+
+
+def evidence_drop_line(got: dict[str, Any], evidence: list[dict[str, str]]) -> str:
+    """What a save over the revision `got` answers does to the evidence that revision
+    cites; "" when it cites none, when the server answered no count, and when this
+    save's entries are the same set as the entries answered with none withheld. An
+    entry the server withheld counts as dropped: this caller could not cite it."""
+    count = replaced_evidence_count(got)
+    if not count:
+        return ""
+    mine = {_entry_key(entry) for entry in evidence}
+    answered = {_entry_key(entry) for entry in got.get("evidence") or []}
+    if not got.get("evidence_withheld") and answered == mine:
+        return ""
+    cited = "1 entry" if count == 1 else f"{count} entries"
+    return f"Revision {got.get('revision')} cites {cited}; this save cites {len(mine) or 'none'}."
+
+
 def replaces_lines(replaced: dict[str, Any]) -> list[str]:
     """The revision a new draft would be and the one it would replace, from the mapping
     of `_replaced`."""
@@ -966,12 +1070,16 @@ def render_plan(
     namespace: str,
     replaced: dict[str, Any],
     evidence: list[dict[str, str]] | None = None,
+    dropped: str = "",
 ) -> str:
-    """What a save would do, and the command that does it."""
+    """What a save would do, and the command that does it. `dropped` is the line of
+    `evidence_drop_line`."""
     command = f"loom skill save {folder} --namespace {namespace} --apply"
     lines = replaces_lines(replaced)
     if replaced:
         command += f" --expected-revision {replaced['revision']}"
+    if dropped:
+        lines.append(dropped)
     if evidence:
         lines.append(f"evidence: {len(evidence)} entries")
         for entry in evidence:
@@ -1066,11 +1174,18 @@ def _plan(
     if answer is None:
         return 2
     local = local_findings(folder.resolve(), files, answer)
-    replaced: dict[str, Any] | None = {}
+    replaced: dict[str, Any] = {}
+    dropped = ""
     if answer.get("ok"):
-        replaced = _replaced(args, server, str(answer.get("name") or ""))
-        if replaced is None:
+        read = _latest_read(args, server, str(answer.get("name") or ""), evidence=True)
+        if read is None:
             return 2
+        latest, got = read
+        replaced = replaced_of(latest, got)
+        count = replaced_evidence_count(got)
+        if replaced and count is not None:
+            replaced["evidence_count"] = count
+        dropped = evidence_drop_line(got, evidence)
     if args.json:
         report = {**answer, "findings": [*answer.get("findings", []), *local]}
         plan = {"check": report, "replaces": replaced or None}
@@ -1078,7 +1193,7 @@ def _plan(
     else:
         print(render(answer, local, build))
         if answer.get("ok"):
-            print(render_plan(args.dir, args.namespace, replaced or {}, evidence))
+            print(render_plan(args.dir, args.namespace, replaced, evidence, dropped))
     return 0 if answer.get("ok") else 1
 
 

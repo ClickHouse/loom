@@ -8141,6 +8141,25 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CuratorStatusOutput>, crate::CallFailure> {
         self.call("curator.status", &request, options).await
     }
+    /// Call `curator.opinions_request`.
+    pub async fn curator_opinions_request(
+        &self,
+        request: crate::CuratorOpinionsRequestInput,
+    ) -> Result<crate::CuratorOpinionsRequestOutput, crate::Error> {
+        self.curator_opinions_request_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `curator.opinions_request` with per-request options and metadata.
+    pub async fn curator_opinions_request_with_options(
+        &self,
+        request: crate::CuratorOpinionsRequestInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CuratorOpinionsRequestOutput>, crate::CallFailure> {
+        self.call("curator.opinions_request", &request, options)
+            .await
+    }
     /// Call `skill.check`.
     pub async fn skill_check(
         &self,

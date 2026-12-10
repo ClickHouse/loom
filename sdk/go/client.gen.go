@@ -992,6 +992,9 @@ type CostSummaryRow = wire.CostSummaryRow
 // Coverage is a model used by Loom operations.
 type Coverage = wire.Coverage
 
+// CuratorAsked is a model used by Loom operations.
+type CuratorAsked = wire.CuratorAsked
+
 // CuratorBudget is a model used by Loom operations.
 type CuratorBudget = wire.CuratorBudget
 
@@ -1006,6 +1009,9 @@ type CuratorDraftEvidence = wire.CuratorDraftEvidence
 
 // CuratorDrafts is a model used by Loom operations.
 type CuratorDrafts = wire.CuratorDrafts
+
+// CuratorEstimate is a model used by Loom operations.
+type CuratorEstimate = wire.CuratorEstimate
 
 // CuratorFinding is a model used by Loom operations.
 type CuratorFinding = wire.CuratorFinding
@@ -1024,6 +1030,15 @@ type CuratorOpinion = wire.CuratorOpinion
 
 // CuratorOpinions is a model used by Loom operations.
 type CuratorOpinions = wire.CuratorOpinions
+
+// CuratorOpinionsRequestInput is the request to curator.opinions_request.
+type CuratorOpinionsRequestInput = wire.CuratorOpinionsRequestInput
+
+// CuratorOpinionsRequestOutput is the response from curator.opinions_request.
+type CuratorOpinionsRequestOutput = wire.CuratorOpinionsRequestOutput
+
+// CuratorPassedOver is a model used by Loom operations.
+type CuratorPassedOver = wire.CuratorPassedOver
 
 // CuratorPrimer is a model used by Loom operations.
 type CuratorPrimer = wire.CuratorPrimer
@@ -3551,11 +3566,20 @@ type RunRelianceInput = wire.RunRelianceInput
 // RunRelianceItem is a model used by Loom operations.
 type RunRelianceItem = wire.RunRelianceItem
 
+// RunRelianceNow is a model used by Loom operations.
+type RunRelianceNow = wire.RunRelianceNow
+
 // RunRelianceOutput is the response from run.reliance.
 type RunRelianceOutput = wire.RunRelianceOutput
 
+// RunReliancePassage is a model used by Loom operations.
+type RunReliancePassage = wire.RunReliancePassage
+
 // RunRelianceRevision is a model used by Loom operations.
 type RunRelianceRevision = wire.RunRelianceRevision
+
+// RunRelianceServed is a model used by Loom operations.
+type RunRelianceServed = wire.RunRelianceServed
 
 // RunRetractCreditInput is the request to run.retract_credit.
 type RunRetractCreditInput = wire.RunRetractCreditInput
@@ -3733,6 +3757,9 @@ type SkillDeleteOutput = wire.SkillDeleteOutput
 
 // SkillEvidence is a model used by Loom operations.
 type SkillEvidence = wire.SkillEvidence
+
+// SkillEvidenceEntry is a model used by Loom operations.
+type SkillEvidenceEntry = wire.SkillEvidenceEntry
 
 // SkillFetchSubject is a model used by Loom operations.
 type SkillFetchSubject = wire.SkillFetchSubject
@@ -6129,6 +6156,17 @@ func (s CostService) Summary(ctx context.Context, in CostSummaryInput) (*CostSum
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[CostSummaryOutput](s.client, ctx, "cost.summary", in)
+}
+
+// OpinionsRequest calls curator.opinions_request.
+func (s CuratorService) OpinionsRequest(ctx context.Context, in CuratorOpinionsRequestInput) (*CuratorOpinionsRequestOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[CuratorOpinionsRequestOutput](s.client, ctx, "curator.opinions_request", in)
 }
 
 // Status calls curator.status.
@@ -10028,9 +10066,8 @@ func (s RunService) List(ctx context.Context, opts ...Option[RunListInput]) (*Ru
 
 // Reliance calls run.reliance.
 // Use WithInput to supply additional request fields.
-func (s RunService) Reliance(ctx context.Context, runID string, opts ...Option[RunRelianceInput]) (*RunRelianceOutput, error) {
+func (s RunService) Reliance(ctx context.Context, opts ...Option[RunRelianceInput]) (*RunRelianceOutput, error) {
 	in := applyOptions(opts)
-	in.RunID = runID
 	if in.Namespace == "" {
 		in.Namespace = s.client.identity.Namespace
 	}
@@ -11132,6 +11169,7 @@ var operationPolicies = map[string]operationPolicy{
 	"cost.budget_status":                 {idempotent: true, readOnly: true},
 	"cost.record_turns":                  {idempotent: true, readOnly: false},
 	"cost.summary":                       {idempotent: true, readOnly: true},
+	"curator.opinions_request":           {idempotent: true, readOnly: false},
 	"curator.status":                     {idempotent: true, readOnly: false},
 	"decision.chain":                     {idempotent: true, readOnly: true},
 	"decision.outcome":                   {idempotent: false, readOnly: false},

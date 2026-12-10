@@ -14,6 +14,7 @@ from server.memory.app.search.digest_descent import (
     _run_digest_descent,
     digest_descent_enabled,
 )
+from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import _staged, record_page
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
@@ -68,7 +69,8 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     the caller's `exclude_keys`, one hit per row (`collapse_rows`), the quality filter when
     asked, the `duplicate` rows and their canonicals, then the hard tag belt — last, because
     the canonical a duplicate is exchanged for entered the pool through no leg's WHERE and is
-    the row the belt exists to judge — then the agent-scope drop and the code-removed note.
+    the row the belt exists to judge — then the agent-scope drop, the review check under
+    `reviewed_only` and the code-removed note.
     On the whole fused pool, so a dropped row leaves no hole in top_k and a parked page's
     tail is as clean as the first page."""
     _drop_excluded_keys(ctx)
@@ -89,6 +91,9 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     )
     # No anchor row of another agent's private scope either.
     ctx.all_hits = _enforce_agent_scope(ctx.all_hits, ctx.input, ctx.actual_work)
+    if getattr(ctx.input, "reviewed_only", False):
+        # On the whole pool, so the window is cut from rows another person reviewed.
+        ctx.all_hits = await enforce_reviewed_only(ctx.all_hits, ctx.input, ctx.actual_work)
     # Nor a memory about code that is gone: the window and the verdict see what is served.
     from server.memory.app.code_link_reads import annotate_hits
 

@@ -1,6 +1,6 @@
 """loom.runtime_overrides: limits and settings an operator sets at runtime through
-`/v1/admin/ratelimit.set`, `/v1/admin/budget.set`, `/v1/admin/settings.set` and
-`/v1/admin/tenant_quota.set`.
+`/v1/admin/ratelimit.set`, `/v1/admin/budget.set`, `/v1/admin/settings.set`,
+`/v1/admin/tenant_quota.set` and `/v1/admin/tenant_inflight.set`.
 
 The admin route writes the row, then applies it in its own process; every
 process re-reads the table every `runtime_overrides_refresh_seconds`, so an
@@ -33,6 +33,9 @@ BUDGET_CONSUMER = "budget.consumer"
 SETTING = "setting"
 # key (org, unit) → {"limit": int}: an org's own limit on what it holds (server.core.org_quota)
 TENANT_QUOTA = "tenant.quota"
+# key (org,) → {"per_process": int}: an org's in-flight request cap per process
+# (server.core.tenant_slots)
+TENANT_INFLIGHT = "tenant.inflight"
 
 Snapshot = dict[str, dict[tuple[str, ...], Any]]
 

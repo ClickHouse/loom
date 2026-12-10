@@ -19,6 +19,8 @@ from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
+from server.auth import org_host
+from server.auth.public_url import on_own_host
 from server.core.paths import FRONTEND_DIST
 from server.settings import settings
 
@@ -103,6 +105,9 @@ async def dashboard_page(request: Request) -> Response:
     # Auth-disabled mode skips this — the solo user IS the audience there.
     if settings.dashboard_redirect_url and settings.auth_actually_required():
         return RedirectResponse(url=settings.dashboard_redirect_url, status_code=302)
+    if request.url.path.startswith("/settings/connected-accounts") and org_host.current():
+        # Its flows' upstream provider calls back, with a host-only cookie, on the own host.
+        return RedirectResponse(url=on_own_host(request), status_code=303)
     return await _page(request)
 
 
@@ -126,12 +131,12 @@ def _from_own_origin(request: Request) -> bool:
     `Sec-Fetch-Site`, else, from a browser that sends none, the `Referer`'s origin. A page
     on another site can navigate here too, so what only Loom's own pages may ask for (the
     gate starting SSO by itself on `?sign_in=sso`) is honoured only then."""
-    from server.auth.public_url import public_base_url, same_origin
+    from server.auth.public_url import own_origin, same_origin
 
     site = request.headers.get("sec-fetch-site")
     if site is not None:
         return site == "same-origin"
-    return same_origin(request.headers.get("referer", ""), public_base_url(request))
+    return same_origin(request.headers.get("referer", ""), own_origin(request))
 
 
 async def _page(request: Request) -> Response:

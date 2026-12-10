@@ -438,7 +438,7 @@ async def require_admin_of_existing(
             # Where wielding a held platform_admin would pass, the gate says so.
             noted = isinstance(refused, UnwieldedRefusal)
             refusal = f"{caller!r} cannot update {org}/{namespace}"
-            raise AuthInsufficientError(unwielded_note(refusal, noted)) from refused
+            raise AuthInsufficientError(unwielded_note(refusal, noted, auth)) from refused
         if visibility == "public":
             raise AuthInsufficientError(
                 f"{org}/{namespace} is restricted and cannot be made public"
