@@ -794,7 +794,7 @@ function actionMenu(
       else if (st === "approval")
         each.push({ label: `Request access to ${b.branch}`, onSelect: () => code.onRequest(b, "viewer") });
     }
-    const openable = c.joinable.filter((b) => branchState(b) === "open").length;
+    const openable = c.joinable.filter((b) => branchState(b, c.delegated) === "open").length;
     if (c.joinable.length > 1)
       all.push({
         label: `${openable === 0 ? "Request access to" : "Join"} all ${c.joinable.length} branches`,
@@ -807,8 +807,9 @@ function actionMenu(
     // A delegated token's own admin grant counts only on a restricted repository and within
     // an admin claim; elsewhere its gate reads its creator's alone. A held trunk already has
     // its own grant, and what refuses it a raise does not change.
-    const asks = !whoami?.delegated || (c.restricted && hasAdminClaim(whoami) && branchState(c.primary) !== "held");
-    if (asks && !c.maintained && !c.branches.some(waiting) && branchState(c.primary) !== "closed")
+    const primary = branchState(c.primary, c.delegated);
+    const asks = !whoami?.delegated || (c.restricted && hasAdminClaim(whoami) && primary !== "held");
+    if (asks && !c.maintained && !c.branches.some(waiting) && primary !== "closed")
       all.push({ label: "Request maintainer access", onSelect: () => code.onRequest(c.primary, "admin") });
   } else if (card.record) {
     for (const n of card.record.namespaces) {

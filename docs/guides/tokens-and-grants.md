@@ -454,17 +454,18 @@ A delegated token is admitted by the person's grant, so that is the grant that m
 
 - A namespace the token creates (`code.repo.add`, `code.repo.add_branch`,
   `tracker.source.add`, `namespace.register`, a snapshot restore) gets its first admin
-  grant for the person, granted by the token's subject. A snapshot restore into a
+  grant for the person, as if the person had created it. A snapshot restore into a
   namespace that exists writes that grant again.
 - A collection the token creates keeps the grant for the token. The token reaches a
-  collection only where its claim names it, and within the person's role there, which a
-  new collection does not give the person.
+  collection only where its claim names it, which no token minted before the collection
+  does.
 - The token's own grant counts on a restricted namespace, beside the person's grant and a
   claim naming the namespace, and on a collection. Elsewhere a join or request of its own
-  admits nothing, so where the token cannot read, the dashboard offers it none and says
-  the account that created it joins. A soft-deleted name the person administers is the
-  token's to register again, on a restricted name only where the token passes that
-  namespace's admin check.
+  admits nothing, so where the token cannot read, the Repositories page offers it none
+  and says the account that created it joins.
+- `code.repo.add` and `tracker.source.add` register a soft-deleted name again for the
+  token when the person administers it, and on a restricted name only where the token
+  passes that namespace's admin check.
 
 ### Personal-agent reader identity
 

@@ -9,6 +9,7 @@ import { useStore } from "../lib/state";
 import type { TrackerSource, TrackerSourceNamespace } from "../lib/trackerSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import {
+  BranchChip,
   branchHealth,
   RepositoryCard,
   RESTRICTED_SENTENCE,
@@ -387,7 +388,7 @@ describe("RepositoryCard: the row", () => {
     expect(code.onRequest).toHaveBeenCalledWith(b257, "viewer");
     menu = await openActionMenu(user);
     await user.click(within(menu).getByRole("menuitem", { name: "Join all 3 branches" }));
-    expect(code.onJoinAll).toHaveBeenCalledWith(must(card.code, "code").branches);
+    expect(code.onJoinAll).toHaveBeenCalledWith(must(card.code, "code").joinable);
     menu = await openActionMenu(user);
     await user.click(within(menu).getByRole("menuitem", { name: "Choose branches…" }));
     expect(code.onManage).toHaveBeenCalledWith(card.code);
@@ -672,6 +673,45 @@ describe("RepositoryCard: the branch table", () => {
     expect(screen.queryByRole("button", { name: "Actions for ClickHouse/ClickHouse @ master" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Actions for ClickHouse/ClickHouse @ 25.8" })).toBeNull();
     await user.hover(screen.getByText("Public: closed"));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "Not joinable with this token — the account that created it joins",
+    );
+  });
+
+  it("Join all sends the branches a join reaches, not every branch", async () => {
+    const user = userEvent.setup();
+    const { code } = mount(
+      [
+        branch({ my_role: "viewer", my_status: "member" }),
+        branch({ namespace: "b", branch: "25.8" }),
+        branch({ namespace: "c", branch: "25.7" }),
+      ],
+      [],
+      null,
+      { open: false },
+    );
+    const menu = await openActionMenu(user);
+    await user.click(within(menu).getByRole("menuitem", { name: "Join all 2 branches" }));
+    expect(code.onJoinAll).toHaveBeenCalledWith([
+      expect.objectContaining({ branch: "25.8" }),
+      expect.objectContaining({ branch: "25.7" }),
+    ]);
+  });
+
+  it("a branch chip tells a delegated token the account that created it joins", async () => {
+    const user = userEvent.setup();
+    onTestFinished(() => useStore.setState({ whoami: null }));
+    useStore.setState({ whoami: { authenticated: true, subject: "sa:t", org: "dev", delegated: true } });
+    render(
+      <BranchChip
+        b={branch({ branch: "25.8", readable: false, classification: "standard" })}
+        busy={false}
+        onOpen={vi.fn()}
+        onRequest={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    await user.hover(screen.getByText("25.8: closed"));
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
       "Not joinable with this token — the account that created it joins",
     );

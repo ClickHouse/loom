@@ -98,7 +98,7 @@ def test_a_delegated_token_takes_back_a_soft_deleted_name_its_creator_administer
         return Role.ADMIN if who in admins else None
 
     async def _gate(auth: Any, role: Role, org: str, namespace: str, **_k: Any) -> bool:
-        return gate
+        return gate and role is Role.ADMIN
 
     monkeypatch.setattr(registration, "namespace_row", _row)
     monkeypatch.setattr("server.auth.authz.grant_role_for", _role)

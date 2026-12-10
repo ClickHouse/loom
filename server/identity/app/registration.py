@@ -78,8 +78,10 @@ async def namespace_claimable(org: str, namespace: str) -> bool:
     """Whether a domain may register (org, namespace) as new for the caller: no
     directory row and not refused as in use (`refused_as_in_use`), or a soft-deleted
     row the caller administers: through the grant the new admin grant would go to
-    (`admin_grantee`), and for a delegated token on a restricted row through the restricted
-    gate's admin check too. A soft-deleted namespace keeps its data and grant rows, so
+    (`admin_grantee`). For a delegated token that grant is its creator's, so on a
+    restricted row the token must also pass the restricted gate's admin check, its own
+    grant and a claim naming the row included; any other caller's grant is its own, read
+    as before. A soft-deleted namespace keeps its data and grant rows, so
     registering it again would make anyone else, a subject whose grant there was revoked
     included, its admin."""
     from server.auth.authz import Role, grant_role_for, restricted_allows
@@ -120,19 +122,21 @@ def admin_grantee(namespace: str, subject: str) -> str:
 
 async def grant_self_admin(org: str, namespace: str, subject: str) -> None:
     """An active admin grant on (org, namespace) for its creator (`admin_grantee`), granted
-    by `subject`, the caller that created it: the creator of a namespace administers it."""
+    by that creator: the creator of a namespace administers it, and a grant of its own is
+    no share someone else made (`namespace_membership`'s `is_new`)."""
     now = datetime.now(UTC).replace(tzinfo=None)
+    grantee = admin_grantee(namespace, subject)
     await grants_repo.insert_row(
         {
             "org": org,
             "namespace": namespace,
-            "subject": admin_grantee(namespace, subject),
+            "subject": grantee,
             "role": "admin",
             "status": "active",
             "pending_role": None,
             "pending_since": None,
             "granted_at": now,
-            "granted_by": subject,
+            "granted_by": grantee,
             "revoked_at": None,
             "version": time.time_ns(),
         }

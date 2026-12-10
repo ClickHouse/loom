@@ -2,7 +2,8 @@
 account that created that token, whose grant the token's gate reads everywhere but a
 restricted namespace (`authz._check_delegated`). A collection's stays the token's: its
 check reads the token's own grants within its creator's role (`sharing.check`). The grant
-names the caller that made it."""
+names its holder as its granter: a share someone else made reads as new to its holder and
+stays out of what it has taken up until it is opened (`namespace_membership`'s `is_new`)."""
 
 from __future__ import annotations
 
@@ -55,10 +56,10 @@ def test_the_first_admin_grant_goes_to_the_namespace_s_creator(
             "status": "active",
             "pending_role": None,
             "pending_since": None,
-            "granted_by": "tok",
+            "granted_by": holder,
             "revoked_at": None,
         },
-        {**granted, "granted_by": "tok", "revoked_at": None},
+        {**granted, "granted_by": holder, "revoked_at": None},
     ]
 
 
