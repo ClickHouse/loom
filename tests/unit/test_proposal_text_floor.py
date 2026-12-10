@@ -155,18 +155,19 @@ async def test_a_hundred_versions_of_one_text_count_from_its_first_write() -> No
 
 
 @needs_clickhouse
-async def test_a_history_without_the_current_hash_sets_everything_before_its_newest_version_aside() -> (
-    None
-):
-    """The row was written again after it was located. Fails when its runs are counted
-    from an earlier write, or when no floor is answered and every run counts."""
+async def test_a_history_without_the_current_hash_sets_every_run_so_far_aside() -> None:
+    """The pending row holds text its history does not: the version is not published
+    yet, or the row was written again after it was located. Fails when the run that
+    started after the newest version the history holds counts: it may have relied on
+    that version's text, not on the row's."""
     floors, counts = await _counts(
         [_version("k", 1, _A, 10), _version("k", 2, _B, 30)],
         [_run("r1", "k", "pass", 20), _run("r2", "k", "pass", 40)],
         _C,
     )
-    assert floors == {"k": _EPOCH + 30}
-    assert counts == proposals.GradedCounts(passes=1, last_graded_at=_GRADED, set_aside=1)
+    # The present time, which is later than every fixture time.
+    assert floors["k"] > _EPOCH + 40
+    assert counts == proposals.GradedCounts(passes=0, fails=0, last_graded_at="", set_aside=2)
 
 
 @needs_clickhouse

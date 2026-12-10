@@ -670,14 +670,13 @@ async def apply_policy(
     policy = await policy_for(org, namespace, ch=ch, fresh=True)
     if policy.mode != "auto" or not keys:
         return []
-    proposed = await proposal_keys_among(ch, org, namespace, keys)
-    if not proposed:
-        return []
-    # The pending rows under those keys, of every identity: each names the text whose
-    # runs count.
+    # The pending rows under the graded keys, of every identity: each names the text
+    # whose runs count.
     heads = await memory_repo.pending_heads_by_keys(
-        org, namespace, proposed, cap=settings.memory_proposals_scan_cap, ch=ch
+        org, namespace, keys, cap=settings.memory_proposals_scan_cap, ch=ch
     )
+    if not heads:
+        return []
     floors = await text_floors(ch, org, namespace, heads)
     # The read of the pending rows is capped. A key with no row in its answer has no known
     # text: counted without a floor, the fails of text it replaced would reject it.
@@ -704,24 +703,3 @@ async def apply_policy(
         for r in results
         if r.decided
     ]
-
-
-async def proposal_keys_among(ch: Any, org: str, namespace: str, keys: list[str]) -> list[str]:
-    """The keys that are live proposals now (sequentially consistent: the
-    answer gates a write)."""
-    import server.memory.store as memory_repo
-
-    wanted = sorted({k for k in keys if k})
-    if not wanted:
-        return []
-    rows = await ch.query_all(
-        """
-        SELECT DISTINCT memory_key FROM loom.memory FINAL
-        WHERE org = {org:String} AND namespace = {ns:String}
-          AND memory_key IN {keys:Array(String)}
-          AND tombstoned_at IS NULL AND status = 'proposed'
-        """
-        + (memory_repo._SEQUENTIAL if memory_repo.read_your_writes_enabled() else ""),
-        params={"org": org, "ns": namespace, "keys": wanted},
-    )
-    return [str(r["memory_key"]) for r in rows]

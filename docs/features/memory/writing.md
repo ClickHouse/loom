@@ -902,8 +902,9 @@ the source, for a proposal whose `same_text_total` is above 0, it prints the
 brackets (`(7 keys)`) when the server counted more keys than it listed. The graded
 line says which runs it counts: `(runs that started after this text was written)` for
 an answer that carries `graded_set_aside`, followed, when that is above 0, by the line
-`set aside       <n> graded runs that started before this text`; for an answer without
-the field it says `(runs that relied on this key, not on this exact text)`. Above
+`set aside       <n> graded runs that started before this text` (`1 graded run` for
+one); for an answer without the field it says
+`(runs that relied on this key, not on this exact text)`. Above
 the hash it prints the `advice` with the `title` of each entry of `advice_reasons`, and the
 `checks`: the suite, its revision, the state, the cases by outcome, and `required` where
 the suite is required. Under the advice it prints the citations of a proposal that has a

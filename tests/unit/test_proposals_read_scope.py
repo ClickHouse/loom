@@ -142,15 +142,11 @@ async def test_the_policy_counts_the_whole_namespace(monkeypatch: pytest.MonkeyP
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return ProposalPolicy(mode="auto", reject_after_fails=2)
 
-    async def _proposed(*_a: Any, **_k: Any) -> list[str]:
-        return ["trial"]
-
     async def _decide(_org: str, _ns: str, keys: list[str], decision: str, **_k: Any) -> Any:
         assert decision == "reject"
         return [proposals.DecideResult(key, True, "rejected") for key in keys]
 
     monkeypatch.setattr(proposals, "policy_for", _policy)
-    monkeypatch.setattr(proposals, "proposal_keys_among", _proposed)
     monkeypatch.setattr(proposals, "decide", _decide)
     # The policy reads the pending row of the key, which it judges, and its history: the
     # key never held other text, so every run counts.

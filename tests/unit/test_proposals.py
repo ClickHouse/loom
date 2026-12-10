@@ -238,9 +238,6 @@ def test_graded_runs_cannot_automatically_accept_a_proposal(
 
     from server.memory import store as memory_repo
 
-    async def proposed(*args: Any, **kwargs: Any) -> list[str]:
-        return ["p1"]
-
     async def heads(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
         # The pending row of `p1` is read, so the policy judges the key.
         return [{"memory_key": "p1"}]
@@ -252,7 +249,6 @@ def test_graded_runs_cannot_automatically_accept_a_proposal(
         return [p.DecideResult("p1", True, "active")]
 
     monkeypatch.setattr(p, "policy_for", policy)
-    monkeypatch.setattr(p, "proposal_keys_among", proposed)
     monkeypatch.setattr(p, "graded_counts", counts)
     monkeypatch.setattr(memory_repo, "pending_heads_by_keys", heads)
     no_text_history(monkeypatch)
@@ -417,8 +413,10 @@ def test_apply_policy_does_nothing_under_manual(monkeypatch: pytest.MonkeyPatch)
     async def _boom(*a: Any, **k: Any) -> Any:
         raise AssertionError("manual mode must not read or decide")
 
+    from server.memory import store as memory_repo
+
     monkeypatch.setattr(p, "policy_for", _policy)
-    monkeypatch.setattr(p, "proposal_keys_among", _boom)
+    monkeypatch.setattr(memory_repo, "pending_heads_by_keys", _boom)
     assert asyncio.run(p.apply_policy("o", "n", ["p1"], ch=object())) == []
 
 

@@ -124,15 +124,16 @@ async def locate_pending(
 # One row an identity whose key held other text than its current hash: the oldest
 # write of the versions above the newest version of other text. An identity whose
 # every version holds the current hash answers no row. One whose newest version holds
-# other text (the row was written again after it was located) answers that version's
-# write, so every earlier run is set aside. No value column and no FINAL: a version an
-# unmerged part repeats moves no minimum and no maximum.
+# other text (the row's version is not in the history yet, or the row was written again
+# after it was located) answers the present time, so every run so far is set aside: a
+# run that started after that version's write may have relied on its text. No value
+# column and no FINAL: a version an unmerged part repeats moves no minimum and no maximum.
 _TEXT_FLOORS_SQL = """
     WITH {idents:Array(Tuple(String, String, String, String, String))} AS idents
     SELECT memory_key,
            toUnixTimestamp(if(max(version) > any(last_other),
                               minIf(updated_at, version > last_other),
-                              max(updated_at))) AS floor
+                              now())) AS floor
     FROM (
         SELECT agent, user_id, session_id, memory_key, version, updated_at,
                maxIf(version, NOT current) OVER (
@@ -161,8 +162,10 @@ async def text_floors(
     epoch seconds, its current text was first written in its present unbroken run of
     versions. Text that went A, B, A answers the second A; a version that keeps the hash
     (a pin, a tag) moves nothing. An identity whose key never held other text answers no
-    pair. The identities are bound a slice at a time, each in one slice, which answers
-    its whole history; none, no statement."""
+    pair. One whose history does not hold its hash above its newest other text answers
+    the present time: no run so far is known to have relied on its text. The identities
+    are bound a slice at a time, each in one slice, which answers its whole history;
+    none, no statement."""
     rows = await query_all_sliced(
         ch, _TEXT_FLOORS_SQL, {"org": org, "ns": namespace, "idents": identities}, "idents"
     )
