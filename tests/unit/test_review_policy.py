@@ -436,12 +436,21 @@ async def test_a_postgres_commit_holds_the_policy_generations_from_before_the_ru
     assert fake.order == ["generations", "rules", "commit"]
     assert fake.kwargs["writer"] == BOT and fake.kwargs["rules"] == ON
     assert fake.kwargs["admission"].generations == {("", "*"): 3, ("o", "*"): 5}
-    # The caller's admission keeps what it captured and is not changed in place.
+    # The caller's admission keeps what it captured and is not changed in place. It holds
+    # both policy scopes from before the rule read, so the commit reads no generation.
     mine = pg_memory.Admission(generations={("", "*"): 1, ("o", "*"): 2, ("o", "ns"): 9})
     async with _committing(monkeypatch, BOT) as fake:
         await pg_publish.commit([_new()], admission=mine)
-    assert fake.kwargs["admission"].generations == mine.generations
+    assert fake.order == ["rules", "commit"]
+    assert fake.kwargs["admission"] is mine
     assert mine.generations == {("", "*"): 1, ("o", "*"): 2, ("o", "ns"): 9}
+    # An admission that lacks a policy scope gains it, and keeps its own.
+    partial = pg_memory.Admission(generations={("o", "*"): 2, ("o", "ns"): 9})
+    async with _committing(monkeypatch, BOT) as fake:
+        await pg_publish.commit([_new()], admission=partial)
+    assert fake.order == ["generations", "rules", "commit"]
+    assert fake.kwargs["admission"].generations == {("", "*"): 3, ("o", "*"): 2, ("o", "ns"): 9}
+    assert partial.generations == {("o", "*"): 2, ("o", "ns"): 9}
 
 
 @pytest.mark.asyncio

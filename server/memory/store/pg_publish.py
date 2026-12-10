@@ -116,10 +116,13 @@ async def commit(
         raise WriterNotWired("no audit writer is wired into this process")
     rid, writer = _request_id(), _writer()
     # Before the read of the rule, so a change of it after the read moves a generation
-    # the commit holds. Only what the caller's admission lacks is added.
+    # the commit holds. An admission that captured the organisation's policy scopes
+    # already holds them from before this point, so nothing is read for it.
     held = admission.generations if admission is not None else {}
     added: dict[tuple[str, str], int] = {}
     for org in review_gate.orgs_asked(rows, writer=writer):
+        if all(scope in held for scope in pg_memory.policy_scopes(org)):
+            continue
         for scope, generation in (await pg_memory.policy_generations(org)).items():
             if scope not in held:
                 added[scope] = generation
