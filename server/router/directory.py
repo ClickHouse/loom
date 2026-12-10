@@ -1070,9 +1070,7 @@ async def place_one(
     conn: Any, org: str, cell_name: str, candidate: Cell, refusal: Callable[[Cell], str]
 ) -> None:
     """Judge the locked row and insert the placement, counted only when written."""
-    if reason := refusal(candidate):
-        raise PlacementRefused(reason)
-    if reason := _quota_refusal(candidate, 1):
+    if reason := placement_reason(candidate, refusal):
         raise PlacementRefused(reason)
     inserted = await conn.fetchval(
         "INSERT INTO loom_router.placements (org, cell) VALUES ($1, $2) "
@@ -1085,6 +1083,11 @@ async def place_one(
     await conn.execute(
         "UPDATE loom_router.cells SET placed = placed + 1 WHERE cell = $1", cell_name
     )
+
+
+def placement_reason(candidate: Cell, refusal: Callable[[Cell], str]) -> str:
+    """Why the cell may not take one new org ('' when it may): `refusal`, then its quota."""
+    return refusal(candidate) or _quota_refusal(candidate, 1)
 
 
 @asynccontextmanager

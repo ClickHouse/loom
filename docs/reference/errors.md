@@ -409,7 +409,7 @@ Raised in `server/memory/app/ops.py`.
 
 #### `CELL_FULL`
 
-HTTP 409, raised as `server.core.errors.CellFullError`. 409 — `org.create` found the cell it places new orgs on closed, not attached, or at its placement limit (`loom cell limit`). Category `configuration`, retryable: no.
+HTTP 409, raised as `server.core.errors.CellFullError`. 409 — `org.create` found every cell it may place the new org on closed, not attached, or at its placement limit (`loom cell limit`); the message names each cell and why. Category `configuration`, retryable: no.
 
 #### `CELL_NOT_READY`
 
@@ -829,7 +829,7 @@ Raised in `server/router/orgs.py`.
 
 #### `ORG_REGISTRY_UNAVAILABLE`
 
-HTTP 503, raised as `server.core.errors.OrgRegistryUnavailableError`. 503 — the org ops need the router's org directory, which only the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority). Category `configuration`, retryable: no.
+HTTP 503, raised as `server.core.errors.OrgRegistryUnavailableError`. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its `remove_org_admin`. Category `configuration`, retryable: no.
 
 #### `ORG_SIGNUP_DISABLED`
 
