@@ -391,8 +391,7 @@ async def backfill(cell_name: str, presented: str) -> dict[str, Any]:
             caller = await _caller(conn, cell_name, presented)
             if refused := _reconciling(caller):
                 raise refused
-            taken = await directory.reserved_names(conn)
-            written = await directory.register_orgs(conn, cell_name, orgs, "backfill", taken)
+            written = await directory.register_orgs(conn, cell_name, orgs, "backfill")
             # A call that registers nothing writes no audit row: the org_backfill worker
             # calls every minute until the cell is backfilled, with the registry off forever.
             if written:

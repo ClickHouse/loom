@@ -823,6 +823,12 @@ settings:
   # the router. "" = the built-in list alone. [live]
   # org_reserved_names: ""
 
+  # The parent host of org hosts (`orgs.example.com`): the router sends
+  # `<org>.orgs.example.com` to the cell the org is placed on, once that cell's
+  # fingerprint carries the same suffix; read by the router. "" = no org hosts.
+  # [restart]
+  # org_host_suffix: ""
+
   # Placement calls one cell may make in a minute, and apart from them its placement
   # reads, counted by each router replica. [restart]
   # router_placements_per_minute: 60

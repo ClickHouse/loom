@@ -561,7 +561,7 @@ async def test_placement_proof_read_is_a_bounded_durable_noop(configured, monkey
     await asyncio.sleep(0)
     assert len(statements) == 9, statements
     assert directory._bound_s(len(statements)) == 120
-    assert directory.CONTROL_MAX_S == directory._bound_s(directory.LATER_PLACE_STATEMENTS) == 164
+    assert directory.CONTROL_MAX_S == directory._bound_s(directory.LATER_PLACE_STATEMENTS) == 153
     assert directory._bound_s(len(statements)) <= directory.CONTROL_MAX_S
     assert sum("pg_logical_emit_message" in sql for sql in statements) == 1
     assert statements[0] == "BEGIN;" and statements[-1] == "COMMIT;"

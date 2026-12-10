@@ -88,7 +88,7 @@ from starlette.routing import Route
 from server.core import cell as cell_state
 from server.core.cell_identity import IDENTITY_BYTES, is_cell_name, is_text
 from server.core.cell_probe import PATH as PROBE_PATH
-from server.router import cell_admin, directory, fingerprints, routing
+from server.router import cell_admin, directory, fingerprints, org_hosts, routing
 from server.router.limits import (
     ATTACH_BATCH,
     ATTACH_BEGIN_MAX_BYTES,
@@ -258,6 +258,10 @@ class Router:
         self._table_gen = 0
         self._table_lock = asyncio.Lock()
         self._refreshing: asyncio.Task[None] | None = None
+        # Every routable org's cell, refreshed with the table when org hosts are on, and
+        # empty when they are off.
+        self._org_hosts = org_hosts.Placements()
+        self._org_hosts_on = bool(settings.org_host_suffix)
         self._http: httpx.AsyncClient | None = None
         # The first cell's row as its state route last read it, per cell name: read again
         # once LOOM_ROUTER_DIRECTORY_CACHE_S old, a failed read answering 503 for its window
@@ -566,13 +570,30 @@ class Router:
                         aliases,
                         shared_host=settings.router_shared_host,
                         passthrough=settings.router_upstream_url,
+                        org_host_suffix=settings.org_host_suffix,
                     )
+                if self._org_hosts_on:
+                    try:
+                        await self._org_hosts.refresh(self._clock())
+                    except directory.DirectoryUnavailable as e:
+                        log.warning(
+                            "routing: org feed unreadable, keeping the placement set of %s "
+                            "seconds ago: %s",
+                            self._org_hosts_age(),
+                            e,
+                        )
                 # A registration during the read leaves the table stale: read again.
                 # A failed read stands for the window like a fresh one.
                 if generation == self._table_gen:
                     self._table_at = self._clock()
         finally:
             self._refreshing = None
+
+    def _org_hosts_age(self) -> float | None:
+        """Seconds since the placement set last read the feed's end; None before."""
+        if self._org_hosts.loaded_at is None:
+            return None
+        return round(self._clock() - self._org_hosts.loaded_at, 1)
 
     async def forward(self, request: Request) -> Response:
         """Rules 1 to 4: every request that is not the router's own goes to one cell,
@@ -597,6 +618,7 @@ class Router:
             path=request.url.path,
             authorization=request.headers.get("authorization", ""),
             revoked=revoked,
+            org_cells=self._org_hosts.cells,
         )
         if not decision.upstream:
             # A 401 says how to recover, as a cell's own does (RFC 6750 3).
@@ -1276,11 +1298,22 @@ class Router:
                     self._ready = ""
                 except directory.DirectoryUnavailable as e:
                     self._ready = e.reason
+                if not self._ready and self._org_hosts_on and self._org_hosts.loaded_at is None:
+                    # Not ready until the placement set has loaded: until then every org
+                    # host would answer 421. A refresh already running is waited for.
+                    await self._routing_table()
+                    if self._refreshing is not None:
+                        await asyncio.shield(self._refreshing)
+                    if self._org_hosts.loaded_at is None:
+                        self._ready = "the router has not loaded its placement set yet"
                 self._ready_at = now
             reason = self._ready
         if reason:
             return _refused(503, reason)
-        return JSONResponse({"status": "ok"})
+        if not self._org_hosts_on:
+            return JSONResponse({"status": "ok"})
+        # The age only: /readyz answers on every host, an org host included.
+        return JSONResponse({"status": "ok", "placement_set": {"age_s": self._org_hosts_age()}})
 
 
 # Headers that describe one connection, not the message (RFC 9110 7.6.1).

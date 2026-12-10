@@ -401,7 +401,7 @@ Record a visit to a namespace, clearing its new mark.
 
 ## `namespace.register`
 
-Create a shared memory workspace within an org; caller becomes admin.
+Create a shared memory workspace within an org; caller (a delegated token: its creator) becomes admin.
 
 `POST /v1/namespace.register` · MCP `loom_namespace_register` · role `viewer` · idempotent · audited
 

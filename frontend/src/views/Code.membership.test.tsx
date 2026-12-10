@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { pendingKey } from "../lib/waitingRequests";
@@ -124,6 +124,26 @@ it("Choose branches keeps a delegated token's own grant its gate does not read w
   expect(dialog.getByRole("checkbox", { name: "main: will leave" })).not.toBeChecked();
   await user.click(dialog.getByRole("button", { name: "Apply 1 change" }));
   await waitFor(() => expect(leaves()).toEqual(["code-app-main"]));
+});
+
+it("Choose branches offers a delegated token no branch it would join off a restricted repository", async () => {
+  onTestFinished(() => useStore.setState({ whoami: null }));
+  useStore.setState({ whoami: { authenticated: true, subject: "sa:t", org: "dev", delegated: true } });
+  // main read through the creator's grant; dev read by neither, whose join is the creator's.
+  const [main, dev] = BRANCHES.map((b) => ({ ...b, classification: "standard" as const }));
+  stubCodeFetch(() => [
+    { ...main, my_role: "viewer" as const },
+    { ...dev, readable: false },
+  ]);
+  const user = userEvent.setup();
+  render(<CodeView />);
+  await user.click(await screen.findByRole("button", { name: "More actions for acme/app" }, { timeout: 2000 }));
+  const menu = within(await screen.findByRole("menu"));
+  expect(menu.queryByRole("menuitem", { name: /^Join|^Request/ })).toBeNull();
+  await user.click(menu.getByRole("menuitem", { name: "Choose branches…" }));
+  const dialog = within(await screen.findByRole("dialog"));
+  expect(dialog.getByRole("checkbox", { name: "main: reading" })).toBeChecked();
+  expect(dialog.getByRole("checkbox", { name: "dev: closed" })).toBeDisabled();
 });
 
 it("Leave all leaves the branches held and not one read through an inheriting account's creator", async () => {

@@ -191,9 +191,9 @@ async def handle_namespace_restore(
     input: NamespaceRestoreInput,
 ) -> NamespaceRestoreOutput:
     """Apply a snapshot's payload to a target namespace. The target is
-    auto-created if missing and the caller becomes its admin; a collection
-    is refused. One provenance audit row records the source snapshot_id +
-    namespace."""
+    auto-created if missing and the caller (a delegated token: the account
+    that created it) becomes its admin; a collection is refused. One
+    provenance audit row records the source snapshot_id + namespace."""
     import time as _time
 
     from server.auth.authz import identity_write
@@ -207,8 +207,8 @@ async def handle_namespace_restore(
     # Existing target, active or soft-deleted (namespace.delete leaves its data in place) ⇒
     # the admin + restricted check of namespace.register, less its pass for the
     # auto-registered owner (a restore writes grants), before anything about the
-    # target is read or answered. Fresh target ⇒ caller becomes admin via the auto-grant
-    # below.
+    # target is read or answered. Fresh target ⇒ caller (a delegated token: its creator)
+    # becomes admin via the auto-grant below.
     # Held from the read to the namespace row's write: a release landing between
     # them must not be written back over.
     async with account_change(input.org, input.target_namespace):
