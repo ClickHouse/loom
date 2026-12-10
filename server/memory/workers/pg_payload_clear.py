@@ -7,9 +7,9 @@ keeps its metadata and loses its payload: ClickHouse's history serves it from th
 (docs/architecture/storage-authority.md, "Payload clearing"). A profile revision keeps
 its payload. A pass reads batches of LOOM_PG_DELIVERY_BATCH_ROWS until one comes back
 short or half its deadline has gone; the next, in any process, resumes where it stopped
-(the cursor in `loom.worker_status`), and one starts over after reaching the end. Idle
-under the ClickHouse authority, and until this process adopted the deployment's setting
-overrides. Off unless LOOM_PG_PAYLOAD_CLEAR_ENABLED.
+(the cursor in `loom.worker_status`), and one starts over after reaching the end. Started
+only under the Postgres authority (`registry._is_enabled`), and idle until this process
+adopted the deployment's setting overrides. Off unless LOOM_PG_PAYLOAD_CLEAR_ENABLED.
 """
 
 from __future__ import annotations

@@ -309,7 +309,8 @@ clears the payload of a revision every ClickHouse backup a restore may use holds
 its metadata. The journal then stays the size of its metadata, plus the payloads of the
 last horizon, of the profile revisions, of revisions still owing a delivery and of
 versions ClickHouse lacks, while ClickHouse's `memory_versions` serves the old versions'
-content.
+content. Under the ClickHouse authority there is no journal, and the switch starts no
+worker.
 
 - **When a revision was delivered.** A completion that empties a delivery more than
   15 minutes after its revision's commit sets the revision's `delivered_at`, in the

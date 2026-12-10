@@ -135,7 +135,8 @@ empty, so a cell installed without one refuses to start. The cell's name and the
 URL are set per cell ([attaching a cell](cell-attach.md)). A ClickHouse-only deployment
 that holds many orgs with no router
 ([with no router](../architecture/cells.md#with-no-router)) takes the overlay over the EKS
-one alone; the router's limit and the Postgres parameter below do not apply to it.
+one alone; the router's limit, the Postgres parameter and payload clearing below do not
+apply to it.
 
 ClickHouse advises keeping a table under about 1,000 partitions, and the tables that
 partition by org (`namespaces`, `user_state`, `namespace_grants` and the rest) hold one
@@ -182,6 +183,42 @@ leaves the overlay's `s3`. A replica without the bucket answers a new original's
 `loom knowledge migrate-originals` moves the older originals afterwards
 ([where originals are stored](../features/knowledge.md#where-originals-are-stored)).
 Run the vector codes check below before adopting the overlay.
+
+### Payload clearing on a cell
+
+The overlay turns on
+[payload clearing](../architecture/storage-authority.md#payload-clearing) with
+`ch_backup_interval_minutes: 1440`. Past the horizon, twice the interval plus 60 (2,940
+minutes), the journal keeps a revision's metadata and audit row and drops its payload,
+which the newest ClickHouse backup or the one before holds
+([the horizon](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)).
+At a cell's write rate that keeps `loom.memory_revisions` about half the size it would
+reach with every payload. Clearing runs from the first boot, and the first payloads go one
+horizon after the first deliveries, so two steps the chart cannot do come before the
+install:
+
+- The Postgres service runs 17 or later (`SHOW server_version_num`; Managed Postgres
+  creates 18), with `autovacuum_work_mem` at `1GB` as above. Each clear leaves a dead row
+  version, and Postgres 16 holds at most 1 GB of a vacuum's dead row ids (about 179
+  million), so an anti-wraparound vacuum at a cell's write rate scans the revision
+  table's five indexes twice rather than once. Postgres 17 has no such cap.
+- The ClickHouse service backs up every `ch_backup_interval_minutes` and keeps each backup
+  at least twice that long (daily, kept 2 days). Under the service's default, one daily
+  backup kept 24 hours, a failed newest backup leaves no backup that holds the cleared
+  versions, and a ClickHouse restore loses their content.
+
+Where either cannot be done before the install, put `pg_payload_clear_enabled: false`
+under `settingsFile` in the deployment's own values file (`cell-a.yaml` below), and remove
+it once both hold; where either cannot hold at all, keep it there. A schedule change keeps
+the setting at or above the real interval: raise `ch_backup_interval_minutes` before
+lengthening the schedule, and lower it after shortening it. `loom doctor` on the cell names
+a Postgres that misses the first step, and the interval and horizon the workers clear with
+(`cell_payload_clearing`); Loom cannot read the service's backup schedule. A deployment
+that served a build without `010_revision_delivered_at.sql` turns clearing on no sooner
+than one horizon after a build with it serves alone
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 43). Before a ClickHouse
+restore, the chart's override stops it
+([the runbook](backup-and-recovery.md#the-postgres-journal-and-a-clickhouse-restore)).
 
 ### Vector codes on a cell
 

@@ -181,7 +181,10 @@ org held or lower the mode (`cell_tenancy_privilege`). Attach exempts the role i
 the operator's; doctor does not exempt the role it runs as, so a CI or monitoring role
 holding such a right is named. It warns too on a role or database setting or a subscription
 that passes an unchecked writer (`cell_unchecked_writers`). A grant or a writer added after
-`serving` passes attach's checks, which ran once; doctor is how it is found.
+`serving` passes attach's checks, which ran once; doctor is how it is found. With payload
+clearing on, it warns on a Postgres below 17 or with under 1 GB of autovacuum memory, and
+names the backup interval and horizon the workers clear with (`cell_payload_clearing`;
+[payload clearing on a cell](clickhouse-cloud.md#payload-clearing-on-a-cell)).
 
 ## A later cell
 

@@ -8,7 +8,7 @@ compares every `WorkerSpec` field against `snapshots/worker_registry.json`:
 
   - ``defaults``: every worker switch and cadence at its declared default (the
     conflict resolver's is what the fake LLM provider resolves: off);
-  - ``all_on``: every ``*_enabled`` flag on;
+  - ``all_on``: every ``*_enabled`` flag on, under the Postgres authority;
   - ``production``: the worker switches a production `.env` sets (booleans only,
     copied into `_PRODUCTION_FLAGS`) on a real LLM provider, everything else at its
     default.
@@ -109,8 +109,10 @@ def _snapshot_specs() -> list[dict[str, Any]]:
 
 
 def _profiles() -> dict[str, dict[str, Any]]:
-    base = {name: _default(name) for name in _worker_fields()}
+    base = {name: _default(name) for name in [*_worker_fields(), "storage_authority"]}
     all_on = {**base, **{n: True for n in base if n.endswith("_enabled")}}
+    # Under the Postgres authority, so a `postgres_only` worker runs too.
+    all_on["storage_authority"] = "postgres"
     return {
         "defaults": base,
         "all_on": all_on,

@@ -454,6 +454,8 @@ def render_workers() -> str:
         enabled = f"`LOOM_{w.enabled.upper()}`" if w.enabled else "always on"
         if w.also_requires:
             enabled += f" + `LOOM_{w.also_requires.upper()}`"
+        if w.postgres_only:
+            enabled += " + `LOOM_STORAGE_AUTHORITY=postgres`"
         default = _setting_default(w.enabled) if w.enabled else ""
         if isinstance(w.interval, str):
             cadence = f"`LOOM_{w.interval.upper()}`"
