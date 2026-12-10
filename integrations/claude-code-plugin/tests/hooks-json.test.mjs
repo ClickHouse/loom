@@ -179,7 +179,6 @@ test("the launcher runs each waited script for the tools it is for, in a mode th
   assert.deepEqual(after("Read", "both"), ["loom-file-context"]);
   assert.deepEqual(after("Grep", "both"), ["loom-file-context"]);
   assert.deepEqual(after("mcp__plugin_clickhouse-loom_loom__loom_search", "both"), ["loom-mentor-hint"]);
-  assert.deepEqual(after("mcp__plugin_loom_loom__loom_search", "both"), ["loom-mentor-hint"]);
   assert.deepEqual(after("mcp__other__tool", "both"), []);
   assert.deepEqual(after("Glob", "both"), []);
   // A mode loads its own plane's scripts alone.

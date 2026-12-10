@@ -15,10 +15,8 @@ import { commandText, normalizeToolName, planeEnabled } from "./loom-client.mjs"
 // user can delete), and the harness's meta tools say nothing about the task.
 // The server applies the same rule, and this list is its default (setting
 // observe_skip_tools): the tools of the server this plugin installs arrive as
-// `mcp__plugin_clickhouse-loom_loom__*` (this plugin) and
-// `mcp__plugin_loom_loom__*` (the Codex plugin, and a Claude Code install
-// recorded as loom@loom). `mcp__plugin_loom*` does not match the
-// clickhouse-loom prefix. Skipping here saves the request.
+// `mcp__plugin_clickhouse-loom_loom__*`, which `mcp__plugin_loom*` does not
+// match; the server keeps that glob for older clients. Skipping here saves the request.
 // LOOM_OBSERVE_SKIP_TOOLS overrides the list (comma-separated names; a
 // trailing * matches a prefix).
 const DEFAULT_SKIP_TOOLS =

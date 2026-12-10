@@ -480,7 +480,15 @@ def claude_code_checks(
             )
         )
     out.append(
-        ("client:claude-code:plugin", PASS, "the loom plugin (hooks + skills) is present")
+        (
+            "client:claude-code:plugin",
+            WARN,
+            "`loom@loom` is installed: the marketplace lists the plugin as "
+            "clickhouse-loom, so this install gets no updates, and beside "
+            "clickhouse-loom@loom both load. Fix: " + _claude_reinstall("loom@loom") + ".",
+        )
+        if "loom@loom" in _claude_plugin_ids(home)
+        else ("client:claude-code:plugin", PASS, "the loom plugin (hooks + skills) is present")
         if plugin
         else (
             "client:claude-code:plugin",
@@ -494,8 +502,9 @@ def claude_code_checks(
     return out
 
 
-# Claude Code records the plugin as <name>@<marketplace>. The marketplace stays
-# `loom`. `loom@loom` is an install from before the plugin name was clickhouse-loom.
+# Claude Code records the plugin as <name>@<marketplace>, in the `loom`
+# marketplace. The marketplace lists the plugin as clickhouse-loom; a
+# `loom@loom` install gets no updates and is told to reinstall.
 _CLAUDE_PLUGIN_IDS = ("clickhouse-loom@loom", "loom@loom")
 
 
@@ -509,7 +518,8 @@ def claude_plugin_installed(home: Path) -> bool:
         or _mentions(
             home / ".claude" / "plugins" / "known_marketplaces.json", "ClickHouse/loom", "loom"
         )
-        or _mentions(home / ".claude" / "settings.json", *_CLAUDE_PLUGIN_IDS)
+        # A substring match: "loom@loom" is also in "clickhouse-loom@loom".
+        or _mentions(home / ".claude" / "settings.json", "loom@loom")
     )
 
 
@@ -899,19 +909,28 @@ def _plugin_version(name: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", name))
 
 
+def _claude_installs(home: Path) -> dict[str, Any]:
+    """installed_plugins.json's `plugins` map; empty when it is unreadable."""
+    try:
+        installed = json.loads(_read(home / ".claude" / "plugins" / "installed_plugins.json"))
+        plugins = installed["plugins"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}
+    return plugins if isinstance(plugins, dict) else {}
+
+
+def _claude_plugin_ids(home: Path) -> set[str]:
+    """The loom plugin ids Claude Code records, in any scope."""
+    return set(_CLAUDE_PLUGIN_IDS) & set(_claude_installs(home))
+
+
 def _claude_plugin_record(home: Path) -> tuple[str, Path] | None:
     """The enabled user-scope install and its id (`clickhouse-loom@loom` or
     `loom@loom`). None when it is not installed there or user settings disable
     it. A project-scope install is enabled per project and is not checked.
     `clickhouse-loom@loom` wins when both names are installed."""
     enabled = _claude_settings(home, "enabledPlugins")
-    try:
-        installed = json.loads(_read(home / ".claude" / "plugins" / "installed_plugins.json"))
-        plugins = installed["plugins"]
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return None
-    if not isinstance(plugins, dict):
-        return None
+    plugins = _claude_installs(home)
     for plugin_id in _CLAUDE_PLUGIN_IDS:
         if enabled.get(plugin_id) is False:
             continue
@@ -933,19 +952,12 @@ def claude_plugin_install(home: Path) -> Path | None:
 
 def _claude_reinstall(plugin_id: str) -> str:
     """The command that replaces `plugin_id`. Installing `clickhouse-loom@loom`
-    beside `loom@loom` loads both plugins, so the old id is removed first."""
-    if plugin_id == "loom@loom":
-        return "`claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom`"
+    beside `loom@loom` loads both plugins, so the old id is removed first, and a
+    marketplace cloned before it listed `clickhouse-loom` is refreshed."""
     return (
-        "`claude plugin uninstall clickhouse-loom@loom && "
-        "claude plugin install clickhouse-loom@loom`"
+        "`claude plugin marketplace update loom && claude plugin uninstall "
+        f"{plugin_id} && claude plugin install clickhouse-loom@loom`"
     )
-
-
-def _claude_status_command(plugin_id: str) -> str:
-    if plugin_id == "loom@loom":
-        return "/loom:loom-status"
-    return "/clickhouse-loom:loom-status"
 
 
 def _launcher_check(sh: str, launcher: Path, env: dict[str, str]) -> tuple[int, str]:
@@ -1054,7 +1066,7 @@ def _claude_node_check(home: Path, env: dict[str, str], install: Path, plugin_id
     if code == 2:
         return (name, WARN, line)
     if code != 0:
-        return (name, FAIL, f"{line} {_NO_NODE} Fix: {_claude_status_command(plugin_id)}.")
+        return (name, FAIL, f"{line} {_NO_NODE} Fix: /{plugin_id.split('@')[0]}:loom-status.")
     # Only a macOS Dock launch has the bare system PATH: a Windows GUI app
     # gets the user's PATH, a Linux desktop session its profile's.
     if not DARWIN:

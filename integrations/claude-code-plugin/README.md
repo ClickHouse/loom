@@ -521,6 +521,9 @@ plugin change:
 claude plugin update clickhouse-loom@loom
 ```
 
+An install listed as `loom@loom` gets no updates; replace it with
+`claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom`.
+
 That's it — the hooks wire themselves (Claude Code injects `${CLAUDE_PLUGIN_ROOT}`;
 no `settings.json` editing). All you supply is a **writer token**: export
 `LOOM_API_KEY` or write it to `~/.loom/token` (one line). **Org and namespace are

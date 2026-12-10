@@ -298,7 +298,7 @@ def test_plugins_carry_nothing_the_plugin_directory_warns_about() -> None:
         g.get("matcher", "") for g in _hooks(CLAUDE / "hooks" / "hooks.json")["PostToolUse"]
     ]
     matchers += re.findall(r'tools: "([^"]+)"', (CLAUDE / "hooks" / "loom-record.mjs").read_text())
-    assert "mcp__plugin_(?:clickhouse-loom|loom)_loom__.*" in matchers
+    assert "mcp__plugin_clickhouse-loom_loom__.*" in matchers
     assert not any("mcp__loom__" in m for m in matchers), matchers
 
 

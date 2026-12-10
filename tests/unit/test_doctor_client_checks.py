@@ -385,6 +385,28 @@ def test_claude_code_wiring_is_read_from_the_files_claude_code_reads(tmp_path: P
     )
 
 
+@pytest.mark.parametrize(
+    "ids", [["loom@loom"], ["clickhouse-loom@loom", "loom@loom"]], ids=["alone", "both"]
+)
+def test_a_loom_at_loom_install_is_told_to_reinstall(tmp_path: Path, ids: list[str]) -> None:
+    record = tmp_path / ".claude" / "plugins" / "installed_plugins.json"
+    record.parent.mkdir(parents=True)
+    install = [{"scope": "user", "installPath": str(tmp_path / "p")}]
+    record.write_text(json.dumps({"version": 2, "plugins": dict.fromkeys(ids, install)}))
+    checks = dc.claude_code_checks(tmp_path, "https://loom.test")
+    assert _grades(checks)["client:claude-code:plugin"] == "WARN"
+    assert _detail(checks, "client:claude-code:plugin").endswith(
+        "Fix: `claude plugin marketplace update loom && claude plugin uninstall loom@loom "
+        "&& claude plugin install clickhouse-loom@loom`."
+    )
+    record.write_text(json.dumps({"version": 2, "plugins": {"clickhouse-loom@loom": install}}))
+    (tmp_path / ".claude" / "plugins" / "data" / "clickhouse-loom").mkdir(parents=True)
+    assert (
+        _grades(dc.claude_code_checks(tmp_path, "https://loom.test"))["client:claude-code:plugin"]
+        == "PASS"
+    )
+
+
 def test_codex_wiring_is_read_from_config_toml_and_the_plugin_cache(tmp_path: Path) -> None:
     (tmp_path / ".codex").mkdir()
     (tmp_path / ".codex" / "config.toml").write_text(

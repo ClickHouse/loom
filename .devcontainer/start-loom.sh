@@ -49,12 +49,7 @@ node "$script_dir/agent-cli/bind-native.cjs" "$script_dir/agent-cli" claude
 sudo ln -sf "$script_dir/agent-cli/node_modules/.bin/claude" /usr/local/bin/claude
 claude plugin marketplace list 2>/dev/null | grep -Eq '[[:space:]]loom$' \
   || claude plugin marketplace add ClickHouse/loom
-# Install first. set -e exits on a failed install, and uninstalling loom@loom
-# first would leave neither plugin. The old id goes only after the new one is in.
 claude plugin install clickhouse-loom@loom
-if claude plugin list 2>/dev/null | grep -Eq '(^|[[:space:]])loom@loom$'; then
-  claude plugin uninstall loom@loom
-fi
 
 # The installer printed the dashboard at 127.0.0.1, the codespace's own address.
 printf '\nLoom is running in the codespace. Dashboard: %s\n' "${codespace_url:-the forwarded port 7777 (Ports tab)}"

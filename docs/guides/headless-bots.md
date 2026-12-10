@@ -142,7 +142,7 @@ async def main() -> None:
                 for s in message.data.get("mcp_servers", [])
                 if s["status"] in ("failed", "needs-auth")
             ]
-            if not {"clickhouse-loom", "loom"} & set(plugins) or down:
+            if "clickhouse-loom" not in plugins or down:
                 raise RuntimeError(f"Loom did not load: plugins={plugins}, failed={down}")
 
 
@@ -172,7 +172,7 @@ for await (const message of query({
   },
 })) {
   if (message.type === "system" && message.subtype === "init") {
-    const loaded = message.plugins.some((p) => p.name === "clickhouse-loom" || p.name === "loom");
+    const loaded = message.plugins.some((p) => p.name === "clickhouse-loom");
     const down = message.mcp_servers.filter(
       (s) => s.status === "failed" || s.status === "needs-auth",
     );
@@ -183,19 +183,19 @@ for await (const message of query({
 }
 ```
 
-| Setting                               | Why                                                                                                                                                                                                                                               |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The plugin's path                     | Absolute. The SDK does not expand `~` and skips a path that does not exist, so the check on `plugins` above is what catches a wrong one.                                                                                                          |
-| `mcp__plugin_clickhouse-loom_loom__*` | The plugin's server is `plugin:clickhouse-loom:loom`, so its tools are `mcp__plugin_clickhouse-loom_loom__<tool>`. Without the rule the agent sees the tools and cannot call them. An install named `loom` names them `mcp__plugin_loom_loom__*`. |
-| The Skill tool                        | `Skill` in `--allowedTools`; in the SDK the `skills` option allows the skills it names. A harness that restricts the session's tool list keeps `Skill` and `ToolSearch` in it.                                                                    |
-| The `project` setting source          | Loads the project's `CLAUDE.md`, the home of [the instruction block](../features/integrations/claude-code.md#the-instruction-block). An empty list drops it; leaving the option out also loads the user's and the local settings.                 |
-| No `--bare`                           | A bare session runs no hook, a plugin's included ([bare mode](#bare-mode)).                                                                                                                                                                       |
-| No `--strict-mcp-config`              | It drops the plugin's MCP entry (`strict_mcp_config` and `strictMcpConfig` in the SDKs); the hooks still run. A harness that needs it mounts [the MCP entry](#the-mcp-entry-alone) beside the plugin, as `mcp__loom__*`.                          |
-| `--output-format stream-json`         | The first message is the session's `system/init`. `claude -p` needs `--verbose` with it.                                                                                                                                                          |
+| Setting                               | Why                                                                                                                                                                                                                               |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The plugin's path                     | Absolute. The SDK does not expand `~` and skips a path that does not exist, so the check on `plugins` above is what catches a wrong one.                                                                                          |
+| `mcp__plugin_clickhouse-loom_loom__*` | The plugin's server is `plugin:clickhouse-loom:loom`, so its tools are `mcp__plugin_clickhouse-loom_loom__<tool>`. Without the rule the agent sees the tools and cannot call them.                                                |
+| The Skill tool                        | `Skill` in `--allowedTools`; in the SDK the `skills` option allows the skills it names. A harness that restricts the session's tool list keeps `Skill` and `ToolSearch` in it.                                                    |
+| The `project` setting source          | Loads the project's `CLAUDE.md`, the home of [the instruction block](../features/integrations/claude-code.md#the-instruction-block). An empty list drops it; leaving the option out also loads the user's and the local settings. |
+| No `--bare`                           | A bare session runs no hook, a plugin's included ([bare mode](#bare-mode)).                                                                                                                                                       |
+| No `--strict-mcp-config`              | It drops the plugin's MCP entry (`strict_mcp_config` and `strictMcpConfig` in the SDKs); the hooks still run. A harness that needs it mounts [the MCP entry](#the-mcp-entry-alone) beside the plugin, as `mcp__loom__*`.          |
+| `--output-format stream-json`         | The first message is the session's `system/init`. `claude -p` needs `--verbose` with it.                                                                                                                                          |
 
 > **Warning:** gate on the load. The `system/init` message lists `plugins`, `plugin_errors`
 > and `mcp_servers[]` with a `status` each. Trust the run only when `clickhouse-loom`
-> is among the plugins (`loom` is an install from before the rename) and
+> is among the plugins and
 > `plugin:clickhouse-loom:loom` is `connected`, or `pending` while it still connects;
 > with `failed` or `needs-auth` the model ran without memory.
 
@@ -220,7 +220,7 @@ mode 0600): the hooks and the header helper read that file in place of
 `Authorization` header carries the job's token, and the hooks read `LOOM_API_KEY`.
 
 **The plugin's options.** A path-loaded plugin has no install dialog. To override a
-default, pass `pluginConfigs` under the plugin's ID, `loom@inline`, in `--settings`
+default, pass `pluginConfigs` under the plugin's ID, `clickhouse-loom@inline`, in `--settings`
 (`settings` in the SDKs). For a [code-only
 session](../features/integrations/claude-code.md#modes), set `server_url` to the
 complete endpoint with `schema_profile=plugin` and `mode=code`:
@@ -228,7 +228,7 @@ complete endpoint with `schema_profile=plugin` and `mode=code`:
 ```json
 {
   "pluginConfigs": {
-    "loom@inline": {
+    "clickhouse-loom@inline": {
       "options": {
         "server_url": "https://<loom>/mcp?toolset=coding&schema_profile=plugin&mode=code"
       }

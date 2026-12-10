@@ -64,15 +64,6 @@ def test_start_script_is_the_root_one(name: str) -> None:
     assert (STARTER / ".devcontainer" / name).read_bytes() == root.read_bytes()
 
 
-def test_start_script_installs_before_removing_the_old_plugin() -> None:
-    """set -e exits on a failed install. Uninstalling loom@loom first would
-    leave the container with neither plugin."""
-    text = (ROOT / ".devcontainer" / "start-loom.sh").read_text()
-    install = text.index("claude plugin install clickhouse-loom@loom")
-    uninstall = text.index("claude plugin uninstall loom@loom")
-    assert install < uninstall
-
-
 def test_copied_native_binding_helper_matches_the_installer() -> None:
     helper = ROOT / "scripts" / "code-toolchains" / "bind-native.cjs"
     assert (
