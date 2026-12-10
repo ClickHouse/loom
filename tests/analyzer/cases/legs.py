@@ -691,6 +691,8 @@ async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory import store as M
+    from server.memory.domain.repair_walk import KeySlice
+    from server.memory.store import key_slices
 
     org = ORG if c["filters"] else None
     ns = NS if c["filters"] else None
@@ -705,16 +707,25 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # whom a job's call over a session is for: its newest live version's writer
     await M.session_writers([(ORG, NS, AGENT, "-", "s1")], ch=ch)
-    # the orphan scan: the full anti-join on the identity, and the windowed one against
-    # the served slot's rows by content hash
+    # the orphan scan: the windowed one against the served slot's rows by content hash,
+    # and one slice of the walk on the identity
     await M.find_memories_without_embedding_rows(
         batch_size=10,
         embedding_model=MODEL,
+        since_seconds=3600,
         org_filter=org,
         namespace_filter=ns,
-        since_seconds=since,
         ch=ch,
     )
+    after = (NS, AGENT, "-", "-", "k1") if c["filters"] else None
+    key_slice = KeySlice(ORG, after, (NS, AGENT, "-", "-", "k9"))
+    await M.find_orphans_in_slice(batch_size=10, key_slice=key_slice, namespace_filter=ns, ch=ch)
+    # the walk's reads: the next org, the end of a slice, the agent's keys a step passed
+    # and the key a resumed walk goes on from
+    await key_slices.next_memory_org(ORG, org_filter=org, namespace_filter=ns, ch=ch)
+    await M.slice_end(ORG, after, rows=50_000, namespace_filter=ns, ch=ch)
+    await key_slices.agent_keys_through(ORG, after, (NS, AGENT, "-", "-", "k9"), ch=ch)
+    await key_slices.agent_key_at(ORG, NS, AGENT, 7, ch=ch)
     # memory.reindex's read, with and without the missing-model filter
     await M.find_memories_to_reindex(
         ORG, NS, embedding_model="m", force=not c["filters"], limit=10, ch=ch
@@ -724,6 +735,13 @@ async def _memory_workers(ch: RecordingCH, c: dict[str, Any]) -> None:
         org_filter=org,
         namespace_filter=ns,
         since_seconds=since,
+        ch=ch,
+        exclude_orgs=frozenset(),
+    )
+    await M.find_unentitied_keys(
+        batch_size=10,
+        key_slice=key_slice,
+        namespace_filter=ns,
         ch=ch,
         exclude_orgs=frozenset(),
     )

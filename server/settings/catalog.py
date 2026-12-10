@@ -3276,6 +3276,15 @@ class MemorySettings(BaseModel):
     # Seconds between code calibration passes.
     code_calibration_interval_seconds: int = 3600
 
+    # Rows of loom.memory one step of a repair walk reads: the embedding worker's orphan
+    # scan and the entity extractor's backlog read walk every org's memories in slices of
+    # this many rows of the sort key, one slice a pass.
+    repair_slice_rows: Annotated[int, LIVE] = Field(default=50_000, ge=1)
+    # Seconds from the start of one repair walk to the start of the next. A walk over a
+    # small table ends within a few passes and the next waits out the rest; a longer walk
+    # starts the next at once. 0 = at once.
+    repair_walk_interval_seconds: Annotated[int, LIVE] = Field(default=1800, ge=0)
+
     # Seconds between the entity extractor's mirror divergence heal, a
     # FINAL-to-FINAL join of loom.memory and loom.memory_embeddings (343 GB/day
     # if run every pass). Divergence arrives a few rows a day.
@@ -3425,18 +3434,9 @@ class MemorySettings(BaseModel):
     entity_extract_interval_seconds: int = 60
     # Sleep after an entity extraction pass that found no unentitied row.
     entity_extract_idle_interval_seconds: int = 300
-    # Seconds between entity extraction's full candidate scans (without the value column);
-    # other passes scan only `entity_extract_recent_seconds`. 0 = full scan every pass.
-    entity_extract_full_scan_seconds: int = 1800
-    # Window, seconds, of recent memories each pass scans for untagged rows.
+    # Window, seconds, of recent memories each pass reads for untagged rows; older ones
+    # are found by the walk over every memory (`repair_slice_rows`). 0 = no windowed read.
     entity_extract_recent_seconds: int = 7200
-    # Keys the full scan queues for the passes in between (refilled early when
-    # the queue runs dry).
-    entity_extract_full_scan_keys: int = 5000
-    # Backlog keys per namespace in one refill, oldest first, round-robin
-    # across namespaces so one cannot starve the rest. 0 = org-wide newest
-    # first.
-    entity_extract_backlog_per_namespace: int = 500
 
     # ---- dedup and expiry ----
     # Bulk-path exact dedup. "session" = a byte-identical value is skipped only
@@ -5832,19 +5832,12 @@ class ProviderSettings(ModelSettings):
     # Sleep after an idle embedding recovery pass (nothing to embed);
     # `embedding_worker_interval_seconds` resumes once a pass writes a row.
     embedding_worker_idle_interval_seconds: int = 30
-    # Seconds between orphan reconciliation's full memory × embedding anti-joins; other
-    # passes check only memories of the last `embedding_worker_orphan_recent_seconds`.
-    # 0 = full join every pass. The full join queues only a key with no live embedding
-    # row. A key that holds a vector of other text is queued by the other passes alone:
-    # at 0 it keeps that vector until it is written again or `memory.reindex` runs with
-    # `force`.
-    embedding_worker_orphan_full_scan_seconds: int = 1800
-    # Age window, seconds, of the memories a non-full orphan pass checks. A memory is an
-    # orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the
-    # window wider, or these passes find nothing. The full scan then queues a key with no
-    # live embedding row, and a key that holds a vector of other text, which these passes
-    # alone queue, keeps it until it is written again or `memory.reindex` runs with
-    # `force`. 0 = full join every pass, with the same result.
+    # Age window, seconds, of the memories each orphan pass checks, by the hash of their
+    # text; older ones are found by the walk over every memory (`repair_slice_rows`),
+    # which queues a key with no live embedding row only: a key that holds a vector of
+    # other text keeps it until it is written again or `memory.reindex` runs with `force`.
+    # A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`:
+    # keep the window wider, or this read finds nothing. 0 = no windowed read.
     embedding_worker_orphan_recent_seconds: int = 900
     # The table the LLM response cache reads and writes; an isolated server whose boot
     # migrations are off points this at its own scratch mirror.

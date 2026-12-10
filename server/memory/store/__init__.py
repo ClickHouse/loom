@@ -98,6 +98,12 @@ from server.memory.store.inserts import (
     insert_embedding_rows,
     insert_memory_versions,
 )
+from server.memory.store.key_slices import (
+    agent_key_at,
+    agent_keys_through,
+    next_memory_org,
+    slice_end,
+)
 from server.memory.store.lifecycle import (
     authority_heads,
     bulk_tombstone_scope,
@@ -223,16 +229,20 @@ from server.memory.store.sql import (
     read_your_writes_enabled,
 )
 from server.memory.store.sweeps import (
+    SliceOrphans,
     find_embedding_stubs,
     find_expired_candidates,
     find_memories_to_reindex,
     find_memories_without_embedding_rows,
+    find_orphans_in_slice,
     in_flight_cutoff,
     memory_mirror_rows_for_keys,
 )
 from server.memory.store.usage import record_usage_event
 
 __all__ = [
+    "agent_key_at",
+    "agent_keys_through",
     "_hydrate",
     "_MEMORY_FINAL_PROJECTION",
     "next_version",
@@ -291,6 +301,8 @@ __all__ = [
     "find_history_target",
     "find_memories_to_reindex",
     "find_memories_without_embedding_rows",
+    "find_orphans_in_slice",
+    "SliceOrphans",
     "find_orphan_duplicates",
     "find_related_by_entities",
     "find_unentitied_keys",
@@ -298,6 +310,7 @@ __all__ = [
     "get_by_id",
     "in_flight_cutoff",
     "namespaces_of_id",
+    "next_memory_org",
     "live_heads",
     "IdHead",
     "LIVE_HEADS_IDS_MAX",
@@ -382,6 +395,7 @@ __all__ = [
     "serialize_value",
     "SESSION_SUMMARY_PERSISTED_COLS",
     "session_writers",
+    "slice_end",
     "status_before",
     "status_by_rows",
     "status_divergence_sql",

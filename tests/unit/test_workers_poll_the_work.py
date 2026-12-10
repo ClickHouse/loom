@@ -539,7 +539,6 @@ def ee_env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ee, "_extract", _extract)
     monkeypatch.setattr(ee, "emit_worker_cost_event_for", lambda **kw: None)
     monkeypatch.setattr(ee, "_heal_due", lambda now=None: False)
-    monkeypatch.setattr(settings, "entity_extract_full_scan_seconds", 0)
     ee._parse_fail_streaks.clear()
     return env
 
