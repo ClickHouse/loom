@@ -48,7 +48,7 @@ from tests.integration.test_past_time_list_scale import (
     client,  # noqa: F401
     me,  # noqa: F401
 )
-from tests.integration.test_run_as_served import _COLUMNS, _run_with
+from tests.integration.test_run_as_served import _run_with
 
 pytestmark = [pytest.mark.usefixtures("ch_target_required"), pytest.mark.slow]
 
@@ -168,9 +168,6 @@ async def test_two_hundred_items_with_content_measured(
         )
         for i, (key, k) in enumerate(served.items())
     ]
-    # The namespace kept receipts before the run began: only then is its answer complete.
-    earlier = [_now() - timedelta(minutes=1), me["org"], me["namespace"], "memory", "earlier", 1]
-    ch_client.insert("loom.read_receipts", [[*earlier, "", ""]], column_names=_COLUMNS)
     run = await _run_with(client, me, ch_client, receipts)
     body = {
         "org": me["org"],

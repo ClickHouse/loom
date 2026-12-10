@@ -127,6 +127,14 @@ def _by_key(answer: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {item["key"]: item for item in answer["items"]}
 
 
+def _receipts_kept(ch: Any, org: str, namespace: str) -> None:
+    """A receipt the namespace holds from a minute ago. A run a test opens after it
+    began in a namespace that kept receipts, so its answer can be complete whichever
+    second the run's own receipts land in."""
+    earlier = [_now() - timedelta(minutes=1), org, namespace, "memory", "earlier", 1, "", ""]
+    ch.insert("loom.read_receipts", [earlier], column_names=_COLUMNS)
+
+
 def _gaps(answer: dict[str, Any]) -> set[tuple[str, str]]:
     return {(gap["kind"], gap["reason"]) for gap in answer["coverage"]["gaps"]}
 
@@ -732,6 +740,7 @@ async def _served_of(
     """The answer with content for a run opened in the caller's namespace with
     `receipts` (key, version, hash) under it."""
     scope = {"org": me["org"], "namespace": me["namespace"]}
+    _receipts_kept(ch, me["org"], me["namespace"])
     begun = await client.post("/v1/run.begin", json={**scope, "agent": "writer", "goal": "read"})
     assert begun.status_code == 200, begun.text
     run = begun.json()["run_id"]
@@ -788,6 +797,7 @@ async def _run_with(
 ) -> str:
     """A run opened in the caller's namespace with `receipts` (key, version, hash) under
     it, once the run's answer lists them."""
+    _receipts_kept(ch, me["org"], me["namespace"])
     begun = await client.post(
         "/v1/run.begin", json={**_scope(me), "agent": "writer", "goal": "read"}
     )
@@ -1137,9 +1147,7 @@ async def test_document_passages_as_served(
         await _sent(control_plane_url, op, body, f"ras-{uuid.uuid4().hex[:8]}", writer)
 
     await write("knowledge.add", GIRAFFES, "first")
-    # The namespace kept receipts before the run began: only then is its answer complete.
-    earlier = [_now() - timedelta(minutes=1), space.org, space.ns, "memory", "earlier", 1, "", ""]
-    ch_client.insert("loom.read_receipts", [earlier], column_names=_COLUMNS)
+    _receipts_kept(ch_client, space.org, space.ns)
     run = str((await space.call("run.begin", agent="w", goal="read a document"))["run_id"])
     request_id = f"ras-doc-{uuid.uuid4().hex[:8]}"
     found = await _sent(
@@ -1257,6 +1265,7 @@ async def _skills_served(
 ) -> dict[str, dict[str, Any]]:
     """The answer with content, by skill name, of a run opened in the space with
     `receipts` (skill name, revision number, content hash) under it, read as `token`."""
+    _receipts_kept(ch, space.org, space.ns)
     run = str(space.ok("run.begin", space.token("sa:writer"), agent="w", goal="read")["run_id"])
     ch.insert(
         "loom.read_receipts",
