@@ -66,7 +66,7 @@ async def write_rows(rows: list[dict[str, object]], *, ch: _CHClient | None = No
 
 async def user_kind(user: str, *, ch: _CHClient | None = None) -> UserKind:
     """Whether a ClickHouse user named `user` exists, and if so whether it is
-    a SQL user of the surface (it carries the surface's profile)."""
+    a SQL user of the surface (it carries one of the surface's profiles)."""
     ch = ch or _default_client()
     row = await ch.query_one(
         "SELECT count() AS n FROM system.users WHERE name = {u:String}", params={"u": user}
@@ -75,10 +75,25 @@ async def user_kind(user: str, *, ch: _CHClient | None = None) -> UserKind:
         return ""
     own = await ch.query_one(
         "SELECT count() AS n FROM system.settings_profile_elements "
-        "WHERE user_name = {u:String} AND inherit_profile = {p:String}",
-        params={"u": user, "p": surface.PROFILE},
+        "WHERE user_name = {u:String} AND inherit_profile IN {p:Array(String)}",
+        params={"u": user, "p": list(surface.PROFILES)},
     )
     return "surface" if own and int(own["n"]) else "other"
+
+
+async def views_of(users: list[str], *, ch: _CHClient | None = None) -> dict[str, tuple[str, ...]]:
+    """The views each of `users` holds SELECT on, in the surface's order: an
+    empty tuple for a user that holds none. ClickHouse's refusal of the read
+    is raised as it is."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        "SELECT user_name, table FROM system.grants "
+        "WHERE user_name IN {users:Array(String)} AND access_type = 'SELECT' "
+        "AND database = {db:String} AND table IN {views:Array(String)} AND NOT is_partial_revoke",
+        params={"users": users, "db": database(), "views": list(surface.VIEWS)},
+    )
+    held = {(str(r["user_name"]), str(r["table"])) for r in rows}
+    return {u: tuple(v for v in surface.VIEWS if (u, v) in held) for u in users}
 
 
 async def run(statements: list[str], *, ch: _CHClient | None = None) -> None:

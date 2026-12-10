@@ -1,12 +1,13 @@
 """`loom sql-access`: make, rescope and remove the SQL users of the SQL
 surface (docs/reference/sql-surface.md). Each user reads the `sql_v1_*`
-views and nothing else, and the views admit only the (org, namespace)
-pairs `loom.sql_access` grants it.
+views its grant names and nothing else, and the views admit only the (org,
+namespace) pairs `loom.sql_access` grants it.
 
 Order keeps every step fail-closed: a new user exists, with no grant, before
-its scope rows are written, and gets its grants last; a rescope writes the
-rows that stay and go in one insert; a revocation takes the rows away before
-the user goes. A step that fails leaves no granted row without its user.
+its scope rows are written, and gets its grants last; a rescope takes away
+the views the user no longer reads, then writes the rows that stay and go in
+one insert, then grants; a revocation takes the rows away before the user
+goes. A step that fails leaves fewer views or a narrower scope, never more.
 """
 
 from __future__ import annotations
@@ -14,11 +15,14 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from server.code.domain.index.repos import config_entries
+from server.core.ch_errors import error_code
 from server.core.ch_names import DEFAULT_READER
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client
+from server.core.schema.preflight import ACCESS_DENIED
 from server.insights.domain import analysis as boundary
 from server.insights.domain import sql_surface as surface
 from server.insights.store import sql_access as store
@@ -40,6 +44,8 @@ class Granted:
     # Set when the user was made or its password rotated: shown once, never stored.
     password: str | None
     rows: set[tuple[str, str]]
+    # The views the user reads, in the surface's order.
+    views: tuple[str, ...]
 
 
 # Why a login of a SQL user is unsafe ('' when it is not), raising
@@ -70,13 +76,19 @@ async def grant(
     *,
     login_check: LoginCheck,
     rotate: bool = False,
+    views: tuple[str, ...] | None = None,
     ch: _CHClient | None = None,
 ) -> Granted:
-    """Make `user` read exactly `scope`, creating it when there is none. A
+    """Make `user` read exactly `scope` through the views the short names
+    `views` name, creating it when there is none. With no `views` a new user
+    reads the earlier views and an existing one keeps the views it holds. A
     user whose password this call sets is checked with `login_check` before it
     gets any scope or grant, and dropped when the check fails."""
     ch = ch or _default_client()
-    if problem := surface.user_name_problem(user, _reserved()) or surface.scope_problem(scope):
+    wanted, unnamed = surface.views_named(views) if views is not None else ((), "")
+    if problem := (
+        surface.user_name_problem(user, _reserved()) or surface.scope_problem(scope) or unnamed
+    ):
         raise AccessRefused(problem)
     by_config = config_restricted()
     by_directory = await store.restricted(scope.org, ch=ch)
@@ -90,8 +102,11 @@ async def grant(
     if kind == "other":
         raise AccessRefused(
             f"a ClickHouse user named {user} exists and is not a SQL user of the surface "
-            f"(it does not carry the {surface.PROFILE} profile): pick another name"
+            f"(it carries neither the {surface.PROFILE} nor the {surface.PROFILE_VIEWS} "
+            "profile): pick another name"
         )
+    if views is None:
+        wanted = await _held_views(user, ch) if kind else surface.EARLIER_VIEWS
     caps = surface.Caps(
         settings.ch_analysis_max_execution_s,
         settings.ch_analysis_max_rows_to_read,
@@ -100,29 +115,122 @@ async def grant(
         settings.ch_analysis_max_concurrent,
     )
     await store.run(surface.profile_sql(caps), ch=ch)
+    again = f"--rotate --views {surface.short_names(wanted)}"
     password: str | None = None
-    if not kind or rotate:
+    if not kind:
         password = surface.draw_password()
-        made = surface.create_user_sql if not kind else surface.password_sql
-        await store.run([made(user, password)], ch=ch)
-        await _check_login(user, password, login_check, created=not kind, ch=ch)
+        statements = [surface.create_user_sql(user, password)]
+    else:
+        statements = [surface.profile_user_sql(user)]
+        if rotate:
+            password = surface.draw_password()
+            statements.append(surface.password_sql(user, password))
+    await store.run(statements, ch=ch)
+    if password:
+        await _check_login(user, password, login_check, created=not kind, again=again, ch=ch)
     try:
-        held, last = await store.held(user, ch=ch)
-        now = surface.next_version(utc_now(), last)
-        await store.write_rows(surface.access_rows(user, scope, held, now), ch=ch)
-        await store.run(surface.grant_sql(store.target_database(), user), ch=ch)
+        await _set(user, scope, wanted, existing=bool(kind), ch=ch)
     except Exception as e:  # re-raised: the new password is never shown, so say to rotate
         if password is None:
             raise
         raise AccessRefused(
-            f"{user} has a new password but its scope or grants were not written; "
-            "run grant again with --rotate"
+            f"{user} has a new password but the grant did not finish; run grant again with {again}"
         ) from e
-    return Granted(user, not kind, password, scope.rows())
+    return Granted(user, not kind, password, scope.rows(), wanted)
+
+
+def _to_grant(what: str) -> str:
+    """What the operator runs so the command's own ClickHouse user can do `what`."""
+    return f"run GRANT {what} TO `{settings.ch_user}`"
+
+
+async def _held_views(user: str, ch: _CHClient) -> tuple[str, ...]:
+    """The views an existing user keeps when the grant names none. The command
+    never guesses a view set: one it cannot read, or an empty one, is refused."""
+    try:
+        held = (await store.views_of([user], ch=ch))[user]
+    except Exception as e:  # re-raised unless it is ClickHouse's refusal of the read
+        if error_code(e) != ACCESS_DENIED:
+            raise
+        raise AccessRefused(
+            f"the views {user} holds could not be read: name them with --views, or "
+            f"{_to_grant('SELECT ON system.grants')}"
+        ) from e
+    if not held:
+        raise AccessRefused(f"{user} holds no view: name its views with --views")
+    return held
+
+
+async def _on_views(
+    statements: Callable[[str, str, tuple[str, ...]], list[str]],
+    user: str,
+    views: tuple[str, ...],
+    ch: _CHClient,
+) -> None:
+    """Grant or revoke each of `views`; a refusal names the grant the command's
+    own ClickHouse user lacks on that view."""
+    db = store.target_database()
+    for view in views:
+        try:
+            await store.run(statements(db, user, (view,)), ch=ch)
+        except Exception as e:  # re-raised unless it is ClickHouse's refusal of the statement
+            if error_code(e) != ACCESS_DENIED:
+                raise
+            on_view = f"SELECT ON {db}.{view}"
+            raise AccessRefused(
+                f"{view} could not be granted to or revoked from {user}: "
+                f"{_to_grant(on_view)} WITH GRANT OPTION"
+            ) from e
+
+
+async def _set(
+    user: str, scope: surface.Scope, wanted: tuple[str, ...], *, existing: bool, ch: _CHClient
+) -> None:
+    """Give `user` exactly `scope` through exactly `wanted`: the views it loses
+    go first, the views it reads are granted last, and an existing user's views
+    are read back, since another grant may have run meanwhile."""
+    if existing:
+        dropped = tuple(view for view in surface.VIEWS if view not in wanted)
+        await _on_views(surface.revoke_sql, user, dropped, ch)
+    held, last = await store.held(user, ch=ch)
+    now = surface.next_version(utc_now(), last)
+    await store.write_rows(surface.access_rows(user, scope, held, now), ch=ch)
+    await _on_views(surface.grant_sql, user, wanted, ch)
+    if not existing:
+        return
+    names = surface.short_names(wanted)
+    try:
+        after = (await store.views_of([user], ch=ch))[user]
+    except Exception as e:  # re-raised unless it is ClickHouse's refusal of the read
+        if error_code(e) != ACCESS_DENIED:
+            raise
+        raise AccessRefused(
+            f"{user}'s views are set to {names} but could not be read back: "
+            f"{_to_grant('SELECT ON system.grants')}"
+        ) from e
+    if after != wanted:
+        raise AccessRefused(
+            f"{user} reads {surface.short_names(after) or 'no view'}, not {names}: another "
+            f"grant changed its views meanwhile; run grant again with --views {names}"
+        )
+
+
+async def listed(
+    *, ch: _CHClient | None = None
+) -> tuple[list[dict[str, Any]], dict[str, tuple[str, ...]] | None]:
+    """Every granted scope row, and each listed user's views: None when
+    ClickHouse refuses the read of the views."""
+    rows = await store.grants(ch=ch)
+    try:
+        return rows, await store.views_of(sorted({str(r["user_name"]) for r in rows}), ch=ch)
+    except Exception as e:  # re-raised unless it is ClickHouse's refusal of the read
+        if error_code(e) != ACCESS_DENIED:
+            raise
+        return rows, None
 
 
 async def _check_login(
-    user: str, password: str, login_check: LoginCheck, *, created: bool, ch: _CHClient
+    user: str, password: str, login_check: LoginCheck, *, created: bool, again: str, ch: _CHClient
 ) -> None:
     """Refuse a login `login_check` finds unsafe, dropping the user. One it
     could not check drops a user this call created; an existing user keeps its
@@ -135,7 +243,7 @@ async def _check_login(
             raise AccessRefused(f"{user} was dropped: its login could not be checked") from e
         raise AccessRefused(
             f"{user}'s new password could not be checked; its scope is unchanged: "
-            "run grant again with --rotate"
+            f"run grant again with {again}"
         ) from e
     if problem:
         await revoke(user, ch=ch)
@@ -163,8 +271,9 @@ async def revoke(user: str, *, ch: _CHClient | None = None) -> Revoked:
     kind = await store.user_kind(user, ch=ch)
     if kind == "other":
         raise AccessRefused(
-            f"{user} is not a SQL user of the surface (it does not carry the "
-            f"{surface.PROFILE} profile): its scope rows are revoked, drop the user yourself"
+            f"{user} is not a SQL user of the surface (it carries neither the {surface.PROFILE} "
+            f"nor the {surface.PROFILE_VIEWS} profile): its scope rows are revoked, drop the "
+            "user yourself"
         )
     await store.run([f"DROP USER IF EXISTS `{user}`"], ch=ch)
     return Revoked(held, kind == "surface")

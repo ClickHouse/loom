@@ -16,7 +16,7 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 228 tables + 5 views + 21 materialized views.
+-- Counts: 228 tables + 6 views + 21 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
@@ -5281,7 +5281,7 @@ TTL minute + toIntervalDay(400)
 SETTINGS allow_dimensions_outside_sorting_key = 1, ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- ======================================================================
--- Views (5)
+-- Views (6)
 -- ======================================================================
 
 -- loom.sql_v1_agent_events
@@ -5843,6 +5843,84 @@ FROM
     )) AND (NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$'))
 )
 WHERE status != 'rejected';
+
+-- loom.sql_v1_runs
+CREATE VIEW IF NOT EXISTS loom.sql_v1_runs
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `run_id` String,
+    `agent` LowCardinality(String),
+    `user_id` String,
+    `session_id` String,
+    `status` Enum8('active' = 1, 'completed' = 2, 'failed' = 3, 'cancelled' = 4),
+    `started_at` DateTime64(3),
+    `completed_at` Nullable(DateTime64(3)),
+    `grade` LowCardinality(String),
+    `graded_at` Nullable(DateTime64(3)),
+    `memories_reported` UInt64
+)
+DEFINER = loom SQL SECURITY DEFINER
+AS WITH
+    scope AS
+    (
+        SELECT
+            org,
+            namespace
+        FROM loom.sql_access
+        FINAL
+        WHERE (user_name = currentUser()) AND granted
+    ),
+    restricted AS
+    (
+        SELECT
+            org,
+            namespace
+        FROM loom.namespaces
+        FINAL
+        WHERE classification = 'restricted'
+        UNION ALL
+        SELECT
+            org,
+            namespace
+        FROM loom.code_repos
+        FINAL
+        WHERE classification = 'restricted'
+    )
+SELECT
+    org,
+    namespace,
+    run_id,
+    agent,
+    user_id,
+    session_id,
+    status,
+    started_at,
+    completed_at,
+    grade,
+    graded_at,
+    length(memories_used) AS memories_reported
+FROM loom.agent_runs
+FINAL
+WHERE (((org, namespace) IN (
+    SELECT
+        org,
+        namespace
+    FROM scope
+)) OR (org IN (
+    SELECT org
+    FROM scope
+    WHERE namespace = '*'
+)) OR ((
+    SELECT count()
+    FROM scope
+    WHERE org = '*'
+) > 0)) AND ((org, namespace) NOT IN (
+    SELECT
+        org,
+        namespace
+    FROM restricted
+)) AND (NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$'));
 
 -- loom.sql_v1_usage_daily
 CREATE VIEW IF NOT EXISTS loom.sql_v1_usage_daily

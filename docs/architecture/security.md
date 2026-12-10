@@ -2084,11 +2084,22 @@ a separate warehouse enrollment record.
 ## The SQL surface
 
 The [SQL surface](../reference/sql-surface.md) lets an org's own SQL user read a
-tenant's memories, history, conversations and request ledger through five versioned views.
-It is the one place a principal outside Loom's request path reads Loom's tables, so its
-isolation lives in ClickHouse:
+tenant's memories, history, conversations, request ledger and runs through six versioned
+views. It is the one place a principal outside Loom's request path reads Loom's tables, so
+its isolation lives in ClickHouse:
 
-- The user holds `SELECT` on the views and nothing else, under a `readonly = 1` profile:
+- A grant names its views: `loom sql-access grant --views` gives the user `SELECT` on
+  exactly the views named, with ClickHouse's own grant on each view, over the namespaces
+  of its scope rows. A grant of the runs view alone on a member's personal namespace serves
+  that namespace's run rows and no memory or conversation stored there. The runs view
+  carries a run's identity, status, times and grade and the number of memory keys it
+  reported: no goal, request, response, metadata, memory key or grade reason. The command
+  takes away the views a user is not to read before it writes the scope rows, grants last,
+  and reads an existing user's views back, so a step that fails leaves fewer views or a
+  narrower scope, never more. A grant that names no view gives a new user the five views
+  other than the runs view and leaves an existing user's views as they are; it refuses a
+  user whose views it cannot read.
+- The user holds `SELECT` on those views and nothing else, under a `readonly = 1` profile:
   a statement changes no setting but four that leave a view's rows as they are, since an
   overflow mode or a table filter could cut a view's own filter short. The profile holds
   the deleted mask, the query and condition caches off, the `FINAL` modes, every overflow
