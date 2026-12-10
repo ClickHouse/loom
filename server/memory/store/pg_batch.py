@@ -285,17 +285,17 @@ async def _each_alone(
     entries: list[_Entry],
     error: BaseException,
     send: Callable[[_Entry], Awaitable[None]],
-    stage: str | None = None,
+    log_stage: str | None = None,
 ) -> None:
     """After ClickHouse, or an erasure's refusal lock, refused `entries` sent together:
     each one still live sent alone, so one bad row or erased scope holds back only its own
     commit. An error nobody answered fails them all instead, since each would wait out the
-    same deadline one after another. `stage` names what failed in the log line; by
-    default, the error says."""
+    same deadline one after another. `log_stage` names the failed step in the log.
+    The default label comes from the error."""
     live = [entry for entry in entries if entry.error is None]
     if len(live) <= 1 or _unanswered(error):
         for entry in live:
-            _fail(entry, error, stage or ("unanswered" if _unanswered(error) else "refused"))
+            _fail(entry, error, log_stage or ("unanswered" if _unanswered(error) else "refused"))
         return
     log.warning(
         "pg_batch: a send of %d commits together was refused (%s); one at a time",
@@ -307,10 +307,10 @@ async def _each_alone(
             await send(entry)
         except Exception as alone:  # noqa: BLE001 — the delivery worker takes it
             if not _unanswered(alone):
-                _fail(entry, alone, stage or "refused")
+                _fail(entry, alone, log_stage or "refused")
                 continue
             for rest in live[i:]:
-                _fail(rest, alone, stage or "unanswered")
+                _fail(rest, alone, log_stage or "unanswered")
             return
 
 
@@ -586,7 +586,7 @@ async def _publish_owed(group: list[_Entry], *, ch: _CHClient) -> None:
             await _retire(retiring, ch=ch)
         except Exception as e:  # noqa: BLE001 — the rows stand; the retirement stays owed
             await _each_alone(
-                retiring, e, lambda entry: _retire([entry], ch=ch), stage="retirement"
+                retiring, e, lambda entry: _retire([entry], ch=ch), log_stage="retirement"
             )
     records = [
         (e.committed, pg_publish.OwedRecord(row, seq, pg_memory.COMMIT_TOKEN))
