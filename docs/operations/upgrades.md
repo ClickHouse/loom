@@ -193,6 +193,27 @@ slower store or many more parts make that likely. The build is the
 `MATERIALIZE INDEX embedding_dim_minmax` row in `system.mutations`: `parts_to_do` shows how
 far it has got, and `is_done` is 1 once it has run.
 
+## The refresh grant at boot
+
+Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on
+the Loom database ([deployment](./deployment.md)): a user erasure waits on the spend
+rollup's refresh with it. Before the upgrade, check the grant as that user:
+`CHECK GRANT SYSTEM REFRESH VIEW ON loom.*` must answer 1 (name the database
+`LOOM_CH_DATABASE` sets), or run `loom doctor` from the new image with the deployment's
+settings, whose `clickhouse_preflight` line fails with the `GRANT` to run. A
+`GRANT CURRENT GRANTS ON loom.*` from an admin covers it.
+
+Without it, the new pods stop at their preflight:
+
+- A rolling update of the web Deployment stalls while the old pods keep serving, until its
+  `progressDeadlineSeconds` marks the rollout failed.
+- With `cache.volume: existingClaim` the web Deployment uses the `Recreate` strategy: the
+  old pod stops first, and no op is served until an admin grants it.
+- With `workers.enabled` the workers StatefulSet has no progress deadline. Its pods are
+  replaced one at a time and the first new one stops, and with `workers.replicaCount: 1`
+  no background loop runs (erasure recovery, retention, embeddings, code indexing) until
+  an admin grants it.
+
 ## Upgrade procedure
 
 1. Read the release's [GitHub Release](https://github.com/ClickHouse/loom/releases) notes
