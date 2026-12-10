@@ -55,7 +55,7 @@ class _Repo:
         return [_live(callee_name="helper", line=7)]
 
     async def live_files_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
-        return [_live(lang="cpp")]
+        return [_live(path=path, lang="cpp")]
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         self.inserted.setdefault(table, []).extend(rows)
@@ -65,6 +65,117 @@ def _tombstone(repo: _Repo) -> ingest_stats.FileIngestStats:
     return asyncio.run(
         ingest.tombstone_file(repo, "o", "n", path=PATH, embedding_model="m")  # type: ignore[arg-type]
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", ["guards", "misses"])
+@pytest.mark.parametrize("present", [True, False])
+async def test_failed_cleanup_is_selected_at_the_same_git_head(fail, present):
+    from server.code.app.index.reconcile import find_stale_paths
+
+    head, blob = "a" * 40, "b" * 40
+
+    class Repo(_Repo):
+        def __init__(self):
+            super().__init__(fail=fail)
+            self.file = _live(lang="cpp", indexed_commit=head, blob_sha=blob, content_hash="c" * 64)
+
+        async def live_files_for_path(self, *_):
+            return [self.file]
+
+        async def insert_rows(self, table, rows):
+            await super().insert_rows(table, rows)
+            if table == "code_files" and rows:
+                self.file = rows[-1]
+
+        async def file_identities(self, *_):
+            return [(PATH, self.file["indexed_commit"], self.file["blob_sha"])]
+
+    async def tree(*_):
+        return {PATH: blob} if present else {}
+
+    repo = Repo()
+    stats = await ingest.tombstone_file(repo, "o", "n", path=PATH, embedding_model="m")
+    assert stats.error
+    result = await find_stale_paths(repo, "git", "o", "n", head, ls_tree_blobs=tree)
+    assert result.stale == ([PATH] if present else [])
+    assert result.gone == ([] if present else [PATH])
+    assert repo.file["tombstoned_at"] is None
+    repo.fail = ""
+    assert not (await ingest.tombstone_file(repo, "o", "n", path=PATH, embedding_model="m")).error
+    assert repo.file["tombstoned_at"] is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("buffered", [False, True])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "code_files",
+        "code_chunks",
+        "code_symbols",
+        "code_edges",
+        "code_caller_guards",
+        "code_call_sites_unresolved",
+        "final-file",
+        "marker-response",
+    ],
+)
+async def test_retry_marker_is_durable_before_any_cleanup_write(buffered, failure):
+    from server.code.app.index.round_reads import RoundReads
+
+    repo = _Repo()
+    original = repo.insert_rows
+    failed = False
+
+    async def insert(table, rows):
+        nonlocal failed
+        if table != "code_files" and rows:
+            assert repo.inserted["code_files"][0]["blob_sha"] == "0" * 40
+            assert repo.inserted["code_files"][0]["tombstoned_at"] is None
+        final_file = table == "code_files" and rows and rows[0].get("tombstoned_at")
+        if not failed and (
+            table == failure
+            or (failure == "final-file" and final_file)
+            or (failure == "marker-response" and table == "code_files")
+        ):
+            failed = True
+            if failure == "marker-response":
+                await original(table, rows)
+            raise ConnectionError("write unavailable")
+        await original(table, rows)
+
+    repo.insert_rows = insert
+    reads = RoundReads(repo, "o", "n") if buffered else repo
+    try:
+        stats = await ingest.tombstone_file(reads, "o", "n", path=PATH, embedding_model="m")
+        if buffered:
+            await reads.flush()
+        assert stats.error
+    except ConnectionError:
+        pass
+    assert failed
+    if failure == "code_files":
+        assert not repo.inserted
+    else:
+        assert repo.inserted["code_files"][-1]["tombstoned_at"] is None
+        assert repo.inserted["code_files"][-1]["blob_sha"] == "0" * 40
+    repo.insert_rows = original
+    assert not (await ingest.tombstone_file(repo, "o", "n", path=PATH, embedding_model="m")).error
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_failed_retry_marker_read_leaves_content_intact():
+    repo = _Repo()
+
+    async def unavailable(*_):
+        raise ConnectionError("file read unavailable")
+
+    repo.live_files_for_path = unavailable
+    with pytest.raises(ConnectionError, match="file read unavailable"):
+        await ingest.tombstone_file(repo, "o", "n", path=PATH, embedding_model="m")
+    assert not repo.inserted
 
 
 def test_every_live_row_of_the_file_gets_a_tombstone_in_its_own_table() -> None:
@@ -77,11 +188,16 @@ def test_every_live_row_of_the_file_gets_a_tombstone_in_its_own_table() -> None:
         "code_edges": 1,
         "code_caller_guards": 1,
         "code_call_sites_unresolved": 1,
-        "code_files": 1,
+        "code_files": 2,
     }
-    for rows in repo.inserted.values():
+    marker, final = repo.inserted["code_files"]
+    assert marker["tombstoned_at"] is None and marker["blob_sha"] == "0" * 40
+    assert final["tombstoned_at"] is not None
+    for table, rows in repo.inserted.items():
         # a newer version of the same key, marked retired
-        assert all(r["tombstoned_at"] is not None and r["version"] > 1 for r in rows)
+        assert all(r["version"] > 1 for r in rows)
+        if table != "code_files":
+            assert all(r["tombstoned_at"] is not None for r in rows)
         assert all(r["path"] == PATH and r["namespace"] == "n" for r in rows)
     assert [r["chunk_id"] for r in repo.inserted["code_chunks"]] == ["c1", "c2"]
     assert [r["callee_name"] for r in repo.inserted["code_call_sites_unresolved"]] == ["helper"]
@@ -98,14 +214,16 @@ def test_failed_disclosure_cleanup_keeps_the_file_discoverable_for_retry(fail: s
     stats = _tombstone(repo)
     table = "code_caller_guards" if fail == "guards" else "code_call_sites_unresolved"
     assert table not in repo.inserted
-    assert "code_files" not in repo.inserted
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is None
+    assert repo.inserted["code_files"][-1]["blob_sha"] == "0" * 40
     assert len(repo.inserted["code_chunks"]) == 2
     assert (stats.guards_tombstoned if fail == "guards" else stats.misses_tombstoned) == 0
     assert stats.error
     repo.fail = ""
     retried = _tombstone(repo)
     assert not retried.error
-    assert len(repo.inserted["code_files"]) == 1
+    assert len(repo.inserted["code_files"]) == 3
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is not None
     assert repo.inserted[table][0]["tombstoned_at"] is not None
 
 
@@ -133,10 +251,12 @@ def test_a_failed_buffer_flush_cannot_retire_the_retry_anchor(fail: str) -> None
         assert buffered.unwritten
 
     asyncio.run(run())
-    assert "code_files" not in repo.inserted
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is None
+    assert repo.inserted["code_files"][-1]["blob_sha"] == "0" * 40
     repo.insert_rows = original  # type: ignore[method-assign]
     assert not _tombstone(repo).error
-    assert len(repo.inserted["code_files"]) == 1
+    assert len(repo.inserted["code_files"]) == 3
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is not None
 
 
 def test_the_cached_header_text_of_a_deleted_file_is_forgotten(
@@ -202,7 +322,10 @@ def test_cached_cleanup_is_durable_before_the_file_tombstone(table, peer_loss):
         except ConnectionError:
             pass
         assert failed
-        assert not any(r["path"] == second for r in repo.inserted.get("code_files", []))
+        assert not any(
+            r["path"] == second and r["tombstoned_at"] is not None
+            for r in repo.inserted.get("code_files", [])
+        )
         repo.insert_rows = original
         assert not (
             await ingest.tombstone_file(repo, "o", "n", path=second, embedding_model="m")

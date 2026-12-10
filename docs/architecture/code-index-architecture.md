@@ -596,7 +596,13 @@ A symbol-stage walk finishes with a paced dependency walk over every live indexe
 path, including other language families. It uses the ordinary edges-only ingest
 against the completed name table, preserving accepted paths' chunks, vectors,
 symbols and file rows. A policy refusal still removes its indexed rows. Failed
-cleanup keeps the file metadata discoverable until its cleanup writes are durable. A failed
+cleanup keeps the file metadata discoverable until its cleanup writes are durable.
+Before retiring content, cleanup durably marks the file with an empty content hash
+and the null Git object identity. A successful tree read then selects a still-present
+path as stale or an absent path as gone, including at the same head.
+Full ingestion with a terminal chunk-only parse retires the selected graph stages;
+failed graph cleanup remains retryable without publishing a completed file identity.
+A failed
 page is replayed before its frontier advances. Content edits beyond the completed
 prefix preserve progress when they leave its resolution inputs unchanged. A changed
 covered path, a new path before the frontier, or a changed definition restarts that
@@ -634,10 +640,17 @@ a changed set then restarts the walk conservatively. Unconsulted suffix addition
 remain pending until visited. Resolver caches and shared reads are scoped to the
 repair page so cached answers contribute to its input record.
 Header writes invalidate ordinary and current-page cached text, including absence.
-Pages compare live inheritance edges before and after writes. A hierarchy change
+Pages compare winning inheritance rows, including tombstones and publication
+versions, before and after writes. A hierarchy change
 marks the sweep for replay; it still visits every remaining base before restarting
-callers. Stable hierarchy rewrites do not invalidate progress. Completed receipts
-check hierarchy changes when their content validation is due.
+callers. A retired and restored edge invalidates the sweep even when its content
+returns unchanged. Idempotent ingestion retains inheritance rows and progress;
+an explicit row re-version can conservatively require a replay.
+Completed receipts check hierarchy changes when their content validation is due.
+Page and completed validation reads use sequential consistency, including ancestry
+reads in child tasks. This is an acknowledged-write read constraint, not a snapshot;
+self-managed replicas still require suitable quorum writes.
+The hierarchy aggregate retains one hash per winning inheritance key, including tombstones.
 Definition, primary file and pattern-file reads distinguish verified absence from a failed read;
 a failed read leaves the page pending. Each header walk keeps its sibling include
 lists until it consumes them, independently of shared text-cache eviction.

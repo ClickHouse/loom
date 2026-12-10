@@ -24,6 +24,54 @@ TARGET = "src.z_base::Compiled::process"
 
 
 @pytest.mark.parametrize("round_files", [0, 2])
+async def test_restored_ancestry_replays_before_completion(env, monkeypatch, round_files):
+    from server.code.app.index import rechunk_dependents as repair
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    head = _commit(work, FILES)
+    with git_text_source(cfg.git_dir, head):
+        await _index(
+            repo, cfg, embedder, head, ["src/z_base.py", "src/m_other.py", "src/a_leaf.py"]
+        )
+    rows = await repo.live_edges_for_path(cfg.org, cfg.namespace, "src/z_base.py", "treesitter")
+    (base_edge,) = [r for r in rows if r["edge_kind"] == "inherits"]
+    initial = await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace)
+    read = repo.edges_for_symbols
+    interrupted = False
+
+    async def ancestry(*args, **kwargs):
+        nonlocal interrupted
+        if interrupted:
+            return await read(*args, **kwargs)
+        interrupted = True
+        await repo.insert_rows("code_edges", [repo.tombstone_of("code_edges", base_edge)])
+        result = await read(*args, **kwargs)
+        await repo.insert_rows(
+            "code_edges", [repo.moved_of("code_edges", base_edge, tombstoned_at=None)]
+        )
+        return result
+
+    monkeypatch.setattr(repo, "edges_for_symbols", ancestry)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 1)
+    monkeypatch.setattr(settings, "code_ingest_round_files", round_files)
+    detail = {"target": "next", "phase": "edges", "through": ""}
+    with git_text_source(cfg.git_dir, head):
+        for _ in FILES:
+            assert not await repair.repair(repo, cfg, head, detail, CodeIngestResult(), None)
+        rows = await repo.live_edges_for_path(cfg.org, cfg.namespace, "src/a_leaf.py", "treesitter")
+        assert not [r for r in rows if r["edge_kind"] == "calls"]
+        assert await repo.hierarchy_resolution_revision(cfg.org, cfg.namespace) != initial
+        assert detail["through"] == ""
+        for _ in FILES:
+            done = await repair.repair(repo, cfg, head, detail, CodeIngestResult(), None)
+    assert done
+    rows = await repo.live_edges_for_path(cfg.org, cfg.namespace, "src/a_leaf.py", "treesitter")
+    assert [r["to_qualified_name"] for r in rows if r["edge_kind"] == "calls"] == [TARGET]
+
+
+@pytest.mark.parametrize("round_files", [0, 2])
 async def test_keyed_ancestry_read_failure_keeps_receipt_pending(env, monkeypatch, round_files):
     from server.code.app.index import rechunk_dependents as repair
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
@@ -126,7 +174,7 @@ async def test_leaf_before_base_replays_before_receipt_completes(env, monkeypatc
     assert not detail.get("completed"), "the base repaired ancestry after its caller page"
     assert detail["through"] == ""
     assert await calls() == []
-    assert await ancestry() == initial_hierarchy
+    assert await ancestry() != initial_hierarchy
     assert await repo.symbol_resolution_revision(cfg.org, cfg.namespace) == symbols
     assert await repo.live_file_hashes(cfg.org, cfg.namespace) == hashes
 
@@ -138,15 +186,22 @@ async def test_leaf_before_base_replays_before_receipt_completes(env, monkeypatc
     detail, _ = await step()
     assert detail["completed"] and detail["through"] == "src/z_base.py"
 
-    # Re-emitting the same hierarchy edge cannot invalidate a completed sweep.
-    base_rows = await repo.live_edges_for_path(
-        cfg.org, cfg.namespace, "src/z_base.py", "treesitter"
-    )
-    (base_edge,) = [r for r in base_rows if r["edge_kind"] == "inherits"]
-    await repo.insert_rows(
-        "code_edges", [repo.moved_of("code_edges", base_edge, indexed_commit="b" * 40)]
-    )
-    assert await ancestry() == initial_hierarchy
+    # Idempotent ingestion keeps the existing hierarchy publications.
+    from server.code.app.index.ingest import ingest_file
+
+    settled = await ancestry()
+    with git_text_source(cfg.git_dir, head):
+        await ingest_file(
+            repo,
+            cfg.org,
+            cfg.namespace,
+            path="src/z_base.py",
+            source=FILES["src/z_base.py"],
+            commit_sha=head,
+            embedding_model=embedder.model_name,
+            edges_only=True,
+        )
+    assert await ancestry() == settled
     detail, result = await step()
     assert detail["completed"]
     assert result.dependents_reingested == 0

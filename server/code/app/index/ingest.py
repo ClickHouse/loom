@@ -41,6 +41,9 @@ from server.code.app.index.ingest_reconcile import (
     _reconcile_edges_and_misses,
     _reconcile_facets,
     _reconcile_symbols,
+    write_edge_diff,
+    write_guard_diff,
+    write_miss_diff,
 )
 from server.code.app.index.ingest_resolve import _live_paths, _py_layout
 from server.code.app.index.ingest_stats import (
@@ -289,8 +292,8 @@ async def ingest_file(
         path,
         commit_sha,
         stats,
-        run_edge=run_edge and not stats.parse_terminal,
-        run_guard=run_guard and not stats.parse_terminal,
+        run_edge=run_edge,
+        run_guard=run_guard,
     )
     if run_symbol and _facets_ride_symbols(pf, path, is_sql, facets):
         # Facets ride the symbol stage — same inputs (the parse), same heal scope,
@@ -694,6 +697,10 @@ async def _run_edge_and_guard_stages(
     guard heal costs one keyed read per path, not a name resolution."""
     edges: list[Edge] | None = None
     wrote = False
+    if stats.parse_terminal:
+        return await _retire_terminal_graph(
+            repo, org, ns, path, commit_sha, stats, run_edge, run_guard
+        )
     if run_edge:
         edges = await _reconcile_edges_and_misses(
             repo,
@@ -718,6 +725,29 @@ async def _run_edge_and_guard_stages(
         await _maybe_write_call_guards(repo, org, ns, pf, path, commit_sha, edges, stats)
         wrote = wrote or bool(stats.guards_new or stats.guards_tombstoned)
     return wrote
+
+
+async def _retire_terminal_graph(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    path: str,
+    commit_sha: str,
+    stats: FileIngestStats,
+    run_edge: bool,
+    run_guard: bool,
+) -> bool:
+    """A chunk-only parse retires the selected graph stages without deriving replacements."""
+    try:
+        if run_edge:
+            await write_edge_diff(repo, org, ns, path, [], commit_sha, stats)
+            await write_miss_diff(repo, org, ns, path, [], commit_sha, stats)
+        if run_guard:
+            await write_guard_diff(repo, org, ns, path, [], commit_sha, stats)
+    except Exception as exc:  # noqa: BLE001 — failed graph cleanup must remain retryable
+        stats.error = "; ".join((stats.error, error_text("edges", exc)))
+        stats.parse_terminal = False
+    return bool(stats.edges_tombstoned or stats.misses_tombstoned or stats.guards_tombstoned)
 
 
 async def _live_edges_as_input(repo: CodeRepo, org: str, ns: str, path: str) -> list[Edge]:
@@ -857,6 +887,7 @@ async def tombstone_file(
     sites and the file row. Returns the names and ids it retired, so the commit's
     dependents set can re-resolve the files that called into this one."""
     stats = FileIngestStats(path=path)
+    await _begin_file_cleanup(repo, org, ns, path)
     forget_header(org, ns, path)
     chunks = await repo.live_chunks_for_path(org, ns, path, embedding_model, with_embedding=True)
     await repo.insert_rows("code_chunks", [CodeRepo.tombstone_of("code_chunks", r) for r in chunks])
@@ -899,11 +930,25 @@ async def tombstone_file(
         return stats
     # Cached reads do not flush a round: cleanup must be durable before its retry
     # anchor is removed, even if another task caught an earlier flush failure.
+    await _flush_cleanup(repo)
+    files = await repo.live_files_for_path(org, ns, path)
+    await repo.insert_rows("code_files", [CodeRepo.tombstone_of("code_files", r) for r in files])
+    return stats
+
+
+async def _begin_file_cleanup(repo: CodeRepo, org: str, ns: str, path: str) -> None:
+    files = await repo.live_files_for_path(org, ns, path)
+    # The null Git object keeps a present path stale and a deleted path discoverable.
+    await repo.insert_rows(
+        "code_files",
+        [CodeRepo.moved_of("code_files", row, content_hash="", blob_sha="0" * 40) for row in files],
+    )
+    await _flush_cleanup(repo)  # the retry identity precedes every destructive write
+
+
+async def _flush_cleanup(repo: CodeRepo) -> None:
     flush = getattr(repo, "flush", None)
     if flush is not None:
         await flush()
         if getattr(repo, "unwritten", None):
             raise RuntimeError("file cleanup lost buffered writes")
-    files = await repo.live_files_for_path(org, ns, path)
-    await repo.insert_rows("code_files", [CodeRepo.tombstone_of("code_files", r) for r in files])
-    return stats

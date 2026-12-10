@@ -9,6 +9,7 @@ from hashlib import sha256
 from typing import Any
 
 from server.code.app.index import rechunk_inputs
+from server.core.ch import sequential_reads
 
 KEY = "extractor_dependents"
 
@@ -100,6 +101,13 @@ def clear_inputs(detail: dict[str, Any]) -> None:
 
 async def refresh_completed(
     repo: Any, cfg: Any, state: Any, detail: dict[str, Any], head: str = ""
+) -> None:
+    with sequential_reads():
+        await _refresh_completed(repo, cfg, state, detail, head)
+
+
+async def _refresh_completed(
+    repo: Any, cfg: Any, state: Any, detail: dict[str, Any], head: str
 ) -> None:
     from server.settings import settings
 
@@ -247,6 +255,18 @@ async def repair(
     budget: Any,
 ) -> bool:
     """Advance the contiguous completed prefix after its buffered writes flush."""
+    with sequential_reads():
+        return await _repair_page(repo, cfg, head, detail, result, budget)
+
+
+async def _repair_page(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    detail: dict[str, Any],
+    result: Any,
+    budget: Any,
+) -> bool:
     from server.code.app.index.denylist import load_denylist
     from server.code.app.index.dependents import reextract_paths
     from server.code.app.index.gitrepo import file_at

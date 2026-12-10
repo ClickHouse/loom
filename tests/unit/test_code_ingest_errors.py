@@ -72,6 +72,91 @@ _SRC = b"int f() { return 1; }\nint g() { return f(); }\n"
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scope",
+    [
+        None,
+        frozenset({"edge", "guard"}),
+        frozenset({"edge"}),
+        frozenset({"guard"}),
+    ],
+)
+@pytest.mark.parametrize(
+    "failure", ["", "code_edges", "code_call_sites_unresolved", "code_caller_guards"]
+)
+async def test_terminal_parse_retires_selected_graph_before_publication(
+    monkeypatch, scope, failure
+):
+    from hashlib import sha256
+
+    from server.code.store.index import build_row
+
+    path = "src/a.cpp"
+    tables = {
+        "code_edges": {"from_symbol_id": "g", "to_symbol_id": "f", "edge_kind": "calls", "line": 1},
+        "code_call_sites_unresolved": {"from_symbol_id": "g", "callee_name": "missing", "line": 1},
+        "code_caller_guards": {"from_symbol_id": "g"},
+    }
+    rows = {
+        table: build_row(table, org="o", namespace="code-ns", path=path, **keys)
+        for table, keys in tables.items()
+    }
+
+    class Repo(_StubRepo):
+        async def live_edges_for_path(self, *_):
+            return [rows["code_edges"]]
+
+        async def live_call_misses_for_path(self, *_):
+            return [rows["code_call_sites_unresolved"]]
+
+        async def live_call_guards_for_path(self, *_):
+            return [rows["code_caller_guards"]]
+
+        async def live_files_for_path(self, *_):
+            return []
+
+        async def insert_rows(self, table, records):
+            if table == failure:
+                raise ConnectionError("cleanup unavailable")
+            await super().insert_rows(table, records)
+
+    def timeout(*_):
+        raise ParseTimeout("limit")
+
+    monkeypatch.setitem(ingest_parse._PARSERS, "cpp", timeout)
+    repo = Repo()
+    stats = await ingest.ingest_file(
+        repo,
+        "o",
+        "code-ns",
+        path=path,
+        source=_SRC,
+        commit_sha="c" * 40,
+        embedding_model="m",
+        stages=scope,
+        live_content_hash=sha256(_SRC).hexdigest(),
+    )
+    selected = {
+        table
+        for table in tables
+        if scope is None or ("guard" if table == "code_caller_guards" else "edge") in scope
+    }
+    failed = failure in selected
+    assert stats.parse_terminal is (not failed)
+    assert bool(repo.file_rows()) is (not failed)
+    if not failed:
+        for table, original in rows.items():
+            written = [r for t, records in repo.inserts if t == table for r in records]
+            if table not in selected:
+                assert not written
+                continue
+            (retired,) = written
+            assert retired["tombstoned_at"] is not None
+            assert retired["version"] > original["version"]
+        assert "parse: ParseTimeout" in repo.file_rows()[0]["index_error"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("captured", [False, True])
 async def test_terminal_header_parse_invalidates_published_text(monkeypatch, captured):
     old = "namespace DB { class Holder { public: Holder(int); private: Old widget_; }; }"
@@ -286,8 +371,9 @@ async def test_parser_outcome_survives_prefetch(monkeypatch, prefetched, edges_o
     else:
         assert repo.file_rows()[0]["index_error"] == stats.error
         assert not any(
-            t in {"code_edges", "code_call_sites_unresolved", "code_caller_guards"}
-            for t, _ in repo.inserts
+            records
+            for t, records in repo.inserts
+            if t in {"code_edges", "code_call_sites_unresolved", "code_caller_guards"}
         )
 
     async def show(*_, **__):

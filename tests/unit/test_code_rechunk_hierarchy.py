@@ -76,9 +76,15 @@ class HierarchyRepo(_Repo):
 
     async def hierarchy_resolution_revision(self, org, ns):
         rows = [
-            (*_key(row), row["from_qualified_name"], row["to_qualified_name"])
+            (
+                *_key(row),
+                row["from_qualified_name"],
+                row["to_qualified_name"],
+                row["version"],
+                str(row.get("tombstoned_at")),
+            )
             for row in self.rows.values()
-            if row["edge_kind"] == "inherits" and not row.get("tombstoned_at")
+            if row["edge_kind"] == "inherits"
         ]
         return sha256(json.dumps(sorted(rows)).encode()).hexdigest()
 
@@ -226,6 +232,78 @@ async def test_completed_hierarchy_change_is_found_by_periodic_validation(hierar
 
 
 @pytest.mark.asyncio
+async def test_restored_hierarchy_replays_a_caller_resolved_during_absence(hierarchy, monkeypatch):
+    repo, cfg = hierarchy
+    original = repo.ingest
+    interrupted = False
+
+    async def interleaved(reads, org, ns, *, path, **kwargs):
+        nonlocal interrupted
+        if path != "src/a_leaf.py" or interrupted:
+            return await original(reads, org, ns, path=path, **kwargs)
+        interrupted = True
+        base = "src/z_base.py"
+        saved = await repo.derive(base)
+        await write_edge_diff(
+            repo,
+            org,
+            ns,
+            base,
+            [e for e in saved if e.edge_kind != "inherits"],
+            "b" * 40,
+            FileIngestStats(path=base, edges_only=True),
+        )
+        edges = await repo.derive(path)
+        await write_edge_diff(
+            repo, org, ns, base, saved, "a" * 40, FileIngestStats(path=base, edges_only=True)
+        )
+        stats = FileIngestStats(path=path, edges_only=True)
+        await write_edge_diff(reads, org, ns, path, edges, "a" * 40, stats)
+        return stats
+
+    monkeypatch.setattr("server.code.app.index.ingest.ingest_file", interleaved)
+    detail = {"target": "next", "phase": "edges", "through": ""}
+    for _ in range(len(FILES)):
+        assert not await _step(repo, cfg, detail)
+    assert repo.leaf_calls() == []
+    assert detail["through"] == ""
+    for _ in range(len(FILES)):
+        done = await _step(repo, cfg, detail)
+    assert done
+    assert repo.leaf_calls() == [TARGET]
+
+
+@pytest.mark.asyncio
+async def test_periodic_validation_detects_restored_hierarchy(hierarchy, monkeypatch):
+    repo, cfg = hierarchy
+    detail = {"target": "next", "phase": "edges", "through": ""}
+    for _ in FILES:
+        done = await _step(repo, cfg, detail)
+    assert done
+    detail.update(completed=True, corpus_checked_at=100)
+    await repair.write(repo, cfg, detail)
+    base = "src/z_base.py"
+    saved = await repo.derive(base)
+    await write_edge_diff(
+        repo,
+        "o",
+        "n",
+        base,
+        [e for e in saved if e.edge_kind != "inherits"],
+        "b" * 40,
+        FileIngestStats(path=base, edges_only=True),
+    )
+    await write_edge_diff(
+        repo, "o", "n", base, saved, "a" * 40, FileIngestStats(path=base, edges_only=True)
+    )
+    monkeypatch.setattr(repair, "time", SimpleNamespace(time=lambda: 110))
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 10)
+    await repair.refresh_completed(repo, cfg, repo.state, detail)
+    assert not detail["completed"]
+    assert detail["through"] == ""
+
+
+@pytest.mark.asyncio
 async def test_hierarchy_revision_read_failure_preserves_frontier(hierarchy, monkeypatch):
     repo, cfg = hierarchy
     detail = {"target": "next", "phase": "edges", "through": ""}
@@ -240,15 +318,44 @@ async def test_hierarchy_revision_read_failure_preserves_frontier(hierarchy, mon
 
 
 @pytest.mark.asyncio
-async def test_hierarchy_revision_reads_only_live_ancestry_inputs():
+async def test_hierarchy_revision_reads_winning_ancestry_publications():
     ch = RecordingCH().on("FROM loom.code_edges FINAL", [{"revision": "fingerprint"}])
     assert await CodeRepo(ch=ch).hierarchy_resolution_revision("o", "n") == "fingerprint"
     (statement,) = ch.calls
     assert statement.params == {"org": "o", "ns": "n"}
     assert "edge_kind = 'inherits'" in statement.sql
-    assert "tombstoned_at IS NULL" in statement.sql
+    assert "tombstoned_at IS NULL" not in statement.sql
+    assert "tombstoned_at" in statement.sql
     assert "indexed_commit" not in statement.sql
-    assert "version" not in statement.sql
+    assert "version" in statement.sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batching", [0, 2])
+async def test_page_and_completed_reads_use_sequential_consistency(
+    hierarchy, monkeypatch, batching
+):
+    from server.core.ch import query_settings, sequential_reads_active
+
+    repo, cfg = hierarchy
+    monkeypatch.setattr(settings, "code_ingest_round_files", batching)
+    for method in ("all_state", "hierarchy_resolution_revision", "edges_for_symbols"):
+        original = getattr(repo, method)
+
+        async def checked(*args, _read=original, **kwargs):
+            assert sequential_reads_active()
+            assert query_settings()["select_sequential_consistency"] == 1
+            return await _read(*args, **kwargs)
+
+        monkeypatch.setattr(repo, method, checked)
+    detail = {"target": "next", "phase": "edges", "through": ""}
+    for _ in FILES:
+        done = await _step(repo, cfg, detail)
+    assert done and not sequential_reads_active()
+    detail.update(completed=True, corpus_checked_at=0)
+    await repair.write(repo, cfg, detail)
+    await repair.refresh_completed(repo, cfg, repo.state, detail)
+    assert detail["completed"] and not sequential_reads_active()
 
 
 @pytest.mark.asyncio

@@ -45,13 +45,14 @@ async def test_cli_refusal_counts_cleanup_failure_and_then_successful_retry(fail
     await run.one(repo, PATH, b"code")
     assert run.counters["errors"] == 1
     assert run.counters.get("excluded", 0) == 0
-    assert "code_files" not in repo.inserted
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is None
+    assert repo.inserted["code_files"][-1]["blob_sha"] == "0" * 40
     assert PATH in capsys.readouterr().err
     repo.fail = ""
     await run.one(repo, PATH, b"code")
     assert run.counters["errors"] == 1
     assert run.counters["excluded"] == 1
-    assert repo.inserted["code_files"][0]["tombstoned_at"] is not None
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is not None
 
 
 @pytest.mark.asyncio
@@ -63,12 +64,13 @@ async def test_cli_edge_refusal_keeps_failed_cleanup_owed(failure):
     assert run.edges["errors"] == 1
     assert run.edges["files"] == 0
     assert code_backfill.write_failed(run.edges)
-    assert "code_files" not in repo.inserted
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is None
+    assert repo.inserted["code_files"][-1]["blob_sha"] == "0" * 40
     repo.fail = ""
     run.edges = code_backfill.edge_counters()
     await run.edge_one(repo, PATH, b"code")
     assert not code_backfill.write_failed(run.edges)
-    assert repo.inserted["code_files"][0]["tombstoned_at"] is not None
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is not None
 
 
 @pytest.mark.asyncio
@@ -185,12 +187,13 @@ async def test_cli_deleted_file_counts_cleanup_failure_and_then_successful_retry
     await code_backfill._retire_gone(run, [], counters)
     assert counters["errors"] == 1
     assert counters.get("retired", 0) == 0
-    assert "code_files" not in repo.inserted
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is None
+    assert repo.inserted["code_files"][-1]["blob_sha"] == "0" * 40
     assert PATH in capsys.readouterr().err
     repo.fail = ""
     await code_backfill._retire_gone(run, [], counters)
     assert counters["errors"] == 1 and counters["retired"] == 1
-    assert repo.inserted["code_files"][0]["tombstoned_at"] is not None
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is not None
 
 
 @pytest.mark.asyncio
@@ -209,7 +212,8 @@ async def test_cli_oversize_refusal_counts_cleanup_error():
     counters = code_backfill.index_counters()
     code_backfill._count_record(counters, stats)
     assert counters["errors"] == 1 and counters.get("excluded", 0) == 0
-    assert "code_files" not in repo.inserted
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is None
+    assert repo.inserted["code_files"][-1]["blob_sha"] == "0" * 40
 
 
 def test_cli_successful_policy_and_size_skips_remain_successful():
@@ -383,11 +387,12 @@ async def test_reconcile_counts_only_successful_deleted_file_cleanup(failure, mo
     )
     cfg = repo_config(org="o", namespace="n")
     assert await ingest_pass._tombstone_gone(repo, cfg, [PATH]) == []
-    assert "code_files" not in repo.inserted
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is None
+    assert repo.inserted["code_files"][-1]["blob_sha"] == "0" * 40
     repo.fail = ""
     (retried,) = await ingest_pass._tombstone_gone(repo, cfg, [PATH])
     assert not retried.error
-    assert repo.inserted["code_files"][0]["tombstoned_at"] is not None
+    assert repo.inserted["code_files"][-1]["tombstoned_at"] is not None
 
 
 def test_small_backfill_returns_failure_then_success_on_cleanup_retry(
@@ -444,6 +449,7 @@ async def test_commit_counts_failed_cleanup_before_skipping(operation, failure):
     assert result.files_errored == bool(failure)
     assert result.files_excluded == int(operation != "delete" and not failure)
     if failure:
-        assert "code_files" not in repo.inserted
+        assert repo.inserted["code_files"][-1]["tombstoned_at"] is None
+        assert repo.inserted["code_files"][-1]["blob_sha"] == "0" * 40
     else:
-        assert repo.inserted["code_files"][0]["tombstoned_at"] is not None
+        assert repo.inserted["code_files"][-1]["tombstoned_at"] is not None

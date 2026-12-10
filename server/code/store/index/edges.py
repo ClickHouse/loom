@@ -39,16 +39,16 @@ class EdgesMixin(CodeRepoBase):
     """Call edges, declined call sites and caller guards."""
 
     async def hierarchy_resolution_revision(self, org: str, ns: str) -> str:
-        """Live ancestry inputs, excluding commit and publication versions."""
+        """Winning ancestry publications, including retired keys and their versions."""
         row = await self._ch.query_one(
             """
             SELECT hex(SHA256(arrayStringConcat(arraySort(groupArray(SHA256(toString(
                 tuple(tier, from_symbol_id, to_symbol_id, from_qualified_name,
-                      to_qualified_name, path, line, confidence)
+                      to_qualified_name, path, line, confidence, version, tombstoned_at)
             ))))))) AS revision
             FROM loom.code_edges FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
-              AND edge_kind = 'inherits' AND tombstoned_at IS NULL
+              AND edge_kind = 'inherits'
             """,
             {"org": org, "ns": ns},
         )
