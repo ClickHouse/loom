@@ -139,7 +139,7 @@ async def _authority(auth: AuthInfo, key: approvals.ApprovalKey) -> EnrollmentAu
     return authority
 
 
-async def _admitted[T](call: Callable[[], Awaitable[T]], until: float) -> T:
+async def admitted[T](call: Callable[[], Awaitable[T]], until: float) -> T:
     """`call`'s answer, asked again after a random wait while it answers `overloaded` and
     the wait ends before `until`. The worker refuses `overloaded` before it writes."""
     loop = asyncio.get_running_loop()
@@ -197,7 +197,7 @@ async def _start(auth: AuthInfo, body: StartBody, arrived: float) -> Started | N
         )
         return await route.channel.request_authorization(key.worker_id, "authorize_start", grant)
 
-    answer = _StartAnswer.model_validate_json(await _admitted(ask, arrived + _START_SECONDS))
+    answer = _StartAnswer.model_validate_json(await admitted(ask, arrived + _START_SECONDS))
     if not _carries_state(answer.authorization_url, state):
         return None
     # The worker's reply may outlast a revocation.
@@ -336,6 +336,6 @@ async def _link(
             authority, connection_id=connection_id, generation=1, deadline=deadline
         )
 
-    _FinishAnswer.model_validate_json(await _admitted(hand_over, until))
-    await _admitted(link, until)
+    _FinishAnswer.model_validate_json(await admitted(hand_over, until))
+    await admitted(link, until)
     return True

@@ -89,6 +89,16 @@ async def test_a_proposal_is_read_by_key_with_its_proposer(
             "copy_rule": "",
             # It cites no document.
             "citation_check": None,
+            # Its write carried no trace, so there is no source to look up.
+            "source": {
+                "source_class": "asserted",
+                "kind": "manual",
+                "refs": [],
+                "state": "not_recorded",
+            },
+            # The other proposal holds another text.
+            "same_text_keys": [],
+            "same_text_total": 0,
         }
 
         counted = await post(

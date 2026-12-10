@@ -2029,9 +2029,10 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      cannot be searched until it is older than the grace, where N-1's worker embeds it
      within a pass (5 to 30 seconds). A restored row keeps its snapshot's `created_at`,
      so one created more than `embedding_worker_orphan_recent_seconds` (900) ago is
-     found only by the full scan (every
-     `embedding_worker_orphan_full_scan_seconds`, 1800) on either build; N's full scan
-     takes it once it is older than the grace. This ends when no N-1 replica serves.
+     found by N-1's full scan (every 1800 seconds) or once N's walk over every memory
+     reaches its slice, which takes it once it is older than the grace. N-1 leaves the
+     walk's cursor in `loom.worker_status` as it found it, since it sets none of its
+     own. This ends when no N-1 replica serves.
      While N-1 runs the worker (rule 6) it embeds a copied row within a pass and also
      stubs a write in flight, which can
      replace that write's vector and conflict mark. A copy rule's run is served by N
@@ -3145,8 +3146,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      So every worker replica is upgraded first, then every server replica, and only then
      are the block and the key added. Before a rollback the key is removed from the
      routes file; accounts a person authorized stop reading on an older worker, and each
-     person connects again after it. `tests/unit/test_mcp_worker_route_config.py` and
-     `tests/integration/test_worker_authorize_routes.py` check the server's half,
+     person connects again after it. N's `knowledge.source.worker_disconnect` calls the
+     worker's revoke route: a server one release behind answers the operation as
+     unknown and honours a revoked account row as it always has, and a worker one
+     release behind answers the route `404`, so the disconnect answers
+     `credential: pending` while the row's revocation holds. N keeps a source whose
+     owner's account is revoked, with its copies; a Loom process one release behind
+     that runs the source sync worker ends that registration and queues its copies for
+     retirement at the source's next turn. So people disconnect only once every Loom
+     process runs N, and a rollback to N-1 retires every copied source whose owner
+     disconnected.
+     `tests/unit/test_mcp_worker_route_config.py`,
+     `tests/integration/test_worker_authorize_routes.py` and
+     `tests/integration/test_worker_disconnect.py` check the server's half,
      `source_worker/tests/test_profile_authorization.py` and
      `source_worker/tests/test_authorization.py` the worker's, and the mixed-version
      gate does not check this rule.
@@ -3260,7 +3272,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_delegated_role.py` check N's side, and the mixed-version gate does
      not check this rule.
 
-177. **A delegated token's first admin grant and join offer** (no migration): a namespace
+177. **A local embedder saved from the dashboard** (no migration): N saves a model
+     configuration whose embedding provider is `local` (Admin › Models,
+     `POST /v1/admin/models`) and reads one back. A previous build whose
+     `EmbeddingSetup` does not take `local` cannot open that sealed configuration. Such
+     a process refuses to start, with an error that names the signing secret although
+     the secret is fine. One already running logs a refresh failure every few seconds,
+     keeps its earlier model settings and stops acknowledging model changes. While a
+     rebuild to the local model is pending it can take `configuration_lock` and mark the
+     switch failed; with no stored vectors the save applies at once, and such a process,
+     whose admission no pending change closed, keeps embedding writes with its earlier
+     model beside N's local ones. This departs from rule 3: N writes the value its own release first
+     reads. Only a deployment that saves a local embedder from the dashboard is exposed;
+     one chosen with `LOOM_EMBEDDING_MODEL` writes no saved configuration. No code gate
+     holds the save: step 8 of the [upgrade procedure](../operations/upgrades.md#upgrade-procedure)
+     saves a local embedder only once every replica runs N, and the
+     [rollback](../operations/upgrades.md#rollback) resets the model settings to the
+     environment first. `tests/unit/test_provider_activation.py` checks N's save, and
+     the mixed-version gate does not check this rule.
+
+178. **A delegated token's first admin grant and join offer** (no migration): a namespace
      a delegated token creates (`code.repo.add`, `code.repo.add_branch`,
      `tracker.source.add`, `namespace.register`, a snapshot restore) gets its first admin
      grant for the token's creator on N and for the token's own subject on N-1; a

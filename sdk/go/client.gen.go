@@ -1952,6 +1952,12 @@ type KnowledgeSourceWorkerCommitOutput = wire.KnowledgeSourceWorkerCommitOutput
 // KnowledgeSourceWorkerCounts is a model used by Loom operations.
 type KnowledgeSourceWorkerCounts = wire.KnowledgeSourceWorkerCounts
 
+// KnowledgeSourceWorkerDisconnectInput is the request to knowledge.source.worker_disconnect.
+type KnowledgeSourceWorkerDisconnectInput = wire.KnowledgeSourceWorkerDisconnectInput
+
+// KnowledgeSourceWorkerDisconnectOutput is the response from knowledge.source.worker_disconnect.
+type KnowledgeSourceWorkerDisconnectOutput = wire.KnowledgeSourceWorkerDisconnectOutput
+
 // KnowledgeSourceWorkerEnrollInput is the request to knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollInput = wire.KnowledgeSourceWorkerEnrollInput
 
@@ -4246,6 +4252,12 @@ type WorkerApproveInput = wire.WorkerApproveInput
 
 // WorkerApproveOutput is a model used by Loom operations.
 type WorkerApproveOutput = wire.WorkerApproveOutput
+
+// WorkerDisconnectInput is a model used by Loom operations.
+type WorkerDisconnectInput = wire.WorkerDisconnectInput
+
+// WorkerDisconnectOutput is a model used by Loom operations.
+type WorkerDisconnectOutput = wire.WorkerDisconnectOutput
 
 // WorkerEnrollInput is a model used by Loom operations.
 type WorkerEnrollInput = wire.WorkerEnrollInput
@@ -7405,6 +7417,17 @@ func (s KnowledgeService) SourceWorkerAssign(ctx context.Context, in KnowledgeSo
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeSourceWorkerAssignOutput](s.client, ctx, "knowledge.source.worker_assign", in)
+}
+
+// SourceWorkerDisconnect calls knowledge.source.worker_disconnect.
+func (s KnowledgeService) SourceWorkerDisconnect(ctx context.Context, in KnowledgeSourceWorkerDisconnectInput) (*KnowledgeSourceWorkerDisconnectOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerDisconnectOutput](s.client, ctx, "knowledge.source.worker_disconnect", in)
 }
 
 // SourceWorkerEnroll calls knowledge.source.worker_enroll.
@@ -11148,6 +11171,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker_accounts":   {idempotent: true, readOnly: true},
 	"knowledge.source.worker_approve":    {idempotent: false, readOnly: false},
 	"knowledge.source.worker_assign":     {idempotent: false, readOnly: false},
+	"knowledge.source.worker_disconnect": {idempotent: true, readOnly: false},
 	"knowledge.source.worker_enroll":     {idempotent: false, readOnly: false},
 	"knowledge.source.worker_link":       {idempotent: false, readOnly: false},
 	"knowledge.source.worker_preview":    {idempotent: false, readOnly: false},

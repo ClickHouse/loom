@@ -4332,9 +4332,10 @@ type CuratorFinding struct {
 
 // CuratorFindings is a model used by Loom operations.
 type CuratorFindings struct {
-	Items       *[]CuratorFinding     `json:"items,omitempty"`
-	Unavailable *string               `json:"unavailable,omitempty"`
-	Partial     Optional[CuratorCode] `json:"partial,omitempty"`
+	Items             *[]CuratorFinding     `json:"items,omitempty"`
+	Unavailable       *string               `json:"unavailable,omitempty"`
+	Partial           Optional[CuratorCode] `json:"partial,omitempty"`
+	CitingUnavailable *string               `json:"citing_unavailable,omitempty"`
 }
 
 // CuratorLastPass is a model used by Loom operations.
@@ -7619,6 +7620,12 @@ type KnowledgeSourceWorkerCounts struct {
 	OverCap    *int64 `json:"over_cap,omitempty"`
 	OverBudget *int64 `json:"over_budget,omitempty"`
 }
+
+// KnowledgeSourceWorkerDisconnectInput is the request to knowledge.source.worker_disconnect.
+type KnowledgeSourceWorkerDisconnectInput = WorkerDisconnectInput
+
+// KnowledgeSourceWorkerDisconnectOutput is the response from knowledge.source.worker_disconnect.
+type KnowledgeSourceWorkerDisconnectOutput = WorkerDisconnectOutput
 
 // KnowledgeSourceWorkerEnrollInput is the request to knowledge.source.worker_enroll.
 type KnowledgeSourceWorkerEnrollInput = WorkerEnrollInput
@@ -14912,6 +14919,7 @@ type SkillForkOutput struct {
 	Findings      *[]SkillNote              `json:"findings,omitempty"`
 	Operations    *[]SkillOperation         `json:"operations,omitempty"`
 	Current       Optional[SkillCurrent]    `json:"current,omitempty"`
+	NoPublisher   *string                   `json:"no_publisher,omitempty"`
 	ForkedFrom    Optional[SkillForkedFrom] `json:"forked_from,omitempty"`
 }
 
@@ -14967,6 +14975,7 @@ type SkillGetOutput struct {
 	Contributors    *[]string                   `json:"contributors,omitempty"`
 	OpenDraft       Optional[SkillOpenDraft]    `json:"open_draft,omitempty"`
 	Operations      *[]SkillOperation           `json:"operations,omitempty"`
+	NoPublisher     *string                     `json:"no_publisher,omitempty"`
 	Forked          *bool                       `json:"forked,omitempty"`
 	ForkedFrom      Optional[SkillForkedFrom]   `json:"forked_from,omitempty"`
 	History         *[]SkillHistoryEntry        `json:"history,omitempty"`
@@ -15091,6 +15100,7 @@ type SkillSaveOutput struct {
 	Findings      *[]SkillNote           `json:"findings,omitempty"`
 	Operations    *[]SkillOperation      `json:"operations,omitempty"`
 	Current       Optional[SkillCurrent] `json:"current,omitempty"`
+	NoPublisher   *string                `json:"no_publisher,omitempty"`
 }
 
 // SkillSource is a model used by Loom operations.
@@ -16872,6 +16882,26 @@ type WorkerApproveOutput struct {
 	Degraded           *[]string          `json:"degraded,omitempty"`
 	Status             string             `json:"status"`
 	ApprovalGeneration Optional[string]   `json:"approval_generation,omitempty"`
+}
+
+// WorkerDisconnectInput is a model used by Loom operations.
+type WorkerDisconnectInput struct {
+	Org           string `json:"org"`
+	Namespace     string `json:"namespace"`
+	WorkerID      string `json:"worker_id"`
+	ProfileDigest string `json:"profile_digest"`
+}
+
+// WorkerDisconnectOutput is a model used by Loom operations.
+type WorkerDisconnectOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Status      string             `json:"status"`
+	Accounts    *int64             `json:"accounts,omitempty"`
+	Credential  *string            `json:"credential,omitempty"`
+	Copies      *string            `json:"copies,omitempty"`
 }
 
 // WorkerEnrollInput is a model used by Loom operations.

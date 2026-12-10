@@ -1,4 +1,5 @@
 {{- $fullname := include "loom.fullname" . }}
+{{- $cache := fromYaml (include "loom.cacheFor" (dict "root" .)) }}
 {{- $mustMatch := include "loom.mustMatch" . }}
 {{- $live := lookup "apps/v1" "Deployment" .Release.Namespace $fullname }}
 {{- /* The embedding space and the root secret cannot roll: pods on the old
@@ -46,6 +47,10 @@ spec:
   # Past the startup probe's budget: a pod may wait on the migration lease.
   progressDeadlineSeconds: {{ add (mul .Values.probes.startup.periodSeconds .Values.probes.startup.failureThreshold) 300 }}
   strategy:
+    {{- if eq $cache.volume "existingClaim" }}
+    # The cache claim is ReadWriteOnce: the old pod must release it before the new one starts.
+    type: Recreate
+    {{- else }}
     type: RollingUpdate
     rollingUpdate:
       {{- if $publishing }}
@@ -55,6 +60,7 @@ spec:
       {{- else }}
       {{- toYaml .Values.strategy.rollingUpdate | nindent 6 }}
       {{- end }}
+    {{- end }}
   selector:
     matchLabels:
       {{- include "loom.selectorLabels" . | nindent 6 }}

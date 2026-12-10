@@ -5329,13 +5329,13 @@ def _served_documents(ch_client: Any, org: str, ns: str) -> list[tuple[int, int,
 
 
 def _scan_everything_at_any_age(monkeypatch: Any) -> None:
-    """This process's embedding worker judges a head of any age, on a full scan: the
+    """This process's embedding worker judges a head of any age, on a new walk: the
     late revision reads as one whose writer drew its version longer ago than the grace."""
-    from server.memory.workers import embedding
+    from server.memory.workers import embedding, repair_walk
     from server.settings import settings
 
     monkeypatch.setattr(settings, "orphan_vector_reconcile_grace_seconds", 0)
-    monkeypatch.setattr(embedding, "_last_full_orphan_scan", 0.0)
+    monkeypatch.setattr(embedding, "_walk", repair_walk.Walk("embedding_worker"))
 
 
 @pytest.mark.parametrize("head", ["the revision", "a pin of it"])

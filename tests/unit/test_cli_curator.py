@@ -640,6 +640,35 @@ def test_a_section_that_was_not_computed_says_why_and_the_rest_is_printed(
     ]
 
 
+def test_the_citing_cut_is_printed_under_the_stale_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a `stale` section that lists no fact for its cited document prints
+    as a whole list, when the line is not directly under the section's, or when a
+    finding prints without the server's title."""
+    gone = _item("returns-window", "source_gone", "Source document gone", ref="document:kb/returns")
+    changed = _item("sla", "source_changed", "Source document changed", ref="document:kb/sla")
+    wire = _wired(monkeypatch, tmp_path, _Wire({}))
+    for said in ("too_large", "unavailable"):
+        wire.reply = {"stale": {"items": [changed], "unavailable": "", "citing_unavailable": said}}
+        code, out, _ = _status(capsys)
+        assert code == 0 and out.split("\n")[:3] == [
+            "stale: 1",
+            f"  facts that cite a document: not computed ({said})",
+            "  Source document changed: sla (document:kb/sla)  fix with memory.update_by_id",
+        ]
+    # Judged, or from a server that sends no such field: the findings follow the count.
+    for section in ({"citing_unavailable": ""}, {}):
+        wire.reply = {"stale": {"items": [gone, changed], "unavailable": "", **section}}
+        code, out, _ = _status(capsys)
+        assert code == 0 and out.split("\n")[:3] == [
+            "stale: 2",
+            "  Source document gone: returns-window (document:kb/returns)  fix with memory.update_by_id",
+            "  Source document changed: sla (document:kb/sla)  fix with memory.update_by_id",
+        ]
+        assert "not computed" not in out
+
+
 def test_a_section_the_answer_leaves_out_has_no_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
