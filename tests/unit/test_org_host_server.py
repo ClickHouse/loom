@@ -110,6 +110,7 @@ def _bearer(token: str) -> dict[str, str]:
         ({"public_base_url": f"https://loom.{SUFFIX}"}, f"covers loom.{SUFFIX}"),
         ({"oauth_issuer": f"https://sso.{SUFFIX}"}, f"covers sso.{SUFFIX}"),
         ({"org_host_suffix": "localhost"}, "is not a DNS name"),
+        ({"org_host_suffix": f"{SUFFIX}:7777"}, "is not a DNS name"),
     ],
 )
 def test_boot_refuses_org_hosts_it_cannot_serve(
@@ -142,6 +143,7 @@ def test_boot_takes_an_empty_suffix_and_a_usable_one(monkeypatch: pytest.MonkeyP
         (f"acme.{SUFFIX}", "acme"),
         (f"ACME.{SUFFIX}.", "acme"),
         (f"acme.{SUFFIX}:443", "acme"),
+        (f"acme.{SUFFIX}:7777", "acme"),  # the deployment's port, whatever the proxy passes
         ("loom.example.test", ""),  # the deployment's own host
         ("other.example.test", ""),  # outside the suffix: served as before
         (SUFFIX, ""),
@@ -241,6 +243,30 @@ def test_org_wide_and_platform_admin_tokens_act_only_in_the_host_org() -> None:
     assert _client(OWN).post("/v1/probe", headers=_bearer(other_admin)).json()["acme"] is True
 
 
+def test_an_org_wide_token_acts_in_the_host_org_when_a_call_names_none() -> None:
+    """memory.set naming a namespace and no org: over HTTP (`authz_target`) and MCP (the
+    defaults' fill) a `*` token acts in the host's org, not the sign-up org."""
+    from server.auth.context import caller_org
+    from server.core.errors import IdentityIncompleteError
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import gates, mcp_identity
+
+    op = OPERATIONS_BY_NAME["memory.set"]
+    wide = AuthInfo(
+        subject="ops", org="*", namespaces=("*",), roles=(Role.WRITER,), is_service_account=True
+    )
+    with pytest.raises(IdentityIncompleteError):
+        gates.authz_target(op, org=None, namespace="ns", auth=wide)
+    assert caller_org(wide) == settings.self_signup_org
+    bound = org_host.bind("acme")
+    try:
+        assert gates.authz_target(op, org=None, namespace="ns", auth=wide).org == "acme"
+        assert mcp_identity.acting_org(op, {"namespace": "ns"}, wide) == "acme"
+        assert caller_org(wide) == "acme" and authz.may_act_in_org(wide, "acme")
+    finally:
+        org_host.unbind(bound)
+
+
 def test_a_platform_admin_wields_org_admin_on_an_org_host() -> None:
     info = AuthInfo(
         subject="root",
@@ -283,6 +309,34 @@ def test_org_ops_and_instance_transfers_refuse_on_an_org_host(
     finally:
         org_host.unbind(bound)
         set_current_auth(None)
+
+
+def test_an_org_host_refusal_keeps_the_reason_a_token_never_wields_the_role() -> None:
+    """A third-party client's session counts as writer on every host: its refusal says so,
+    not that the own host would run the call."""
+    wields = AuthInfo(
+        subject="root",
+        org="acme",
+        namespaces=(),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+    )
+    session = AuthInfo(
+        subject="root",
+        org="acme",
+        namespaces=(),
+        roles=(Role.PLATFORM_ADMIN,),
+        is_service_account=False,
+        session_id="family-1",
+    )
+    bound = org_host.bind("acme")
+    try:
+        assert session.wielded_roles == (Role.WRITER,)
+        assert authz.unwielded_note("no", True, session) == f"no. {authz.UNWIELDED_NOTE}"
+        assert authz.unwielded_note("no", True, wields) == f"no. {authz.ORG_HOST_NOTE}"
+    finally:
+        org_host.unbind(bound)
+    assert authz.unwielded_note("no", True, session) == f"no. {authz.UNWIELDED_NOTE}"
 
 
 def test_authenticate_token_refuses_another_org_on_an_org_host() -> None:
@@ -375,7 +429,7 @@ def test_no_sign_in_post_answers_a_redirect(namespaces: _Namespaces) -> None:
 @pytest.mark.parametrize(
     ("headers", "status"),
     [
-        ({"Origin": ACME}, 401),  # admitted to the route, which wants a bearer
+        ({"Origin": ACME}, 422),  # admitted to the route, which refuses the empty body
         ({"Origin": f"https://beta.{SUFFIX}"}, 403),
         ({"Origin": OWN}, 403),
         ({"Origin": ACME, "Sec-Fetch-Site": "same-site"}, 403),
@@ -383,7 +437,23 @@ def test_no_sign_in_post_answers_a_redirect(namespaces: _Namespaces) -> None:
 )
 def test_an_org_host_is_its_own_origin(headers: dict[str, str], status: int) -> None:
     r = _client().post("/v1/auth/login", json={}, headers=headers)
-    assert r.status_code in (status, 422) if status == 401 else r.status_code == status
+    assert r.status_code == status
+
+
+def test_an_org_host_takes_the_port_the_deployment_is_served_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Behind the bundled proxy on :7777, which passes the Host without its port, the org
+    host is served and its origin and issuer carry the port the browser used."""
+    monkeypatch.setattr(settings, "public_base_url", "http://loom.local:7777")
+    monkeypatch.setattr(settings, "org_host_suffix", "orgs.local")
+    assert org_host.origin("acme") == "http://acme.orgs.local:7777"
+    c = TestClient(_app(), base_url="http://acme.orgs.local", follow_redirects=False)
+    meta = c.get("/.well-known/oauth-authorization-server").json()
+    assert meta["issuer"] == "http://acme.orgs.local:7777"
+    origin = {"Origin": "http://acme.orgs.local:7777"}
+    assert c.post("/v1/auth/login", json={}, headers=origin).status_code == 422
+    assert c.post("/v1/auth/login", json={}, headers={"Origin": ACME}).status_code == 403
 
 
 def test_the_own_host_origin_rule_is_unchanged() -> None:
@@ -585,6 +655,7 @@ CENSUS = {
     "server/auth/device.py:device_authorization": "b",
     "server/auth/public_url.py:public_base_url": "c",
     "server/auth/public_url.py:own_origin": "b",
+    "server/auth/public_url.py:on_own_host": "c",
     "server/auth/org_host.py:org_of": "d",
     "server/auth/org_host.py:origin": "d",
     "server/auth/org_host.py:settings_problem": "d",
@@ -621,7 +692,7 @@ _READERS = re.compile(
     r"public_base_url\(|settings\.public_base_url|config\.public_base_url"
     r"|self\.public_base_url|settings\.oauth_issuer|config\.oauth_issuer|same_origin\("
     r"|[^_.\w]issuer\(request|oauth\.issuer\(|own_issuer\(|(?<![\w])own_origin\("
-    r"|resource_base\("
+    r"|resource_base\(|on_own_host\("
 )
 
 

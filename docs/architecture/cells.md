@@ -456,17 +456,19 @@ cell has read the deletion, whatever a stale router sent it. A server with no ro
 the org from the label alone ([With no router](#with-no-router)). From there both serve an
 org host the same way (`server/auth/org_host.py`):
 
-- **The host only narrows.** It is read from `Host` alone (`X-Forwarded-Host` stays
-  ignored) and never says who the caller is. While it is bound, `authz.may_act_in_org`
-  answers false for every other org and `acts_in_other_orgs` false, so every transport and
-  handler check narrows with it; a token of another org answers 401; an org-wide token acts
-  in the host's org alone; a platform admin wields `org_admin` there, so the org ops and
-  instance transfers refuse on an org host and run on the deployment's own host. A password
-  signs in only to the host's org's accounts: the candidate read filters on the org, and an
-  empty set is timed as an unknown account.
-- **Its own origin.** Own-origin checks compare with `https://<org>.<suffix>`; a
-  `same-site` fetch stays refused, so one org's page cannot post to a sibling's host.
-  Cookies are host-only.
+- **The host only narrows.** It is read from `Host` alone (`X-Forwarded-Host` stays ignored)
+  and never says who the caller is. While it is bound, `authz.may_act_in_org` answers false
+  for every other org and `acts_in_other_orgs` false, so every transport and handler check
+  narrows with it; a token of another org answers 401; an org-wide token acts in the host's
+  org alone, which a call naming no org acts in; a platform admin wields `org_admin` there,
+  so the org ops and instance transfers refuse on an org host and run on the deployment's
+  own host. A password signs in only to the host's org's accounts: the candidate read
+  filters on the org, and an empty set is timed as an unknown account.
+- **Its own origin.** Own-origin checks compare with `https://<org>.<suffix>`, in the
+  scheme and on the port of `LOOM_PUBLIC_BASE_URL`; a `same-site` fetch stays refused, so
+  one org's page cannot post to a sibling's host. Cookies are host-only. The suffix is
+  matched on the host name without its port, since a proxy may forward `Host` without it,
+  and a suffix with a port refuses to start.
 - **The issuer for what it can finish.** With the password form, the org host is its own
   OAuth issuer: its metadata, authorize and device endpoints name it. Under the env OIDC
   client, whose callback is registered at `LOOM_OAUTH_ISSUER`, those endpoints answer 404
@@ -474,17 +476,19 @@ org host the same way (`server/auth/org_host.py`):
   protected-resource metadata names the org host's resource with the own host's issuer, so
   an MCP client given the org host's URL signs in at the own host. `/oauth/token` and
   `/oauth/revoke` answer on every org host either way: grants carry no host and tokens keep
-  `iss` = `LOOM_JWT_ISSUER`, so a session refreshes where it signed in. Flows whose callback
-  and host-only cookie live on the own host (connected accounts, a worker's account
-  connection) start only there: their page answers 303 to it and their start is refused.
+  `iss` = `LOOM_JWT_ISSUER`, so a session refreshes where it signed in, and a bot's key
+  signs for the token endpoint of the issuer the 404 names. Flows whose callback and
+  host-only cookie live on the own host (connected accounts, a worker's account connection)
+  start only there: their page answers 303 to it and their start is refused.
 
 A cell takes its orgs' hosts with `loom cell update`, setting `LOOM_ORG_HOST_SUFFIX`, which
 its fingerprint carries as `org_host_suffix`. Every process of the cell runs a build that
 serves org hosts first: an older one answers an org host as its own host, without the
 narrowing. The update is refused while the cell's org backfill has not closed
 (`backfilled_at`, [Backfill and the required registry](#backfill-and-the-required-registry)),
-since an org with no row would answer 421 on its host, and the router refuses a suffix other
-than its own at the update and at attach.
+since an org with no row would answer 421 on its host. The router refuses a suffix other
+than its own that an update or an attach brings in, never one its directory holds already,
+so after the router's suffix changes or is cleared a cell still updates, to no suffix too.
 
 ## SCIM and sign-in across cells
 

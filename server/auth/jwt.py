@@ -238,13 +238,19 @@ class AuthorizationClaims:
         counts as `org_admin`, of the host's org alone: there it acts in no other org."""
         if Role.PLATFORM_ADMIN not in self.roles:
             return self.roles
-        wields = not (self.ns_roles or self.impersonated_by or self.creator or self.parents) and (
-            not self.session_id or self.first_party
-        )
-        if wields and not org_host.current():
+        if self.wields_platform_admin and not org_host.current():
             return self.roles
-        lowered = Role.ORG_ADMIN if wields else Role.WRITER
+        lowered = Role.ORG_ADMIN if self.wields_platform_admin else Role.WRITER
         return tuple(lowered if r is Role.PLATFORM_ADMIN else r for r in self.roles)
+
+    @property
+    def wields_platform_admin(self) -> bool:
+        """Whether a `platform_admin` this token holds counts off an org host: its
+        principal wields it itself (`wielded_roles`)."""
+        return Role.PLATFORM_ADMIN in self.roles and (
+            not (self.ns_roles or self.impersonated_by or self.creator or self.parents)
+            and (not self.session_id or self.first_party)
+        )
 
     def has_ns_roles(self) -> bool:
         """True when this token carries an authoritative per-namespace role map

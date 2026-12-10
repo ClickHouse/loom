@@ -169,7 +169,7 @@ def _refusal_body(
     itself when the token holds a `platform_admin` it does not wield
     (`authz.wielding_admits`): from the token and the name alone, so the answer is the same
     whether or not the namespace exists, and never above a read."""
-    msg = authz.unwielded_note(msg, authz.wielding_admits(auth, role, org, ns))
+    msg = authz.unwielded_note(msg, authz.wielding_admits(auth, role, org, ns), auth)
     body = {"error": msg, "code": "NAMESPACE_NOT_ACCESSIBLE", "namespace": ns, **extra}
     return {"content": [{"type": "text", "text": msg}], "isError": True, "structuredContent": body}
 
@@ -541,7 +541,7 @@ async def _screen_tool_call(
         # the one the call named.
         _ledger_refusal(tool_name, auth, error_code="ORG_MISMATCH", consumer=consumer)
         msg = authz.unwielded_note(
-            f"token org {auth.org!r} != request org {req_org!r}", authz.wielding_admits(auth)
+            f"token org {auth.org!r} != request org {req_org!r}", authz.wielding_admits(auth), auth
         )
         return _ok(
             req.get("id"),

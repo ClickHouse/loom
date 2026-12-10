@@ -46,6 +46,7 @@ from server.auth.oauth_store import (
     SessionRetired,
     token_id,
 )
+from server.auth.public_url import on_own_host
 from server.core import admission, shielded
 from server.core.errors import BackendUnavailableError, GrantBusyError
 from server.core.secrets_at_rest import open_sealed, seal, unseal
@@ -622,10 +623,7 @@ async def dashboard_sso(request: Request) -> Response:
         raise OAuthError("sso_not_configured", 404)
     if org_host.current():
         # The IdP's callback and its cookie live on the own host: start there.
-        from server.auth.public_url import public_base_url
-
-        query = f"?{request.url.query}" if request.url.query else ""
-        return RedirectResponse(f"{public_base_url(request)}/oauth/sso{query}", status_code=303)
+        return RedirectResponse(on_own_host(request), status_code=303)
     tab_nonce = _tab_nonce(request.query_params.get("n", ""))
     data = {"tab_nonce": tab_nonce} if tab_nonce else {}
     return await start_oidc_login("dashboard", client_address(request), **data)

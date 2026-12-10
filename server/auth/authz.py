@@ -92,13 +92,14 @@ ORG_HOST_NOTE = (
 )
 
 
-def unwielded_note(message: str, noted: bool) -> str:
-    """`message`, ending with `UNWIELDED_NOTE` (`ORG_HOST_NOTE` on an org host) where
-    `noted`: `wielding_admits`' answer for the refusal, the one rule that decides it."""
+def unwielded_note(message: str, noted: bool, auth: AuthorizationClaims | None) -> str:
+    """`message`, ending with `UNWIELDED_NOTE` where `noted`: `wielding_admits`' answer for
+    the refusal, the one rule that decides it. On an org host a token that wields the role
+    elsewhere gets `ORG_HOST_NOTE` instead: there it counts as org admin."""
     if not noted:
         return message
-    note = ORG_HOST_NOTE if org_host.current() else UNWIELDED_NOTE
-    return f"{message.rstrip('.')}. {note}"
+    lowered = bool(org_host.current()) and auth is not None and auth.wields_platform_admin
+    return f"{message.rstrip('.')}. {ORG_HOST_NOTE if lowered else UNWIELDED_NOTE}"
 
 
 class UnwieldedRefusal(PermissionError):
@@ -107,9 +108,11 @@ class UnwieldedRefusal(PermissionError):
     it in its own words says so too."""
 
 
-def _refusal(message: str, noted: bool) -> PermissionError:
+def _refusal(message: str, noted: bool, auth: AuthorizationClaims) -> PermissionError:
     """A gate refusal, with the note where `noted`."""
-    return UnwieldedRefusal(unwielded_note(message, True)) if noted else PermissionError(message)
+    return (
+        UnwieldedRefusal(unwielded_note(message, True, auth)) if noted else PermissionError(message)
+    )
 
 
 def _holds_unwielded(auth: AuthorizationClaims | None) -> bool:
@@ -206,7 +209,7 @@ async def scope_refusal(
 
     auth = current_auth()
     noted = [await wielding_admits_read(auth, required_role, org, ns) for ns in namespaces]
-    return AuthInsufficientError(unwielded_note(message, all(noted)))
+    return AuthInsufficientError(unwielded_note(message, all(noted), auth))
 
 
 def _spans_orgs(auth: AuthorizationClaims) -> bool:
@@ -252,7 +255,7 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
     # subject) and a subject name is not unique across orgs (an org's admin mints any
     # subject), so one held in another org by the same name admits no other token.
     if not may_act_in_org(auth, scope_org):
-        raise _refusal("token is for another org", wielding_admits(auth))
+        raise _refusal("token is for another org", wielding_admits(auth), auth)
     try:
         refused = await scim.refuses_auth(auth, org=scope_org)
     except login.SignInUnavailable as e:
@@ -567,6 +570,7 @@ async def _check_authorized_claims(
             raise _refusal(
                 f"role {required_role.name} required; principal has {wielded}",
                 wielding_admits(auth),
+                auth,
             )
         raise PermissionError(f"principal {auth.subject!r} cannot access {org}/{namespace}")
 
@@ -671,6 +675,7 @@ def _claims_refusal(
             namespace,
             hint=join if grant_role is None else "",
             noted=noted,
+            auth=auth,
         )
     if grant_role is not None:
         # The grant can be a service account's inheriting creator's: the text says what a
@@ -681,11 +686,12 @@ def _claims_refusal(
             f"principal {auth.subject!r} has {grant_role.name} on {org}/{namespace} "
             f"through a grant, which does not allow {required_role.name}. {_RAISE_GRANT}",
             noted,
+            auth,
         )
     if not covered:
         # As `namespace.join` and `code.repos` answer it: as a name that does not exist.
         if _closed_repository(org, namespace):
-            return _refusal(_unnamed_message(auth, required_role, org, namespace), noted)
+            return _refusal(_unnamed_message(auth, required_role, org, namespace), noted, auth)
         # An end user's grant comes from an admin: the join ops are not open to it.
         return _refused(
             _uncovered_message(auth, org, namespace),
@@ -693,6 +699,7 @@ def _claims_refusal(
             namespace,
             hint="" if principal_id(auth.subject, USER) else join,
             noted=noted,
+            auth=auth,
         )
     # No live grant is held here, and a claim that names the namespace has no row there (`cap`
     # is None). A `*` claim's subject may hold a pending request or a revoked grant there,
@@ -712,6 +719,7 @@ def _claims_refusal(
         namespace,
         hint=join,
         noted=noted,
+        auth=auth,
     )
 
 
@@ -1289,7 +1297,7 @@ async def _check_restricted(
         noted = wielding_admits(
             auth, required_role, org, namespace, covered=passes, restricted=True
         )
-        return _refusal(message, noted)
+        return _refusal(message, noted, auth)
 
     refusal = refused(False)
     if not settings.restricted_serve:
@@ -1489,7 +1497,13 @@ def _access_hint(auth: AuthorizationClaims, org: str, namespace: str, *, reader:
 
 
 def _refused(
-    message: str, org: str, namespace: str, *, hint: str, noted: bool = False
+    message: str,
+    org: str,
+    namespace: str,
+    *,
+    hint: str,
+    noted: bool = False,
+    auth: AuthorizationClaims | None = None,
 ) -> PermissionError:
     """The refusal for a namespace-bound check. On a repository namespace the refusal also
     says how to get in: the join IS the read, so "no access" on a code namespace is an
@@ -1499,7 +1513,7 @@ def _refused(
     consults (`_is_code_namespace`): no directory read, no CH, so the scoped-resolve path
     stays CH-free. The error class, and so the AUTH_INSUFFICIENT code the transport maps
     it to, is unchanged; `noted` puts the note before the hint (`UnwieldedRefusal`)."""
-    message = unwielded_note(message, noted)
+    message = unwielded_note(message, noted, auth)
     if hint and _is_code_namespace(org, namespace):
         message += ("" if message.endswith(".") else ".") + hint
     return (UnwieldedRefusal if noted else PermissionError)(message)

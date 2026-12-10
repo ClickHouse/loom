@@ -54,6 +54,13 @@ def own_origin(request: Any) -> str:
     return org_host.origin(org) if org else public_base_url(request)
 
 
+def on_own_host(request: Any) -> str:
+    """The URL of `request`'s path and query on the deployment's own host, for a page an
+    org host sends there: one whose upstream provider calls back on the own host."""
+    query = f"?{request.url.query}" if request.url.query else ""
+    return f"{public_base_url(request)}{request.url.path}{query}"
+
+
 def is_loopback_host(host: str) -> bool:
     """True for localhost, 127.0.0.0/8 and ::1 (a bind address or hostname)."""
     host = host.strip().strip("[]").lower()

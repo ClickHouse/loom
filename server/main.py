@@ -437,7 +437,7 @@ _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 def _own_origin(origin: str, request: Request) -> bool:
-    if org_host.current() or settings.public_base_url.strip():
+    if settings.public_base_url.strip():
         return same_origin(origin, own_origin(request))
     return origin_matches_host(origin, request.headers.get("host", ""))
 

@@ -88,6 +88,7 @@ UNBOUNDED: dict[str, str] = {
     "server/auth/oidc.py::_discovery_cache": _CODE_KEYED,
     "server/auth/oidc.py::_jwk_clients": _CODE_KEYED,
     "server/auth/tenancy.py::_held": _PER_ORG,
+    "server/core/org_registry.py::_legacy": "per-org: the cell's live orgs marked legacy_name",
     "server/boot.py::_BOOT_TASKS": _IN_FLIGHT,
     "server/boot.py::_WARM": _CODE_KEYED,
     "server/clients/_http.py::_ca_clients": _CODE_KEYED,

@@ -85,6 +85,11 @@ def test_begin_refuses_an_org_host_suffix_other_than_the_routers(monkeypatch, po
     assert "not the router's LOOM_ORG_HOST_SUFFIX" in reason
     monkeypatch.setattr(settings, "org_host_suffix", "ORGS.example.test")
     assert directory.begin_refusal(attaching("a"), begin(value, position)) == ""
+    # A rerun of a begin the directory took is not refused when the router's suffix changed.
+    found, again = attaching("a"), begin(value, position)
+    found.row.current_fp, found.row.next_fp = again.current_fp, again.next_fp
+    monkeypatch.setattr(settings, "org_host_suffix", "")
+    assert directory.begin_refusal(found, again) == ""
 
 
 @pytest.mark.parametrize("name", ["a", "a" * 32])

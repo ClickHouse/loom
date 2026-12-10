@@ -259,7 +259,16 @@ LOOM_OAUTH_ISSUER: {{ .Values.publicBaseUrl | quote }}
 {{- end }}
 LOOM_TRUSTED_PROXIES: {{ .Values.trustedProxies | quote }}
 {{- with dig "suffix" "" (.Values.orgHost | default dict) }}
-{{- if or (hasKey $.Values.env "LOOM_ORG_HOST_SUFFIX") (hasKey $.Values.secrets.extra "LOOM_ORG_HOST_SUFFIX") }}
+{{- /* Set anywhere else too, the later value would win over the ingress's wildcard rule. */}}
+{{- $name := "LOOM_ORG_HOST_SUFFIX" }}
+{{- $elsewhere := or (hasKey $.Values.env $name) (hasKey $.Values.secrets.extra $name) }}
+{{- range $.Values.extraEnv }}
+{{- if eq .name $name }}{{ $elsewhere = true }}{{ end }}
+{{- end }}
+{{- range $k, $_ := $.Values.settingsFile | default dict }}
+{{- if eq (printf "LOOM_%s" (upper $k)) $name }}{{ $elsewhere = true }}{{ end }}
+{{- end }}
+{{- if $elsewhere }}
 {{- fail "set LOOM_ORG_HOST_SUFFIX through orgHost.suffix alone" }}
 {{- end }}
 LOOM_ORG_HOST_SUFFIX: {{ . | quote }}

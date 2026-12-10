@@ -50,9 +50,11 @@ def org_of(host_header: str) -> str | None:
     if not under:
         return ""
     host = normalise_host(host_header)
-    if host == normalise_host(settings.public_base_url) or not host.endswith(f".{under}"):
+    # The port is the deployment's, not the org's: a proxy may pass the Host without it.
+    name = urlsplit(f"//{host}").hostname or ""
+    if host == normalise_host(settings.public_base_url) or not name.endswith(f".{under}"):
         return ""
-    label = host.removesuffix(f".{under}")
+    label = name.removesuffix(f".{under}")
     # A label with a dot, an invalid or a reserved name has no org host, as behind a router.
     if org_names.refusal(label, org_names.reserved()):
         return None
@@ -62,9 +64,12 @@ def org_of(host_header: str) -> str | None:
 
 
 def origin(org: str) -> str:
-    """`https://<org>.<suffix>`, in the scheme of LOOM_PUBLIC_BASE_URL."""
-    scheme = urlsplit(settings.public_base_url.strip()).scheme or "https"
-    return f"{scheme}://{org}.{suffix()}"
+    """`https://<org>.<suffix>`, in the scheme and on the port of LOOM_PUBLIC_BASE_URL."""
+    public = settings.public_base_url.strip()
+    parts = urlsplit(public if "://" in public else f"//{public}")
+    scheme = parts.scheme or "https"
+    port = "" if parts.port in (None, {"https": 443, "http": 80}.get(scheme)) else f":{parts.port}"
+    return f"{scheme}://{org}.{suffix()}{port}"
 
 
 def is_issuer(org: str) -> bool:
@@ -81,7 +86,7 @@ def settings_problem() -> str:
     if not settings.org_host_suffix:
         return ""
     under = suffix()
-    if not under or "." not in under or under.startswith("["):
+    if not under or "." not in under or under.startswith("[") or ":" in under:
         return f"LOOM_ORG_HOST_SUFFIX={settings.org_host_suffix!r} is not a DNS name"
     if not settings.auth_actually_required() or settings.mcp_auth_mode == "open":
         return (

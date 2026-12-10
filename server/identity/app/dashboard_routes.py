@@ -20,6 +20,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
 
 from server.auth import org_host
+from server.auth.public_url import on_own_host
 from server.core.paths import FRONTEND_DIST
 from server.settings import settings
 
@@ -53,11 +54,6 @@ PAGE_SEGMENTS = frozenset(
         "tasks",
     }
 )
-
-
-# Pages that start a flow an upstream provider calls back on the deployment's own host,
-# with a host-only cookie: on an org host they answer 303 to the same page there.
-OWN_HOST_PAGES = ("/settings/connected-accounts",)
 
 
 def dashboard_csp(nonce: str) -> str:
@@ -109,13 +105,9 @@ async def dashboard_page(request: Request) -> Response:
     # Auth-disabled mode skips this — the solo user IS the audience there.
     if settings.dashboard_redirect_url and settings.auth_actually_required():
         return RedirectResponse(url=settings.dashboard_redirect_url, status_code=302)
-    if request.url.path.startswith(OWN_HOST_PAGES) and org_host.current():
-        # These pages start flows whose callback and cookie live on the own host.
-        from server.auth.public_url import public_base_url
-
-        query = f"?{request.url.query}" if request.url.query else ""
-        own = f"{public_base_url(request)}{request.url.path}{query}"
-        return RedirectResponse(url=own, status_code=303)
+    if request.url.path.startswith("/settings/connected-accounts") and org_host.current():
+        # Its flows' upstream provider calls back, with a host-only cookie, on the own host.
+        return RedirectResponse(url=on_own_host(request), status_code=303)
     return await _page(request)
 
 

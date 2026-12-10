@@ -24,7 +24,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from server.auth import attempts
+from server.auth import attempts, org_host
 from server.auth.attempts import Attempts, address_key, client_address
 from server.auth.claim_codes import UNCLAIMED_SQL
 from server.auth.jwt import mint_token
@@ -111,8 +111,6 @@ async def resolve_user_credentials(
     password hash so response timing doesn't leak account existence. On an org
     host only that org's accounts are candidates (`server.auth.org_host`).
     """
-    from server.auth import org_host
-
     ident = identifier.strip().lower()
     org = org_host.current()
     return await throttled(ident, address, lambda: _check_credentials(ident, password, org))

@@ -29,7 +29,7 @@ from typing import Any
 
 import httpx
 
-from loom.credentials import _origin
+from loom.credentials import _handed_to, _origin
 from loom.errors import AuthInvalid, BackendUnavailable, LoomError, _busy
 
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
@@ -132,7 +132,18 @@ class MachineLogin(httpx.Auth):
         if not self._token_endpoint:
             url = f"{self.server}/.well-known/oauth-authorization-server"
             what = f"bot {self.profile!r}: server metadata"
-            endpoint = _answer(lambda: httpx.get(url, timeout=30.0), what).get("token_endpoint")
+            try:
+                r = httpx.get(url, timeout=30.0)
+            except httpx.RequestError as e:
+                raise BackendUnavailable(f"{what}: {e}") from e
+            # An org host hands sign-in to the deployment's own host, whose token endpoint
+            # is the one a bot signs for; it still takes the grant itself.
+            own = _handed_to(r)
+            endpoint = (
+                f"{own.rstrip('/')}/oauth/token"
+                if own
+                else _answer(lambda: r, what).get("token_endpoint")
+            )
             if not isinstance(endpoint, str) or not endpoint:
                 raise AuthInvalid(f"{what}: no token_endpoint")
             self._token_endpoint = endpoint
