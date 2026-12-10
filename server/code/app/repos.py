@@ -360,6 +360,21 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         return False
 
 
+async def readable_namespaces(auth: Any, org: str) -> list[str]:
+    """The code namespaces of `org` this caller reads, sorted: the entries `code.repos`
+    lists to it as readable, each decided by the listing's own gate (`_listing_gate`) on
+    the listing's one directory read. An entry it lists request-only, or hides, is not
+    one. For a refusal that tells a caller which namespace to name."""
+    from server.code.app.index.repo_registry import refresh_db_repos
+    from server.code.domain.index.repos import configured_repos, derived_once
+
+    await refresh_db_repos()
+    with derived_once():  # the gate is asked of every entry
+        state = await _repo_directory_state(auth)
+        entries = [cfg for cfg in configured_repos() if cfg.org == org]
+        return sorted({c.namespace for c in entries if await _listing_gate(auth, c, state)})
+
+
 def _known_grant_kw(
     roles: dict[tuple[str, str], str], key: tuple[str, str], *, grants_read: bool
 ) -> dict[str, Any]:

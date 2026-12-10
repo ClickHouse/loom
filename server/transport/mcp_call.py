@@ -501,7 +501,7 @@ async def _call_tool(
                 result = await op.handler(input_obj)
         except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
             return _handler_failed(
-                e,
+                await gates.handler_refusal(op, e, auth),
                 req_id,
                 name,
                 op,

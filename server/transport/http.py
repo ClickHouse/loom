@@ -482,8 +482,8 @@ async def _authorize(
         await gates.authorize(op, auth, target, transport="http")
     except IdentityIncompleteError as e:
         # NOT a permissions failure — the request did not say which
-        # namespace or org it is for.
-        raise _refuse(op, call, 400, error_code="IDENTITY_INCOMPLETE", e=e) from e
+        # namespace or org it is for. A code call's refusal lists the ones to name.
+        raise _refuse(op, call, 400, error_code="IDENTITY_INCOMPLETE", e=e, detail=e.extra) from e
     except PermissionError as e:
         # A code/tracker index says why, as MCP's refusal does; a subject a trusted
         # caller may not act for is not an index's refusal.
@@ -649,6 +649,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
         detail = handler_failure_detail(he.detail, he.status_code, op.idempotent)
         raise HTTPException(he.status_code, detail=detail, headers=he.headers) from he
     except LoomServerError as le:
+        le = await gates.handler_refusal(op, le, call.auth)
         elapsed_ms = int((time.perf_counter() - start) * 1000)
         _emit_event(
             op,

@@ -31,8 +31,9 @@ here, once:
   check (`tenancy.ensure_held`), first-contact provisioning, the
   role + namespace gate (`authorize_op`, raising PermissionError /
   IdentityIncompleteError; a scoped token in its own org gets a refused default's own
-  refusal instead), then the restricted-access audit row and the first-write
-  registration.
+  refusal instead, and where the deployment sets no default, its code call that names
+  no namespace is told which code namespaces it reads), then the restricted-access
+  audit row and the first-write registration.
 - `policy`: the history policy gate on the authorized identity (raises
   PolicyForbiddenError).
 - `read_scope`: the read scope (token ceiling and pin, narrowed by the
@@ -41,6 +42,8 @@ here, once:
   their own errors — an unclassifiable call is `interactive`, a limiter that
   raises admits the call — and each failure is counted and logged once per
   interval, so a broken limiter is visible without logging every request.
+- `handler_refusal`: after the dispatch, a code handler's own refusal of a call that
+  names no namespace is told the code namespaces its caller reads, as the gate's is.
 """
 
 from __future__ import annotations
@@ -53,13 +56,17 @@ from typing import TYPE_CHECKING, Any, Final
 
 from server.auth import tenancy
 from server.code.app.common import (
+    NAMESPACES_NAMED,
+    NoCodeNamespaceError,
     gate_default_refused,
+    name_a_namespace,
     note_gate_default_refused,
     plane_namespace_for,
     plane_org_for,
 )
 from server.core import fail_open
 from server.core.errors import IdentityIncompleteError
+from server.core.logging_config import log_value
 from server.core.naming import RESERVED_REFUSED, is_reserved_name, present
 
 if TYPE_CHECKING:
@@ -415,11 +422,15 @@ async def authorize(
             )
     try:
         await authorize_op(auth, op, org=target.org, namespace=target.namespace, **scope_flags(op))
-    except IdentityIncompleteError:
+    except IdentityIncompleteError as e:
         # The gate had no namespace to check because the default was refused: answer
         # with that refusal (in the token's own org), not the incomplete-identity one.
         refused = gate_default_refused()
         if refused is None or op.skip_namespace_authz:
+            # A code call that names no namespace where the deployment sets no default:
+            # the refusal names the code namespaces the token reads.
+            if target.org and op.name.startswith("code.") and not op.skip_namespace_authz:
+                raise await _naming_readable(e, auth, target.org) from None
             raise
         if auth.org not in ("*", target.org):
             raise PermissionError(
@@ -428,6 +439,44 @@ async def authorize(
         raise refused from None
     _note_admitted(target)
     await _admitted(op, auth, target, transport=transport)
+
+
+async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str]:
+    """The code namespaces of `org` the caller reads, for a refusal that tells it which to
+    name: the entries `code.repos` lists to it as readable, so never one it is refused.
+    Empty where they cannot be read: the refusal then points to `code.repos` alone."""
+    from server.code.app.repos import readable_namespaces
+
+    try:
+        return await readable_namespaces(auth, org)
+    except Exception as e:  # noqa: BLE001 — the refusal is answered with or without the names
+        log.warning("code namespaces of %s unread for a refusal: %s", log_value(org), log_value(e))
+        return []
+
+
+async def _naming_readable(
+    refusal: IdentityIncompleteError, auth: AuthInfo, org: str
+) -> IdentityIncompleteError:
+    """A scoped token's `refusal` on a code call in `org` that names no namespace: the
+    same words, then the code namespaces the token reads there (`name_a_namespace`),
+    which the body lists as `namespaces`, as `NoCodeNamespaceError`'s does."""
+    readable = await _readable_code_namespaces(auth, org)
+    return IdentityIncompleteError(
+        f"{refusal.message}; {name_a_namespace(readable)}",
+        namespaces=readable[:NAMESPACES_NAMED],
+    )
+
+
+async def handler_refusal[E: BaseException](
+    op: Operation, error: E, auth: AuthInfo | None
+) -> E | NoCodeNamespaceError:
+    """A handler's `error` as its caller is answered: itself, but for a code op's refusal
+    of a call that names no namespace (`NoCodeNamespaceError`), which names the code
+    namespaces the caller reads, as `authorize` answers a scoped token's. The handler
+    does not know them, and they are read only once it has refused."""
+    if not (op.name.startswith("code.") and isinstance(error, NoCodeNamespaceError)):
+        return error
+    return NoCodeNamespaceError(error.org, await _readable_code_namespaces(auth, error.org))
 
 
 def _note_admitted(target: Target) -> None:

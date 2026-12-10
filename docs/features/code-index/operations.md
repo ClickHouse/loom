@@ -12,7 +12,11 @@ current checkout, and otherwise the deployment's default code namespace
 (`LOOM_CODE_ORG` / `LOOM_CODE_NAMESPACE`). Explicit arguments win, and authorization
 runs on the named namespace either way: a header naming a namespace the token cannot
 read is refused, never widened. With no default set, a call that names no namespace is
-refused with a validation error.
+refused with a validation error, or with `IDENTITY_INCOMPLETE` for a namespace-scoped
+token. Either refusal names the code namespaces the caller can read in the org the call
+acts in, the ones `code.repos` lists to it as readable: up to 20, sorted, in the message
+and in `detail.namespaces` (`namespaces` in an MCP result). A caller that reads none gets
+an empty list and is pointed to `code.repos`.
 
 Over MCP, a `namespace` that is no namespace runs on the one it names: a repository's
 name, or an indexed namespace's name with a longer or shorter commit hash, when the

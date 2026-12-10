@@ -345,7 +345,10 @@ namespace from such a caller as it keeps a restricted one, unless the token's cl
 it, which the gate's refusal answers (`namespace_resolve.kept_from`): a near name or a
 branch spelling resolves past it. A missing name's suggestions leave a closed or
 restricted namespace out unless the claim names it, for its members too, who find it in
-`code.repos` (`namespace_resolve.suggestable`).
+`code.repos` (`namespace_resolve.suggestable`). A code call that names no namespace,
+where the deployment sets no default one, is refused naming the code namespaces the
+caller reads in the org the call acts in: the entries `code.repos` lists to it as
+readable (`repos.readable_namespaces`), never one it lists request-only or leaves out.
 
 So no refusal offers a remedy that would not admit the call, with two windows. The note
 and the join hint read a namespace's kind from this process's snapshot
