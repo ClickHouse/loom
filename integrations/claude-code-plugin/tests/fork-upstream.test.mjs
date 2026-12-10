@@ -674,9 +674,9 @@ test("only a hit on the origin remote's own repository is the checkout's own ind
 
 test("a lookup keeps why an index is not read, and how far a readable one is built", async () => {
   const dir = checkout([["origin", "git@github.com:ClickHouse/ClickHouse.git"]]);
-  const ask = async (rows) => {
+  const ask = async (rows, token = "t") => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-reason-"));
-    return (await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post: server(rows).post, tmp })).entry;
+    return (await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token, post: server(rows).post, tmp })).entry;
   };
   const refused = { ...CH, readable: false, unreadable_reason: "not_member", join_policy: "open", my_status: "none" };
   const miss = await ask([refused]);
@@ -687,7 +687,11 @@ test("a lookup keeps why an index is not read, and how far a readable one is bui
     reason: "not_member",
     joinPolicy: "open",
     standing: "none",
+    delegated: false,
   });
+  // A token with a `creator` claim acts by that account's grants, which the line then names.
+  const claims = Buffer.from(JSON.stringify({ sub: "sa:t", creator: "ann" })).toString("base64url");
+  assert.equal((await ask([refused], `h.${claims}.s`)).unreadable.delegated, true);
   assert.equal("unreadable" in (await ask([])), false);
   // A repository configured by its bare name is found by the last segment of the entry's name.
   const bare = candidateLookupOutcome({ repos: [refused] }, [
