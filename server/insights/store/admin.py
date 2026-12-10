@@ -120,6 +120,11 @@ async def events_tail(
 
     `filters` keys: namespace, agent, operation (str), success (bool).
     Unknown keys are ignored — caller validates.
+
+    `pack_tokens` and `pack_sections` are the size a `context.pack` row recorded
+    (`event_args._pack_size_columns`): the count when the stored text is digits, and the
+    sections whose value is digits (a pair the map's bound cut is not). NULL and an empty
+    map on any other row.
     """
     if orgs is not None and not orgs:
         return []  # no org to read
@@ -144,7 +149,13 @@ async def events_tail(
     return await ch.query_all(
         f"""
         SELECT ts, org, namespace, agent, operation, latency_ms,
-               success, error_code, request_id, trace_id
+               success, error_code, request_id, trace_id,
+               if(match(args['out_pack_tokens'], '^[0-9]+$'),
+                  toUInt64OrNull(args['out_pack_tokens']), NULL) AS pack_tokens,
+               mapApply((k, v) -> (k, toUInt64OrZero(v)),
+                        mapFilter((k, v) -> match(v, '^[0-9]+$'),
+                                  extractKeyValuePairs(args['out_pack_sections'], '=', ',')))
+                   AS pack_sections
         FROM {ALL_EVENTS if operator else MASKED_EVENTS}
         WHERE {" AND ".join(where)}
         ORDER BY ts DESC

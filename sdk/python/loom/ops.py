@@ -23274,6 +23274,7 @@ class NamespaceSummaryOutput(TypedDict, total=False):
     recent_recalls: Required[int]
     distinct_agents: Required[int]
     last_activity_at: Required[Optional[str]]
+    served_7d: NotRequired[Optional[int]]
 
 
 class NamespaceTypeCount(TypedDict, total=False):
