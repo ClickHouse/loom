@@ -3272,6 +3272,25 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_delegated_role.py` check N's side, and the mixed-version gate does
      not check this rule.
 
+177. **A local embedder saved from the dashboard** (no migration): N saves a model
+     configuration whose embedding provider is `local` (Admin › Models,
+     `POST /v1/admin/models`) and reads one back. A previous build whose
+     `EmbeddingSetup` does not take `local` cannot open that sealed configuration. Such
+     a process refuses to start, with an error that names the signing secret although
+     the secret is fine. One already running logs a refresh failure every few seconds,
+     keeps its earlier model settings and stops acknowledging model changes. While a
+     rebuild to the local model is pending it can take `configuration_lock` and mark the
+     switch failed; with no stored vectors the save applies at once, and such a process,
+     whose admission no pending change closed, keeps embedding writes with its earlier
+     model beside N's local ones. This departs from rule 3: N writes the value its own release first
+     reads. Only a deployment that saves a local embedder from the dashboard is exposed;
+     one chosen with `LOOM_EMBEDDING_MODEL` writes no saved configuration. No code gate
+     holds the save: step 8 of the [upgrade procedure](../operations/upgrades.md#upgrade-procedure)
+     saves a local embedder only once every replica runs N, and the
+     [rollback](../operations/upgrades.md#rollback) resets the model settings to the
+     environment first. `tests/unit/test_provider_activation.py` checks N's save, and
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

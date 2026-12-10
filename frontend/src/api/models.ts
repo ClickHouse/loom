@@ -1,9 +1,10 @@
 import { getJson, post } from "../api";
 
 export type LlmProvider = "openai" | "anthropic" | "bedrock";
-export type EmbeddingProvider = "openai" | "gemini" | "compatible" | "bedrock";
+// `local` runs a model on the server's CPU, with no key.
+export type EmbeddingProvider = "openai" | "gemini" | "compatible" | "bedrock" | "local";
 export type ModelProvider = LlmProvider | EmbeddingProvider;
-export type ModelKeyProvider = Exclude<ModelProvider, "bedrock">;
+export type ModelKeyProvider = Exclude<ModelProvider, "bedrock" | "local">;
 
 export const MODEL_JOBS = {
   llm_fallback_model: "Fallback model (optional)",
