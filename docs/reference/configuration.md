@@ -147,6 +147,10 @@ Authentication, tokens and identity providers.
 | `LOOM_SELF_SIGNUP_ORGS_PER_DOMAIN` | `int` | `20` | live | Orgs one mail domain may sign up for in 24 hours, at most 10,000; 0 = no limit. Not applied to LOOM_SELF_SIGNUP_SHARED_EMAIL_DOMAINS, whose mailboxes are counted apart. |
 | `LOOM_SELF_SIGNUP_SHARED_EMAIL_DOMAINS` | `str` | `'gmail.com,googlemail.com,outlook.com,hotmail.com,live.co…` | live | Comma-separated mail domains many unrelated people share, which the per-domain org sign-up limit does not count. |
 | `LOOM_ORG_OWNER_CLAIM_TTL_HOURS` | `int` | `72` | live | Hours an org's owner claim stays redeemable, from 1 to 720 (30 days); a platform admin reissues an expired one (org.update reissue_owner_claim). |
+| `LOOM_ORG_DEFAULT_MAX_MEMORIES` | `int` | `0` | live | Live memories one org may hold; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it. Org sign-up needs this and the next one set. |
+| `LOOM_ORG_DEFAULT_MAX_DOCUMENTS` | `int` | `0` | live | Live knowledge sources one org may hold, each at most knowledge_ingest_max_chunks chunks; 0 = no limit. A per-org limit set through /v1/admin/tenant_quota.set replaces it. |
+| `LOOM_ORG_USAGE_MEASURE_INTERVAL_S` | `int` | `300` |  | Seconds between counts of every org's live memories and sources, with no router under the ClickHouse authority; counted only while a limit is set. At least 60. |
+| `LOOM_ORG_USAGE_REFRESH_S` | `int` | `30` |  | Seconds between each process's reads of those counts, at least 5. |
 | `LOOM_SMTP_URL` | `str` | *(unset)* |  | The mail server Loom's emails go through (invitations, notices, and join requests to a namespace's admins): `smtps://user:password@host:465`, or `smtp://` on 587 with STARTTLS. Empty: no email; the inviter passes the link on, and a join request waits in the dashboard. |
 | `LOOM_MAIL_FROM` | `str` | `''` |  | The From address of Loom's emails, e.g. `Loom <loom@example.com>`: one ASCII address (quote a display name with `,` or `;`), else refused at load. Empty sends none. |
 | `LOOM_SMTP_TIMEOUT_SECONDS` | `float` | `10.0` |  | Seconds one email's whole send may take, from when it is queued, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on, a join request waits in the dashboard), inside the dashboard's 60 s request. |
@@ -1931,11 +1935,14 @@ Rate limits: per-actor and per-traffic-class buckets, shared across web workers.
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_RATELIMIT_ACTOR_FRACTION` | `float` | `1.0` |  | Per-actor rate-limit bucket, keyed (namespace, token subject), as a fraction of the namespace limit. 1.0 = no actor bucket; 0.6 leaves a second credential budget while one sweeps. |
+| `LOOM_RATELIMIT_SUBJECT_FRACTION` | `float` | `1.0` | live | Per-credential rate-limit bucket, keyed (org, the token's own subject or its end-user issuer), as a fraction of the org limit, drawn before any gate work with the org bucket. A refused call gets its org token back but not this one, so a token that earns only refusals empties its own bucket, not its org's. 1.0 = the org bucket's size; a trusted caller draws none. |
 | `LOOM_RATELIMIT_SHARED` | `'auto' \| 'on' \| 'off'` | `'auto'` |  | Share rate buckets across one server's web workers via a memory-mapped file, so a keep-alive client pinned to one worker sees the full cap. auto = when web_workers > 1; on = always; off = per-process buckets divided by replicas × workers. |
 | `LOOM_RATELIMIT_SHARED_PATH` | `str` | `''` |  | Bucket file; "" = one per server in the runtime dir (server/core/runtime_files.py). The file is 0600 and never opened through a symlink. Set it for two servers sharing one cap. |
 | `LOOM_RATELIMIT_SHARED_SLOTS` | `int` | `16384` |  | Table slots (32 bytes each). Every process of a server must agree; a mismatch falls back to per-process buckets and shows in /v1/health. |
 | `LOOM_RATELIMIT_CLASS_FRACTIONS` | `str` | `'{"bench": 0.5}'` |  | JSON {class: fraction}: a traffic class carved into its own bucket of the base cap × fraction, so a bench sweep never spends production's budget. Class = token `traffic_class` claim, else namespace row, else request hint, else interactive. Absent class = 1.0 (base bucket). |
-| `LOOM_TENANT_MAX_CONCURRENT_REQUESTS` | `int` | `256` |  | Requests one org may have in flight at once, deployment-wide. Each process holds its share (divided by replicas × web workers, at least 1); a call over it gets 429 RATE_LIMITED. 0 = no cap. |
+| `LOOM_TENANT_MAX_CONCURRENT_REQUESTS` | `int` | `256` |  | Requests one org may have in flight at once, deployment-wide. Each process holds its share (divided by replicas × web workers), never below tenant_min_in_flight_per_process; a call over it gets 429 RATE_LIMITED. 0 = no cap. |
+| `LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS` | `int` | `16` | live | The fewest requests one org may have in flight in each process, whatever the share of tenant_max_concurrent_requests comes to. |
+| `LOOM_TENANT_MAX_CONCURRENT_HELD` | `int` | `256` | live | Held calls (task.watch, knowledge.download, assistant answers and moved task.pull / task.updates long-polls) one org may have in flight at once, deployment-wide; each process holds its share, at least 1. A long-poll or a watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a request and a stream gets 429 RATE_LIMITED. 0 = no cap. |
 
 ## Runtime
 
@@ -2019,7 +2026,7 @@ Storage: document originals, per-table retention and warm-tier moves.
 
 ### Retention
 
-Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/retention_overrides.py: a retention_*_days setting deletes a table's rows older than that many days.
+Opt-in retention, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/retention_overrides.py: a retention_*_days setting deletes a table's rows older than that many days, at the first TTL merge of their partition after they expire. A partition takes one at most every merge_with_ttl_timeout: a day on agent_events and agent_events_private, 4 hours by default elsewhere.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |

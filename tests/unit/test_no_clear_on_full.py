@@ -237,9 +237,7 @@ UNBOUNDED: dict[str, str] = {
 
 # Census 4.
 HAND_WRITTEN_LRU: dict[str, str] = {
-    "server/core/ratelimit.py::self._actor_buckets": "limiter: per-key state of a rate limiter",
-    "server/core/ratelimit.py::self._ns_buckets": "limiter: per-key state of a rate limiter",
-    "server/core/ratelimit.py::self._org_buckets": "limiter: per-key state of a rate limiter",
+    "server/core/ratelimit.py::buckets": "limiter: per-key state of a rate limiter",
     "server/router/limits.py::self._calls": "limiter: per-key state of a rate limiter",
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
     "server/memory/app/code_link_pass.py::self": "a parsed-file map built per link pass",

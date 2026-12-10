@@ -333,7 +333,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 2. A managed service restores into a new service: point the release at it with
    `helm upgrade ... --set replicaCount=0 --set workers.replicaCount=0 --set autoscaling.enabled=false`
    (and the new `clickhouse.host` or `postgres.host`), so no pod starts. The point is the
-   start time the service lists for the backup, or the Postgres recovery target.
+   start time the service lists for the backup, or the Postgres recovery target. On a
+   release that clears payloads, this upgrade and step 3's also carry
+   `--set-string env.LOOM_PG_PAYLOAD_CLEAR_ENABLED=false`
+   ([stopping the clearing](#the-postgres-journal-and-a-clickhouse-restore)).
 3. The Job below runs the release's image. Once a clearing pass has run and the release is
    on a build without `010_revision_delivered_at.sql`, first
    `helm upgrade ... --set image.tag=<a build that carries it>` (or `image.digest`, which
@@ -386,7 +389,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 
 4. Start it again: `helm upgrade` with the release's values file, carrying step 2's new host
    and step 3's `image.tag` or `image.digest` if step 3 set one, and without step 2's three
-   `--set` overrides, and resume the analytics export. Run each `loom rechunk` the reconcile
+   `--set` overrides or the clearing switch's `--set-string` (unless rule 43 keeps the
+   switch off), and resume the analytics export. Run each `loom rechunk` the reconcile
    printed with `kubectl exec deploy/loom -- loom rechunk ...`, and upload and ingest again
    each source it names under "to ingest again". For a cell step 3 closed, reopen it with
    `loom cell limit --cell <cell> --open`, after attach for a cell that is still attaching
@@ -495,7 +499,9 @@ in the restored `memory_versions`; their content survives only while their paylo
 (`row`) is still in the journal. With `LOOM_PG_PAYLOAD_CLEAR_ENABLED`, the
 `pg_payload_clear` worker clears the payloads of the versions every usable backup holds
 ([payload clearing](../architecture/storage-authority.md#payload-clearing)). Leave it off
-when ClickHouse is not backed up: the journal then keeps every payload.
+when ClickHouse is not backed up, or keeps only its newest backup (ClickHouse Cloud's
+default): when that backup fails, no backup holds the cleared versions. The journal then
+keeps every payload.
 
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse
 backup starts. The pass clears a version only once it was delivered to ClickHouse more
@@ -566,6 +572,28 @@ On the [zero-downtime pair](./deployment.md#zero-downtime-pair):
    `LOOM_PG_PAYLOAD_CLEAR_ENABLED=false`. The web containers run no workers, and with the
    previous colour's workers container gone, `--rollback` keeps the current workers.
 4. If that leaves no workers container, fix the cause and run step 2 again.
+
+On the Helm chart, where the settings file turns the switch on
+([payload clearing on a cell](clickhouse-cloud.md#payload-clearing-on-a-cell)), the
+environment ranks above it:
+
+1. Run `helm upgrade` with the release's values files and
+   `--set-string env.LOOM_PG_PAYLOAD_CLEAR_ENABLED=false`.
+2. Wait for `kubectl rollout status deploy/loom` and, with `workers.enabled`,
+   `kubectl rollout status statefulset/loom-workers`.
+3. Confirm that every pod of the release shows the variable `false`, hook Jobs and the
+   analytics export included (`loom-test-health` runs no Loom process):
+
+   ```bash
+   kubectl get pods -l app.kubernetes.io/instance=loom -o json | jq -r '.items[]
+     | .metadata.name + " " + ([.spec.containers[].env[]?
+       | select(.name == "LOOM_PG_PAYLOAD_CLEAR_ENABLED") | .value] | join(","))'
+   ```
+
+Every later `helm upgrade` of [restoring one store](#restoring-one-store) carries the same
+`--set-string` until the one that starts the deployment again: an upgrade renders the env
+from the values it is given, so one without it, and without `--reuse-values`, brings back
+the settings file's `pg_payload_clear_enabled: true` for any pod or hook Job it starts.
 
 A restore that skips these steps can lose the content of the versions committed between
 the backup and the restore; their metadata stays in the journal.

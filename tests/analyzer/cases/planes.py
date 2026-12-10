@@ -1700,11 +1700,13 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _report_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """A namespace's open reports: the count by kind, then the targets they are about."""
+    """A namespace's open reports: the count by kind, then the targets they are about;
+    then what the reports on one of the namespace's own items state."""
     from server.knowledge.store import reports as store
 
     await store.open_counts(ORG, NS, ch=ch)
     await store.open_on_targets(ORG, NS, 20, ch=ch)
+    await store.item_report_refs(ORG, NS, "memory", "k1", limit=501, ch=ch)
 
 
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:

@@ -875,7 +875,7 @@ async def test_a_cross_org_caller_provisions_nothing_in_a_refused_home_org(
         "server.auth.personal_namespace.ensure_personal_namespace_cached", _provision
     )
     monkeypatch.setattr("server.code.app.member_writes.authorize_op", AsyncMock())
-    monkeypatch.setattr(gates, "_admitted", AsyncMock())
+    monkeypatch.setattr(gates, "admitted", AsyncMock())
     held_cell.required = True
     held_cell.write("acme", "active")
     if home is not None:

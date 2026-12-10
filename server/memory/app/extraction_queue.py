@@ -422,10 +422,10 @@ async def mark_unreachable(row: dict[str, Any], *, error: str, ch: Any | None = 
 async def mark_held(
     row: dict[str, Any], *, reason: str, seconds: float, ch: Any | None = None
 ) -> None:
-    """The replay's model call was held (its org switched off, its identity refused,
-    asked to wait or unread): `held` with the reason, no attempt spent, claimable
-    once the hold ends; meanwhile no other request of its enqueuer, namespace and
-    user is claimed (`claim_batch`)."""
+    """The replay's model call was held (its org switched off or at its memories limit,
+    its identity refused, asked to wait or unread): `held` with the reason, no attempt
+    spent, claimable once the hold ends; meanwhile no other request of its enqueuer,
+    namespace and user is claimed (`claim_batch`)."""
     from server.core.ch import get_client
 
     ch = ch or get_client()

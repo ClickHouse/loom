@@ -1,4 +1,11 @@
-import { isSingleUser, type SkillDetail, type SkillHistoryEntry, type SkillSource, type WhoAmI } from "../../api";
+import {
+  isSingleUser,
+  type SkillDetail,
+  type SkillForkedFrom,
+  type SkillHistoryEntry,
+  type SkillSource,
+  type WhoAmI,
+} from "../../api";
 import { displaySubject, relativeTime, sentenceCase } from "../../lib/format";
 
 /** Who saved a revision, as a name: the server records `kind:subject`. Here rather than
@@ -97,6 +104,27 @@ const SOURCE_NOTE: Record<SourceLabel, string> = {
 
 /** The sentence under a revision's `sourceLabel`. */
 export const sourceNote = (detail: SkillDetail) => SOURCE_NOTE[sourceLabel(detail)];
+
+/** Where a forked revision's text came from. `lead` is the words before the original's
+ *  name, or the whole sentence when the server withholds the original. `changed` says the
+ *  revision's text is no longer the original's. */
+export interface Lineage {
+  lead: string;
+  original: SkillForkedFrom | null;
+  changed: boolean;
+}
+
+/** The lineage of the revision a read answered, or null for one that is no fork. The two
+ *  hashes of the answer say whether the text changed: the page reads no other skill for it. */
+export function lineageLine(detail: SkillDetail): Lineage | null {
+  const original = detail.forked_from ?? null;
+  if (original === null)
+    return detail.forked
+      ? { lead: "A fork. The original is in a namespace you cannot read.", original, changed: false }
+      : null;
+  const changed = detail.content_sha256 !== original.content_sha256;
+  return { lead: changed ? "Changed since it was forked from" : "Forked from", original, changed };
+}
 
 /** The single user of a server only this machine reaches, with sign-in off: the one person
  *  there, who publishes its own drafts (`isSingleUser`). */

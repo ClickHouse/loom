@@ -35,18 +35,20 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import ExitStack
 from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, Request, Response
 
 from server.auth.context import caller_org
-from server.core import admission, request_tail, request_work
+from server.core import admission, ratelimit, request_tail, request_work
 from server.core.admission import ServerBusyError
-from server.core.errors import classified
+from server.core.errors import RateLimitedError, classified
 from server.observability import invocation, otel
 from server.observability.consumer import ASSISTANT_CONSUMER
 from server.observability.run_context import clean_run_id
+from server.operations.base import Operation
 from server.transport import gates, mcp_skills
 from server.transport import mcp_runs as _mcp_runs
 from server.transport.assistant_call import set_answer_run
@@ -91,10 +93,12 @@ from server.transport.mcp_identity import (
     _resolve_client_name,
     new_session_id,
 )
+from server.transport.mcp_ledger import emit_token_refusal
 from server.transport.mcp_op import (
     LOOM_OP_TOOL_NAME,
     PRIVATE_REQUEST_ID_ERROR,
     invalid_private_request_id,
+    op_of,
     private_op_name,
 )
 from server.transport.mcp_op import route as route_loom_op
@@ -516,6 +520,61 @@ def _busy_answer(req: Any, e: ServerBusyError) -> dict[str, Any] | None:
     return classify_tool_errors(_err(req["id"], SERVER_ERROR, e.message, body))
 
 
+def _tool_name(req: dict[str, Any], op: Operation | None) -> str:
+    """The name a `tools/call` refusal is ledgered under: its op's, else the tool's."""
+    if op is not None:
+        return op.name
+    params = req.get("params")
+    return str(params.get("name") or "") if isinstance(params, dict) else ""
+
+
+def _early_refused(
+    req: dict[str, Any], op: Operation | None, auth: Any, error: RateLimitedError
+) -> dict[str, Any] | None:
+    """A `tools/call` refused at its early rate charge or for its org's in-flight slots:
+    a tool result at once, with no server-side wait (the entry holds a process slot, and
+    sleeping refusals would fill the pool), ledgered with the token's identity and no
+    body."""
+    emit_token_refusal(_tool_name(req, op), auth, error_code=error.code)
+    if "id" not in req:
+        return None
+    return classify_tool_errors(_ok(req["id"], refusal_result(error)))
+
+
+async def _screened(req: dict[str, Any], auth: Any, toolset: str | None) -> dict[str, Any] | None:
+    """AuthZ for a `tools/call`: identity must match the args; a namespace the JWT lacks →
+    grants. The refusal, or None."""
+    if auth is None or req.get("method") != "tools/call":
+        return None
+    # An assistant connection's refusals are its own, as its calls are.
+    consumer = ASSISTANT_CONSUMER if assistant_connection(toolset) else ""
+    screened = await _screen_tool_call(req, auth, consumer=consumer)
+    return classify_tool_errors(screened) if screened is not None else None
+
+
+async def _charged_call(
+    req: dict[str, Any],
+    auth: Any,
+    routed: Callable[[], Awaitable[dict[str, Any] | None]],
+) -> dict[str, Any] | None:
+    """A `tools/call` takes its early rate charge and its org's slot before the routing
+    and the screen read or write anything (a refusal row, a grant read, a branch lookup)."""
+    op, args = op_of(req)
+    charge = gates.charge_call(op.name if op is not None else "", auth, args)
+    if charge.refused:
+        name = _tool_name(req, op) or "tools/call"
+        error = RateLimitedError(f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s)
+        return _early_refused(req, op, auth, error)
+    with ExitStack() as slots:
+        slots.enter_context(ratelimit.charged(charge))
+        if ratelimit.caller_org(auth):
+            try:
+                slots.enter_context(gates.tenant_slot(auth, None))
+            except RateLimitedError as e:
+                return _early_refused(req, op, auth, e)
+        return await routed()
+
+
 def attach(app: FastAPI) -> None:
     router = APIRouter()
 
@@ -608,18 +667,19 @@ def attach(app: FastAPI) -> None:
             # One read of the selectors, so routing, the screen and the call agree.
             listing = _listing_params(request)
             set_answer_run(answer_run_of(request, listing["toolset"], auth))
+            if method != "tools/call":
+                return await _routed(req, client_name, listing)
+            return await _charged_call(req, auth, partial(_routed, req, client_name, listing))
+
+        async def _routed(
+            req: dict[str, Any], client_name: str | None, listing: dict[str, Any]
+        ) -> dict[str, Any] | None:
             req, early = route_loom_op(req, auth=auth, **listing)
             if early is not None:
                 return early  # classified where its text is rendered (mcp_op._result)
-            # AuthZ: identity must match the args; a namespace the JWT lacks → grants.
-            if auth is not None and req.get("method") == "tools/call":
-                # An assistant connection's refusals are its own, as its calls are.
-                assistant = assistant_connection(listing["toolset"])
-                screened = await _screen_tool_call(
-                    req, auth, consumer=ASSISTANT_CONSUMER if assistant else ""
-                )
-                if screened is not None:
-                    return classify_tool_errors(screened)
+            screened = await _screened(req, auth, listing["toolset"])
+            if screened is not None:
+                return screened
             return await _dispatch_request(
                 req,
                 auth,

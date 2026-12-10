@@ -76,6 +76,7 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   SELF_SERVICE_OFF: "The operator turned this off:",
   REPO_EXISTS: "This repository is already indexed:",
   REPO_QUOTA: "The repository limit is reached:",
+  QUOTA_EXCEEDED: "This org holds as much as its limit allows:",
 };
 
 /** Refusals whose check could not run answer with category `dependency` (server

@@ -528,6 +528,11 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         "RatelimitSetInput",
         {"org": "beta", "op_class": "read", "capacity": 1, "rate": 1},
     ),
+    "admin_tenant_quota_set": (
+        _INSIGHTS,
+        "TenantQuotaSetInput",
+        {"org": "beta", "unit": "memories", "limit": 10},
+    ),
 }
 
 
@@ -1293,6 +1298,7 @@ ROUTES: dict[str, str] = {
     "/v1/admin/settings.history POST": "the cell's settings",
     "/v1/admin/settings.list POST": "the cell's settings",
     "/v1/admin/settings.set POST": "the cell's settings",
+    "/v1/admin/tenant_quota.set POST": "named",
     "/v1/admin/sso.adopt POST": "named",
     "/v1/admin/sso.link POST": "named",
     "/v1/admin/sso.password_link POST": "named",
@@ -1810,7 +1816,7 @@ def test_the_gate_provisions_a_personal_namespace_only_in_a_held_org(
         "server.auth.personal_namespace.ensure_personal_namespace_cached", _provision
     )
     monkeypatch.setattr("server.code.app.member_writes.authorize_op", _nothing)
-    monkeypatch.setattr(gates, "_admitted", _nothing)
+    monkeypatch.setattr(gates, "admitted", _nothing)
     op = OPERATIONS_BY_NAME["memory.set"]
     target = gates.Target(org="acme", namespace="ns", named_namespace="ns", register_namespace="ns")
     asyncio.run(gates.authorize(op, _auth(*principal), target, transport="http"))

@@ -9,7 +9,7 @@ from __future__ import annotations
 import contextvars
 import json
 import random
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -131,6 +131,7 @@ class Admission:
         self.slot = ""  # REQUESTS, HELD or none
         self.reserved = 0
         self.counted_upload = False
+        self._on_release: list[Callable[[], None]] = []
 
     def take(self, slot: str) -> None:
         """A request or held slot; ServerBusyError when the pool is full."""
@@ -194,7 +195,13 @@ class Admission:
     def _byte_pool(self) -> str:
         return UPLOAD_BYTES if self.upload else BODY_BYTES
 
+    def on_release(self, give_back: Callable[[], None]) -> None:
+        """Run `give_back` when the request's answer has been sent (`release`)."""
+        self._on_release.append(give_back)
+
     def release(self) -> None:
+        while self._on_release:
+            self._on_release.pop()()
         self.release_slot()
         if self.reserved:
             _IN_USE[self._byte_pool()] -= self.reserved
@@ -252,18 +259,6 @@ async def json_body(request: Any) -> Any:
     body = await request.body()
     reserve_json(body)
     return parse_json(body)
-
-
-def hold_long_poll(op: Any, payload: Any) -> None:
-    """Move a validated long-poll (an op whose input waits `wait_seconds` above 0) to the
-    held pool."""
-    running = current()
-    if (
-        running is not None
-        and "wait_seconds" in op.input_model.model_fields
-        and getattr(payload, "wait_seconds", 0) > 0
-    ):
-        running.hold()
 
 
 @contextmanager

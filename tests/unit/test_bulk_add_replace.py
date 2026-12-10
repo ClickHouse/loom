@@ -85,6 +85,7 @@ class _Store:
         rows: list[Any],
         *,
         over: Any,
+        sources_added: int,
         retire_older: Any = frozenset(),
         built_from: Any = (),
         chunked: bool = False,
