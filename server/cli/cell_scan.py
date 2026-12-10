@@ -64,8 +64,6 @@ MOVE_SOURCES = frozenset(
 
 # A refreshable view's temporary table while a refresh exchanges its target.
 _EXCHANGE = re.compile(r"^\.tmp\.inner(_id)?\.")
-# A provider transition's copies (server/erasure/store/provider_copies.py).
-_PROVIDER_COPY = "_provider_rebuild_"
 _SKIPPED_ENGINES = frozenset({"View", "MaterializedView"})
 
 _RETRY_PAUSE_S = 1.0  # not a setting: the pause before a transient failure's retry
@@ -187,7 +185,7 @@ def provider_copies(tables: Iterable[Table]) -> list[Refusal]:
     return [
         Refusal(f"clickhouse {t.canonical}", "a provider transition is running")
         for t in tables
-        if t.name.startswith(_PROVIDER_COPY)
+        if t.name.startswith(ch_names.PROVIDER_COPY_PREFIX)
     ]
 
 

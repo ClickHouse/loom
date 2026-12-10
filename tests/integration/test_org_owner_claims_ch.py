@@ -20,7 +20,7 @@ from fastapi import HTTPException
 from server.auth import local_orgs, login, org_claims, revocation, self_signup
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.auth.passwords import hash_password_off_loop
-from server.core import org_admins
+from server.core import ch_names, org_admins
 from server.core.ch import get_client
 from server.core.errors import OrgExistsError
 from server.identity.api.models_org import (
@@ -30,6 +30,7 @@ from server.identity.api.models_org import (
     OrgUpdateInput,
 )
 from server.identity.app import orgs as handlers
+from server.identity.store import namespace_census
 from server.operations.base import Role
 from server.settings import settings
 from tests.integration._resources import unique_org
@@ -203,13 +204,41 @@ async def test_a_provider_transition_copy_is_left_out_of_the_name_probe(ch: Any)
     """A provider transition creates and drops its copies while the server serves, so the
     probe never names one: a copy dropped after the listing would fail it."""
     org = unique_org("copy")
-    copy = f"loom._provider_rebuild_{uuid.uuid4().hex}_memory_source"
+    copy = f"loom.{ch_names.PROVIDER_COPY_PREFIX}{uuid.uuid4().hex}_memory_source"
     await ch.execute(f"CREATE TABLE {copy} (org String) ENGINE = MergeTree ORDER BY org")
     try:
         await ch.insert(copy, [{"org": org}])
         assert not await local_orgs.in_use(org)
     finally:
         await ch.execute(f"DROP TABLE IF EXISTS {copy}")
+
+
+async def test_a_table_dropped_after_the_listing_is_listed_again(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A table rebuild drops its twin while the server serves: a twin listed but gone by
+    the probe sends the probe back to the listing, not to a 500."""
+    org = unique_org("twin")
+    twin = f"loom.twin_{uuid.uuid4().hex}_rebuild"
+    await ch.execute(f"CREATE TABLE {twin} (org String) ENGINE = MergeTree ORDER BY org")
+    await ch.insert("loom.org_retention", [{"org": org, "retention_days": 30, "version": 1}])
+    probe = ch.query_one
+    probes: list[str] = []
+
+    async def drop_before_first_probe(sql: str, params: Any = None) -> Any:
+        if not probes:
+            await ch.execute(f"DROP TABLE {twin}")
+        probes.append(sql)
+        return await probe(sql, params)
+
+    monkeypatch.setattr(ch, "query_one", drop_before_first_probe)
+    try:
+        assert await namespace_census.org_in_use(org, ch=ch)
+        assert len(probes) == 2
+        assert twin.removeprefix("loom.") in probes[0]
+        assert twin.removeprefix("loom.") not in probes[1]
+    finally:
+        await ch.execute(f"DROP TABLE IF EXISTS {twin}")
 
 
 async def test_a_live_org_admin_row_with_no_account_refuses_its_name_to_a_sign_up(

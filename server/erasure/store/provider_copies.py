@@ -10,10 +10,12 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from server.core.ch_names import PROVIDER_COPY_PREFIX
 from server.core.repo_base import _CHClient
 
-_PREFIX = "_provider_rebuild_"
-_COPY = re.compile(rf"^{_PREFIX}[0-9a-f]{{32}}_[a-z_]+_(source|target|publish|backup)$")
+_COPY = re.compile(
+    rf"^{PROVIDER_COPY_PREFIX}[0-9a-f]{{32}}_[a-z_]+_(source|target|publish|backup)$"
+)
 # The census key of every copy: copies are named per rebuild, so a receipt sums them under
 # one key that does not change from one rebuild to the next.
 REBUILD_COPIES = "provider_rebuild_copies"
@@ -22,7 +24,7 @@ REBUILD_COPIES = "provider_rebuild_copies"
 def fold_census(per_table: dict[str, int]) -> dict[str, int]:
     """A complete census with every rebuild copy's count summed under one key, 0 when
     there is none: a complete census always looked for them."""
-    copy_key = f"loom.{_PREFIX}"
+    copy_key = f"loom.{PROVIDER_COPY_PREFIX}"
     out = {t: n for t, n in per_table.items() if not t.startswith(copy_key)}
     out[REBUILD_COPIES] = sum(n for t, n in per_table.items() if t.startswith(copy_key))
     return out
@@ -34,7 +36,7 @@ async def copy_residue(
     copies = await ch.query_all(
         "SELECT t.name AS table, groupArray(c.name) AS columns FROM system.tables AS t "
         "INNER JOIN system.columns AS c ON t.database = c.database AND t.name = c.table "
-        f"WHERE t.database = currentDatabase() AND startsWith(t.name, '{_PREFIX}') "
+        f"WHERE t.database = currentDatabase() AND startsWith(t.name, '{PROVIDER_COPY_PREFIX}') "
         "GROUP BY t.name"
     )
     residue = {}
