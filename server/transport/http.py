@@ -15,6 +15,7 @@ Error codes are listed in docs/reference/errors.md.
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -32,7 +33,7 @@ from server.auth.jwt import AuthInfo
 from server.code.app.common import (
     schedule_code_trace_validation_failure,
 )
-from server.core import idempotency, llm_free, request_work
+from server.core import admission, idempotency, llm_free, request_work
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
@@ -274,7 +275,7 @@ async def _read_body(
     is the op's validation 422, and a field removed from the wire is a named
     422."""
     try:
-        parsed = await request.json()
+        body = await request.body()
     except ClientDisconnect as e:
         # The caller closed the connection before the body arrived: the request was
         # never invalid, so its row says so; nobody is left to read the answer.
@@ -286,6 +287,11 @@ async def _read_body(
                 "message": "The client closed the connection before the body arrived",
             },
         ) from e
+    # Its parsed size is reserved before it is parsed: 429 SERVER_BUSY or 413 when the
+    # process cannot hold it.
+    admission.reserve_json(body)
+    try:
+        parsed = json.loads(body)
     except Exception as e:
         _emit_event(op, request_id, {}, 0, success=False, error_code="VALIDATION_FAILED", error=e)
         raise HTTPException(
@@ -839,6 +845,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         payload = _validate_payload(
             op, request_id, gates.with_resolved_org(op, raw_body, auth), auth
         )
+        admission.hold_long_poll(op, payload)
         payload, raw_body = _resolve_personal(op, call, payload, raw_body, auth)
         call.raw_body = raw_body
 

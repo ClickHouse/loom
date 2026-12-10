@@ -13,9 +13,10 @@ request admitted once takes the slot again over the cap. A request scanning two 
 slot of each. A scan outside a request (a worker's, or one a task of the request runs after
 the request ended) is not capped; inside an outer request it counts on the outer one. A
 nested request (an assistant's tool call) shares the admission of the request it runs
-inside, so an answer admitted once is not refused at a later tool call, and takes its own
-slot while it scans. One caller holds a slot across a whole search: `code.ask`'s memory
-enrichment, on the asking org, as the bound org's scans in it run uncounted."""
+inside: it takes no in-flight slot, so an answer admitted once is not refused at a later
+tool call, and takes its own scan slot while it scans. One caller holds a slot across a
+whole search: `code.ask`'s memory enrichment, on the asking org, as the bound org's scans in
+it run uncounted."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ import contextvars
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from server.core import admission
 from server.core.errors import RateLimitedError
 from server.settings import settings
 
@@ -107,7 +109,10 @@ def hold(org: str | None) -> Iterator[None]:
     _REQUEST_SCANS.set(scans)
     try:
         cap = inflight_cap()
-        if not org or cap <= 0:
+        # A request made inside an admitted one (`admission.Admission.nested`) runs in the
+        # outer request's slot and takes none of its own.
+        inside = admission.current()
+        if not org or cap <= 0 or (inside is not None and inside.nested):
             yield
             return
         _refuse_when_full(_IN_FLIGHT, org, cap, "requests running")

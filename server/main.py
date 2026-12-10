@@ -188,6 +188,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.core import ttl_cache
 
     ttl_cache.warn_unknown_names()
+    boot.warn_body_pools()
     boot.require_safe_bind(
         bind_host=settings.bind_host,
         public_base_url=settings.public_base_url,
