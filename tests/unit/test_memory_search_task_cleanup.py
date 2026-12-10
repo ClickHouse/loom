@@ -76,6 +76,76 @@ async def test_a_failing_stage_cancels_the_scope_reads(
     assert all(t.cancelled() for t in tasks)
 
 
+async def test_a_failing_stage_cancels_the_take_up_read(
+    launched: list[scope._SearchRun], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("enrichment failed")
+
+    monkeypatch.setattr(
+        "server.identity.app.namespace_membership.taken_up_memory_namespaces", _forever
+    )
+    monkeypatch.setattr(search_handler, "_resolve_query_enrichment", _boom)
+    with pytest.raises(RuntimeError):
+        await search_handler.handle_memory_search(
+            _input().model_copy(update={"namespace_scope": "taken_up"})
+        )
+    (run,) = launched
+    # Started with the scope reads, before the home pool exists.
+    assert run.taken_up_namespaces_task is not None
+    await asyncio.sleep(0)
+    assert run.taken_up_namespaces_task.cancelled()
+
+
+async def test_a_failing_stage_cancels_the_taken_up_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a pass that fails after the read of a taken-up namespace started
+    leaves that read running."""
+    import server.memory.app.retrieval as retrieval
+    from tests.unit.memory_search_fakes import install_search_fakes
+
+    install_search_fakes(monkeypatch)
+    started = asyncio.Event()
+    cancelled: list[str] = []
+    runs: list[scope._SearchRun] = []
+    answer, launch = retrieval.vector_search, scope._launch_scope_reads
+
+    async def _taken_up(org: str, home: str) -> list[str]:
+        return ["t1"]
+
+    async def _leg(q: Any, *, ch: Any = None) -> Any:
+        if q.namespace != "t1":
+            return await answer(q, ch=ch)
+        started.set()
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            cancelled.append(q.namespace)
+            raise
+
+    def _launch(inp: MemorySearchInput) -> scope._SearchRun:
+        runs.append(launch(inp))
+        return runs[-1]
+
+    async def _fail_once_reading(*_a: Any, **_k: Any) -> Any:
+        await asyncio.wait_for(started.wait(), 1.0)
+        raise RuntimeError("retrieval failed")
+
+    monkeypatch.setattr(
+        "server.identity.app.namespace_membership.taken_up_memory_namespaces", _taken_up
+    )
+    monkeypatch.setattr(retrieval, "vector_search", _leg)
+    monkeypatch.setattr(search_handler, "_launch_scope_reads", _launch)
+    monkeypatch.setattr(search_handler, "_run_retrieval_stages", _fail_once_reading)
+    with pytest.raises(RuntimeError):
+        await search_handler.handle_memory_search(
+            _input().model_copy(update={"namespace_scope": "taken_up", "auto_touch": False})
+        )
+    (run,) = runs
+    await asyncio.sleep(0)
+    assert cancelled == ["t1"]
+    assert all(t.done() for t in run.side_tasks if t is not None)
+
+
 async def test_a_timed_out_pass_cancels_the_scope_reads(
     launched: list[scope._SearchRun], monkeypatch: pytest.MonkeyPatch
 ) -> None:

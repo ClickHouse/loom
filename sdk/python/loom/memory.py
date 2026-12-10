@@ -2646,7 +2646,9 @@ class MemoryClient:
             "bm25_hybrid", "related", "graph", "temporal".
           • `namespace_scope=None` — the deployment default (`this`).
             "all_mine" also reads the caller's own namespaces, up to the
-            fan-out cap; "this" pins the addressed one.
+            fan-out cap; "this" pins the addressed one; "taken_up" reads the
+            addressed one as "this" does and answers up to three hits of the
+            namespaces the caller took up in `taken_up_results`.
 
         Every other knob rides only when set, so the server's default governs
         an unset one; `loom.ops.MemorySearchInput` documents each field, and a
@@ -2677,8 +2679,9 @@ class MemoryClient:
         stated no date. The result then carries `coverage`, and each hit
         `matched_on` (`vector` or `words`), `recorded_at` and `since`. The
         ranking is one fusion of the stored vectors and the words; nothing is
-        touched or credited; `namespace_scope="all_mine"` and the options only
-        today's state answers are refused (422 PAST_TIME_UNSUPPORTED).
+        touched or credited; `namespace_scope="all_mine"` or `"taken_up"` and
+        the options only today's state answers are refused (422
+        PAST_TIME_UNSUPPORTED).
 
         Above `top_k` 15 an unpinned `bodies` serves the excerpt tier and hits
         carry no `explanation` / `score_components`; `bodies="full"` and/or

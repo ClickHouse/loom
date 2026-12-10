@@ -662,6 +662,8 @@ _GUIDANCE_COLUMNS = (
     "files",
     "source_resource_id",
     "source_trace",
+    # The recorded writer, which a taken-up search hit names as its `author`.
+    "actor",
 )
 
 

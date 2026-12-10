@@ -774,13 +774,16 @@ ClickHouse retrieves and ranks; Postgres says what is current
   heap-only update. When a revision is pending, the search publishes what a stopped writer
   left, claiming its namespace's due deliveries through the same index, within
   `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces together, then answers 503
-  `PROJECTION_BEHIND`; a search that waited reads ClickHouse with sequential consistency.
-  Writes committed after the capture do not move the barrier: it promises coverage through
-  it, not a snapshot across the two stores. A `memory.delete_version` check waits the same
-  way for its own key's rows alone ([lifecycle](memory-architecture.md#lifecycle)): one
-  pass over the namespace's owed deliveries through the same index, each matched to its
-  revision by primary key, lists the key's owed revisions; the wait then reads and claims
-  only those, by primary key.
+  `PROJECTION_BEHIND`; a search that waited reads ClickHouse with sequential consistency. A
+  `memory.search` with `namespace_scope: taken_up` captures the addressed namespace alone: a
+  revision of a taken-up namespace that is not yet published is not found. A taken-up hit is
+  judged by the validation rule below and is dropped with no refill and no count in
+  `stale_dropped`. Writes committed after the capture do not move the barrier: it
+  promises coverage through it, not a snapshot across the two stores. A
+  `memory.delete_version` check waits the same way for its own key's rows alone
+  ([lifecycle](memory-architecture.md#lifecycle)): one pass over the namespace's owed
+  deliveries through the same index, each matched to its revision by primary key, lists the
+  key's owed revisions; the wait then reads and claims only those, by primary key.
 - **Validation.** A memory hit is served only when the head of its own key (org,
   namespace, agent, user_id, session_id, memory_key) is live, of the hit's type, neither
   rejected, `high` nor redacted, and the revision its document was built from, the

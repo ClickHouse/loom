@@ -3029,6 +3029,58 @@ def test_a_pack_serves_no_other_principals_namespace(control_plane_url, mint_tes
             assert leaked not in r.text, f"{who}'s pack carries {leaked}"
 
 
+def test_a_taken_up_search_serves_no_other_principals_namespace(
+    control_plane_url, mint_test_token
+) -> None:
+    """`memory.search` with `namespace_scope: taken_up` answers hits of other namespaces
+    beside the one addressed. Fails when a caller's search carries a row or the name of
+    a namespace the caller holds no grant on, or holds a grant on and did not take up."""
+    org = unique_org("taken-up-leak")
+    tag = uuid.uuid4().hex[:6]
+    team = f"team-{tag}"
+    homes = {who: f"{who}-{tag}" for who in ("bob", "cat", "dan")}
+    ann = mint_test_token(org=org, namespaces=[team], roles=["admin", "writer"], subject="ann")
+    callers = {
+        who: mint_test_token(org=org, namespaces=[home], roles=["writer"], subject=f"{who}-{tag}")
+        for who, home in homes.items()
+    }
+    nonce = _canary()
+    text = f"The release code of the team is {nonce}."
+    scope = {"org": org, "namespace": team}
+
+    def ok(token: str, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        r = _post(control_plane_url, token, op, payload)
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return r.json()
+
+    def search(who: str) -> httpx.Response:
+        body = {"org": org, "namespace": homes[who], "agent": "a", "query": text}
+        r = _post(control_plane_url, callers[who], "memory.search", body | _TAKEN_UP)
+        assert r.status_code == 200, r.text[:300]
+        return r
+
+    ok(ann, "namespace.register", {**scope, "owner_email": "ann"})
+    ok(ann, "memory.set", {**scope, "agent": "a", "memory_key": "rules/code", "value": text})
+    # cat and dan hold a grant ann made, and only dan took the namespace up; bob holds none.
+    for who in ("cat", "dan"):
+        ok(ann, "grants.create", {**scope, "subject": f"{who}-{tag}", "role": "viewer"})
+    acl_change_adopted()
+    ok(callers["dan"], "namespace.mark_seen", scope)
+
+    # Positive control: dan's search answers the row, so an empty list is not a row that
+    # was never searchable.
+    def dan_is_answered() -> bool:
+        return nonce in str(search("dan").json()["taken_up_results"])
+
+    wait_until(dan_is_answered, max_wait=30.0, description="the taken-up hit of the row")
+    for who in ("bob", "cat"):
+        r = search(who)
+        assert r.json()["taken_up_results"] == []
+        for leaked in (nonce, team):
+            assert leaked not in r.text, f"{who}'s search carries {leaked}"
+
+
+_TAKEN_UP = {"namespace_scope": "taken_up", "auto_touch": False}
 _RELIANCE_RECEIPT = [
     "ts",
     "org",

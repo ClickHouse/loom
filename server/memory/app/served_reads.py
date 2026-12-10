@@ -120,10 +120,11 @@ def _hit_keys(hits: Iterable[Any], namespace: str) -> Keys:
 
 
 def search_keys(input: Any, out: Any) -> Keys:
-    """memory.search: the hits served, unless the caller asked for no usage."""
+    """memory.search: the hits served, the taken-up ones with them, unless the caller
+    asked for no usage."""
     if not input.auto_touch:
         return []
-    return _hit_keys(out.results, input.namespace)
+    return _hit_keys([*out.results, *getattr(out, "taken_up_results", ())], input.namespace)
 
 
 def ask_keys(input: Any, out: Any) -> Keys:

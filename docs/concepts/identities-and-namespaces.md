@@ -212,7 +212,11 @@ within the revocation cache interval.
 ## Reading several namespaces
 
 A search can read several namespaces at once: `namespace_scope` is `this` (the addressed
-namespace) or `all_mine` (the addressed namespace plus the caller's own). What a call that
+namespace) or `all_mine` (the addressed namespace plus the caller's own). `memory.search`
+takes a third value, `taken_up`: the addressed namespace as `this` reads it, and up to
+three hits of the namespaces the caller took up in a separate list, `taken_up_results`
+([filters and scope](../features/memory/search-and-ask.md#filters-and-scope)). Where the
+deployment's default is `all_mine`, `taken_up` reads as `all_mine`. What a call that
 names no scope reads depends on the reader:
 
 | Reader                         | With no `namespace_scope`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |

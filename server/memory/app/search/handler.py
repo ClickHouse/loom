@@ -14,7 +14,7 @@ from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import scan_ceiling
-from server.memory.app.search import past_time, pg_validation, term_leg
+from server.memory.app.search import past_time, pg_validation, taken_up, term_leg
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.assemble import _assemble_final_hits
 from server.memory.app.search.budget import SearchBudget
@@ -342,6 +342,8 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         #     stated_value_update. A resolved exact answer → tier-0 pinned.
         _summary_task = _launch_summary_leg(ctx)
         run.side_tasks = [_entity_boost_task, _summary_task]
+        # The taken-up namespaces are read beside the home legs; `taken_up.finish` joins them.
+        run.side_tasks.append(taken_up.launch(ctx, run.taken_up_namespaces_task))
         _entity_summary_task = await _launch_entity_summary_leg(ctx)
         _observation_task = _launch_observation_leg(ctx)
         # The key-match read, when the pool cannot change it: joined at its stage.
@@ -371,7 +373,9 @@ async def _search_pass(input: MemorySearchInput) -> MemorySearchOutput:
         reread_result = await _consistency_reread(ctx, final_hits)
         if reread_result is not None:
             reread_result.top_k_ceiling = _top_k_ceiling
-            return reread_result  # the re-read pass credited what it serves
+            # The re-read pass credited what it serves; the taken-up read is this pass's.
+            await taken_up.finish(ctx, reread_result)
+            return reread_result
 
         # Auto-touch: recall-usage events, if this reader is credited — for the pass that is
         # served, once (a pass merged into its parent leaves it to the parent).
