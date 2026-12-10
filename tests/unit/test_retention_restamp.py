@@ -650,24 +650,28 @@ async def test_an_org_default_counts_only_in_the_range_that_starts_the_org(
     for name in ("submit_mutation", "latest_mutation", "kill_mutation"):
         monkeypatch.setattr(retention_backfill, name, getattr(world, name))
     item = backfill_store.Item
-    old = NOW - timedelta(days=1)
-    first = backfill_store.Range(("", ""), ("o", "m"), (), (item("o", "", 30, old),))
+    set_at = NOW - timedelta(days=1)
+    raised_at = NOW - timedelta(minutes=20)
+    # The first range writes the 30-day default. The org moves to 400 days after that
+    # statement, so the range inside the org writes 400 while the first range's rows
+    # still hold 30: the change stays pending.
+    first = backfill_store.Range(("", ""), ("o", "m"), (), (item("o", "", 30, set_at),))
     inside = backfill_store.Range(
-        ("o", "m"), None, (item("o", "p", 7, old),), (item("o", "", 400, old),)
+        ("o", "m"), None, (item("o", "p", 7, raised_at),), (item("o", "", 400, raised_at),)
     )
-    _Directory(monkeypatch, first, inside)
-    done = {"is_done": 1, "create_time": NOW}
+    directory = _Directory(monkeypatch, first, inside)
 
-    issued = _marker(next_org="o", next_namespace="m", issued_tag="t", issued_at=NOW)
-    world.mutations["t"] = done
-    assert await retention_backfill.backfill_step(None, issued) == "finished"
-    assert world.ledger[("o", "p")].done_changed_at == old
-    assert ("o", "") not in world.ledger
-
-    starts = _marker(issued_tag="s", issued_at=NOW, issued_hi_org="o", issued_hi_namespace="m")
-    world.mutations["s"] = done
+    sent_at = NOW - timedelta(minutes=30)
+    starts = _marker(issued_tag="s", issued_at=sent_at, issued_hi_org="o", issued_hi_namespace="m")
+    world.mutations["s"] = {"is_done": 1, "create_time": sent_at}
     assert await retention_backfill.backfill_step(None, starts) == "submitted"
-    assert world.ledger[("o", "")].done_changed_at == old
+    assert world.ledger[("o", "")].done_changed_at == set_at
+
+    sent = directory.markers[-1]
+    world.mutations[sent.issued_tag] = {"is_done": 1, "create_time": NOW}
+    assert await retention_backfill.backfill_step(None, sent) == "finished"
+    assert world.ledger[("o", "p")].done_changed_at == raised_at
+    assert world.ledger[("o", "")].done_changed_at == set_at
 
 
 @pytest.mark.asyncio
