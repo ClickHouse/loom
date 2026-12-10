@@ -1,5 +1,5 @@
 import type { WhoAmI } from "../api";
-import { joinState, type JoinPolicy, type JoinState } from "./joinActions";
+import { joinState, joinsThroughCreator, type JoinPolicy, type JoinState } from "./joinActions";
 import { wieldedRoles } from "./role";
 
 /**
@@ -98,19 +98,20 @@ export function heldRole(ns: Pick<TrackerSourceNamespace, "member_role" | "held_
 
 /** A namespace the leader has not registered yet cannot be joined; every
  *  other standing is the BranchChip rule with the held role (`heldRole`) /
- *  `pending_role` in place of `my_status`. */
+ *  `pending_role` in place of `my_status`, a delegated token's (`delegated`) included. */
 export type TrackerNamespaceState = JoinState | "registering";
 
 export function namespaceState(
   ns: Pick<TrackerSourceNamespace, "member_role" | "pending_role" | "join_policy"> &
-    Partial<Pick<TrackerSourceNamespace, "registered" | "held_role">>,
+    Partial<Pick<TrackerSourceNamespace, "registered" | "held_role" | "classification">>,
+  delegated = false,
 ): TrackerNamespaceState {
   if (ns.registered === false) return "registering";
   return joinState({
     member: heldRole(ns) !== "",
     pending: ns.pending_role !== "",
     held: ns.member_role !== "",
-    join_policy: ns.join_policy,
+    join_policy: joinsThroughCreator(delegated, ns.classification) ? "closed" : ns.join_policy,
   });
 }
 

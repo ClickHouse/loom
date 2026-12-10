@@ -141,8 +141,37 @@ Served facts, `status` `active` or `conflicted`.
 
 1. The namespace's code links in the state `changed`, `unresolved` or `missing`, made from the fact as it is now, into repositories whose code namespace the caller may read, one per fact, newest check first.
 2. The live rows tagged `source-changed`, newest write first. [Decision extraction](../features/tasks-and-decisions.md#extract-decisions-from-a-document) sets the tag on a decision that its source document no longer states.
+3. The facts of the namespace-wide scope (`user_id` and `session_id` both `-`) whose cited document holds another title or text or is gone, newest write first, less the facts the tag already lists.
 
-The list holds the stale links first, then the tagged facts, cut at `limit`.
+The list holds the stale links first, then the tagged facts, then the facts of the third kind, cut at `limit`.
+
+#### A cited document
+
+Two kinds of fact are judged against the namespace's own shared documents:
+
+- A fact graded `cited`: an accepted [drafted answer](#the-fact), an accepted proposal that [cites a document](../features/memory/writing.md#citing-a-document-on-a-proposal), a row an accepted correction plan wrote. Each stored reference of kind `document` that names a document of the fact's namespace and holds `doc_sha256`, the hash the document's row stored when the citation was checked, is compared with the hash the document's live head stores. The hash covers the document's title and text. The finding is `source_changed` when the head holds another hash, and `source_gone` when the document has no live head: it was deleted or erased. A fact is listed once, for its first such reference in stored order, with `ref` `document:<address>`.
+- A definition that is not graded `cited` and whose `source_resource_id` is the address of a shared document of the namespace: `source_changed` when the document's row was written after the definition's row, `source_gone` when the document was deleted after the definition's row was written. A definition whose source names no document row is not listed.
+
+The revision number is not the rule. Writing the same title and text again, a rechunk, a reindex and a metadata update that leaves the title store the same hash and list no fact; a changed title lists it. A reference without `doc_sha256`, of another kind or to another namespace's document is not judged. A document that belongs to one user reads as an address that holds nothing, as does a copy of an assigned source that is [withheld](./document-sources.md#copies-of-a-connection-nobody-verified): a `cited` fact that names one is `source_gone`, and a definition that names one is not listed.
+
+Three reads, with no title, text or fact value: the facts (one row over `SCAN_CAP`), the document addresses and hashes of the `cited` ones, extracted from the stored references in the statement, and the heads of the distinct addresses, one statement for each list of addresses a parameter carries. A namespace with no such fact issues the first read alone. The first read takes a definition only when its source is the address of a document row of the namespace, so a definition whose source is a gap or a group of questions takes no place under `SCAN_CAP`. It looks the document rows up by the sources the namespace's definitions name, keys of the documents' sort key `(org, namespace, source_uri)`, so its cost grows with the namespace's facts and not with its documents: a namespace with no definition reads no document row. When a cited address is a copy of an assigned source, the sources' verification stamps are read first, two statements a process keeps for 30 seconds, and under the Postgres authority each list of addresses also asks Postgres for its heads.
+
+The facts of this kind are listed whole or not at all. `citing_unavailable` on the section says why they are missing, and the stale links and tagged facts are listed either way:
+
+| `citing_unavailable` | Meaning                                                                                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `too_large`          | More than `SCAN_CAP` (2,000) facts cite a document or are a definition taken from a document. A list of the newest would read as all of them.    |
+| `unavailable`        | A read failed, or the verification stamps of a cited copy could not be read. The answer says so in `degraded` (`curator.status: citing_unread`). |
+| ""                   | Every such fact was judged.                                                                                                                      |
+
+A fact leaves the list when:
+
+- its text is saved: `memory.update_by_id` or `memory.update` with a `value`, changed or not, writes the new version with no grade, no stored citations and no `source_resource_id`. The person who saves the text stands behind it without the old source. A revision that names only tags, concepts or relations keeps the citation, and so does a revision a pipeline makes with no caller;
+- a write stores a new reference on it;
+- the document holds the cited title and text again. Nothing is written to the fact;
+- for a definition without a reference, any new version of it is written.
+
+The status changes no fact, and a scheduled pass counts what the section lists.
 
 ### `primer`
 
@@ -267,7 +296,8 @@ A finding carries the fact's `memory_id` and `memory_key`, a `code`, the code's 
 | `harm_reported`   | Reported harmful                                                                                                           | `flagged` | The harm reports left after retractions.   |                                                                        |
 | `graded_fails`    | Relied on by runs graded fail                                                                                              | `flagged` | The runs graded `fail` that named the key. |                                                                        |
 | `stale_link`      | Linked code changed                                                                                                        | `stale`   | 0                                          | The linked file, then `::` and the definition when the link names one. |
-| `source_changed`  | Source document changed                                                                                                    | `stale`   | 0                                          |                                                                        |
+| `source_changed`  | Source document changed                                                                                                    | `stale`   | 0                                          | For a cited document, `document:` and its address.                     |
+| `source_gone`     | Source document gone                                                                                                       | `stale`   | 0                                          | `document:` and the document's address.                                |
 | `served_often`    | Served on 3 or more of the last 7 days, or to 3 or more readers in them; a pin stamps the fact with the person who pins it | `pin`     | The days of the last 7 it was served on.   |                                                                        |
 | `unused_pin`      | Pinned, with no use labelled in 30 days                                                                                    | `unpin`   | 0                                          |                                                                        |
 | `over_budget_pin` | Among the least used pins while the pinned facts are over budget                                                           | `unpin`   | Its `used` labels of the last 30 days.     |                                                                        |
@@ -350,13 +380,14 @@ Under the state the card lists each entry of [`setup`](#what-the-curator-needs) 
 | The prerequisites             | One read each: the registry row, the classification, the schema versions of the live replicas, the org's model switch, the guide's current revision, and the namespace's cap and 24-hour spend.                                                             |
 | The whole call                | A p99 budget of 1,500 ms (`OP_BUDGETS_P99_MS` in `server/settings/catalog.py`).                                                                                                                                                                             |
 | Drafted answers               | 20 candidates, the questions of their gaps, and one citation check per draft, each inside [the check's own bounds](../features/knowledge.md#checking-a-quote), one after the other on one connection.                                                       |
-| Calls at once                 | Two in a process (`CALLS_AT_ONCE`); a call past them waits its turn. One call holds 24 ClickHouse connections at its widest, so two hold 48 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`).                                                             |
+| Calls at once                 | Two in a process (`CALLS_AT_ONCE`); a call past them waits its turn. One call holds 25 ClickHouse connections at its widest, so two hold 50 of the default pool of 64 (`LOOM_CH_POOL_MAXSIZE`).                                                             |
+| Facts that cite a document    | `SCAN_CAP` rows without a value, the addresses and hashes their stored references name (each stored value at most 16 KiB) and the heads of the distinct addresses. The statement asks for one row more.                                                     |
 
-A `flagged`, `pin` or `unpin` section with a read over its bound answers `unavailable: "too_large"` with no items, because a cut list would read as the whole one, and so does the `primer`, whose pinned tokens would be those of a part. The other sections still answer. The breadth read of the `pin` section is the exception: over its bound the section lists the facts of the day rule, which are known, and says in `partial` that the others are missing.
+A `flagged`, `pin` or `unpin` section with a read over its bound answers `unavailable: "too_large"` with no items, because a cut list would read as the whole one, and so does the `primer`, whose pinned tokens would be those of a part. The other sections still answer. The `stale` section over the bound of its citing facts keeps its other findings and says [`citing_unavailable: "too_large"`](#a-cited-document). The breadth read of the `pin` section is the exception: over its bound the section lists the facts of the day rule, which are known, and says in `partial` that the others are missing.
 
 `loom.memory_usage_events` keeps every event and has no TTL. No statement here reads it without the ids and the 30-day bound, and the question whether anybody labels usage is asked of the totals.
 
-A failed statement fails the call, which gives its turn back while the statements read beside the failed one still run: the 48 connections are those of two calls that are computing. A failed breadth read fails neither the call nor a scheduled pass. A repository whose grant could not be read is left out of the stale links, and the answer says so in `degraded` (`identity: code_links_unverified`).
+A failed statement fails the call, which gives its turn back while the statements read beside the failed one still run: the 50 connections are those of two calls that are computing. A failed breadth read fails neither the call nor a scheduled pass, and neither does a failed read of the facts that cite a document. A repository whose grant could not be read is left out of the stale links, and the answer says so in `degraded` (`identity: code_links_unverified`).
 
 ## Limits
 
@@ -921,8 +952,10 @@ A promotion writes the draft through `memory.set` as the curator's namespace-wid
 | `source_class`          | `derived`                                                                              |
 | `source_trace`          | `curator:<candidate_id>`                                                               |
 | `source_resource_id`    | The `key` of the cited document.                                                       |
-| `grounding`, `evidence` | `verbatim` and the draft's pointer. No `memory.set` body sets either column.           |
+| `grounding`, `evidence` | `cited` and the reference to the cited document. No `memory.set` body sets either.     |
 | Precondition            | `if_match_sha256: absent`: the write lands only where no live row holds the key.       |
+
+The reference is the draft's pointer in the shape every `cited` row stores, `{"citations": [reference]}`: the document's `kind`, `namespace`, `key` and `version`, the hash of the text the quotes stand in (`sha256`), the hash the document's row stored (`doc_sha256`), where each quote stands (`recheck`) and `missed`, which is 0. It holds no quoted text, and the pass that drafted the answer stays on the candidate. A draft made by a build that stored no `doc_sha256` becomes a `cited` fact whose reference has none: the [`stale` section](#a-cited-document) does not judge it.
 
 A `memory.bulk_set` entry sets `grounding` and `evidence` on the row it writes, so neither column proves that a review accepted a row.
 
@@ -974,6 +1007,7 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 - `server/memory/domain/context_layout.py`: the startup budgets, the token estimate (`tokens_of`) and the guide's item in the startup context (`guide_item`).
 - `server/identity/app/namespace_guide.py` (`current_guide`): the guide the primer measures.
 - `server/memory/app/code_link_reads.py` (`stale_links`): the stale link read.
+- `server/memory/app/curator_citing.py` (`stale_citing`), `server/memory/store/curator.py` (`citing_rows`, `cited_evidence`), `server/knowledge/app/document_state.py` (`head_states`) and `server/memory/domain/curator.py` (`citation_state`): the facts whose cited document changed or is gone, and the rule.
 - `server/memory/app/finding_evidence.py` (`revisions_for`): the live revision and served hash of each fact a list shows.
 - `server/memory/app/curator_gates.py` (`GATES`, `setup`), `server/memory/domain/curator.py` (`SETUP`, `curator_cap`): the read of each prerequisite, the entries and the curator's share of the cap.
 - `server/observability/budget.py` (`budget_snapshot`, `namespace_over_cap`): the cap and the spend the `budget` section and the `under_cap` entry read.
@@ -1018,7 +1052,7 @@ A fact a draft became is an ordinary memory row. It stays, and the older build s
 
 - The operation writes no row and calls no model.
 - A statement reads one namespace, and no answer holds a value: a value is read only to hash it or to measure its length.
-- A list is whole or absent: a section that could be cut answers `too_large`. The `pin` section whose readers could not be counted says so in `partial` and lists the facts of the day rule, never an answer that reads as no fact read widely.
+- A list is whole or absent: a section that could be cut answers `too_large`. Two sections say what they leave out and keep the rest: `pin`, whose readers could not be counted, says so in `partial` and lists the facts of the day rule, and `stale`, whose citing facts were not all judged, says so in `citing_unavailable` and lists its stale links and tagged facts.
 - `readers` and `sessions` are counts for every caller: no field, line or log names a reader, a token or a session. An erased reader's receipts leave the record by its erasure step, and the next answer counts without them.
 - A write named in `apply` that changes or re-writes a fact's content carries the content hash a read of the fact served when the report ran, and a fact with no such hash names no such write.
 - The findings name Reinforce (`memory.pin`) and its reversal (`memory.unpin`) for a person to run. The operation performs neither.

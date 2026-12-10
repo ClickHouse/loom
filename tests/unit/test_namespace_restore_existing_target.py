@@ -718,9 +718,24 @@ def _capture_payload(payload: NamespaceSnapshotOutput) -> NamespaceSnapshotOutpu
 
 
 @pytest.mark.asyncio
-async def test_restore_creator_can_finish_grant_after_namespace_insert(wire, monkeypatch) -> None:
+@pytest.mark.parametrize("delegated", [False, True])
+async def test_restore_creator_can_finish_grant_after_namespace_insert(
+    wire, monkeypatch, delegated: bool
+) -> None:
     install, _grants = wire
-    ch = install(None, "owner@x", Role.WRITER)
+    caller = "sa:restore" if delegated else "owner@x"
+    ch = install(None, caller, Role.WRITER)
+    if delegated:
+        set_current_auth(
+            AuthInfo(
+                subject=caller,
+                org=ORG,
+                namespaces=("*",),
+                roles=(Role.WRITER,),
+                is_service_account=True,
+                creator="owner@x",
+            )
+        )
     inp = _restore_input()
     grant = h.insert_admin_grant
 
@@ -737,7 +752,7 @@ async def test_restore_creator_can_finish_grant_after_namespace_insert(wire, mon
     monkeypatch.setattr(h, "resolve_subject", lambda *_a, **_k: "other@x")
     with pytest.raises(AuthInsufficientError):
         await namespace_snapshot.handle_namespace_restore(inp)
-    monkeypatch.setattr(h, "resolve_subject", lambda *_a, **_k: "owner@x")
+    monkeypatch.setattr(h, "resolve_subject", lambda *_a, **_k: caller)
     result = await namespace_snapshot.handle_namespace_restore(inp)
     assert result.restored
     (admin,) = ch.rows_for("loom.namespace_grants")
@@ -1241,8 +1256,8 @@ async def test_a_restore_of_text_the_target_serves_is_not_held(wire, monkeypatch
     out = await namespace_snapshot.handle_namespace_restore(inp)
 
     assert out.restored is True and written == [1] and len(audited) == 1
-    # Only the head of the row the suites would hold is read.
-    assert read == [(ORG, NS, "a", "-", "-", _HELD_KEY)]
+    # Preflight and batch admission both check the only head the suites would hold.
+    assert read == [(ORG, NS, "a", "-", "-", _HELD_KEY)] * 2
     assert [r["active"] for r in ch.rows_for("loom.namespaces")] == [True]
 
 

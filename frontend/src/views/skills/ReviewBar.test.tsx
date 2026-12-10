@@ -675,4 +675,82 @@ describe("The decision bar", () => {
     for (const heading of headings) expect(document.querySelectorAll(`[id="${heading.id}"]`)).toHaveLength(1);
     expect(within(dialog).getByRole("region", { name: "Who can read this namespace" })).toBeVisible();
   });
+
+  const NO_OTHER_ADMIN =
+    "No other administrator of ns holds a grant, so this draft may have nobody to publish it. Grant the admin role to a second person; an administrator whose token carries the role can publish it now.";
+  const SIGN_IN_OFF =
+    "Nobody can publish this draft: the server runs without sign-in, so no caller is a person. Turn sign-in on.";
+  const historyReads = () => vi.mocked(getSkill).mock.calls.filter((call) => call[2]?.history).length;
+
+  // Fails if the sentence or the control is absent, or if the code takes Publish or Send
+  // back away: it reads grants only, and the server alone decides who publishes.
+  it("says no other administrator holds a grant and opens the members dialog", async () => {
+    reads(() => ({ ...DRAFT, no_publisher: "no_other_admin" }));
+    const user = userEvent.setup();
+    const { container } = render(<Skills />);
+    const decision = await bar();
+    expect(within(decision).getByText(NO_OTHER_ADMIN)).toBeVisible();
+    await waitFor(() => expect(live(publishButton(decision))).toBe(true));
+    expect(live(within(decision).getByRole("button", { name: "Send back" }))).toBe(true);
+    const members = within(decision).getByRole("button", { name: "Members…" });
+    expect(live(members)).toBe(true);
+    expect(await axeViolations(container)).toEqual([]);
+    await user.click(members);
+    // The dialog is loaded on first use, and that load and the accessibility scan can take
+    // longer than the defaults.
+    expect(await screen.findByRole("dialog", { name: /Members of ns/ }, { timeout: 10_000 })).toBeInTheDocument();
+  }, 20_000);
+
+  // Fails if a writer, who cannot grant a role, loses the control or finds it live, or is
+  // told nothing of why it does nothing.
+  it("keeps Members visible with its reason for a user who does not administer the namespace", async () => {
+    useStore.setState({
+      whoami: { ...person("alice", ["viewer"]), namespaces: ["ns"] },
+      myNamespaces: [grant("ns", "writer")],
+    });
+    reads(() => ({ ...DRAFT, no_publisher: "no_other_admin" }));
+    render(<Skills />);
+    const decision = await bar();
+    expect(within(decision).getByText(NO_OTHER_ADMIN)).toBeVisible();
+    const members = within(decision).getByRole("button", { name: "Members…" });
+    await waitFor(() => expect(members).toHaveAccessibleDescription("Only an administrator of ns grants roles."));
+    expect(live(members)).toBe(false);
+    await userEvent.click(members);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  // Fails if the line stays after a second administrator was granted in the dialog: the
+  // page must read the skill again when the dialog closes.
+  it("reads the skill again when the members dialog closes", async () => {
+    let code = "no_other_admin";
+    reads(() => ({ ...DRAFT, no_publisher: code }));
+    const user = userEvent.setup();
+    render(<Skills />);
+    await user.click(within(await bar()).getByRole("button", { name: "Members…" }));
+    const dialog = await screen.findByRole("dialog", { name: /Members of ns/ });
+    const before = historyReads();
+    // A second administrator holds a grant from here on.
+    code = "";
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(historyReads()).toBe(before + 1));
+    await waitFor(() => expect(screen.queryByText(NO_OTHER_ADMIN)).toBeNull());
+    const again = await bar();
+    expect(within(again).queryByRole("button", { name: "Members…" })).toBeNull();
+    await waitFor(() => expect(live(publishButton(again))).toBe(true));
+  });
+
+  // Fails if a server without sign-in prints its own line and the field's sentence both,
+  // or offers Members where no grant helps.
+  it("prints the sign-in sentence once", async () => {
+    useStore.setState({ whoami: { authenticated: false } });
+    reads(() => ({ ...DRAFT, no_publisher: "sign_in_off" }));
+    render(<Skills />);
+    const decision = await bar();
+    const publish = publishButton(decision);
+    expect(live(publish)).toBe(false);
+    if (publish) await waitFor(() => expect(publish).toHaveAccessibleDescription(SIGN_IN_OFF));
+    expect(decision.textContent?.split(SIGN_IN_OFF)).toHaveLength(2);
+    expect(decision.textContent).not.toContain("stay drafts");
+    expect(within(decision).queryByRole("button", { name: "Members…" })).toBeNull();
+  });
 });

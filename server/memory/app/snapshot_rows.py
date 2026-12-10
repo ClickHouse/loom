@@ -40,7 +40,10 @@ def persisted_columns() -> tuple[str, ...]:
 
 
 SNAPSHOT_COLUMNS: tuple[str, ...] = tuple(
-    c for c in persisted_columns() if c not in ("org", "namespace", "memory_id")
+    c
+    for c in persisted_columns()
+    # A restore receipt identifies a destination write, never a source snapshot field.
+    if c not in ("org", "namespace", "memory_id", "restore_mutation_id")
 )
 # Columns a snapshot selects as other than themselves: the usage counters a read serves
 # (a statement selecting them joins `usage_counters.usage_join`), and ids and JSON as text.

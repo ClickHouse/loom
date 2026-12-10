@@ -1,6 +1,6 @@
 """A caller that closes the connection before its body arrives is not an invalid request.
 
-Starlette raises `ClientDisconnect` from `request.json()` when the socket closes
+Starlette raises `ClientDisconnect` from `request.body()` when the socket closes
 mid-read. The ledger row for it carries its own code, so a burst of aborted hook
 requests reads as lost connections, not as a client sending bad JSON, and it is
 counted as the client's, not the server's, in the SLI classes.
@@ -24,7 +24,7 @@ async def test_a_disconnect_while_reading_the_body_is_not_validation_failed(monk
 
     emit = Mock()
     monkeypatch.setattr(http, "_emit_event", emit)
-    request = Mock(json=AsyncMock(side_effect=ClientDisconnect()))
+    request = Mock(body=AsyncMock(side_effect=ClientDisconnect()))
     with pytest.raises(HTTPException) as refused:
         await http._read_body(OPERATIONS_BY_NAME["memory.get"], request, "r", None)
     assert refused.value.detail["code"] == "CLIENT_DISCONNECTED"
@@ -38,7 +38,7 @@ async def test_a_body_that_is_not_json_is_still_validation_failed(monkeypatch) -
 
     emit = Mock()
     monkeypatch.setattr(http, "_emit_event", emit)
-    request = Mock(json=AsyncMock(side_effect=ValueError("bad json")))
+    request = Mock(body=AsyncMock(return_value=b"{bad json"))
     with pytest.raises(HTTPException) as refused:
         await http._read_body(OPERATIONS_BY_NAME["memory.get"], request, "r", None)
     assert refused.value.detail["code"] == "VALIDATION_FAILED"

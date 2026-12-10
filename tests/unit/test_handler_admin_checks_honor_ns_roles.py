@@ -71,7 +71,7 @@ class _FakeCH:
         self.inserts: list[Any] = []
 
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
-        if "loom.audit_log" in sql:
+        if "loom.audit_log" in sql or "loom.namespace_restore_progress" in sql:
             return None
         return self.existing
 

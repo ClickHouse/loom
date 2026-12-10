@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 226 tables + 5 views + 21 materialized views.
+-- Counts: 228 tables + 5 views + 21 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (226)
+-- Tables (228)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -4046,6 +4046,7 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `reminder_inbox` String DEFAULT '',
     `retention_changed_at` DateTime64(3) DEFAULT 0,
     `retention_lowered_at` DateTime64(3) DEFAULT 0,
+    `retention_lengthened_at` DateTime64(3) DEFAULT 0,
     `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
     `captured_conflict_confidence` Float64 DEFAULT 0.98,
     `restore_setup_id` String DEFAULT ''
@@ -4185,7 +4186,8 @@ CREATE TABLE IF NOT EXISTS loom.org_retention
     `retention_lowered_at` DateTime64(3),
     `updated_by` String,
     `updated_at` DateTime64(3),
-    `version` UInt64
+    `version` UInt64,
+    `retention_lengthened_at` DateTime64(3) DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY org
@@ -4520,6 +4522,25 @@ ORDER BY (org, namespace, kind, item_key, ts)
 TTL ts + toIntervalDay(190)
 SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
 
+-- loom.retention_backfills
+CREATE TABLE IF NOT EXISTS loom.retention_backfills
+(
+    `table_name` String,
+    `stamp` LowCardinality(String),
+    `started_at` DateTime64(3),
+    `finished_at` DateTime64(3),
+    `next_org` String,
+    `next_namespace` String,
+    `issued_tag` String,
+    `issued_at` DateTime64(3),
+    `issued_hi_org` String,
+    `issued_hi_namespace` String,
+    `updated_at` DateTime64(3)
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (table_name, stamp)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.retention_restamps
 CREATE TABLE IF NOT EXISTS loom.retention_restamps
 (
@@ -4529,10 +4550,32 @@ CREATE TABLE IF NOT EXISTS loom.retention_restamps
     `recalc_lowered_at` DateTime64(3),
     `recalc_issued_lowered_at` DateTime64(3),
     `recalc_issued_at` DateTime64(3),
-    `updated_at` DateTime64(3)
+    `updated_at` DateTime64(3),
+    `done_changed_at` DateTime64(3) DEFAULT 0,
+    `issued_changed_at` DateTime64(3) DEFAULT 0,
+    `issued_tag` String DEFAULT '',
+    `issued_at` DateTime64(3) DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (org, namespace, table_name)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.retention_tables
+CREATE TABLE IF NOT EXISTS loom.retention_tables
+(
+    `table_name` String,
+    `default_days` UInt16,
+    `default_lowered_at` DateTime64(3),
+    `recalc_lowered_at` DateTime64(3),
+    `recalc_issued_lowered_at` DateTime64(3),
+    `recalc_issued_at` DateTime64(3),
+    `daily_at` DateTime64(3),
+    `hold_at` DateTime64(3),
+    `fold_at` DateTime64(3),
+    `updated_at` DateTime64(3)
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY table_name
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.revoked_tokens

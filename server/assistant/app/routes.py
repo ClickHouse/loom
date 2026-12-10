@@ -30,7 +30,7 @@ from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth
 from server.auth.jwt import AuthInfo
-from server.core import fail_open, request_tail, request_work, shielded, tenant_slots
+from server.core import admission, fail_open, request_tail, request_work, shielded, tenant_slots
 from server.core.errors import (
     AuthInsufficientError,
     LoomServerError,
@@ -261,7 +261,7 @@ async def chat_completions(request: Request) -> Any:
         row.auth = auth
         runtime.refuse_org_wide(auth)  # before anything reads under the org
         try:
-            payload = await request.json()
+            payload = await admission.json_body(request)
         except ValueError as e:
             raise ValidationError("the body must be JSON") from e
         if not isinstance(payload, dict):

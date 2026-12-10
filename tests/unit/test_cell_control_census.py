@@ -129,7 +129,7 @@ GUARDED_WRITERS = {
         ("_configuration_commit", "INSERT INTO", "loom_router.audit"): 2,
         ("_configuration_commit", "UPDATE", "loom_router.cells"): 1,
         ("attach_begin.change_locked", "UPDATE", "loom_router.cells"): 1,
-        ("attach_place.change_locked", "INSERT INTO", "loom_router.placements"): 1,
+        ("_insert_placements", "INSERT INTO", "loom_router.placements"): 1,
         ("attach_place.change_locked", "UPDATE", "loom_router.cells"): 1,
         ("attach_place.change_locked", "INSERT INTO", "loom_router.audit"): 1,
         ("attach_enforced.change_locked", "UPDATE", "loom_router.cells"): 1,
@@ -210,6 +210,7 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/erasure/store/mutations.py": {
         ("run_mutation", "ALTER TABLE", "{table}"): 1,
+        ("submit_mutation", "ALTER TABLE", "{table}"): 1,
         ("run_lightweight_delete", "DELETE FROM", "{table}"): 1,
         ("run_keeper_delete", "ALTER TABLE", "{table}"): 1,
     },
@@ -217,6 +218,11 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/erasure/store/retention_recalc.py": {
         ("check_or_submit_recalculation", "ALTER TABLE", "{table}"): 1
     },
+    "server/erasure/store/retention_restamp.py": {("lightweight_update", "UPDATE", "{table}"): 1},
+    "server/erasure/workers/retention_backfill.py": {
+        ("backfill_step", "UPDATE", "{set_clause}"): 1
+    },
+    "server/erasure/workers/retention_restamp.py": {("_submit", "UPDATE", "{set_clause}"): 1},
     # The pre-copy's staging tables, its scope's own rows replaced in its transaction, and
     # an erasure's removal from the copy, each over a fixed list of the copy's tables.
     "server/cli/authority_mover.py": {
@@ -617,8 +623,13 @@ def function(path: str, name: str) -> ast.AST:
                 "_control_transaction(locked, seconds=CONTROL_MAX_S)",
                 "control_refusal(found, expected)",
                 "_configuration_commit(conn, found, current, pending, new, action, "
-                "registered=named, taken=taken)",
+                "registered=named)",
             ],
+        ),
+        (
+            "server/router/directory.py",
+            "attach_place",
+            ["_attach_change(cell_name, expected, change_locked, names=batch)"],
         ),
         *[
             (
@@ -629,7 +640,6 @@ def function(path: str, name: str) -> ast.AST:
             for name in (
                 "set_administration",
                 "attach_begin",
-                "attach_place",
                 "attach_enforced",
                 "attach_serving",
                 "remove",

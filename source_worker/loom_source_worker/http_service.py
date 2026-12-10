@@ -189,8 +189,8 @@ class _EnrollRoute:
 
 
 class _AuthorizeRoute:
-    """Start or finish a person's authorization. Everything it needs is inside the
-    signed grant, so the request has no body and no query string."""
+    """Start, finish or revoke a person's authorization. Everything it needs is inside
+    the signed grant, so the request has no body and no query string."""
 
     def __init__(self, service: AuthorizationService, operation: AuthorizationOperation) -> None:
         self.service = service
@@ -206,11 +206,16 @@ class _AuthorizeRoute:
             async with self.service.admitted(token, self.operation) as grant:
                 if self.operation == "authorize_start":
                     response = JSONResponse(self.service.start(grant), headers=_CACHE_HEADERS)
-                else:
+                elif self.operation == "authorize_finish":
                     # A finish runs to its answer, which the grant's expiry bounds, even
                     # when the caller has left: its code is spent either way.
                     answer = await self.service.finish(grant)
                     response = JSONResponse(answer, headers=_CACHE_HEADERS)
+                else:
+                    # A revocation runs to its answer too: Loom stopped reading before
+                    # it asked, and a caller that left asks again.
+                    revoked = await self.service.revoke(grant)
+                    response = JSONResponse(revoked, headers=_CACHE_HEADERS)
         except ReadFailure as error:
             response = _error(error.code, _STATUSES[error.code])
         except Exception:  # noqa: BLE001 — failure text can expose the code, the verifier or a token
@@ -224,7 +229,7 @@ def create_app(
     authorization: AuthorizationService | None = None,
 ) -> Starlette:
     """Serve the read routes, the enrollment route only with an enrollment key, and the
-    two authorization routes only when a profile carries an authorization block."""
+    three authorization routes only when a profile carries an authorization block."""
     routes = [
         Route("/v1/live", _ReadRoute(service, "live"), methods=["POST"], name="live"),
         Route(
@@ -242,6 +247,7 @@ def create_app(
         operations: tuple[tuple[str, AuthorizationOperation], ...] = (
             ("/v1/authorize/start", "authorize_start"),
             ("/v1/authorize/finish", "authorize_finish"),
+            ("/v1/authorize/revoke", "authorize_revoke"),
         )
         routes.extend(
             Route(path, _AuthorizeRoute(authorization, operation), methods=["POST"], name=operation)

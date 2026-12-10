@@ -427,6 +427,10 @@ class AuthSettings(BaseModel):
     # cells' own host labels, that only a platform admin's org.create may take; read by
     # the router. "" = the built-in list alone.
     org_reserved_names: Annotated[str, LIVE] = ""
+    # The parent host of org hosts (`orgs.example.com`): the router sends
+    # `<org>.orgs.example.com` to the cell the org is placed on, once that cell's
+    # fingerprint carries the same suffix; read by the router. "" = no org hosts.
+    org_host_suffix: str = ""
     # The router's directory, its own Postgres database (`loom router serve` and
     # `loom router migrate`); "" = none. Never a cell's memory authority database.
     router_pg_dsn: str = ""
@@ -735,6 +739,21 @@ class AuthSettings(BaseModel):
     # Global request-body cap, bytes, enforced by ASGI middleware before parsing
     # (413 PAYLOAD_TOO_LARGE). 0 disables the global cap; fixed cell administration caps remain.
     max_request_bytes: int = 32 * 1024 * 1024
+    # Requests in flight in one process that are not held calls or uploads; past it a
+    # request gets 429 SERVER_BUSY (server/core/admission.py). 0 = no limit.
+    max_in_flight_requests: Annotated[int, LIVE] = Field(default=512, ge=0)
+    # Held calls in flight: task.watch, assistant answers, knowledge.download and
+    # task.pull / task.updates long-polls; a long-poll past it waits as a request. 0 = no
+    # limit.
+    max_in_flight_held: Annotated[int, LIVE] = Field(default=1024, ge=0)
+    # Bytes of JSON request bodies in memory at once, counted at their parsed size; one
+    # body that needs more gets 413. 0 = no limit.
+    max_in_flight_body_bytes: Annotated[int, LIVE] = Field(default=192 * 1024 * 1024, ge=0)
+    # Bytes of knowledge.upload bodies in memory at once, counted at their peak, 5x their
+    # size. 0 = one knowledge_upload_max_bytes file's peak.
+    max_in_flight_upload_bytes: Annotated[int, LIVE] = Field(default=0, ge=0)
+    # knowledge.upload calls reading or storing their body at once; 0 = no limit.
+    max_in_flight_uploads: Annotated[int, LIVE] = Field(default=4, ge=0)
     # Strict-Transport-Security max-age, seconds; browsers ignore it over plain HTTP.
     # 0 sends no header.
     hsts_max_age_seconds: int = Field(default=31_536_000, ge=0)
@@ -958,6 +977,10 @@ class ClickHouseSettings(BaseModel):
     # a codes-first scan plus full-precision rescore. A replica that rejects
     # the setting (code 115) drops the fragment and retries.
     vector_search_quantized_codes: bool = True
+    # Refuse a `loom migrate` run, and so the boot migration, while new vector tables
+    # would be created plain: a plain table is coded only by a rebuild with every writer
+    # stopped. Off, they are created plain where the Quantized codec cannot be on.
+    vector_codec_required: bool = False
     # Over-fetch for the codes-first read: stage 1 keeps LIMIT × this by code
     # distance, stage 2 rescores. Only read when the codes setting is sent.
     vector_search_quantized_fetch_multiplier: float = 3.0
@@ -3276,6 +3299,15 @@ class MemorySettings(BaseModel):
     # Seconds between code calibration passes.
     code_calibration_interval_seconds: int = 3600
 
+    # Rows of loom.memory one step of a repair walk reads: the embedding worker's orphan
+    # scan and the entity extractor's backlog read walk every org's memories in slices of
+    # this many rows of the sort key, one slice a pass.
+    repair_slice_rows: Annotated[int, LIVE] = Field(default=50_000, ge=1)
+    # Seconds from the start of one repair walk to the start of the next. A walk over a
+    # small table ends within a few passes and the next waits out the rest; a longer walk
+    # starts the next at once. 0 = at once.
+    repair_walk_interval_seconds: Annotated[int, LIVE] = Field(default=1800, ge=0)
+
     # Seconds between the entity extractor's mirror divergence heal, a
     # FINAL-to-FINAL join of loom.memory and loom.memory_embeddings (343 GB/day
     # if run every pass). Divergence arrives a few rows a day.
@@ -3425,18 +3457,9 @@ class MemorySettings(BaseModel):
     entity_extract_interval_seconds: int = 60
     # Sleep after an entity extraction pass that found no unentitied row.
     entity_extract_idle_interval_seconds: int = 300
-    # Seconds between entity extraction's full candidate scans (without the value column);
-    # other passes scan only `entity_extract_recent_seconds`. 0 = full scan every pass.
-    entity_extract_full_scan_seconds: int = 1800
-    # Window, seconds, of recent memories each pass scans for untagged rows.
+    # Window, seconds, of recent memories each pass reads for untagged rows; older ones
+    # are found by the walk over every memory (`repair_slice_rows`). 0 = no windowed read.
     entity_extract_recent_seconds: int = 7200
-    # Keys the full scan queues for the passes in between (refilled early when
-    # the queue runs dry).
-    entity_extract_full_scan_keys: int = 5000
-    # Backlog keys per namespace in one refill, oldest first, round-robin
-    # across namespaces so one cannot starve the rest. 0 = org-wide newest
-    # first.
-    entity_extract_backlog_per_namespace: int = 500
 
     # ---- dedup and expiry ----
     # Bulk-path exact dedup. "session" = a byte-identical value is skipped only
@@ -5832,19 +5855,12 @@ class ProviderSettings(ModelSettings):
     # Sleep after an idle embedding recovery pass (nothing to embed);
     # `embedding_worker_interval_seconds` resumes once a pass writes a row.
     embedding_worker_idle_interval_seconds: int = 30
-    # Seconds between orphan reconciliation's full memory × embedding anti-joins; other
-    # passes check only memories of the last `embedding_worker_orphan_recent_seconds`.
-    # 0 = full join every pass. The full join queues only a key with no live embedding
-    # row. A key that holds a vector of other text is queued by the other passes alone:
-    # at 0 it keeps that vector until it is written again or `memory.reindex` runs with
-    # `force`.
-    embedding_worker_orphan_full_scan_seconds: int = 1800
-    # Age window, seconds, of the memories a non-full orphan pass checks. A memory is an
-    # orphan only once older than `orphan_vector_reconcile_grace_seconds`: keep the
-    # window wider, or these passes find nothing. The full scan then queues a key with no
-    # live embedding row, and a key that holds a vector of other text, which these passes
-    # alone queue, keeps it until it is written again or `memory.reindex` runs with
-    # `force`. 0 = full join every pass, with the same result.
+    # Age window, seconds, of the memories each orphan pass checks, by the hash of their
+    # text; older ones are found by the walk over every memory (`repair_slice_rows`),
+    # which queues a key with no live embedding row only: a key that holds a vector of
+    # other text keeps it until it is written again or `memory.reindex` runs with `force`.
+    # A memory is an orphan only once older than `orphan_vector_reconcile_grace_seconds`:
+    # keep the window wider, or this read finds nothing. 0 = no windowed read.
     embedding_worker_orphan_recent_seconds: int = 900
     # The table the LLM response cache reads and writes; an isolated server whose boot
     # migrations are off points this at its own scratch mirror.
@@ -6152,13 +6168,36 @@ class StorageSettings(BaseModel):
     # this timer as metadata changes (materialize_ttl_after_modify = 0). A manual
     # MATERIALIZE TTL recalculates each part's recorded expiry
     # (materialize_ttl_recalculate_only = 1), and rows past it leave at the next TTL merge.
-    # Also runs the retention_recalc worker.
+    # Also runs the retention_recalc, retention_restamp and retention_backfill workers.
     retention_reconcile_enabled: bool = True
-    # Seconds between TTL re-apply passes, and between retention_recalc passes.
+    # Seconds between TTL re-apply passes, and between the passes of those workers.
     retention_reconcile_interval_seconds: int = 300
     # Seconds a writer keeps a namespace's and its org's retention for the stamps it
     # writes on each row; a change reaches new rows within this time.
     namespace_retention_cache_ttl_s: Annotated[int, LIVE] = Field(default=60, ge=1, le=300)
+    # Seconds between the daily restamp runs of one table, which write a retention
+    # change onto the rows written before it.
+    retention_restamp_interval_s: Annotated[int, LIVE] = Field(default=86_400, ge=3_600)
+    # Statements one restamp run of a table sends; past them its changes wait for the
+    # next run.
+    retention_restamp_statements_per_run: Annotated[int, LIVE] = Field(default=50, ge=1, le=500)
+    # Namespaces (an org's default counts as one) of one org a daily restamp run takes,
+    # so one org's backlog delays only itself.
+    retention_restamp_pairs_per_org: Annotated[int, LIVE] = Field(default=10_000, ge=1)
+    # Seconds between the restamp runs of a table restamped by rewriting its parts
+    # (memory_embeddings and chunks, or every table without lightweight updates); one
+    # such run does the daily and the hold work together.
+    retention_restamp_rewrite_interval_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
+    # Seconds between the hold restamps of a table, which restamp the namespaces whose
+    # retention was lengthened and empty its hold list. One starts early, never within
+    # an hour of the last, once the list is half full or an org reaches its share.
+    retention_hold_restamp_interval_s: Annotated[int, LIVE] = Field(default=21_600, ge=3_600)
+    # Lengthened namespaces of one org a table's hold list carries at once; a
+    # lengthening past it answers 503 with a Retry-After until the next hold restamp.
+    retention_hold_pairs_per_org: Annotated[int, LIVE] = Field(default=500, ge=1, le=2_000)
+    # Seconds a lightweight update's patch part may stay unfolded before the restamp
+    # worker recalculates its partition, which folds it into the parts.
+    retention_patch_fold_age_s: Annotated[int, LIVE] = Field(default=604_800, ge=86_400)
 
     # Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by
     # server/storage/retention_overrides.py: a tiering_*_warm_days setting moves a table's
@@ -6376,6 +6415,17 @@ class StorageSettings(BaseModel):
         if v == 1:
             raise ValueError("LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE must be 0 or at least 2")
         return v
+
+
+def retention_cache_cap_s() -> int:
+    """The longest a writer may keep a retention stamp it read: the upper bound of
+    `namespace_retention_cache_ttl_s`, whatever its value now. A restamp's eligibility
+    delay counts on it."""
+    from annotated_types import Le
+
+    field = StorageSettings.model_fields["namespace_retention_cache_ttl_s"]
+    bound: Any = next(m.le for m in field.metadata if isinstance(m, Le))
+    return int(bound)
 
 
 # ===== Task ===================================================================
@@ -6939,10 +6989,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "cost.budget_status": 120,
     "cost.record_turns": 150,
     "cost.summary": 200,
-    # Up to twenty-one reads, and one more for each further slice of a list of ids or
+    # Up to twenty-four reads, and one more for each further slice of a list of ids or
     # keys. Side by side: the three proposal counts; a GROUP BY over the namespace's
     # usage totals and one over its failed runs with the rows they name; the stale links
-    # and a tag read over the namespace's rows; a GROUP BY over the served days of the
+    # and a tag read over the namespace's rows, beside the namespace-wide facts that cite
+    # a document, then the documents their stored citations name and the heads of those
+    # documents; a GROUP BY over the served days of the
     # last 7 days beside one over the namespace's memory receipts of those days, refused
     # past 4,000,000 rows or 1 second, then the rows under the keys it returned, which
     # of the ids are not pinned and the served days of the facts listed for their
@@ -7161,6 +7213,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # A few reads, then up to 5 s once for the namespace's lease and one insert.
     "knowledge.source.worker_assign": 1000,
     "knowledge.source.worker_approve": 400,
+    # One transaction of up to 32 locked revocations, then the worker loop, which ends
+    # after 10 s at most and far sooner on a worker that answers.
+    "knowledge.source.worker_disconnect": 5000,
     "knowledge.source.worker_enroll": 5000,
     # The caller checks and the owner's standing, then one transaction: three locked reads,
     # the link read and one write.
@@ -7430,7 +7485,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.list": 200,
     "org.update": 300,
     "org.model_calls": 50,
+    "org.retention": 50,
     "org.set_model_calls": 100,
+    # The backfill markers, the live builds, a claim on the org's row, its read and
+    # insert, and on a change the hold lists and the restamp estimate's reads.
+    "org.set_retention": 400,
     "policy.check": 500,
     "policy.decisions": 300,
     "policy.delete": 400,

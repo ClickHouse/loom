@@ -174,6 +174,11 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Store:
     monkeypatch.setattr(lifecycle, "_default_client", lambda: object())
     monkeypatch.setattr(conflicts_repo, "count_review", count)
 
+    async def backlog(*_: Any, **__: Any) -> dict[str, dict[str, int]]:
+        return {}
+
+    monkeypatch.setattr(conflicts_repo, "count_conflict_backlog", backlog)
+
     async def no_live_pair(*_: Any, **__: Any) -> dict[tuple[str, str], tuple[str, str]]:
         return {}
 

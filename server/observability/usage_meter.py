@@ -211,9 +211,9 @@ def unlanded_s() -> float:
 
 
 def _process() -> str:
-    from server.core.instances import instance_id
+    from server.core.instances import process_id
 
-    return str(uuid.UUID(instance_id()))
+    return str(uuid.UUID(process_id()))
 
 
 async def flush(ch: Any = None) -> bool:

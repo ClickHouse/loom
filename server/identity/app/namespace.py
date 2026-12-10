@@ -10,7 +10,10 @@ in server/identity/api/ops_namespace.py.
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -18,7 +21,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
-from server.auth.grant_claims import account_change
+from server.auth.grant_claims import account_change, retention_clauses_change
 from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
 from server.core import grant_cache
 from server.core.ch import CHClient, get_client
@@ -66,6 +69,8 @@ from server.operations.base import Role, grant_rank
 if TYPE_CHECKING:
     from server.auth.jwt import AuthInfo
 
+log = logging.getLogger(__name__)
+
 
 def resolve_subject(input_subject: str | None = None) -> str:
     """Return the caller's identity for a self-service op.
@@ -108,20 +113,24 @@ async def _is_admin(auth: AuthInfo | None, org: str, namespace: str, caller: str
 
 
 async def insert_admin_grant(ch: CHClient, org: str, namespace: str, subject: str) -> None:
-    """Insert an admin grant row for `subject` on `(org, namespace)`.
+    """Insert the admin grant of the namespace `subject` created, or restored a snapshot
+    into, on `(org, namespace)`: for `subject`, or a delegated token's creator
+    (`registration.admin_grantee`), granted by that grantee, as `grant_self_admin` does. A
+    restore into a namespace that exists writes it again.
 
     Idempotent — re-inserting replaces the prior row on RMT merge.
     """
     now = datetime.now(UTC).replace(tzinfo=None)
+    grantee = registration.admin_grantee(namespace, subject)
     await grants_repo.insert_rows(
         [
             {
                 "org": org,
                 "namespace": namespace,
-                "subject": subject,
+                "subject": grantee,
                 "role": "admin",
                 "granted_at": now,
-                "granted_by": subject,
+                "granted_by": grantee,
                 "revoked_at": None,
                 "version": time.time_ns(),
             }
@@ -136,6 +145,7 @@ def registry_row(
     now: datetime,
     *,
     retention_lowered: bool = False,
+    retention_lengthened: bool = False,
 ) -> dict[str, Any]:
     """The loom.namespaces row `namespace.register` writes for `input`.
 
@@ -238,7 +248,7 @@ def registry_row(
         "conflict_threshold": _sent_or_stored(input, existing, "conflict_threshold"),
         "retention_days": _set_or_stored(input.retention_days, existing, "retention_days", 0),
         "warm_days": _set_or_stored(input.warm_days, existing, "warm_days", 0),
-        **_retention_change(input, existing, now, retention_lowered),
+        **_retention_change(input, existing, now, retention_lowered, retention_lengthened),
         "requires_approval": _set_or_stored(
             input.requires_approval, existing, "requires_approval", False
         ),
@@ -291,11 +301,13 @@ def _retention_change(
     existing: dict[str, Any] | None,
     now: datetime,
     retention_lowered: bool,
+    retention_lengthened: bool = False,
 ) -> dict[str, Any]:
     """When the namespace's own retention or tiering last changed, and when a change last
-    shortened what its rows keep (`retention_lowered`, which the caller judges): the
-    `retention_recalc` worker follows a lowering. Carried forward when the call changes
-    neither."""
+    shortened (`retention_lowered`) or lengthened (`retention_lengthened`) what its rows
+    keep, both judged by the caller: the `retention_recalc` worker follows a lowering,
+    and the TTL clauses hold a lengthening until its restamp. Carried forward when the
+    call changes neither."""
     old = existing or {}
     before = (int(old.get("retention_days") or 0), int(old.get("warm_days") or 0))
     after = (
@@ -304,11 +316,18 @@ def _retention_change(
     )
     changed = old.get("retention_changed_at") or EPOCH
     lowered_at = old.get("retention_lowered_at") or EPOCH
+    lengthened_at = old.get("retention_lengthened_at") or EPOCH
     if after != before:
         changed = now
         if retention_lowered:
             lowered_at = now
-    return {"retention_changed_at": changed, "retention_lowered_at": lowered_at}
+        if retention_lengthened:
+            lengthened_at = now
+    return {
+        "retention_changed_at": changed,
+        "retention_lowered_at": lowered_at,
+        "retention_lengthened_at": lengthened_at,
+    }
 
 
 def _set_or_stored(value: Any, existing: dict[str, Any] | None, column: str, fresh: Any) -> Any:
@@ -490,19 +509,68 @@ async def _refuse_warm_days_without_a_volume(input: NamespaceRegisterInput, ch: 
         )
 
 
-async def _shortens_retention(
+async def _judge_retention(
     input: NamespaceRegisterInput, existing: dict[str, Any] | None, ch: Any
-) -> bool:
-    """Whether the call's `retention_days` shortens what the namespace's rows keep on
-    some table, which depends on its org's default."""
+) -> tuple[bool, bool]:
+    """Whether the call's `retention_days` shortens, and whether it lengthens, what the
+    namespace's rows keep on some table, which depends on its org's default."""
     old_days = int((existing or {}).get("retention_days") or 0)
     if input.retention_days in (None, old_days):
-        return False
+        return False, False
     from server.settings import settings
-    from server.storage.retention_overrides import lowers_retention
+    from server.storage.retention_overrides import lengthens_retention, lowers_retention
 
-    org_days = (await retention_repo.org_days([input.org], ch=ch)).get(input.org, 0)
-    return lowers_retention(settings, old_days, int(input.retention_days), org_days)
+    new_days = int(input.retention_days)
+    try:
+        org_days = (await retention_repo.org_days([input.org], ch=ch)).get(input.org, 0)
+    except (ClickHouseError, OSError) as e:
+        raise BackendUnavailableError("the retention state could not be read") from e
+    return (
+        lowers_retention(settings, old_days, new_days, org_days),
+        lengthens_retention(settings, old_days, new_days, org_days),
+    )
+
+
+@asynccontextmanager
+async def _retention_admitted(
+    row: dict[str, Any], existing: dict[str, Any] | None, lengthens: bool, ch: Any
+) -> AsyncIterator[None]:
+    """Hold the write of `row` under the retention admission its change needs. Under the
+    Postgres authority a lengthening must fit the hold lists; on a ClickHouse-only
+    deployment a new or changed value of the namespace's own must keep every TTL under
+    `max_query_size`. Neither checks a change that only shrinks the clauses."""
+    from server.storage import retention_admission, retention_state
+
+    stamped = retention_state.stamped_clauses()
+    old = existing or {}
+    grows = any(row[c] and row[c] != int(old.get(c) or 0) for c in ("retention_days", "warm_days"))
+    if not (lengthens if stamped else grows):
+        yield
+        return
+    org, namespace = row["org"], row["namespace"]
+    async with retention_clauses_change():
+        try:
+            if stamped:
+                await retention_admission.admit(ch, org, namespace)
+            else:
+                await retention_admission.admit_named(
+                    ch, org, namespace, int(row["retention_days"]), int(row["warm_days"])
+                )
+        except (ClickHouseError, OSError) as e:
+            raise BackendUnavailableError("the retention state could not be read") from e
+        yield
+
+
+async def _applies_by(ch: Any, org: str, lowers: bool, lengthens: bool) -> datetime | None:
+    """The estimate `retention_applies_by` answers; None when it cannot be read, since
+    the change itself is written."""
+    from server.storage import retention_admission
+
+    try:
+        return await retention_admission.applies_by(ch, org, lowers=lowers, lengthens=lengthens)
+    except (ClickHouseError, OSError):
+        log.warning("namespace.register: the retention estimate for %s could not be read", org)
+        return None
 
 
 async def _refuse_capture_policy_change(input: NamespaceRegisterInput, ch: Any) -> None:
@@ -533,9 +601,10 @@ async def handle_namespace_register(
     caller = resolve_subject()
     refuse_unwritable_name(input.namespace)
 
-    # Create-or-update. Fresh row ⇒ caller becomes admin; existing row ⇒
-    # only an admin may update it. The whole stored row is read, so every setting the
-    # call omits (and the login fields the form never carries) is written forward.
+    # Create-or-update. Fresh row ⇒ caller (a delegated token: its creator) becomes
+    # admin; existing row ⇒ only an admin may update it. The whole stored row is read, so
+    # every setting the call omits (and the login fields the form never carries) is
+    # written forward.
     # Held from the read to the write: a release or a password set rewrites the row too.
     async with account_change(input.org, input.namespace):
         existing = await namespaces_repo.fetch_row(input.org, input.namespace, ch=ch)
@@ -561,13 +630,16 @@ async def handle_namespace_register(
         await _refuse_foreign_inboxes(input)
         await _refuse_warm_days_without_a_volume(input, ch)
         now = naive_utc_now_seconds()
-        shortens = await _shortens_retention(input, existing, ch)
-        row = registry_row(input, existing, now, retention_lowered=shortens)
+        lowers, lengthens = await _judge_retention(input, existing, ch)
+        row = registry_row(
+            input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
+        )
         if row["default_conflict_policy"] != "manual_review":
             await _refuse_capture_policy_change(input, ch)
         refuse_curator_mode(row)
-        with identity_write(input.org):
-            await ch.insert("loom.namespaces", [row])
+        async with _retention_admitted(row, existing, lengthens, ch):
+            with identity_write(input.org):
+                await ch.insert("loom.namespaces", [row])
     retention_stamp.forget(input.org, input.namespace)
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(input.org)
@@ -635,6 +707,7 @@ async def handle_namespace_register(
         namespace=input.namespace,
         updated_at=now,
         visibility=row["visibility"],
+        retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
     )
 
 
@@ -928,6 +1001,24 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     return out
 
 
+def _delegated_role(
+    auth: Any, org: str, namespace: str, *, creator_role: str, own_role: str, restricted: bool
+) -> str:
+    """A delegated token's `my_role`: the role its gate admits it at, from its creator's
+    active role and its own (`authz.delegated_role`); "" for none."""
+    from server.auth.authz import delegated_role, grant_role
+
+    role = delegated_role(
+        auth,
+        org,
+        namespace,
+        creator=grant_role(creator_role),
+        own=grant_role(own_role),
+        restricted=restricted,
+    )
+    return "" if role is None else role.name.lower()
+
+
 async def _restricted_names(org: str) -> set[str] | None:
     """Every namespace of `org` restricted by its directory row or its repository
     config; None when the directory cannot be read."""
@@ -940,16 +1031,15 @@ async def _restricted_names(org: str) -> set[str] | None:
     return names | directory().restricted_code_namespaces(org)
 
 
-def _guide_shown(
-    row: dict[str, Any], standing: tuple[_Standing, str], hidden: set[str] | None
-) -> bool:
+def _guide_shown(row: dict[str, Any], role: str, hidden: set[str] | None) -> bool:
     """Whether a directory row shows its guide's summary: a public row's to the
-    org, a private code row's (listed to everyone) to its members, and never a
+    org, a private code row's (listed to everyone) to a caller listed with a role
+    there (`my_role`, a delegated token's as its gate admits it), and never a
     restricted row's, whose reads take a token naming it. Unknown restrictions
     (`hidden` None) show none."""
     if hidden is None or str(row["namespace"]) in hidden:
         return False
-    return row.get("visibility") == "public" or standing[0] == "member"
+    return row.get("visibility") == "public" or bool(role)
 
 
 # `join_policy.effective_join_policy` resolving to approval: the word itself, or `inherit` on a
@@ -969,15 +1059,16 @@ async def handle_namespace_browse(
     Discoverable rows are `visibility = public` plus every standard code namespace (a code
     index is joined, not inherited, so it must be findable even where an operator left the
     row private). A `closed` row is listed only with `include_closed`, and then only to a
-    caller with a grant or request there (a delegated token's creator), a flat admin or a
-    caller with auth off, as `code.repos` lists one by the creator's rows; a restricted
+    caller with a grant or request there (a delegated token's own or its creator's), a flat
+    admin or a caller with auth off, as `code.repos` lists one; a restricted
     namespace (by its directory row or its repository config) is not listed (its existence
     is part of what is kept), except a restricted repository (a `code` directory row) whose
     rule resolves to approval, which a person may find and ask for. Each row carries the
-    resolved join policy and the caller's standing on it (a delegated token's creator's), so
-    a client can render Join / Request / Pending without a second call. Member counts come
-    from a LEFT JOIN against `namespace_grants FINAL`, so an empty namespace shows `0`
-    rather than omitting the row.
+    resolved join policy and the caller's standing on it, so a client can render Join /
+    Request / Pending without a second call: for a delegated token, its own grant or request,
+    which its leave or withdraw ends, and the role its gate admits (`authz.delegated_role`),
+    as `code.repos` reports them. Member counts come from a LEFT JOIN against
+    `namespace_grants FINAL`, so an empty namespace shows `0` rather than omitting the row.
     """
     where = [
         "n.org = {org:String}",
@@ -1005,11 +1096,16 @@ async def handle_namespace_browse(
     from server.code.domain.index.repos import RegistryUnread, derived_once, repo_for_namespace
 
     auth = current_auth()
-    # A member under any spelling, and a delegated token as its creator. `code.repos` also
-    # reads a delegated token's own rows, for its standing and to list an entry by them;
-    # this does not.
-    who = (auth.creator if auth is not None else "") or resolve_subject(None)
-    mine: dict[str, tuple[_Standing, str]] = await _my_standing(input.org, who) if who else {}
+    # A member under any spelling. A delegated token's gate reads its creator's rows, and
+    # its leave or withdraw its own, so both are read.
+    creator = auth.creator if auth is not None else ""
+    who = creator or resolve_subject(None)
+    if creator and auth is not None and auth.subject != creator:
+        gate_standing, own_standing = await asyncio.gather(
+            _my_standing(input.org, creator), _my_standing(input.org, auth.subject)
+        )
+    else:
+        gate_standing = own_standing = await _my_standing(input.org, who) if who else {}
     # To a caller with no grant or request there, `namespace.join` answers a closed row as
     # an absent name, so it is kept in SQL, before the LIMIT, as a restricted one is: a
     # page's length must not tell one is there either. A flat admin sees them all (adopt),
@@ -1018,7 +1114,9 @@ async def handle_namespace_browse(
         where.append(
             "(toString(n.join_policy) != 'closed' OR n.namespace IN {closed_shown:Array(String)})"
         )
-        params["closed_shown"] = sorted(mine) if input.include_closed else []
+        params["closed_shown"] = (
+            sorted(set(gate_standing) | set(own_standing)) if input.include_closed else []
+        )
     # the restricted names, then each code row is asked for its entry
     with derived_once():
         hidden = await _restricted_names(input.org)
@@ -1074,13 +1172,30 @@ async def handle_namespace_browse(
         out: list[_BrowseEntry] = []
         for r in rows:
             policy = _jp.effective_join_policy(r)
-            standing: tuple[_Standing, str] = mine.get(r["namespace"], ("none", ""))
+            standing: tuple[_Standing, str] = gate_standing.get(r["namespace"], ("none", ""))
+            status, own_role = own_standing.get(r["namespace"], ("none", ""))
+            role = standing[1]
+            # With the restrictions unread, the gate refuses every namespace but a repository
+            # its config restricts: none is listed with a role, understated, never overstated.
+            if creator:
+                role = (
+                    ""
+                    if hidden is None
+                    else _delegated_role(
+                        auth,
+                        input.org,
+                        r["namespace"],
+                        creator_role=standing[1],
+                        own_role=own_role,
+                        restricted=r["namespace"] in hidden,
+                    )
+                )
             is_code = str(r.get("kind") or "memory") == "code"
             try:  # a label: none until the registry is read and skipped entries are known
                 cfg = repo_for_namespace(input.org, r["namespace"]) if is_code else None
             except RegistryUnread:
                 cfg = None
-            guide = guides.get(r["namespace"]) if _guide_shown(r, standing, hidden) else None
+            guide = guides.get(r["namespace"]) if _guide_shown(r, role, hidden) else None
             out.append(
                 _BrowseEntry(
                     kind=str(r.get("kind") or "memory"),
@@ -1092,8 +1207,8 @@ async def handle_namespace_browse(
                     created_at=r["created_at"],
                     join_policy=policy,
                     visibility=str(r.get("visibility") or "public"),
-                    my_status=standing[0],
-                    my_role=standing[1],
+                    my_status=status,
+                    my_role=role,
                     repo=str(getattr(cfg, "repo", "") or ""),
                     branch=str(getattr(cfg, "git_branch", "") or ""),
                     guide_revision=int(guide["revision"]) if guide else 0,

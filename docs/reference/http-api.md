@@ -208,7 +208,11 @@ curl -sX POST "$LOOM/v1/memory.set" \
   [The consumer tag](http-api.md#the-consumer-tag).
 - **Body size.** A body above `LOOM_MAX_REQUEST_BYTES` (32 MiB by default) is
   refused with `413 PAYLOAD_TOO_LARGE` before it is parsed
-  (`server/transport/body_limit.py`).
+  (`server/transport/body_limit.py`). A JSON body also reserves its parsed size from the
+  process's body pool before it is parsed, which a body of many small values can make
+  several times its length; one that needs more than the whole pool is refused with the
+  same 413, and one the pool cannot take now gets 429 `SERVER_BUSY`
+  ([process admission](../architecture/failure-and-recovery.md#process-admission)).
 
 Discover field names from `/v1/api/openapi.json`, or once at start-up from
 `ops.capabilities` (`request_fields[op]`), rather than hard-coding them.

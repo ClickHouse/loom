@@ -808,20 +808,61 @@ their accounts and links in every namespace, and one of the owner removes the re
 ## Command line
 
 `loom knowledge source worker-profiles`, `worker-approve`, `worker-accounts`,
-`worker-enroll`, `worker-link`, `worker-unlink`, `worker-preview` and `worker-register`
-call these eight operations on a running server with the CLI's token, as an SDK caller does
-([CLI reference](../reference/cli.md)). Each prints the answer as JSON and exits 1 when
-its `status` is not `ok`. The preview and the registration read the selection from a
-JSON file (`--selection-file`), and the registration reads the fingerprint and evidence
-from the preview's saved answer (`--preview-file`). Both take `--replaces <source id>` to
-replace the selection of the caller's own source; the answer stays JSON on stdout, and
-stderr adds the preview's counts ("Adds 2, removes 1, keeps 3; 1 stored copies will be
+`worker-enroll`, `worker-link`, `worker-unlink`, `worker-disconnect`, `worker-preview`
+and `worker-register` call these nine operations on a running server with the CLI's
+token, as an SDK caller does ([CLI reference](../reference/cli.md)). Each prints the
+answer as JSON and exits 1 when its `status` is not `ok`. `worker-disconnect --namespace
+<ns> --worker-id <id> --profile-digest <digest>` prints one sentence for its `credential`
+word instead, one more when sources that read through the account keep stored copies,
+and also exits 1 for `pending`, so a script runs it again. `loom knowledge source live
+--name <source> --resource <id>` calls `knowledge.source.live` and prints the document in
+words: its status, title and link, an empty line and the text; `--json` prints the
+answer. It writes nothing to disk.
+
+The server answers these operations only to a call that declares session protection. A
+command declares when its standard output is a terminal and it does not run as a workload
+agent (`LOOM_CLIENT_ID` with a workload token): a person reads the output and the process
+ends with nothing left to send. A host that sets `LOOM_SESSION_PROTECTION` decides
+instead: `v1` declares, whatever the output is, and any other non-empty value does not.
+Piped or redirected output does not declare, whatever standard error and standard input
+are. A call that did not declare and is answered `denied` or `unavailable` says so on
+stderr after its status line: "This call declared no session protection (its output is
+not a terminal, it runs as a workload agent, or LOOM_SESSION_PROTECTION holds another
+value). A host that enforces session protection sets LOOM_SESSION_PROTECTION=v1." An
+answer printed in words that carries the server's `mirrored: true` is followed on stderr by
+"This answer holds text from a private source."; JSON output carries the field.
+
+The preview and the registration take the selection as repeated `--resource <id>` flags,
+in the order given, or as a JSON file (`--selection-file`), one of the two. Preview and
+registration are two commands with no redirect between them, since redirected output does
+not declare:
+
+```bash
+loom knowledge source worker-preview --namespace docs --name handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode live --resource <id> --save preview.json
+loom knowledge source worker-register --namespace docs --name handbook \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode live --resource <id> --preview-file preview.json
+```
+
+`--save <file>` writes an `ok` preview's answer to a new file with mode 0600 and prints a
+summary: `status`, `selected`, `reader_policy`, `stores_copy`, `disclosure`, `expires_at`
+as a time and `saved`. The fingerprint and the evidence stay in the file, which holds no
+source text. A path that exists, `-` or a directory that does not exist is refused before
+any request (exit 2), and a file that appeared meanwhile is kept (exit 1): a saved preview
+is never replaced, because its evidence expires and a newer file under the same name would
+hide which preview a registration used. Any other status writes nothing, and a write that
+fails leaves no file (exit 1), so the same path can be given again. The registration reads
+the fingerprint and evidence from that file (`--preview-file`).
+
+Both take `--replaces <source id>` to replace the selection of the caller's own source;
+the answer is printed or saved as without it, and stderr adds the preview's counts
+("Adds 2, removes 1, keeps 3; 1 stored copies will be
 removed.", and for a team source "Members who linked this source must link it again."), the
 registration's sentence for its `copies` word, and for a refusal why: `denied` says that
 only the selection changes, and `name_taken` that the server that answered does not replace
-selections. The CLI sends no session protection
-declaration, so the server answers these commands `denied`, as it answers any caller
-that does not declare one.
+selections.
 
 ## Worker account stores
 
@@ -830,6 +871,45 @@ challenges and team reader links. Each row holds scoped identity, provenance, op
 bindings, generations and, for a challenge, its expiry; none holds a credential or an
 upstream endpoint. Issuing a challenge removes its connection's consumed and expired
 ones. Account revocation keeps its generation fence until erasure.
+
+A member ends their own accounts on one profile of a collection with
+`knowledge.source.worker_disconnect`, which names the worker and the profile digest and
+no connection or person: the accounts are read by the caller's own verified subject, so
+an earlier connection of the same person is reached too. The disconnect has two halves
+that fail apart, and Loom's comes first:
+
+- **What Loom writes.** In one authority transaction that holds the namespace's document
+  lock shared, each active account is locked, read again and revoked at the generation
+  that read found, with the caller's agent, session, actor and source class. From that
+  commit no live read, frame delivery or link check uses the account, whatever the
+  worker does. One call takes 32 accounts, active ones first. A collection an unfinished
+  erasure may reach answers `denied`: the erasure removes the accounts itself.
+- **What the worker deletes.** After the commit, and on no Postgres connection, Loom
+  sends the worker one `authorize_revoke` grant for each account found, active or
+  already revoked, all within 10 seconds. For a connection the person authorized, the
+  worker marks its binding record revoked and then deletes every version of its token
+  record ([credentials](mcp-source-worker.md#credentials)).
+- **What is kept.** A record an operator wrote is not deleted. No stored copy is deleted
+  and no source is retired. A live source that read through the account refuses its next
+  read. A source that keeps copies stops serving them at once, since the mirror read
+  gate needs the owner's account current, and its sync turns read and confirm nothing
+  ([stored copies and refresh](#stored-copies-and-refresh)); the registration and the
+  copies stay until the source is retired or its registration ends. A person who
+  connects again gets a new connection.
+
+The answer's `credential` is one word for every account found: `deleted` when the worker
+confirmed each deletion; `kept` when a credential is an operator's record, the profile
+takes no person's authorization, or the routes file no longer names the worker or the
+profile (logged as `worker_credential_unreached` with the worker's id), so the operator
+removes it; `pending` when the worker did not confirm every account in time or an active
+account is left past the call's 32, so the caller calls again; `none` when the caller has
+no account there, which changes nothing. `copies` is `kept` when an active source of the
+collection reads through one of the accounts. A worker answer that is not exactly
+`{"status": "ok", "credential": "deleted" | "kept"}`, a refusal or a transport failure is
+`pending`, never `deleted`; `overloaded` is asked again with a fresh grant after a random
+wait of 100 to 300 ms until the 10 seconds end. A row lock another writer holds answers
+`overloaded`, and a caller who is no longer a member `denied`: an administrator's removal
+of a member does not delete that member's token, which the owner's deletion does.
 
 An account, its challenges and a reader link belong to an authenticated person, like a
 connected account: their `subject` column holds the canonical sign-in subject, which
@@ -1010,14 +1090,23 @@ Nothing confirms a copy while the owner's standing, the approval or the worker a
 fails, so they fail closed together.
 
 An approval or worker account read that no longer matches the registration (the
-collection's approval at another generation or gone, the owner's worker account
-inactive or at another generation) ends the registration, since nothing restores that
+collection's approval at another generation or gone, the owner's worker account missing
+or at another generation) ends the registration, since nothing restores that
 generation: under the namespace's source lease, once a read there confirms it, the row
 goes inactive, its copies are queued for retirement and its sync state reads
 `owner_inactive`, as for a connected source whose owner left
-(`source_sync_connected.ensure_current`). A read that fails, a routes file that does not
-provision the profile in that process, and a lost writer grant or directory standing
-keep the registration and every copy, unserved once the stale window passes.
+(`source_sync_connected.ensure_current`). A worker account its owner disconnected, still
+at the registered generation, ends nothing: the owner asked for the token's deletion and
+for no copy's, so the turn fails `owner_unavailable` before any read, and the
+registration and every copy stay, unserved from the disconnect on, until the source is
+retired (its removal, its namespace's retirement, its owner's erasure) or the approval
+or the account moves to another generation, which ends the registration as above. That
+turn fails in the source's own sync state on every pass and is left out of the pass's
+failure count, as a namespace source's refused credential is
+([source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)).
+A read that fails, a routes file that does not provision the profile in that
+process, and a lost writer grant or directory standing keep the registration and every
+copy, unserved once the stale window passes.
 
 The mirror read gate admits a worker source's copies to its owner alone: the latest row
 of the name must be the same registration the request first read, still copied, the

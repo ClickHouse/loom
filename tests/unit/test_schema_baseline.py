@@ -222,8 +222,9 @@ def test_the_journal_files() -> None:
         "173_memory_embeddings_dim_index.sql",
         "174_memory_vectors.sql",
         "175_local_org_directory.sql",
-        "176_captured_conflict_provenance.sql",
-        "177_namespace_restore_progress.sql",
+        "176_retention_restamp.sql",
+        "177_captured_conflict_provenance.sql",
+        "178_namespace_restore_progress.sql",
     ]
 
 

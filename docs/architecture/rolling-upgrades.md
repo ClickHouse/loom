@@ -23,7 +23,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 
 ### Captured-memory provenance
 
-Migration `176_captured_conflict_provenance.sql` adds captured provenance.
+Migration `177_captured_conflict_provenance.sql` adds captured provenance.
 
 A captured service-account token is issued only when every live replica advertises the
 resolver capability and its namespace uses `manual_review` as the general conflict
@@ -41,7 +41,7 @@ the live resolver gate.
 
 ### Recoverable namespace restore
 
-Migration `177_namespace_restore_progress.sql` adds the restore journal and mutation marker.
+Migration `178_namespace_restore_progress.sql` adds the restore journal and mutation marker.
 
 A restore checks the fleet for the batch protocol before preparing a target and
 before writing each batch. Builds without the protocol can still finish requests
@@ -2068,9 +2068,10 @@ checks.
      cannot be searched until it is older than the grace, where N-1's worker embeds it
      within a pass (5 to 30 seconds). A restored row keeps its snapshot's `created_at`,
      so one created more than `embedding_worker_orphan_recent_seconds` (900) ago is
-     found only by the full scan (every
-     `embedding_worker_orphan_full_scan_seconds`, 1800) on either build; N's full scan
-     takes it once it is older than the grace. This ends when no N-1 replica serves.
+     found by N-1's full scan (every 1800 seconds) or once N's walk over every memory
+     reaches its slice, which takes it once it is older than the grace. N-1 leaves the
+     walk's cursor in `loom.worker_status` as it found it, since it sets none of its
+     own. This ends when no N-1 replica serves.
      While N-1 runs the worker (rule 6) it embeds a copied row within a pass and also
      stubs a write in flight, which can
      replace that write's vector and conflict mark. A copy rule's run is served by N
@@ -3184,8 +3185,19 @@ checks.
      So every worker replica is upgraded first, then every server replica, and only then
      are the block and the key added. Before a rollback the key is removed from the
      routes file; accounts a person authorized stop reading on an older worker, and each
-     person connects again after it. `tests/unit/test_mcp_worker_route_config.py` and
-     `tests/integration/test_worker_authorize_routes.py` check the server's half,
+     person connects again after it. N's `knowledge.source.worker_disconnect` calls the
+     worker's revoke route: a server one release behind answers the operation as
+     unknown and honours a revoked account row as it always has, and a worker one
+     release behind answers the route `404`, so the disconnect answers
+     `credential: pending` while the row's revocation holds. N keeps a source whose
+     owner's account is revoked, with its copies; a Loom process one release behind
+     that runs the source sync worker ends that registration and queues its copies for
+     retirement at the source's next turn. So people disconnect only once every Loom
+     process runs N, and a rollback to N-1 retires every copied source whose owner
+     disconnected.
+     `tests/unit/test_mcp_worker_route_config.py`,
+     `tests/integration/test_worker_authorize_routes.py` and
+     `tests/integration/test_worker_disconnect.py` check the server's half,
      `source_worker/tests/test_profile_authorization.py` and
      `source_worker/tests/test_authorization.py` the worker's, and the mixed-version
      gate does not check this rule.
@@ -3283,6 +3295,86 @@ checks.
      `tests/unit/test_cli_proposals.py`, `tests/unit/test_proposals_listing.py` and
      `frontend/src/views/admin/Proposals.test.tsx` check both sides, and the
      mixed-version gate does not check this rule.
+
+176. **A delegated token's standing in `namespace.browse`** (no migration): for a token
+     with a `creator` claim, N's browse lists the token's own grant or request as
+     `my_status` and the role its gate admits as `my_role` (`authz.delegated_role`), and
+     with `include_closed` also lists a closed namespace where only the token's own row
+     is, as `code.repos` does under rule 169. N-1 lists the creator's standing and role
+     and lists a closed namespace by the creator's rows alone. N's browse shows a guide
+     summary on a private repository only where it lists a role; N-1 shows one where the
+     creator is a member. N's `tracker.source.list` also lists no `held_role` for such a
+     token on a restricted namespace while `LOOM_RESTRICTED_SERVE=false`, where N-1 lists
+     one. A client that reads a replica of each build sees one or the other until its
+     next read; the server checks every join, leave and read on both builds, and no gate
+     holds the rollout. `tests/unit/test_join_policy.py` and
+     `tests/unit/test_delegated_role.py` check N's side, and the mixed-version gate does
+     not check this rule.
+
+177. **A local embedder saved from the dashboard** (no migration): N saves a model
+     configuration whose embedding provider is `local` (Admin › Models,
+     `POST /v1/admin/models`) and reads one back. A previous build whose
+     `EmbeddingSetup` does not take `local` cannot open that sealed configuration. Such
+     a process refuses to start, with an error that names the signing secret although
+     the secret is fine. One already running logs a refresh failure every few seconds,
+     keeps its earlier model settings and stops acknowledging model changes. While a
+     rebuild to the local model is pending it can take `configuration_lock` and mark the
+     switch failed; with no stored vectors the save applies at once, and such a process,
+     whose admission no pending change closed, keeps embedding writes with its earlier
+     model beside N's local ones. This departs from rule 3: N writes the value its own release first
+     reads. Only a deployment that saves a local embedder from the dashboard is exposed;
+     one chosen with `LOOM_EMBEDDING_MODEL` writes no saved configuration. No code gate
+     holds the save: step 8 of the [upgrade procedure](../operations/upgrades.md#upgrade-procedure)
+     saves a local embedder only once every replica runs N, and the
+     [rollback](../operations/upgrades.md#rollback) resets the model settings to the
+     environment first. `tests/unit/test_provider_activation.py` checks N's save, and
+     the mixed-version gate does not check this rule.
+
+178. **A delegated token's first admin grant and join offer** (no migration): a namespace
+     a delegated token creates (`code.repo.add`, `code.repo.add_branch`,
+     `tracker.source.add`, `namespace.register`, a snapshot restore) gets its first admin
+     grant for the token's creator on N and for the token's own subject on N-1; a
+     collection's stays the token's on both. Both are ordinary grant rows that either build
+     reads; the one N-1 writes admits the token nowhere but a restricted namespace, as
+     before, and the creator joins or an admin grants them. Taking back a soft-deleted
+     name follows the grant: N-1 accepts the token's own admin grant and N the gate's
+     ADMIN check, which reads its creator's, so until the rollout ends one replica can
+     register the name again where the other refuses it as taken. N's Repositories page
+     offers a delegated token no join or request off a restricted namespace where it
+     cannot read, reading `delegated` from whoami, which both builds answer. Nothing runs
+     after the rollout and a rollback needs no step. `tests/unit/test_admin_grantee.py`,
+     `tests/unit/test_namespace_claimable.py` and the dashboard's `repositoryCard`,
+     `trackerSources` and `RepositoryCard` tests check N's side, and the mixed-version
+     gate does not check this rule.
+
+179. **Under the Postgres memory authority, TTLs read the retention stamps** (migration
+     176: the restamp columns of `loom.retention_restamps`, `retention_lengthened_at` on
+     `loom.namespaces` and `loom.org_retention`, `loom.retention_backfills` and
+     `loom.retention_tables`): a ClickHouse-only deployment keeps TTLs that name each
+     namespace, and its new workers do nothing. Under the Postgres authority N's
+     `retention_backfill` and `retention_restamp` workers and N's `org.set_retention` wait
+     until no live process runs a schema below migration 176 (`instances.read_below`),
+     and N counts a backfill walk only if it started after the last heartbeat of every
+     N-1 process (`retention_state.walks_trusted_after`), known however long ago it
+     stopped (`instances._prune` keeps the newest row of each schema version): an N-1
+     process that joins after a table switched (a rollback, a pod restarted on the old
+     image) sends every table back to the clause that names each namespace at N's next
+     reconcile pass, and the backfill walks every stamp again once it is gone,
+     whichever build held the lease. So nothing reads a stamp N-1 could have written: an
+     N-1 writer stamps without the send deadline the restamp's delay counts on, and N-1's
+     `namespace.register` writes `retention_lengthened_at` back to 0, so no hold list
+     names a lengthening it made. The backfill trusts no stamp N-1 wrote: it sets every
+     row's stamps to its namespace's and org's current values. N-1 serving beside an N
+     process that already waits writes the directory rows N's reads expect, since each
+     new column defaults to 0. N's clause that names each namespace applies each
+     namespace's current value at once and names each org default after them, so the
+     rows of an org's namespaces keep the org's days while the walk runs. Only while an
+     N-1 process holds the lease does its clause leave the org defaults out, and those
+     rows follow the table default. Before a rollback, set `retention_days` on those
+     namespaces where the table default is shorter than the org's.
+     `tests/unit/test_retention_fixed_clause.py`, `tests/unit/test_retention_restamp.py`,
+     `tests/integration/test_retention_restamp.py` and `tests/integration/test_instances.py`
+     check N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

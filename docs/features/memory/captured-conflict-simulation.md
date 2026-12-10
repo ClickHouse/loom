@@ -15,10 +15,10 @@ uv run --locked --extra code python scripts/ops/simulate_captured_conflicts.py
 ## Results
 
 | Scenario | Captured rows | Human-reviewable pairs, default | Human-reviewable pairs, opt-in | All automatic settlements, default | All automatic settlements, opt-in | Captured-policy settlements, opt-in |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Light | 700 | 548 | 317 | 0 | 231 | 231 |
-| Steady | 1,750 | 1,388 | 741 | 0 | 647 | 647 |
-| Surge | 3,500 | 2,794 | 1,474 | 0 | 1,320 | 1,320 |
+| -------- | ------------: | ------------------------------: | -----------------------------: | ---------------------------------: | --------------------------------: | ----------------------------------: |
+| Light    |           700 |                             548 |                            317 |                                  0 |                               231 |                                 231 |
+| Steady   |         1,750 |                           1,388 |                            741 |                                  0 |                               647 |                                 647 |
+| Surge    |         3,500 |                           2,794 |                          1,474 |                                  0 |                             1,320 |                               1,320 |
 
 At 2,000 reviews per sitting, the default surge exceeded capacity by 794 pairs.
 The other five runs stayed within capacity. No run automatically settled a genuine contradiction.

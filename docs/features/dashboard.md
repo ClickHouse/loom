@@ -437,7 +437,10 @@ it reads. The notice above a sent-back revision's text is the server's, with one
 changed: it says the revision was sent back, where the server's notice says rejected. A
 **Superseded** revision was replaced by a newer published one, and a **Withdrawn** one was
 published before the skill was archived. A skill that is **Not published** says what it
-waits for: an administrator other than its author, signed in as a person. A revision that
+waits for: an administrator other than its author, signed in as a person. When the server
+says the draft shown [may have nobody to publish it](skills.md#when-a-draft-may-have-nobody-to-publish-it),
+the **State** row prints why and what fixes it in place of that line: the server runs
+without sign-in, or no other administrator of the namespace holds a grant. A revision that
 declares a source shows the repository, the path and the commit, marked as declared by the
 author: Loom did not fetch it.
 
@@ -512,6 +515,15 @@ Under the tabs, **Decision** holds the review of a draft:
   revision or it builds on text you saved, your role on the skill's namespace is below
   `admin`, or a newer revision was saved after this one. A service account that
   administers the namespace is still offered **Send back**.
+- When the server says no other administrator of the namespace holds a grant, the section
+  prints that sentence under its heading, as the **State** row does, with **Members…**,
+  which opens the namespace's members to grant the admin role to a second person. Closing
+  the dialog reads the skill again, so the line goes once a second administrator holds a
+  grant. For anyone but an administrator of the namespace the button stays in view and
+  says that only an administrator of the namespace grants roles. The sentence is a hint
+  read from the grants: **Publish** and **Send back** are offered as without it. On a
+  server without sign-in the reason beside **Publish** is the server's sentence for the
+  draft.
 - The server decides who publishes. When it refuses a decision, the page reads the skill
   again and shows the server's words under the **Decision** heading, or above the text
   when the revision has no decision left. After a decision or a refusal the keyboard's
@@ -1613,7 +1625,10 @@ items are in each review state and how many have nobody to act, the inbox of the
 not posted, the newest reminder with a link to its task, and a link to the Stewardship
 tab), **Needs a second look**
 (facts reported harmful, or relied on by runs graded fail), **Out of date** (facts whose
-linked code or source document changed), **Startup budget** (the guide and the pinned
+linked code or source document changed, and facts whose cited document holds another
+title or text or was deleted; under the list the card says what lists such a fact and
+that saving the fact's text takes it off, and when those facts could not all be read it
+says that they are not shown), **Startup budget** (the guide and the pinned
 facts, each as a meter against its budget), **Worth pinning** and **Pins to remove**. A
 finding shows why the fact is listed, in the server's words, with the fact's key and the
 count behind the reason. A row of **Worth pinning** also says the days of the last 7 the
@@ -1739,7 +1754,11 @@ routes serve the dashboard; they are not an integration surface.
 - `ui.vitals` (hidden from MCP): one row per page view with
   the route, largest contentful paint, long tasks, DOM size, `/v1` call count and build,
   posted when the person leaves the view. The operation ledger row is the record;
-  `loom deploy-delta` reads it per route before and after a deploy.
+  `loom deploy-delta` reads it per route before and after a deploy. The dashboard
+  declares session protection on every request, so a browser profile that has shown an
+  answer flagged `mirrored: true` posts no row, in any tab and for anyone who signs in,
+  until its site data is cleared: on a deployment with mirrored sources the figures come
+  only from browsers that never showed such an answer.
 - The caller API's `/v1/me/*` routes (the namespace default, sharing summary, service accounts) and
   `/v1/admin/*` routes (worker status) are HTTP endpoints outside the operation registry.
 

@@ -16,7 +16,8 @@ published snapshot (`deployment_config.check`) and runs the `on_beat` read (the
 workers lease, `leader.read_holder`).
 
 The table is KeeperMap, one key per process that the leader sweeps an hour after
-it stops beating.
+it stops beating, except the newest key of each schema version, kept for good so
+`read_below` can tell when an older build last ran.
 
 Each beat also writes the process's `loom.cell_heartbeats` row (its `LOOM_CELL`,
 tenancy mode, fingerprint and the keys beside it, `cell_row`), the values the `loom cell`
@@ -57,7 +58,8 @@ NAMESPACE_RESTORE_PROGRESS_MARKER = CAPTURED_CONFLICT_PROVENANCE_MARKER + "nr2-"
 
 # A row is live while its last beat is younger than this many intervals.
 _LIVE_INTERVALS = 3
-# How often the leader drops the KeeperMap keys of processes gone an hour.
+# How often the leader drops the KeeperMap keys of processes gone an hour, all but the
+# newest of each schema version.
 _PRUNE_EVERY_S = 600.0
 # How old a row's last beat is before the leader drops its key. A contract across builds,
 # not a tunable: attach reads stopped rows back that far (`read_recent`) while the leader
@@ -94,9 +96,14 @@ def _this_process() -> tuple[int, str, datetime]:
     return _process
 
 
+def process_id() -> str:
+    """The process UUID used for usage accounting."""
+    return _this_process()[1]
+
+
 def instance_id() -> str:
     # KeeperMap cannot gain a column during rollout; an opaque ID prefix advertises support.
-    return f"{NAMESPACE_RESTORE_PROGRESS_MARKER}{_this_process()[1]}"
+    return f"{NAMESPACE_RESTORE_PROGRESS_MARKER}{process_id()}"
 
 
 def _host() -> str:
@@ -309,8 +316,8 @@ async def read_recent(
 
 async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
     """The processes of every deployment sharing this ClickHouse that run a schema
-    below `migration`, stopped ones included while their row is kept: the milliseconds
-    since the newest of their beats, and whether one of them is live, both judged in
+    below `migration`, stopped ones included: the milliseconds since the newest of their
+    beats, kept for good (`_prune`), and whether one of them is live, both judged in
     ClickHouse. With no such process the age is the time since the epoch."""
     row = await ch.query_one(
         f"""
@@ -355,7 +362,9 @@ def live_hosts() -> int | None:
 
 
 async def _prune(ch: Any) -> None:
-    """Drop the KeeperMap keys of processes gone an hour. Leader only."""
+    """Drop the KeeperMap keys of processes gone an hour, but the newest of each schema
+    version: `read_below` tells from it when an older build last ran, however long ago
+    that was. Leader only."""
     global _pruned_at
     if time.monotonic() - _pruned_at < _PRUNE_EVERY_S:
         return
@@ -364,7 +373,10 @@ async def _prune(ch: Any) -> None:
     try:
         await ch.execute(
             "ALTER TABLE loom.instances DELETE "
-            f"WHERE heartbeat_at < now64(3) - toIntervalSecond({PRUNE_AFTER_S})"
+            f"WHERE heartbeat_at < now64(3) - toIntervalSecond({PRUNE_AFTER_S}) "
+            "AND (schema_version, heartbeat_at) NOT IN "
+            "(SELECT schema_version, max(heartbeat_at) FROM loom.instances "
+            "GROUP BY schema_version)"
         )
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("instance row sweep failed: %s", e)

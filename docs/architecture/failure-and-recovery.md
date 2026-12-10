@@ -249,6 +249,16 @@ supervisor runs them. Procedures are in [deployment](../operations/deployment.md
 | Retrieval and storage      | ClickHouse compute, memory and storage                     | Rows scanned per tenant read; merge pressure under ingest                 |
 | Providers                  | Provider quota and batch sizes                             | Provider rate limits; `loom.embed.pending` shows the embedding backlog    |
 
+Those tiers hold in both deployment modes. A ClickHouse-only deployment, the default for
+smaller deployments, scales by ClickHouse compute, memory and storage and by more web
+replicas; past one ClickHouse service and one worker supervisor its next step is the move
+to the Postgres authority, which lands with `loom authority migrate --apply`, not available
+in this build ([authority migration](authority-migration.md#status)). Under the Postgres
+authority with a router, a deployment also grows by cells: each cell is a whole deployment
+with its own Postgres and ClickHouse, and a later cell places its own configured, JIT and
+end-user orgs ([cells](cells.md#a-later-cells-attach)); created orgs stay on the first
+cell.
+
 ### Web tier
 
 | Knob                             | Effect                                                                                                                                                                                                                                       |
@@ -421,18 +431,68 @@ a batch or time budget per pass (for example `embedding_worker` embeds up to 100
 and the deadline above. A pass that routinely hits its deadline means the workers
 container needs more CPU or the provider more quota.
 
+### Process admission
+
+Each server process caps what it takes at once (`server/core/admission.py`, applied to
+every request by `server/transport/body_limit.py`). A request over a cap gets 429
+`SERVER_BUSY` with a jittered `Retry-After` of 1 to 3 s and runs nothing. The Python,
+TypeScript, Go, Rust and Ruby SDKs resend it for any op, as any 429; the Java and .NET SDKs
+raise it with `retry_after`. Health checks take nothing.
+
+| Pool         | Setting (default)                                                                             | Counts                                                                                                                                                                                                                               |
+| ------------ | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Requests     | `LOOM_MAX_IN_FLIGHT_REQUESTS` (512)                                                           | Every request that is not held, an upload or a `POST /mcp`, until its last byte is sent; on `/mcp`, each JSON-RPC entry of a batch for its own run                                                                                   |
+| Held calls   | `LOOM_MAX_IN_FLIGHT_HELD` (1024)                                                              | `task.watch`, assistant answers and `knowledge.download` for as long as they stream; `task.pull` and `task.updates` with `wait_seconds` above 0, once their input validates; an MCP call while it waits out its namespace rate limit |
+| Body bytes   | `LOOM_MAX_IN_FLIGHT_BODY_BYTES` (192 MiB)                                                     | A JSON body's bytes as they arrive (a chunked one in 1 MiB steps until its last chunk, then its size), then its parsed size before it is parsed                                                                                      |
+| Upload bytes | `LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES` (0: one `LOOM_KNOWLEDGE_UPLOAD_MAX_BYTES` file at its peak) | `knowledge.upload` bodies at 5x their size, their measured peak with headroom                                                                                                                                                        |
+| Uploads      | `LOOM_MAX_IN_FLIGHT_UPLOADS` (4; 1 on Loom Lite)                                              | `knowledge.upload` calls reading or storing a body                                                                                                                                                                                   |
+
+- **Held calls have their own pool** because they last: a long-poll waits up to 30 s and
+  a stream up to 10 minutes, re-reading ClickHouse every few seconds. In the request pool,
+  agents waiting on their inboxes would refuse every other op. When the held pool is full
+  a long-poll keeps its request slot and waits there; it is never refused or cut to an
+  immediate answer, which would turn each client's inbox loop into back-to-back calls. A
+  stream past the pool gets 429.
+- **A JSON body reserves its parsed size.** The parsed objects and the validated model
+  outweigh the wire for small values (over 100x for a list of empty items), so before
+  parsing the transport tops the reservation up to 3x the wire plus 320 bytes per JSON
+  value, counted from the body's `,`, `[`, `{` and `:` bytes. Both constants are measured
+  by `tests/unit/test_admission.py`. A body whose reservation exceeds the whole pool gets
+  413 `PAYLOAD_TOO_LARGE`: at the defaults, a body with more than about 600,000 values.
+  The op transports, the assistant route, OAuth client registration and SCIM reserve it;
+  the admin routes' small bodies, which FastAPI parses itself, count their wire bytes only.
+- **Uploads have their own byte pool**, so concurrent uploads can refuse only other uploads.
+  The peak factor is measured on the process's resident high-water mark against a ClickHouse
+  server by `tests/integration/test_upload_peak_memory.py`, which holds chDB to the same
+  factor where chdb is installed. A file larger than the pool allows gets 413; at the
+  default the pool admits one full-size file per process, or several smaller.
+- **Bytes are reserved when the route first reads the body**, which an op route and an
+  upload do after verifying the bearer; `POST /mcp` reads its body first, to know whether
+  its methods need a token. A body that stalls keeps its reservation; the bundled proxy
+  buffers request bodies, and Loom Lite listens on loopback.
+- **A request made inside an admitted one** (an assistant's tool call through the
+  in-process transport) takes no slot, reserves no bytes and takes no tenant slot, so an
+  answer admitted once is not refused at a later tool call. Its rate limits still apply.
+- **Memory.** At startup the server warns, and still starts, when the two byte pools exceed
+  half of a process's share of memory: the cgroup limit (else MemTotal) over the web
+  workers, or on chDB half of it, the other half being the engine's. The defaults, 192 MiB
+  and 5x 64 MiB, take half of the 1 GiB the image sizes each web process by, so a stock
+  image does not warn. The pools bound request bodies, not what a handler builds from them.
+- **Telemetry.** `loom.admission.in_use` (by pool) and `loom.admission.refused_total` (by
+  reason: the pool, or `too_large` for a 413).
+
 ### Batch sizes and queues
 
-| Path                              | Bound                                                                                                      |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Request body                      | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it                                                            |
-| `memory.bulk_set`                 | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200) |
-| `memory.bulk_get`                 | Up to 1000 keys                                                                                            |
-| `memory.set_from_messages`        | Up to 400 messages                                                                                         |
-| Embedding requests                | Up to 100 inputs per provider request (OpenAI, Gemini)                                                     |
-| `agent_events` emitter            | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                      |
-| Events stream (budget violations) | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                |
-| Worker status rows                | Flushed every 15 s or 200 rows                                                                             |
+| Path                              | Bound                                                                                                                         |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| Request body                      | `LOOM_MAX_REQUEST_BYTES` (32 MiB); 413 above it, or above the body pool once parsed ([process admission](#process-admission)) |
+| `memory.bulk_set`                 | Up to 1000 entries in one `embed_many`; conflict checks up to `LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES` (200)                    |
+| `memory.bulk_get`                 | Up to 1000 keys                                                                                                               |
+| `memory.set_from_messages`        | Up to 400 messages                                                                                                            |
+| Embedding requests                | Up to 100 inputs per provider request (OpenAI, Gemini)                                                                        |
+| `agent_events` emitter            | Queue of 10,000 rows, flushed every 0.1 s or 500 rows                                                                         |
+| Events stream (budget violations) | Queue of 20,000, flushed every `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` or `_FLUSH_BATCH` rows                                   |
+| Worker status rows                | Flushed every 15 s or 200 rows                                                                                                |
 
 ### Vector cost
 
@@ -523,14 +583,15 @@ server:
 
 ### What to scale
 
-| Signal                                                          | Scale                                                     |
-| --------------------------------------------------------------- | --------------------------------------------------------- |
-| Web CPU high, request p99 rising, ClickHouse answering fast     | Web replicas or `LOOM_WEB_WORKERS`                        |
-| `loom.ch.pool.waiters` and `OVERLOADED` rising, ClickHouse fast | `LOOM_CH_POOL_MAXSIZE`, or more replicas                  |
-| `BACKEND_TIMEOUT` and slow `system.query_log` entries           | ClickHouse compute, or smaller namespaces per read        |
-| `loom.embed.pending` rising                                     | Embedder throughput (provider quota)                      |
-| `loom.worker.consecutive_failures` or pass durations growing    | The workers container's CPU and memory                    |
-| Merge pressure, memory errors under ingest                      | ClickHouse compute and memory, or lower write concurrency |
+| Signal                                                                                      | Scale                                                                                                                               |
+| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Web CPU high, request p99 rising, ClickHouse answering fast                                 | Web replicas or `LOOM_WEB_WORKERS`                                                                                                  |
+| `loom.ch.pool.waiters` and `OVERLOADED` rising, ClickHouse fast                             | `LOOM_CH_POOL_MAXSIZE`, or more replicas                                                                                            |
+| `BACKEND_TIMEOUT` and slow `system.query_log` entries                                       | ClickHouse compute, or smaller namespaces per read                                                                                  |
+| `loom.embed.pending` rising                                                                 | Embedder throughput (provider quota)                                                                                                |
+| `loom.worker.consecutive_failures` or pass durations growing                                | The workers container's CPU and memory                                                                                              |
+| Merge pressure, memory errors under ingest                                                  | ClickHouse compute and memory, or lower write concurrency                                                                           |
+| A cell's Postgres connections or storage near its budget (Postgres authority with a router) | Limit or close the cell as [the connection budget](../operations/postgres.md#when-a-cell-nears-its-budget) says, then attach a cell |
 
 The metrics are described in [monitoring](../operations/monitoring.md).
 
@@ -550,6 +611,13 @@ The metrics are described in [monitoring](../operations/monitoring.md).
 - **Namespace size drives read latency**, because vector reads scan the namespace's rows
   with no vector index.
 - **Single-node ClickHouse OSS** has no replication and no failover.
+- **A ClickHouse-only deployment** has one ClickHouse service and no cells; the move to the
+  Postgres authority, after which cells apply, needs `loom authority migrate --apply`,
+  which this build does not have ([authority migration](authority-migration.md#status)).
+- **The first cell takes every created org** (`org.create`, self-service sign-up) under the
+  Postgres authority with a router, so it is limited with headroom, never closed, and no
+  org moves between cells once placed
+  ([connection budget](../operations/postgres.md#when-a-cell-nears-its-budget)).
 
 ## Knowledge restore
 

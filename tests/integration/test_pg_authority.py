@@ -5505,13 +5505,13 @@ def _served_documents(ch_client: Any, org: str, ns: str) -> list[tuple[int, int,
 
 
 def _scan_everything_at_any_age(monkeypatch: Any) -> None:
-    """This process's embedding worker judges a head of any age, on a full scan: the
+    """This process's embedding worker judges a head of any age, on a new walk: the
     late revision reads as one whose writer drew its version longer ago than the grace."""
-    from server.memory.workers import embedding
+    from server.memory.workers import embedding, repair_walk
     from server.settings import settings
 
     monkeypatch.setattr(settings, "orphan_vector_reconcile_grace_seconds", 0)
-    monkeypatch.setattr(embedding, "_last_full_orphan_scan", 0.0)
+    monkeypatch.setattr(embedding, "_walk", repair_walk.Walk("embedding_worker"))
 
 
 @pytest.mark.parametrize("head", ["the revision", "a pin of it"])
@@ -7290,18 +7290,22 @@ async def test_a_records_retirement_past_its_start_deadline_copies_nothing(
     assert [s for s, _ in _record_rows(ch_client, org, ns, key)] == ["active"]
 
 
+@pytest.mark.usefixtures("process_ch")
 async def test_a_restore_whose_publication_goes_pending_is_published_by_the_worker(
     call: Any, pg_conn: Any, org: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A restore of more than one batch whose first publication fails commits the rest
     for the delivery worker, at once claimable; a delivery pass then publishes every
     memory to ClickHouse and leaves nothing owed."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
     from server.core import pg
-    from server.core.ch import get_client
-    from server.identity.api.models import _SnapshotMemoryRow
+    from server.identity.api.models import NamespaceRestoreInput, _SnapshotMemoryRow
+    from server.identity.app.namespace_snapshot import handle_namespace_restore
     from server.memory.app import snapshot_rows
     from server.memory.app.pg_delivery import deliver_namespace
     from server.memory.store import insert_memory_versions, pg_publish
+    from server.operations.base import Role
     from server.settings import settings
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
@@ -7400,15 +7404,24 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
     monkeypatch.setattr(settings, "pg_restore_batch_rows", 2)
     monkeypatch.setattr(pg_publish, "insert_memory_versions", _refused_once)
     monkeypatch.setattr(snapshot_rows, "_verify_capture_sources", _verify_while_locked)
-    ch = get_client()
-    await ch.connect()
-    try:
-        response = await call(
-            "namespace.restore",
-            {"target_namespace": ns, "payload": payload},
+    # Run the handler in this process so the injected publisher and source-lock
+    # assertion execute against the real PostgreSQL transaction.
+    set_current_auth(
+        AuthInfo(
+            subject="w@example.com",
+            org=org,
+            namespaces=("*",),
+            roles=(Role.ORG_ADMIN,),
+            is_service_account=False,
         )
-        assert response.status_code == 200, response.text
-        assert response.json()["publication_pending"] is True
+    )
+    try:
+        response = await handle_namespace_restore(
+            NamespaceRestoreInput.model_validate(
+                {"org": org, "target_namespace": ns, "payload": payload}
+            )
+        )
+        assert response.publication_pending
         assert failed == [1]
         monkeypatch.setattr(pg_publish, "insert_memory_versions", real)
         # Only the refused batch may still hold its writer's lease; the rest are due at once.
@@ -7433,7 +7446,7 @@ async def test_a_restore_whose_publication_goes_pending_is_published_by_the_work
             await asyncio.sleep(0.5)
         assert owed == 0
     finally:
-        await ch.disconnect()
+        set_current_auth(None)
         await pg.close_pool()
     heads = await pg_conn.fetchval(
         "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2", org, ns

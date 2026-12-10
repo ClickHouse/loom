@@ -125,8 +125,8 @@ async def test_actual_verify_keeps_full_proof_with_native_json(monkeypatch, faul
     monkeypatch.setattr(server.embedding, "get_embedder", lambda: FakeNGramEmbedder(dim=16))
     block = await gate._build_block(args(), 1)
     block.seqs = [("org", "ns", i + 1) for i in range(5)]
-    assert len(MEMORY_PERSISTED_COLS) == 63
-    assert "capture_origin" in MEMORY_PERSISTED_COLS
+    assert len(MEMORY_PERSISTED_COLS) == 64
+    assert {"capture_origin", "restore_mutation_id"} <= set(MEMORY_PERSISTED_COLS)
     assert all(set(row) == set(MEMORY_PERSISTED_COLS) for row in block.rows)
     records = [
         {

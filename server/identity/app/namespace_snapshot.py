@@ -310,7 +310,10 @@ class _RestoreRun:
                 and target.get("classification", "standard") == "standard"
                 and (
                     grant := await grants_repo.find_active_grant(
-                        org, namespace, self.caller, ch=self.ch
+                        org,
+                        namespace,
+                        registration.admin_grantee(namespace, self.caller),
+                        ch=self.ch,
                     )
                 )
                 is not None
@@ -470,8 +473,9 @@ async def _setup_target(
             await run.ch.insert("loom.namespaces", [{**target, "active": True, "updated_at": now}])
         await grant_cache.changed(org)
     if target is None or _owns_incomplete_setup(run, target, plan):
-        async with grant_change(org, namespace, run.caller):
-            prior = await grants_repo.newest_row(org, namespace, run.caller, ch=run.ch)
+        grantee = registration.admin_grantee(namespace, run.caller)
+        async with grant_change(org, namespace, grantee):
+            prior = await grants_repo.newest_row(org, namespace, grantee, ch=run.ch)
             if prior is not None:
                 if (
                     prior.get("role") != "admin"
