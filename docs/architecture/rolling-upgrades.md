@@ -3146,9 +3146,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      unknown and honours a revoked account row as it always has, and a worker one
      release behind answers the route `404`, so the disconnect answers
      `credential: pending` while the row's revocation holds. N keeps a source whose
-     owner's account is revoked, with its copies; a sync worker one release behind ends
-     that registration and queues its copies for retirement at the source's next turn,
-     so people disconnect only once every worker process runs N.
+     owner's account is revoked, with its copies; a Loom process one release behind
+     that runs the source sync worker ends that registration and queues its copies for
+     retirement at the source's next turn. So people disconnect only once every Loom
+     process runs N, and a rollback to N-1 retires every copied source whose owner
+     disconnected.
      `tests/unit/test_mcp_worker_route_config.py`,
      `tests/integration/test_worker_authorize_routes.py` and
      `tests/integration/test_worker_disconnect.py` check the server's half,

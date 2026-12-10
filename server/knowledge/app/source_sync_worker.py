@@ -611,8 +611,9 @@ async def _sync_copies(
         result.fail("unavailable", "unavailable")
         return
     # A revoked account keeps the registration and every copy, unserved, until the
-    # source is retired.
-    if held == "revoked" or not await connected_accounts.worker_owner_standing(src):
+    # source is retired; its turn fails on every pass, which is no failure of the pass.
+    result.owner_revoked = held == "revoked"
+    if result.owner_revoked or not await connected_accounts.worker_owner_standing(src):
         result.fail("owner_unavailable", "owner_unavailable")
         return
     work = _Turn(src, directory, run, result, requested)

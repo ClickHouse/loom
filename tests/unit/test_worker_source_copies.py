@@ -742,7 +742,7 @@ async def test_without_the_owners_authority_nothing_is_read_or_retired(world, lo
     result, _ = await world.turn(_detail(old))
     # A missing directory or an unprovisioned profile is the operator's; a lost grant the owner's.
     expected = "owner_unavailable" if lost == "writer" else "unavailable"
-    assert result.status == expected and not result.complete
+    assert result.status == expected and not result.complete and not result.owner_revoked
     assert not world.worker.calls and not world.retired and not world.listings
 
 
@@ -823,6 +823,7 @@ async def test_a_revoked_owner_account_keeps_the_registration_and_every_copy(wor
     world.account_active = False
     result, _ = await world.turn(_detail(datetime.now(UTC) - timedelta(seconds=2000)))
     assert result.status == "owner_unavailable" and not result.complete
+    assert result.owner_revoked  # the pass leaves the turn out of its tally
     assert ending == [] and not world.retired
     assert not world.worker.calls and not world.listings
     assert await source_sync_worker.authority(world.src, world.directory) == "revoked"

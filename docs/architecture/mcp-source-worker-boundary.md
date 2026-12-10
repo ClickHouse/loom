@@ -803,8 +803,8 @@ that fail apart, and Loom's comes first:
   read. A source that keeps copies stops serving them at once, since the mirror read
   gate needs the owner's account current, and its sync turns read and confirm nothing
   ([stored copies and refresh](#stored-copies-and-refresh)); the registration and the
-  copies stay until the source is retired. A person who connects again gets a new
-  connection.
+  copies stay until the source is retired or its registration ends. A person who
+  connects again gets a new connection.
 
 The answer's `credential` is one word for every account found: `deleted` when the worker
 confirmed each deletion; `kept` when a credential is an operator's record, the profile
@@ -986,8 +986,12 @@ goes inactive, its copies are queued for retirement and its sync state reads
 at the registered generation, ends nothing: the owner asked for the token's deletion and
 for no copy's, so the turn fails `owner_unavailable` before any read, and the
 registration and every copy stay, unserved from the disconnect on, until the source is
-retired by its removal, its namespace's retirement or its owner's erasure. A read that
-fails, a routes file that does not provision the profile in that
+retired (its removal, its namespace's retirement, its owner's erasure) or the approval
+or the account moves to another generation, which ends the registration as above. That
+turn fails in the source's own sync state on every pass and is left out of the pass's
+failure count, as a refused credential is
+([source failures and the worker's health](../features/knowledge.md#source-failures-and-the-workers-health)).
+A read that fails, a routes file that does not provision the profile in that
 process, and a lost writer grant or directory standing keep the registration and every
 copy, unserved once the stale window passes.
 
