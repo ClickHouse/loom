@@ -17,6 +17,7 @@ import httpx
 import jwt
 import pytest
 from loom_source_worker import authorization, credential_store, direct_backend
+from loom_source_worker.direct_backend import Authorization
 from loom_source_worker.mcp_client import MCPBearer
 from loom_source_worker.protocol import ReadGrant, issue_read_grant
 from loom_source_worker.read_service import ReadFailure
@@ -25,9 +26,11 @@ from test_authorization import (
     _ACCESS,
     _ADDRESS,
     _AUDIENCE,
+    _AUTHORIZE,
     _CLIENT_ID,
     _CLIENT_SECRET,
     _ISSUER,
+    _REDIRECT,
     _REFRESH,
     _REPLY,
     _UNSCOPED,
@@ -35,6 +38,7 @@ from test_authorization import (
     _finish,
     _finished,
     _post,
+    _profile,
     _read,
     _Replica,
     _Session,
@@ -466,6 +470,39 @@ async def test_the_recheck_before_an_upstream_request_refreshes_nothing(
         f"/v1/{MOUNT}/data/{worker.path(binding)}"
     ]
     assert len(worker.endpoint.requests) == 1 and worker.mount.snapshot() == before
+
+
+async def test_a_grant_for_another_profile_of_the_same_audience_refreshes_nothing(
+    worker: _Worker, session: type[_Session], clock: _Clock
+) -> None:
+    # Another reviewed profile with the record's audience and its own endpoint and client.
+    other = _profile(
+        _AUDIENCE,
+        Authorization(
+            authorization_endpoint=_AUTHORIZE,
+            token_endpoint="https://login.example:8443/oauth2/other",
+            client_id="another-client",
+            redirect_uri=_REDIRECT,
+        ),
+    )
+    replica = worker.replica(profiles=(worker.profile, other))
+    binding = await _connected(worker, replica)
+    before = worker.mount.snapshot()
+    clock.now += _LIFE - 10
+    worker.endpoint.status, worker.endpoint.reply = 400, {"error": "invalid_grant"}
+    crossed = {**binding, "profile_digest": other.digest}
+    grant = issue_read_grant(
+        ReadGrant(request_id=uuid4(), operation="live", binding=worker.read_binding(crossed)),
+        issuer=_ISSUER,
+        key=worker.grant_key,
+        lifetime_seconds=30,
+    )
+    response = await _post(replica.app, "/v1/live", grant)
+    assert (response.status_code, response.json()) == (403, {"status": "denied"})
+    await replica.backend.enrollment("tenant", other.digest, UUID(binding["connection_id"]))
+    # The refresh token went to no endpoint and the person's authorization stands.
+    assert len(worker.endpoint.requests) == 1 and worker.mount.snapshot() == before
+    assert session.bearers == []
 
 
 async def test_a_record_without_a_refresh_token_reads_reconnect_after_its_expiry(

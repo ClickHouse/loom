@@ -290,7 +290,11 @@ class DirectBackend:
         block, audience = _authorized(record, profile)
         connection_id = record.binding.connection_id
         token, version = await self._store.get_token(connection_id) or (None, 0)
-        if token is None or self._refresh is None:
+        # Only the profile the record is bound to refreshes its token. A grant that
+        # names another profile of the same audience is refused once this load returns,
+        # and its block's endpoint is never sent this record's refresh token.
+        bound = self._profiles.get(record.binding.profile_digest) is profile
+        if token is None or self._refresh is None or not bound:
             return token
         return await self._refresh(connection_id, block, audience, token, version)
 

@@ -589,7 +589,10 @@ record they load when it holds a `refresh_token` and has 60 seconds or less to
 its `expires_at`, or is past it. The worker sends one `POST` to the block's
 `token_endpoint` with the form fields `grant_type=refresh_token`,
 `refresh_token` and `resource`, no `scope`, and the client authentication,
-address rule and reply check of the finish, within 10 seconds. It rewrites the
+address rule and reply check of the finish, within 10 seconds. Only a load
+whose grant names the profile the binding record is bound to refreshes: a grant
+for another profile with the same audience sends that profile's endpoint
+nothing and is `denied`. It rewrites the
 token record alone, over the version it read, and never the binding record, so
 the connection's generation, the Loom account and its sources stay as they are.
 There are three outcomes:

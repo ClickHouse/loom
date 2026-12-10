@@ -167,8 +167,9 @@ token: a resource id or a reply that holds it is refused. The check before each 
 request reads the binding record alone.
 
 A token record that holds a refresh token and has 60 seconds or less to its `expires_at`
-is refreshed at the profile's reviewed token endpoint before it is used. A refresh
-rewrites the token record, over the version the load read, and never the binding record:
+is refreshed at the profile's reviewed token endpoint before it is used, and only under
+the profile the binding record names: a grant for another profile with the same audience
+is refused without a refresh. A refresh rewrites the token record, over the version the load read, and never the binding record:
 the generation stays, so every grant, the account and its sources hold. A reply that
 passes the check of the first token is stored and used. A grant the endpoint refuses as
 `invalid_grant` is recorded by rewriting the token record expired and without its refresh
