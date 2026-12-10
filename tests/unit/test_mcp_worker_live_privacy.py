@@ -16,7 +16,7 @@ def test_the_ops_that_retain_no_payload() -> None:
 
     # A worker subject's claim answers a bearer secret of one turn, and its upload
     # carries a document's text; an instance transfer's parts carry whole orgs' rows; an
-    # org's create and update answer its owner claim, a secret.
+    # org's create, and an update that reissues it, answer its owner claim, a secret.
     assert {op.name for op in ALL_OPERATIONS if op.retains_no_payload} == {
         KNOWLEDGE_SOURCE_LIVE,
         "knowledge.source.worker.claim",
