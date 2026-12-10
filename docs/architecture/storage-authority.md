@@ -798,7 +798,7 @@ ClickHouse retrieves and ranks; Postgres says what is current
   the insert returns. A raise leaves a stamp within a second (`SLACK_S`) of its
   statement's time as it is: a raise holds the row's lock through the commit's standby
   wait, so raising on every write would commit a namespace's writers one at a time. A
-  stamp may trail the namespace's last write by that second, and its reader widens its
+  stamp may trail the namespace's last write by that second, so a reader must widen its
   window by as much. A stamp Postgres does not answer fails the write with 503
   `POSTGRES_UNAVAILABLE`, and a block that raises sends none. The stamp statement is the
   last of its transaction and takes its rows in byte order, after every refusal,

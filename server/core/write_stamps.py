@@ -6,8 +6,8 @@ transaction that clears a searched delivery raises it before its commit, as does
 transaction that holds a direct write (a ClickHouse insert no delivery publishes); a
 direct write outside any transaction raises it in a transaction of its own before the
 write returns. A raise is skipped while the stamp is within `SLACK_S` of the statement's
-time, so a stamp may trail the namespace's last write by that much: a reader widens its
-window by it. It is kept for a search to tell whether its legs must read sequentially.
+time, so a stamp may trail the namespace's last write by that much: a reader must widen
+its window by it. It is kept for a search to tell whether its legs must read sequentially.
 """
 
 from __future__ import annotations
@@ -31,8 +31,6 @@ DIRECT_TABLES = frozenset(
     }
 )
 EMBEDDINGS = "loom.memory_embeddings"
-# The namespace a write mark uses for a whole org: no stamp row is kept for it.
-ORG_WIDE = "*"
 
 # A stamp this close to the statement's time is left as it is. The row lock of a raise
 # is held through the commit and its standby wait, so raising on every write would
@@ -70,18 +68,20 @@ _noted: ContextVar[Noted | None] = ContextVar("write_stamps_noted", default=None
 async def raise_stamps(conn: Any, pairs: Iterable[Pair]) -> None:
     """Raise the stamp of each (org, namespace) to the statement's time, on `conn`, unless
     it is within `SLACK_S` of it."""
-    keys = [(org, ns) for org, ns in set(pairs) if org and ns and ns != ORG_WIDE]
+    keys = list(set(pairs))
     if keys:
         await conn.execute(RAISE_SQL, [k[0] for k in keys], [k[1] for k in keys])
 
 
 def direct_pairs(table: str, rows: Sequence[Mapping[str, Any]]) -> set[Pair]:
-    """The (org, namespace) pairs a direct write into `table` stamps."""
+    """The (org, namespace) pairs a direct write into `table` stamps. A row without both
+    has no namespace to stamp."""
     if table == EMBEDDINGS:
         rows = [r for r in rows if r.get("scope") == "shared"]
     elif table not in DIRECT_TABLES:
         return set()
-    return {(str(r.get("org") or ""), str(r.get("namespace") or "")) for r in rows}
+    pairs = {(str(r.get("org") or ""), str(r.get("namespace") or "")) for r in rows}
+    return {(org, ns) for org, ns in pairs if org and ns}
 
 
 @contextmanager

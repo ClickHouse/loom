@@ -124,9 +124,7 @@ async def test_raise_stamps_sends_one_statement_over_the_distinct_pairs(
     log: list[tuple[str, Any]],
 ) -> None:
     conn = _Conn(log)
-    org_wide = write_stamps.ORG_WIDE
-    pairs = [("o", "b"), ("o", "a"), ("o", "B"), ("o", "a"), ("", "x"), ("o", ""), ("o", org_wide)]
-    await write_stamps.raise_stamps(conn, pairs)
+    await write_stamps.raise_stamps(conn, [("o", "b"), ("o", "a"), ("o", "B"), ("o", "a")])
     assert _stamps(log) == [[("o", "B"), ("o", "a"), ("o", "b")]]
     sql = write_stamps.RAISE_SQL
     assert "statement_timestamp()" in sql and "now()" not in sql
@@ -134,13 +132,12 @@ async def test_raise_stamps_sends_one_statement_over_the_distinct_pairs(
     assert f"make_interval(secs => {write_stamps.SLACK_S})" in sql
     assert "GREATEST(s.stamp, EXCLUDED.stamp)" in sql
     await write_stamps.raise_stamps(conn, [])
-    await write_stamps.raise_stamps(conn, [("o", org_wide)])
     assert len(log) == 1
 
 
 @pytest.mark.parametrize("table", sorted(write_stamps.DIRECT_TABLES))
 def test_every_row_of_a_direct_table_is_stamped(table: str) -> None:
-    rows = [ROW, {"org": "o", "namespace": "m"}]
+    rows = [ROW, {"org": "o", "namespace": "m"}, {"org": "o", "namespace": ""}, {"namespace": "x"}]
     assert write_stamps.direct_pairs(table, rows) == {("o", "n"), ("o", "m")}
 
 
@@ -311,9 +308,10 @@ async def test_a_stamp_that_fails_fails_the_direct_write_with_503(
         ("loom.memory", ROW),
         ("loom.memory_embeddings", {**ROW, "scope": ""}),
         ("loom.entity_edges", ROW),
+        ("loom.memory_records", {"org": "o", "namespace": ""}),
     ],
 )
-async def test_a_publication_or_an_unplaned_table_raises_no_stamp(
+async def test_a_publication_an_unplaned_table_or_a_row_with_no_namespace_raises_no_stamp(
     conn: _Conn, ch: ch_mod.CHClient, log: list[tuple[str, Any]], table: str, row: Any
 ) -> None:
     await ch.insert(table, [row])

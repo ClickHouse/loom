@@ -8251,6 +8251,20 @@ async def test_a_member_deleted_in_postgres_ahead_of_clickhouse_skips_the_cluste
 _STAMP_SQL = "SELECT stamp FROM loom.namespace_write_stamps WHERE org = $1 AND namespace = $2"
 
 
+async def _blocked_by(holder: Any) -> None:
+    """Wait until another session waits on a lock `holder` holds."""
+    for _ in range(200):
+        # pg_stat_activity is read once per transaction unless its snapshot is cleared.
+        await holder.execute("SELECT pg_stat_clear_snapshot()")
+        if await holder.fetchval(
+            "SELECT count(*) FROM pg_stat_activity "
+            "WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+        ):
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("no session waited on the held lock")
+
+
 async def test_a_published_write_raises_its_namespaces_stamp_at_its_clear(
     call: Any, pg_conn: Any, org: str
 ) -> None:
@@ -8280,7 +8294,14 @@ async def test_a_commit_only_write_is_stamped_once_its_delivery_clears(
     made = await call("memory.set", _set(ns, "k", "first fact", classify=False))
     assert made.status_code == 200, made.text
     await _published(pg_conn, org)
-    first = await pg_conn.fetchval(_STAMP_SQL, org, ns)
+    # Aged past the slack first, so a raise at this commit would show.
+    aged = await pg_conn.fetchval(
+        "UPDATE loom.namespace_write_stamps SET stamp = stamp - interval '1 hour' "
+        "WHERE org = $1 AND namespace = $2 RETURNING stamp",
+        org,
+        ns,
+    )
+    assert aged is not None
     stored = await pg_conn.fetchval(
         "SELECT row FROM loom.memory_current WHERE org = $1 AND namespace = $2", org, ns
     )
@@ -8292,14 +8313,7 @@ async def test_a_commit_only_write_is_stamped_once_its_delivery_clears(
         await inserts.insert_memory_versions([tombstone], publish_now=False)
     finally:
         await pg.close_pool()
-    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == first
-    # Aged past the slack, so the delivery's clear raises it again.
-    await pg_conn.execute(
-        "UPDATE loom.namespace_write_stamps SET stamp = stamp - interval '1 hour' "
-        "WHERE org = $1 AND namespace = $2",
-        org,
-        ns,
-    )
+    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == aged
     before = await pg_conn.fetchval("SELECT statement_timestamp()")
     found = await call("memory.search", {"namespace": ns, "query": "first fact"})
     assert found.status_code == 200, found.text
@@ -8339,32 +8353,48 @@ async def test_a_direct_record_write_has_its_stamp_committed_before_its_answer(
 async def test_a_chunked_set_answers_only_once_its_stamp_committed(
     call: Any, pg_conn: Any, org: str
 ) -> None:
-    """The chunk insert's stamp is raised before its publication commits, and the set
-    answers after that: while another session holds the stamp's row, it does not answer."""
-    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    """The chunk insert's stamp is raised before the set answers. While another session
+    holds the stamp's row, the set waits; held past `pg_commit_lock_timeout_ms`, the raise
+    fails and the set answers with no chunks."""
     old = datetime.now(UTC) - timedelta(hours=1)  # past the slack, so it is raised
-    await pg_conn.execute(
-        "INSERT INTO loom.namespace_write_stamps VALUES ($1, $2, $3)", org, ns, old
-    )
-    hold = pg_conn.transaction()
-    await hold.start()
-    try:
+
+    async def hold_row(ns: str) -> Any:
+        await pg_conn.execute(
+            "INSERT INTO loom.namespace_write_stamps VALUES ($1, $2, $3)", org, ns, old
+        )
+        hold = pg_conn.transaction()
+        await hold.start()
         await pg_conn.execute(
             "SELECT 1 FROM loom.namespace_write_stamps WHERE org = $1 AND namespace = $2 "
             "FOR UPDATE",
             org,
             ns,
         )
+        return hold
+
+    def chunked(ns: str) -> Awaitable[httpx.Response]:
+        return call("memory.set", _set(ns, "long", "a long value " * 200, classify=False))
+
+    refused = f"stamp-{uuid.uuid4().hex[:8]}"
+    hold = await hold_row(refused)
+    try:
+        failed = await asyncio.wait_for(chunked(refused), timeout=60)
+    finally:
+        await hold.rollback()
+    assert failed.status_code == 200 and failed.json()["chunks_written"] == 0, failed.text
+
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    hold = await hold_row(ns)
+    try:
         started = await pg_conn.fetchval("SELECT clock_timestamp()")
-        written = asyncio.create_task(
-            call("memory.set", _set(ns, "long", "a long value " * 200, classify=False))
-        )
-        await asyncio.sleep(1.0)
+        written = asyncio.create_task(chunked(ns))
+        await _blocked_by(pg_conn)
+        await asyncio.sleep(0.5)  # well within the lock timeout
         assert not written.done()
     finally:
         await hold.rollback()
     made = await written
-    assert made.status_code == 200, made.text
+    assert made.status_code == 200 and made.json()["chunks_written"] > 0, made.text
     # The raise's statement time: it started before the hold ended, and waited.
     assert await pg_conn.fetchval(_STAMP_SQL, org, ns) >= started
 
@@ -8428,21 +8458,14 @@ async def test_a_parked_delivery_leaves_the_stamp_and_a_stubs_publication_raises
     assert await pg_conn.fetchval(_STAMP_SQL, org, ns) >= before
 
 
-async def test_crossed_stamp_sets_both_commit_and_a_stamp_is_never_lowered(
+async def test_crossed_stamp_sets_both_commit_and_one_within_the_slack_is_left(
     pg_conn: Any, org: str
 ) -> None:
-    """Two transactions raising {a, b} and {b, a} both commit; a later stamp stands, and
-    one within the slack is left as it is."""
+    """Two transactions raising {a, b} and {b, a} both commit, and a stamp within the
+    slack is left as it is."""
     from server.core import pg, write_stamps
 
-    a, b = f"A-{uuid.uuid4().hex[:6]}", f"b-{uuid.uuid4().hex[:6]}"
-    fresh, later = f"f-{uuid.uuid4().hex[:6]}", f"l-{uuid.uuid4().hex[:6]}"
-    now = await pg_conn.fetchval("SELECT clock_timestamp()")
-    stamps = {fresh: now, later: now + timedelta(hours=1)}
-    for ns, stamp in stamps.items():
-        await pg_conn.execute(
-            "INSERT INTO loom.namespace_write_stamps VALUES ($1, $2, $3)", org, ns, stamp
-        )
+    a, b, fresh = (f"{p}-{uuid.uuid4().hex[:6]}" for p in ("A", "b", "f"))
 
     async def stamp(pairs: list[tuple[str, str]]) -> None:
         async with pg.transaction():
@@ -8450,15 +8473,58 @@ async def test_crossed_stamp_sets_both_commit_and_a_stamp_is_never_lowered(
             await asyncio.sleep(0.05)  # both open before either raises
 
     try:
-        await asyncio.gather(
-            stamp([(org, a), (org, b), (org, fresh)]), stamp([(org, b), (org, a), (org, later)])
+        async with pg.transaction():
+            pass  # the pool is open before the fresh stamp is taken
+        now = await pg_conn.fetchval(
+            "INSERT INTO loom.namespace_write_stamps VALUES ($1, $2, clock_timestamp()) "
+            "RETURNING stamp",
+            org,
+            fresh,
         )
+        await asyncio.gather(stamp([(org, a), (org, b), (org, fresh)]), stamp([(org, b), (org, a)]))
     finally:
         await pg.close_pool()
     assert await pg_conn.fetchval(_STAMP_SQL, org, a) >= now
     assert await pg_conn.fetchval(_STAMP_SQL, org, b) >= now
-    for ns, stamp in stamps.items():
-        assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == stamp
+    assert await pg_conn.fetchval(_STAMP_SQL, org, fresh) == now
+
+
+async def test_a_raise_that_waits_on_a_later_raise_keeps_the_later_stamp(
+    pg_conn: Any, org: str
+) -> None:
+    """A raise whose snapshot shows an old stamp waits on the lock of a raise to a later
+    time; once that commits, the later stamp stands."""
+    from server.core import pg, write_stamps
+
+    ns = f"stamp-{uuid.uuid4().hex[:8]}"
+    old = datetime.now(UTC) - timedelta(hours=1)
+    later = datetime.now(UTC) + timedelta(hours=1)
+    await pg_conn.execute(
+        "INSERT INTO loom.namespace_write_stamps VALUES ($1, $2, $3)", org, ns, old
+    )
+
+    async def raise_one() -> None:
+        async with pg.transaction() as conn:
+            await write_stamps.raise_stamps(conn, [(org, ns)])
+
+    hold = pg_conn.transaction()
+    await hold.start()
+    try:
+        await pg_conn.execute(
+            "UPDATE loom.namespace_write_stamps SET stamp = $3 WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+            later,
+        )
+        raised = asyncio.create_task(raise_one())
+        await _blocked_by(pg_conn)
+    finally:
+        await hold.commit()
+    try:
+        await raised
+    finally:
+        await pg.close_pool()
+    assert await pg_conn.fetchval(_STAMP_SQL, org, ns) == later
 
 
 async def test_an_erasure_leaves_the_namespaces_stamp(call: Any, pg_conn: Any, org: str) -> None:
