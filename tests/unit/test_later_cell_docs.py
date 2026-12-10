@@ -62,3 +62,29 @@ def test_the_first_cell_is_limited_with_headroom_and_clickhouse_only_names_its_l
     assert "| `--apply` (freeze, fence, delta, switch) and `--abort` | no |" in re.sub(
         r" {2,}", " ", status
     )
+
+
+def test_the_routers_go_first_for_the_release_that_places_created_orgs_on_later_cells() -> None:
+    upgrades = _text("docs/operations/upgrades.md").split("## Upgrade procedure", 1)[1]
+    assert (
+        "Moving to a build whose first cell lets the router place created orgs on later "
+        "cells: every `loom router serve` replica runs it before any first cell's processes do"
+        in upgrades
+    )
+    # The rolling-upgrade signal names the releases that retire it.
+    assert "treats every create as `any_cell` and ignores the key" in upgrades
+    assert "the release after it drops the key" in upgrades
+    rolling = _text("docs/architecture/cells.md").split("## Rolling upgrades", 1)[1]
+    rolling = rolling.split(" ## ", 1)[0]
+    assert "every router replica runs it before any first cell's processes do" in rolling
+    # A later cell of the build before refuses remove_org_admin for the orgs placed on it.
+    for page in (upgrades, rolling):
+        assert "Every later cell runs it before the first cell too" in page
+
+
+def test_the_first_cell_closes_only_where_created_orgs_have_a_later_cell() -> None:
+    budget = _text("docs/operations/postgres.md")
+    assert "if none is open, then close the first cell or bound it with" in budget
+    assert "This deployment has no close step for the first cell." in budget
+    choice = _text("docs/architecture/cells.md").split("### Where new orgs go", 1)[1]
+    assert "This changes nothing in a ClickHouse-only deployment" in choice.split(" ### ")[0]
