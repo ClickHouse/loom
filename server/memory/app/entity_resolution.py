@@ -326,8 +326,9 @@ def choose_canonical_candidate(
     The gate is intentionally conservative: a candidate must be very similar,
     the top score must dominate the runner-up, and the score distribution must
     be low-entropy. Ambiguous short names therefore become self-canonical.
-    An identifier merges with another spelling of itself at any score and
-    never with a different identifier, whatever the score.
+    An identifier joins a candidate of its kind with an equal identity key at any
+    score; otherwise the score gates decide, and `identifier_mismatch` can only
+    refuse their winner.
     """
 
     mention = canonical_entity_text(mention_text)

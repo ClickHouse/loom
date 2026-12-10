@@ -492,8 +492,8 @@ def canonical_entities(values: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(c for v in values if (c := canonical_entity_text(v))))
 
 
-# Identifiers name one thing exactly: `shard-13` is not `shard-12` and `decisions.py` is
-# not `decision.py`, although string similarity scores both pairs above any fuzzy gate.
+# Identifiers name one thing exactly: `decisions.py` is not `decision.py`, nor
+# `borealis-e11` `borealis-e1`, although string similarity scores both pairs above 0.95.
 _URL_RE = re.compile(r"[a-z][a-z0-9+.-]*://")
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _ERROR_NAME_RE = re.compile(r"[a-z0-9_]{3,}(?:error|exception)")
@@ -502,6 +502,7 @@ _DIGIT_RUN_RE = re.compile(r"\d+")
 _ERROR_SEPARATORS_RE = re.compile(r"[-_ ]")
 _NUMBER_TAG_RE = re.compile(r"[-_]?[vr]?\d+")
 _ASCII_LETTER_RE = re.compile(r"[a-z]")
+_LOCATION_RE = re.compile(r"(?::\d+){1,2}$")
 # ponytail: a fixed list, so a product named like a file (`<name>.sh`) reads as one; a
 # name typer replaces it.
 _FILE_EXTENSIONS = frozenset(
@@ -520,7 +521,8 @@ def _has_file_extension(text: str) -> bool:
 def identifier_kind(text: str) -> str:
     """`url`, `commit`, `error`, `version` or `file` for an identifier-shaped canonical
     name, else "". One slash and no file extension (`ci/cd`, `tcp/ip`) is not a file, nor
-    is a `.js` name without a slash (`node.js`, `d3.js`: libraries)."""
+    is a `.js` name without a slash (`node.js`, `d3.js`: libraries); a version or a file
+    has a letter, so a date (`2024/01/05`, `2024.01.05`) is a plain name."""
     if _URL_RE.match(text):
         return "url"
     facet = _CODE_FACET_NAME.match(text)
@@ -528,6 +530,8 @@ def identifier_kind(text: str) -> str:
         return "commit"
     if (facet and text.startswith("error:")) or _ERROR_NAME_RE.fullmatch(text):
         return "error"
+    if not _ASCII_LETTER_RE.search(text):
+        return ""
     if _VERSION_RE.fullmatch(text):
         return "version"
     if " " not in text and (
@@ -540,10 +544,17 @@ def identifier_kind(text: str) -> str:
 
 
 def identity_key(text: str) -> str:
-    """What two spellings of one identifier share: a diff's `a/`/`b/` prefix (on a
-    path that keeps a slash), leading slashes and one trailing slash dropped. Other
-    separators stay significant."""
+    """What two spellings of one identifier share: `https://` read as `http://`; else a
+    diff's `a/`/`b/` prefix (on a path that keeps a slash), a line and column after a path
+    (`x.py:469:3`), leading slashes and one trailing slash dropped. Other separators stay
+    significant."""
+    if _URL_RE.match(text):
+        return ("http://" + text[8:] if text.startswith("https://") else text).removesuffix("/")
     key = text[2:] if text.startswith(("a/", "b/")) and "/" in text[2:] else text
+    if (at := _LOCATION_RE.search(key)) and (
+        "/" in key[: at.start()] or _has_file_extension(key[: at.start()])
+    ):
+        key = key[: at.start()]
     return key.lstrip("/").removesuffix("/")
 
 

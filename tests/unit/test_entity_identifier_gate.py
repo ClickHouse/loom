@@ -1,8 +1,8 @@
 """Identifiers merge only with another spelling of themselves.
 
-String similarity scores `shard-13`/`shard-12` and `decisions.py`/`decision.py` above
-the fuzzy gate, so without this gate one entity node held both and every edge of the
-second landed on the first.
+String similarity scores `borealis-e11`/`borealis-e1` and `decisions.py`/`decision.py`
+above the fuzzy gate, so without this gate one entity node held both and every edge of
+the second landed on the first.
 """
 
 from __future__ import annotations
@@ -73,6 +73,9 @@ def _written(
         ("/server/x.py", "file"),
         ("src/x.js", "file"),
         ("v1.2.3", "version"),
+        ("1.2.3", ""),
+        ("2024/01/05", ""),
+        ("2024.01.05", ""),
         ("commit:abc123", "commit"),
         (SHA, "commit"),
         ("commit: see the log", ""),
@@ -92,9 +95,16 @@ def test_identifier_kind(text: str, kind: str) -> None:
     assert identifier_kind(text) == kind
 
 
-def test_identity_key_drops_only_diff_prefix_leading_slash_and_trailing_slash() -> None:
+def test_identity_key_drops_only_spelling_differences() -> None:
     assert identity_key("a/server/x.py") == identity_key("b/server/x.py") == "server/x.py"
     assert identity_key("/server/x.py") == "server/x.py"
+    # A line and column in a file are the file; a number after another name stays.
+    assert identity_key("server/x.py:469:3") == "server/x.py"
+    assert identity_key("x.py:12") == "x.py"
+    assert identity_key("commit:123") == "commit:123"
+    # A URL's scheme folds to http; its port stays.
+    assert identity_key("https://x.com/a/") == identity_key("http://x.com/a") == "http://x.com/a"
+    assert identity_key("http://x.com:8080") == "http://x.com:8080"
     # A top-level `a/` directory is not a diff prefix.
     assert identity_key("a/c.py") == "a/c.py"
     assert identity_key("docs/") == "docs"
@@ -121,12 +131,14 @@ def test_identity_key_drops_only_diff_prefix_leading_slash_and_trailing_slash() 
         ("frontend/src/config.js", "frontend/src/config.json", "frontend/src/config.js", "self"),
         ("data/train.json", "data/train.jsonl", "data/train.json", "self"),
         ("/var/log/app.log", "/var/log/app.log.1", "/var/log/app.log", "self"),
+        (f"commit:{SHA}", f"commit:{SHA[:-1]}3", f"commit:{SHA}", "self"),
         # The score gates alone keep these apart too.
         ("shard-13", "shard-12", "shard-13", "self"),
+        ("shard-1", "shard-12", "shard-1", "self"),
+        ("x.test.t", "x.tsx", "x.test.t", "self"),
         ("checkpoint-0047", "checkpoint-0044", "checkpoint-0047", "self"),
         ("run-2026-03-02.log", "run-2026-03-01.log", "run-2026-03-02.log", "self"),
         ("v1.2.3", "v1.2.4", "v1.2.3", "self"),
-        (f"commit:{SHA}", f"commit:{SHA[:-1]}3", f"commit:{SHA}", "self"),
         ("server/x.py", "server/y.py", "server/x.py", "self"),
         ("ipv4", "ipv6", "ipv4", "self"),
         ("python 3.11", "python 3.12", "python 3.11", "self"),
@@ -135,6 +147,8 @@ def test_identity_key_drops_only_diff_prefix_leading_slash_and_trailing_slash() 
         ("a/server/x.py", "server/x.py", "server/x.py", "fuzzy"),
         ("/server/x.py", "server/x.py", "server/x.py", "fuzzy"),
         ("./server/x.py", "server/x.py", "server/x.py", "fuzzy"),
+        ("src/app/x.py:469", "src/app/x.py", "src/app/x.py", "fuzzy"),
+        ("https://example.com/docs", "http://example.com/docs", "http://example.com/docs", "fuzzy"),
         # Plain names keep merging as before.
         ("billing-service", "billing service", "billing service", "fuzzy"),
         ("Billing_Service", "billing service", "billing service", "fuzzy"),
@@ -143,6 +157,7 @@ def test_identity_key_drops_only_diff_prefix_leading_slash_and_trailing_slash() 
         ("ci/cd", "ci-cd", "ci-cd", "fuzzy"),
         ("node js", "node.js", "node.js", "fuzzy"),
         ("d3js", "d3.js", "d3.js", "fuzzy"),
+        ("2024-01-05", "2024/01/05", "2024/01/05", "fuzzy"),
         ("error: the builds failed", "error: the build failed", "error: the build failed", "fuzzy"),
         # A name cut at a length cap is the same file; a longer number is not.
         (
@@ -152,8 +167,6 @@ def test_identity_key_drops_only_diff_prefix_leading_slash_and_trailing_slash() 
             "fuzzy",
         ),
         ("/srv/data/cella", "/srv/data/cellar", "/srv/data/cellar", "fuzzy"),
-        ("shard-1", "shard-12", "shard-1", "self"),
-        ("x.test.t", "x.tsx", "x.test.t", "self"),
         # Error names ignore separators.
         ("valueerror", "value_error", "value_error", "fuzzy"),
         ("valueerror", "value error", "value error", "fuzzy"),
@@ -175,6 +188,8 @@ def test_choose_canonical_candidate_gates_identifiers(
         ("/tmp/semantic-repair", "/tmp/semantic-repair-v3", True),
         ("/tmp/pr26-merge", "/tmp/pr26-merge4", True),
         ("/tmp/run-20261118t2311", "/tmp/run-20261118t2311-v2", True),
+        # A longer number is not a cut, with or without more after it.
+        ("/tmp/build1", "/tmp/build12-old", True),
         # A cut at a separator is still a cut of the longer name.
         ("/tmp/claude-", "/tmp/claude-1", False),
         ("/tmp/recheck-", "/tmp/recheck-20", False),
