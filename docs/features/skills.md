@@ -453,7 +453,8 @@ next revision: 3
 replaces: revision 2 (published), saved by human:ana@example.com at <time>
 --- apps/deploy-notes@2/SKILL.md
 +++ platform/deploy-notes@3/SKILL.md
-@@ -5,4 +5,3 @@
+@@ -4,5 +4,4 @@
+ ---
 
  Roll back with the last tag.
 -Tell the apps channel first.

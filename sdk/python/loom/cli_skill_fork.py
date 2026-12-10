@@ -13,7 +13,8 @@ is. It makes no read and sends no number it read: a fork replaces only a revisio
 writer has seen. The server reads the original's files; the command sends none.
 
 Every refusal is the server's. The command adds no rule, and there is no other way to
-fork: a server that does not serve `skill.fork` is told so before the plan's first read.
+fork: for a server that does not serve `skill.fork` the command says so before the
+plan's first read.
 
 Exit 0 when the plan was printed, the fork was stored or nothing changed; 1 when the
 original cannot be read, on a conflict or on a refusal; 2 when the skill is not named
