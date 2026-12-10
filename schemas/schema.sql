@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 221 tables + 5 views + 21 materialized views.
+-- Counts: 223 tables + 5 views + 21 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (221)
+-- Tables (223)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3194,7 +3194,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     INDEX concepts_skip concepts TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX idx_valid_to_minmax valid_to TYPE minmax GRANULARITY 8,
     INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8,
-    INDEX version_minmax version TYPE minmax GRANULARITY 1
+    INDEX version_minmax version TYPE minmax GRANULARITY 1,
+    INDEX embedding_dim_minmax embedding_dim TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
@@ -3581,6 +3582,45 @@ CREATE TABLE IF NOT EXISTS loom.memory_usage_totals
 ENGINE = SummingMergeTree
 ORDER BY (org, namespace, memory_id)
 SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_vector_state
+CREATE TABLE IF NOT EXISTS loom.memory_vector_state
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `slot` LowCardinality(String),
+    `value` String DEFAULT '',
+    `detail` String DEFAULT '{}',
+    `actor` String DEFAULT '',
+    `written_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(written_at)
+ORDER BY (org, namespace, slot)
+SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
+
+-- loom.memory_vectors
+CREATE TABLE IF NOT EXISTS loom.memory_vectors
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String),
+    `user_id` String,
+    `session_id` String,
+    `scope` Enum8('private' = 1, 'shared' = 2),
+    `embedding_model` LowCardinality(String),
+    `memory_key` String,
+    `version` UInt64,
+    `created_at` DateTime,
+    `embedding` Array(BFloat16) CODEC(NONE),
+    `retention_days` UInt16 DEFAULT 0,
+    `org_retention_days` UInt16 DEFAULT 0,
+    `warm_days` UInt16 DEFAULT 0,
+    INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
+)
+ENGINE = MergeTree
+PARTITION BY (org, namespace, embedding_model, scope)
+ORDER BY (org, namespace, embedding_model, scope, agent, user_id, session_id, memory_key, version)
+SETTINGS index_granularity = 16, non_replicated_deduplication_window = 1000;
 
 -- loom.memory_versions
 CREATE TABLE IF NOT EXISTS loom.memory_versions

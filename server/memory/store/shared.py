@@ -95,15 +95,19 @@ async def insert_shared_embedding(
     a raw dict leaves the app-side lemma column empty (the lemma lexical leg
     never finds the row) and every unnamed column at its DDL default.
     """
+    from server.memory.store import vector_index
     from server.memory.store.rows import build_embedding_row
 
     ch = ch or _default_client()
     from server.memory.store.refusals import assert_shared_publication
 
     assert_shared_publication(row, vector=True)
+    built = build_embedding_row(**row)
+    targets = await vector_index.read_targets([built])
+    await vector_index.write_index_rows([built], targets, ch=ch)  # the vector copy first
     await ch.insert(
         "loom.memory_embeddings",
-        [build_embedding_row(**row)],
+        [built],
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
 

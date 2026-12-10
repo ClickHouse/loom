@@ -3180,7 +3180,26 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_curator_worker.py` and `tests/unit/test_pass_run_id.py` check N's
      side, and the mixed-version gate does not check this rule.
 
-173. **A worker source's selection is replaced, and the source is paused and refreshed**
+173. **The memory vector index** (`loom.memory_vectors` and `loom.memory_vector_state`,
+     migration `174_memory_vectors.sql`, the worker `memory_vector_index` and the live
+     settings `memory_vector_index_max_namespaces_per_org` and
+     `memory_vector_index_min_rows`): N-1 reads and writes neither table. A `method` row
+     that says `hnsw` is the stored value N-1 cannot honour: it writes search documents
+     with no index row, erases without the partition drop and redacts without the purge
+     request. So the selection writes no `method` row while a process below the
+     migration is live in any deployment on the store, and a fleet it cannot read stops
+     it too: no index is chosen while N-1 serves. An index chosen before an N-1 process
+     appears is not verified while that process is live; once it is gone the index is
+     built again from an empty partition
+     ([the memory vector index](clickhouse.md#the-memory-vector-index)). No search
+     reads the index in this build, and the cap's default, `0`, writes no row. Before a
+     rollback, set `memory_vector_index_max_namespaces_per_org` to `0` and wait for
+     `loom.memory_vectors` to hold no row ([rollback](../operations/upgrades.md#rollback)):
+     N-1's erasure does not reach that table. `tests/unit/test_memory_vector_selection.py`
+     checks the fleet gate and that it writes nothing, and the mixed-version gate does
+     not check this rule.
+
+174. **A worker source's selection is replaced, and the source is paused and refreshed**
      (no migration): N's `knowledge.source.worker_preview` and
      `knowledge.source.worker_register` take `replaces` and write the new selection as
      the next version of the held row, with its selection generation advanced. A replica

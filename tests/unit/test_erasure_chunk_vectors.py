@@ -24,7 +24,7 @@ from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
-from server.erasure.store import steps_chunk_vectors as steps
+from server.erasure.store import steps_index_vectors as steps
 from server.erasure.store.predicates import UID
 from server.erasure.workers.recovery import RecoveryConfig
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX

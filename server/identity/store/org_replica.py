@@ -105,7 +105,7 @@ async def registry_state() -> RegistryState:
     return RegistryState(row["required_at"], row["backfilled_at"])
 
 
-async def now() -> datetime:
+async def cell_now() -> datetime:
     """The cell Postgres's clock, which the closing pass's wait is measured on."""
     value: datetime = await pg.fetchval("SELECT now()")
     return value
