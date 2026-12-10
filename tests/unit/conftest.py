@@ -1322,6 +1322,19 @@ def _degradation_notes_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _request_work_left_as_found() -> Iterator[None]:
+    """Start every test with no request work bag, and put back what was there: a sync
+    test that binds one (`request_work.begin()`, an assistant answer's row) binds the
+    main thread's, and every later test's `request_work.age_s()` then counts from that
+    bag, so a `context.pack` deadline is spent before its test starts."""
+    from server.core.request_work import _current
+
+    token = _current.set(None)
+    yield
+    _current.reset(token)
+
+
+@pytest.fixture(autouse=True)
 def _trace_tasks_left_as_found() -> Iterator[None]:
     """Drain `code_common._TRACE_TASKS` after every test.
 

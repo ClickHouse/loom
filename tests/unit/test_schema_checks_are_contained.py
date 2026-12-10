@@ -15,6 +15,9 @@ _NAMES_THE_TABLE = {
     "erasure/store/census.py",
     "erasure/store/steps_ledgers.py",
 }
+# The modules whose own names hold the table's: the command that calls the op group over
+# HTTP, and the module that registers it. Neither spells the table.
+_NAMED_LIKE_THE_TABLE = {"cli/knowledge.py", "cli/knowledge_schema_checks.py"}
 # The modules that import the repository: the handler of the op group, and the reader
 # of a report's references, which asks only whether a result a report cites exists.
 _IMPORTS_THE_STORE = {"knowledge/app/schema_checks.py", "knowledge/app/report_refs.py"}
@@ -25,8 +28,9 @@ def test_only_the_repository_and_erasure_name_the_table() -> None:
     its repository, could act on a check; only the modules listed above do."""
     modules = {str(p.relative_to(SERVER)): p.read_text() for p in SERVER.rglob("*.py")}
     assert {m for m, text in modules.items() if "knowledge_schema_checks" in text} == (
-        _NAMES_THE_TABLE
+        _NAMES_THE_TABLE | _NAMED_LIKE_THE_TABLE
     )
+    assert not [m for m in _NAMED_LIKE_THE_TABLE if "loom.knowledge_schema_checks" in modules[m]]
     assert {
         m for m, text in modules.items() if "server.knowledge.store import schema_checks" in text
     } == _IMPORTS_THE_STORE

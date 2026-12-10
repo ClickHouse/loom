@@ -26,7 +26,7 @@ async def test_a_disconnect_while_reading_the_body_is_not_validation_failed(monk
     monkeypatch.setattr(http, "_emit_event", emit)
     request = Mock(body=AsyncMock(side_effect=ClientDisconnect()))
     with pytest.raises(HTTPException) as refused:
-        await http._read_body(OPERATIONS_BY_NAME["memory.get"], request, "r", None)
+        await http._parse_body(OPERATIONS_BY_NAME["memory.get"], request, "r")
     assert refused.value.detail["code"] == "CLIENT_DISCONNECTED"
     assert emit.call_args.kwargs["error_code"] == "CLIENT_DISCONNECTED"
     assert isinstance(emit.call_args.kwargs["error"], ClientDisconnect)
@@ -40,7 +40,7 @@ async def test_a_body_that_is_not_json_is_still_validation_failed(monkeypatch) -
     monkeypatch.setattr(http, "_emit_event", emit)
     request = Mock(body=AsyncMock(return_value=b"{bad json"))
     with pytest.raises(HTTPException) as refused:
-        await http._read_body(OPERATIONS_BY_NAME["memory.get"], request, "r", None)
+        await http._parse_body(OPERATIONS_BY_NAME["memory.get"], request, "r")
     assert refused.value.detail["code"] == "VALIDATION_FAILED"
     assert emit.call_args.kwargs["error_code"] == "VALIDATION_FAILED"
 
