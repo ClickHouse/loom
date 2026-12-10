@@ -43,6 +43,9 @@ _TABLES = (
     "memory_refusals",
     "erasure_requests",
     "shared",
+    # A tombstone row is stamped with its namespace's retention, read from these two.
+    "namespaces",
+    "org_retention",
 )
 # loom.entity_vectors is left out: this fixture's copy of its quantized codec column is
 # refused (code 36). Its summary statement binds a tuple array and holds no subquery.

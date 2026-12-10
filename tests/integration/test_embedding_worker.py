@@ -292,7 +292,7 @@ async def test_worker_replacement_never_outranks_a_later_write(
     _insert("v1 text", 1_000_000)
     # The worker reads the stub now...
     snapshot = await memory_repo.find_embedding_stubs(
-        batch_size=10, max_attempts=5, org_filter=ORG, namespace_filter=ns
+        batch_size=10, max_attempts=5, org_filter=ORG, namespace_filter=ns, exclude_orgs=frozenset()
     )
     assert [r["content_excerpt"] for r in snapshot] == ["v1 text"]
     # ...and a memory.set rewrites the memory before the worker writes.

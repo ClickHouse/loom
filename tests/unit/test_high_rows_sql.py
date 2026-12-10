@@ -366,7 +366,7 @@ async def test_the_entity_extractor_never_reads_a_high_row() -> None:
     from server.memory.store import entities
 
     ch = _memory(_row(_A, "tea", "likes tea"), _row(_B, "door", "code 4412", sensitivity="high"))
-    keys = await entities.find_unentitied_keys(batch_size=10, ch=ch)
+    keys = await entities.find_unentitied_keys(batch_size=10, ch=ch, exclude_orgs=frozenset())
     assert [k["memory_key"] for k in keys] == ["tea"]
     every_key = [dict(k, memory_key=name) for k in keys for name in ("tea", "door")]
     rows = await entities.read_unentitied_rows(every_key, ch=ch)

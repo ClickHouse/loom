@@ -18,10 +18,11 @@ fences a run whose lease lapsed against a later taker of this build.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from server.core import pg
+from server.core import org_registry, pg
 from server.knowledge.domain.owed_originals import OPEN_JOB
 from server.knowledge.store import ingestions
 from server.knowledge.store.ingestions import TIME_COLUMNS
@@ -65,6 +66,7 @@ WITH heads AS (
     SELECT DISTINCT ON (org, namespace, source_uri) org, namespace, state,
         next_attempt_at, updated_at, row
     FROM loom.knowledge_jobs WHERE {OPEN_JOB} AND {_LIVE}
+      AND {org_registry.pg_refused_sql("knowledge_jobs.org", 3)}
     ORDER BY org, namespace, source_uri, created_at, ingestion_id
 ), due AS (
     SELECT DISTINCT ON (org, namespace) * FROM heads
@@ -333,9 +335,10 @@ async def cancel_requested(org: str, namespace: str, ingestion_id: str) -> bool:
     return bool(asked)
 
 
-async def due(limit: int, *, stale_after_s: float) -> list[dict[str, Any]]:
-    """The worker's queue across tenants, as `ingestions.due` orders it."""
-    rows = await pg.fetch(_DUE, float(stale_after_s), int(limit))
+async def due(limit: int, *, stale_after_s: float, refused: Sequence[str]) -> list[dict[str, Any]]:
+    """The worker's queue across tenants, as `ingestions.due` orders it, leaving out the
+    `refused` orgs and deleted ones (`org_registry.work_refused`)."""
+    rows = await pg.fetch(_DUE, float(stale_after_s), int(limit), list(refused))
     return [_decode(r["row"]) for r in rows]
 
 

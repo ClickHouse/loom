@@ -99,6 +99,16 @@ class Admission:
     at: datetime
 
 
+async def allow_all(gates: list[tuple[Attempts, str]]) -> bool:
+    """`Attempts.allow` under every (limit, key) at once, all of one window: the attempt is
+    recorded under each gate or, refused at the first count, under none."""
+    try:
+        async with slot():
+            return await _admit(gates, released=False) is not None
+    except Busy:
+        return False
+
+
 async def admit(gates: list[tuple[Attempts, str]]) -> Admission | None:
     """Record one attempt that counts as a failure until `release`d (a
     sign-in) under every (limit, key) and say whether it may go on. As in

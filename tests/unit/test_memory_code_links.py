@@ -1015,7 +1015,7 @@ async def test_a_repository_that_fails_parks_its_memories_and_the_cursor_moves_o
         code_links, "code_namespace_for", lambda org, ns, tags: f"code-{tags[0][5:]}"
     )
     result = code_link_pass.PassResult()
-    cursor = await code_links.link_queued(None, 100, result)
+    cursor = await code_links.link_queued(None, 100, result, refused=[])
     # k11's repository failed: it waits behind the `*` marker, retried every pass
     assert cursor == positions[-1] and result.errors
     assert [(r["memory_key"], r["qualified_name"], r["state"]) for r in written] == [
@@ -1060,7 +1060,7 @@ async def test_an_empty_queue_moves_the_cursor_to_the_reads_cutoff(monkeypatch) 
 
     monkeypatch.setattr(code_links.store, "queued_memories", queued)
     old = (1, 1, "o", "n", "a", "-", "-", "k")
-    assert await code_links.link_queued(old, 100, code_link_pass.PassResult()) == cutoff
+    assert await code_links.link_queued(old, 100, code_link_pass.PassResult(), refused=[]) == cutoff
 
 
 @pytest.mark.asyncio
@@ -5129,12 +5129,12 @@ async def test_a_stalled_queue_is_backfilled_once_while_it_catches_up(monkeypatc
     async def queue_horizon():
         return horizon[0]
 
-    async def link_queued(position, batch, result):
+    async def link_queued(position, batch, result, *, refused):
         return (int(position[0]) + 1, *position[1:])  # catching up, slowly
 
     scans: list[Any] = []
 
-    async def backfill(after, limit, result):
+    async def backfill(after, limit, result, *, refused):
         scans.append(after)
         return None  # one page: done
 
@@ -5177,7 +5177,7 @@ async def test_an_unread_registry_links_nothing_but_still_sweeps(
     async def queue_horizon():
         return 0
 
-    async def link_queued(position, batch, result):
+    async def link_queued(position, batch, result, *, refused):
         calls.append("link")
         return position
 
@@ -5196,6 +5196,25 @@ async def test_an_unread_registry_links_nothing_but_still_sweeps(
     monkeypatch.setattr(code_links, "sweep_unlinkable", sweep_unlinkable)
     await worker._link_writes(10, code_link_pass.PassResult())
     assert calls == ["sweep"] and cursors["repos"] == '[["o", "c"]]'
+
+
+@pytest.mark.asyncio
+async def test_a_shut_cell_gate_links_nothing_and_keeps_every_cursor(monkeypatch) -> None:
+    from server.core import org_registry
+    from server.memory.workers import code_links as worker
+
+    async def shut() -> None:
+        return None
+
+    async def untouched(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a pass whose gate is shut reads and writes nothing")
+
+    monkeypatch.setattr(org_registry, "work_refused", shut)
+    monkeypatch.setattr(code_links.code, "link_cursor", untouched)
+    monkeypatch.setattr(code_links.code, "set_link_cursor", untouched)
+    for name in ("link_queued", "backfill", "sweep_unlinkable"):
+        monkeypatch.setattr(code_links, name, untouched)
+    await worker._link_writes(10, code_link_pass.PassResult())
 
 
 @pytest.mark.asyncio
@@ -5257,12 +5276,12 @@ async def test_an_empty_registry_snapshot_neither_links_nor_restarts_the_backfil
     async def queue_horizon():
         return 0
 
-    async def link_queued(position, batch, result):
+    async def link_queued(position, batch, result, *, refused):
         return position
 
     scans: list[Any] = []
 
-    async def backfill(after, limit, result):
+    async def backfill(after, limit, result, *, refused):
         scans.append(after)
         return None
 

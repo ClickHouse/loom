@@ -1064,8 +1064,8 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
         status="active" if f else "",
         ch=ch,
     )
-    await PF.scan_active_projection_failures(ch=ch)
-    await PF.scan_active_projection_failures(after=(_DT, _UUID), ch=ch)
+    await PF.scan_active_projection_failures(ch=ch, exclude_orgs=frozenset())
+    await PF.scan_active_projection_failures(after=(_DT, _UUID), ch=ch, exclude_orgs=frozenset())
     await PF.mark_projection_failures_resolved(org=ORG, failure_ids=[_UUID], ch=ch)
     await PF.list_projection_failures(
         org=ORG, scope_where=ADMIN_SCOPE, scope_params=ADMIN_SCOPE_PARAMS, ch=ch
@@ -1080,6 +1080,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await EQ.claim_batch(
         limit=10,
         lease_seconds=60,
+        exclude_orgs=["held"] if f else [],
         ch=ch,
         org_filter=ORG if f else None,
         namespace_filter=NS if f else None,
@@ -1255,14 +1256,20 @@ async def _reminder_statements(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 
 async def _revision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    """run.revision_runs's two reads of one item's served receipts. Its handler stops at
-    an item with no pair, so the count of each revision is driven here."""
+    """run.revision_runs's reads of one item's served receipts and of the runs that read
+    it. Its handler stops at an item with no pair, so the count of each revision, the
+    tally of its runs and the read of the listed runs' rows are driven here."""
     from server.memory.store import receipt_reads
+    from server.tasks.store import runs
 
     item = (ORG, NS, "memory", "k1")
     await receipt_reads.revision_pairs(ch, *item, since=_DT, until=_DT, limit=513)
     groups = [[(1, "a" * 64), (2, "a" * 64)], [(3, "")], [(0, "")]]
     await receipt_reads.revision_counts(ch, *item, since=_DT, until=_DT, groups=groups)
+    await receipt_reads.run_tally(
+        ch, *item, since=_DT, until=_DT, groups=groups, run_namespaces=[NS, "team"], listed=50
+    )
+    await runs.runs_by_id(ch, ORG, [NS, "team"], ["r1", "r2"], key="k1")
     # The pin section's count of the readers of every memory key of a namespace.
     await receipt_reads.broad_readers(
         ORG,
@@ -1709,7 +1716,7 @@ async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.find(ORG, NS, "runbooks", ch=ch)
     await store.live_count(ORG, NS, ch=ch)
     await store.list_live(ORG, NS, 100, ch=ch)
-    await store.due(_DT, 51, ch=ch)
+    await store.due(_DT, 51, refused=["held"], ch=ch)
     every = {
         "memory_type": "semantic",
         "key_prefix": "runbook/",
@@ -1760,9 +1767,10 @@ _ORG_ROLLUPS = frozenset({"cost", "learnings", "audit", "agents"})
 
 
 async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The reads behind `memory.proposals`: the count, the locate in either order and the
-    preview fetch, with and without the prefix, tags and keys, under the whole namespace or
-    a narrowed scope, and the keys that hold a page's hashes. The handlers case fills
+    """The reads behind `memory.proposals`: the count, the locate in either order, from
+    the start of the queue and from a cursor's position, and the preview fetch, with and
+    without the prefix, tags and keys, under the whole namespace or a narrowed scope, and
+    the keys that hold a page's hashes. The handlers case fills
     `count_only` and its stub locates no row, which leaves the filtered locate, the fetch
     and the comparison undriven. Then the reads of the
     sources a page states: the live threads, the kinds of the review candidates and the
@@ -1789,6 +1797,7 @@ async def _proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
         scope=scope,
         cap=2000,
         oldest_first=c["order"] == "oldest",
+        after=(_DT.replace(tzinfo=None), _UUID) if c["cursor"] else None,
     )
     await store.fetch_previews(ch, ORG, NS, [(_UUID, 1)], scope)
     await store.same_text(ch, ORG, NS, ["ab" * 32], scope)
@@ -1810,7 +1819,7 @@ async def _definition_draft_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await learnings.pending_curator_drafts(ORG, NS, limit=20, candidate_ids=[_UUID], ch=ch)
     await query_history.find(ORG, NS, "metrics", ch=ch)
     await query_history.list_sources(ORG, NS, 10, ch=ch)
-    await query_history.active_after(_UUID, 10)
+    await query_history.active_after(_UUID, 10, refused=["held"], ch=ch)
     await learnings.list_by_status(
         ORG, NS, "pending", exclude_source_kinds=("query_history",), ch=ch
     )
@@ -1834,6 +1843,7 @@ async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.knowledge.store import documents, gaps
 
     await gaps.latest_gaps(ORG, NS, limit=20, ch=ch)
+    await gaps.namespaces_to_build(7, 10, refused=["held"], ch=ch)
     await documents.shared_document_exists(ORG, NS, ch=ch)
     query = HybridSearchQuery(
         org=ORG,
@@ -2078,6 +2088,7 @@ def cases() -> list[Case]:
                 "filters": (False, True),
                 "scope": ("namespace", "own_session"),
                 "order": ("newest", "oldest"),
+                "cursor": (False, True),
             },
         )
     )

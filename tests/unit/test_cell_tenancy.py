@@ -1238,6 +1238,11 @@ ROUTES: dict[str, str] = {
     "/oauth/device_authorization POST": "starts a device flow: no data",
     "/oauth/link POST": "links this cell's account by its ticket and cookie",
     "/oauth/revoke POST": "revokes this cell's own refresh token or JWT",
+    "/org/claim GET": "the claim form: no data",
+    "/org/claim POST": "named",
+    "/org/claim/redeem POST": "named",
+    "/org/signup/verify GET": "the confirmation page: no data",
+    "/org/signup/verify POST": "creates a new org at the router, which places it: no cell row",
     "/oauth/set-password GET": "the page: no data",
     "/oauth/set-password POST": "a set-password link of this cell's account",
     "/oauth/sso GET": "starts sign-in: no data",
@@ -1298,6 +1303,7 @@ ROUTES: dict[str, str] = {
     "/v1/assistant/chat/completions POST": "token",
     "/v1/auth/agent-signup POST": "named",
     "/v1/auth/login POST": "password sign-in: the account is this cell's",
+    "/v1/auth/org-signup POST": "mails a sign-up link for an org that does not exist yet",
     "/v1/auth/self-signup POST": "named",
     "/v1/connect/{kind}/start POST": "token",
     "/v1/connect/{kind}/callback GET": "named",
@@ -1329,6 +1335,8 @@ _CELL_CHECKS = {"ensure_held", "is_held"}
 _NO_PRINCIPAL = {
     "/hooks/knowledge/{namespace}/{source_id}/{generation} POST": "a push signed by the source's secret",
     "/oauth/agent-claim POST": "an agent claim proven by its one-time code",
+    "/org/claim POST": "an owner claim, checked against the org's row: writes nothing",
+    "/org/claim/redeem POST": "an owner claim: the account does not exist yet",
     "/v1/auth/agent-signup POST": "a sign-up: the account does not exist yet",
     "/v1/auth/self-signup POST": "a sign-up: the account does not exist yet",
     "/v1/connect/{kind}/callback GET": "the provider's redirect, bound by its state and cookie",
@@ -1659,6 +1667,7 @@ ORG_FIELDS = {
     "memory.cross_promote.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "procedure.fork.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "instance.export.orgs": "a platform admin's; handle_export refuses an org is_held denies",
+    "org.update.remove_org_admin": "a subject, not an org: the field's name says what it removes",
 }
 
 

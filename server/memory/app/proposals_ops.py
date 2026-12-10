@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from collections.abc import Mapping
 from dataclasses import asdict
@@ -10,6 +12,7 @@ from typing import Any
 
 from server.core import ch_params
 from server.core.ch import get_client
+from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import parse_iso_dt
 from server.core.errors import ValidationError
@@ -32,6 +35,7 @@ from server.memory.app import proposal_citations, proposal_sources
 from server.memory.app.conflicts_ops import forget_review_counts
 from server.memory.domain import proposal_advice
 from server.memory.domain.delete_marks import copy_rule_of
+from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.trust import hash_is_set
 from server.memory.store import proposals as proposals_repo
 from server.memory.store.usage import used_harm_totals
@@ -46,12 +50,93 @@ def _asked_keys(input: MemoryProposalsInput) -> list[str]:
     return sorted(set(input.memory_keys))
 
 
+def _cursor_scope(
+    input: MemoryProposalsInput, scope: ReadFilters, asked_keys: list[str]
+) -> tuple[str, ...]:
+    """What a cursor of this listing is bound to: the op, the namespace, the order,
+    `only`, the caller's read scope and a digest of the filters, which are too long to
+    name. `limit` is left out: a later page may ask for another size."""
+    filters = json.dumps([input.prefix, sorted(set(input.tags)), asked_keys])
+    return (
+        "memory.proposals",
+        input.org,
+        input.namespace,
+        input.order,
+        input.only,
+        scope.scope,
+        scope.user_id or "",
+        scope.session_id or "",
+        hashlib.sha256(filters.encode()).hexdigest(),
+    )
+
+
+def _position(row: Mapping[str, Any]) -> tuple[datetime, str]:
+    """Where a located row stands in the listing: its `created_at` and its id."""
+    created = parse_iso_dt(row["created"])
+    if created is None:
+        raise ValueError("a located proposal carries no created_at")
+    return created, str(row["mid"])
+
+
+def _next_cursor(
+    bound: tuple[str, ...],
+    located: list[dict[str, Any]],
+    returned: list[dict[str, Any]],
+    *,
+    left_over: bool,
+    cap: int,
+) -> str:
+    """The cursor of an answer: after the last returned row when rows the answer could
+    have returned were left over; else after the last located row when the locate stopped
+    at the scan cap, so a filter that empties a page still moves on; else none, the queue
+    ended. A full page below the cap therefore continues after its last returned row,
+    never after the last located one."""
+    if left_over:
+        last = returned[-1]
+    elif located and len(located) >= cap:
+        last = located[-1]
+    else:
+        return ""
+    return encode_bound_cursor(bound, *_position(last))
+
+
+async def _page_rows(
+    ch: Any,
+    input: MemoryProposalsInput,
+    located: list[dict[str, Any]],
+    policy: ProposalPolicy,
+    scope: ReadFilters,
+) -> tuple[list[dict[str, Any]], dict[str, Any], bool]:
+    """The located rows this answer returns, their graded counts by key, and whether rows
+    it could have returned were left over. Without `only` the rows are cut to `limit`
+    first and the counts are read for that page alone. With `only: "ready"` the counts
+    are read for every located row, which is what tells the ready ones, and those are
+    cut to `limit`."""
+    from server.memory.app import proposals as _p
+
+    if input.only != "ready":
+        rows = located[: input.limit]
+        page = [str(r["memory_key"]) for r in rows]
+        counts = await _p.graded_counts(ch, input.org, input.namespace, page, scope)
+        return rows, counts, len(located) > input.limit
+    every = [str(r["memory_key"]) for r in located]
+    counts = await _p.graded_counts(ch, input.org, input.namespace, every, scope)
+    ready = [
+        r
+        for r in located
+        if _p.policy_verdict(policy, counts.get(str(r["memory_key"]), _p.GradedCounts()))
+    ]
+    return ready[: input.limit], counts, len(ready) > input.limit
+
+
 async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposalsOutput:
     from server.memory.app import proposals as _p
 
     # Checked here, after the namespace grant, so a caller outside it is refused first.
     if input.count_only and input.only:
         raise ValidationError("count_only counts every pending proposal; leave `only` empty")
+    if input.count_only and input.cursor:
+        raise ValidationError("count_only counts every pending proposal; send no cursor")
     # The keys travel as one bound parameter, which ClickHouse refuses past its field limit.
     asked_keys = _asked_keys(input)
     if not ch_params.fits(asked_keys):
@@ -71,7 +156,11 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             ),
             policy=await _p.policy_for(input.org, input.namespace, ch=ch),
         )
-    rows = await proposals_repo.locate_pending(
+    # Before any read of proposals: a cursor that does not verify reads no page.
+    bound = _cursor_scope(input, scope, asked_keys)
+    after = decode_bound_cursor(input.cursor, bound) if input.cursor else None
+    cap = settings.memory_proposals_scan_cap
+    located = await proposals_repo.locate_pending(
         ch,
         input.org,
         input.namespace,
@@ -79,15 +168,15 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
         tags=input.tags,
         keys=asked_keys,
         scope=scope,
-        cap=settings.memory_proposals_scan_cap,
+        cap=cap,
         oldest_first=input.order == "oldest",
+        after=after,
     )
     policy = await _p.policy_for(input.org, input.namespace, ch=ch)
-    keys = [str(r["memory_key"]) for r in rows]
-    counts = await _p.graded_counts(ch, input.org, input.namespace, keys, scope)
+    rows, counts, left_over = await _page_rows(ch, input, located, policy, scope)
     usage = await _usage_counts(ch, input.org, input.namespace, [str(r["mid"]) for r in rows])
     # Each proposal beside the version its row was located at.
-    out: list[tuple[MemoryProposal, int]] = []
+    kept: list[tuple[MemoryProposal, int]] = []
     # Each row's stored hash by memory id: the checks of a high row are read with the
     # hash its proposal does not serve.
     stored: dict[str, str] = {}
@@ -96,9 +185,6 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     for r in rows:
         key, mid = str(r["memory_key"]), str(r["mid"])
         c = counts.get(key, _p.GradedCounts())
-        ready = _p.policy_verdict(policy, c) or ""
-        if input.only == "ready" and not ready:
-            continue
         used, harm = (usage or {}).get(mid, (0, 0))
         sensitivity = str(r.get("sensitivity") or "")
         copied_from, copy_rule = _copy_origin(r)
@@ -120,13 +206,12 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
             last_graded_at=c.last_graded_at,
             used_count=used,
             harm_count=harm,
-            ready=ready,
+            ready=_p.policy_verdict(policy, c) or "",
             conflict_with=[str(x) for x in (r.get("conflict_with") or []) if x],
             copied_from=copied_from,
             copy_rule=copy_rule,
         )
-        out.append((proposal, int(r["version"])))
-    kept = out[: input.limit]
+        kept.append((proposal, int(r["version"])))
     # The text is read for the rows this answer returns; a high value is readable by key
     # only, so its row is never named.
     previews = await proposals_repo.fetch_previews(
@@ -172,7 +257,12 @@ async def handle_memory_proposals(input: MemoryProposalsInput) -> MemoryProposal
     now = _now()
     for p in page:
         _advise(p, usage_read=usage is not None, now=now)
-    return MemoryProposalsOutput(proposals=page, total=len(rows), policy=policy)
+    return MemoryProposalsOutput(
+        proposals=page,
+        total=len(located),
+        policy=policy,
+        next_cursor=_next_cursor(bound, located, rows, left_over=left_over, cap=cap),
+    )
 
 
 def _references(

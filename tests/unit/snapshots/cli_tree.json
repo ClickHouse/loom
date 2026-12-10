@@ -5836,7 +5836,8 @@
                 "mode",
                 "interval_seconds",
                 "team_access",
-                "selection_file"
+                "selection_file",
+                "replaces"
                ]
               }
              ],
@@ -6037,6 +6038,21 @@
                "required": true,
                "help": "A JSON list of the resources to read, such as [{\"type\": \"resource\", \"id\": \"...\"}]; - reads it from stdin",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--replaces"
+               ],
+               "dest": "replaces",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Replace the selection of your own source of this name and keep the source: its ID, worker.source_id in `loom knowledge source list`. Every other flag must be the source's own",
+               "metavar": "SOURCE_ID"
               }
              ]
             },
@@ -6074,6 +6090,7 @@
                 "interval_seconds",
                 "team_access",
                 "selection_file",
+                "replaces",
                 "preview_file"
                ]
               }
@@ -6275,6 +6292,21 @@
                "required": true,
                "help": "A JSON list of the resources to read, such as [{\"type\": \"resource\", \"id\": \"...\"}]; - reads it from stdin",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--replaces"
+               ],
+               "dest": "replaces",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Replace the selection of your own source of this name and keep the source: its ID, worker.source_id in `loom knowledge source list`. Every other flag must be the source's own",
+               "metavar": "SOURCE_ID"
               },
               {
                "option_strings": [
@@ -15295,7 +15327,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "run although a worker reported a pass within two workers-lease terms (LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default)",
+       "help": "run although a worker reported a pass within two workers-lease terms (LOOM_SUPERVISOR_LEASE_TTL_S, a minute by default); refused on a cell (LOOM_CELL), where the org stop wait does not cover this command's publishes",
        "metavar": null
       },
       {

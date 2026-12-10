@@ -584,6 +584,54 @@ holds the token
 
 A probe's error names the HTTP status (`http_403`), never the store's response text.
 
+### Changing a source worker's selection
+
+The owner of a source worker's registration changes which resources it holds and keeps
+the source: its id, its name and the stored copies of the resources that stay. Only the
+selection changes. Another worker, profile, account, mode, interval or team access is a
+removal and a new registration.
+
+The owner reads the source's id from `loom knowledge source list` (`worker.source_id`,
+answered to the owner alone), then previews and registers the new selection with it:
+
+```bash
+loom knowledge source worker-preview --namespace handbook --name wiki \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode snapshot --selection-file selection.json --replaces <source id> > preview.json
+loom knowledge source worker-register --namespace handbook --name wiki \
+  --worker-id <worker> --profile-digest <digest> --connection-id <account> \
+  --mode snapshot --selection-file selection.json --replaces <source id> \
+  --preview-file preview.json
+```
+
+Each prints its answer as JSON on standard output and one or two sentences on standard
+error. The preview checks the new selection through the owner's account, writes nothing
+and says what the change does:
+
+```text
+Adds 2, removes 1, keeps 3; 1 stored copies will be removed.
+Members who linked this source must link it again.
+```
+
+The second line is printed for a source shared with the team: a member's link is made
+for one selection, so each member links again (`loom knowledge source worker-link`). The
+registration prints what becomes of the stored copies: "1 stored copies will be
+removed; the rest are kept.", "Stored copies are kept." or "Nothing is stored for this
+source." The source's next sync turn removes the copies of the resources taken out and
+reads the added ones; a kept resource's copy is not read again. A paused source stays
+paused, and its removed copies go on the first turn after it is resumed.
+
+A refused replacement says why. `denied` adds "Only the selection changes: the worker,
+profile, connection, mode, interval and team access must be the source's own."; it is
+also what a source the caller does not own answers. `stale` means the source changed
+since the preview (it was paused, resumed or replaced again), so preview again.
+`name_taken` adds "The server that answered does not replace selections yet. Try
+again." The CLI declares no session protection, so the server answers both commands
+`denied` as it answers every worker setup command; a caller in a declared session sends
+the same fields to `knowledge.source.worker_preview` and
+`knowledge.source.worker_register`. The operations and their checks are in
+[replacing a selection](../architecture/mcp-source-worker-boundary.md#replacing-a-selection).
+
 ### A source assigned to a worker subject
 
 An agent that runs beside an account host reads its documents through the host's own

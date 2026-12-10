@@ -185,12 +185,10 @@ def fingerprint(deployment_id: str) -> dict[str, Any]:
     return fingerprint_for(settings, deployment_id, _code_repo_orgs())
 
 
-def fingerprint_for(config: Settings, deployment_id: str, code_orgs: set[str]) -> dict[str, Any]:
-    """The same fingerprint for an explicit, validated configuration."""
-    public = config.public_base_url
-    end_users = config.end_user_issuers()
-    bucket = config.document_s3_bucket
-    configured = {
+def configured_orgs(config: Settings, code_orgs: set[str]) -> set[str]:
+    """The orgs a configuration names: where sign-ins and sign-ups land, and the code and
+    tracker orgs."""
+    return {
         o
         for o in (
             config.oidc_jit_org,
@@ -201,6 +199,19 @@ def fingerprint_for(config: Settings, deployment_id: str, code_orgs: set[str]) -
         )
         if o
     }
+
+
+def configured_orgs_here() -> set[str]:
+    """`configured_orgs` of this process."""
+    return configured_orgs(settings, _code_repo_orgs())
+
+
+def fingerprint_for(config: Settings, deployment_id: str, code_orgs: set[str]) -> dict[str, Any]:
+    """The same fingerprint for an explicit, validated configuration."""
+    public = config.public_base_url
+    end_users = config.end_user_issuers()
+    bucket = config.document_s3_bucket
+    configured = configured_orgs(config, code_orgs)
     return {
         "public_host": normalise_host(public),
         "oauth_issuer_host": normalise_host(config.oauth_issuer or public),
@@ -700,6 +711,11 @@ def settings_problem() -> str:
         return (
             "LOOM_ORG_REGISTRY_REQUIRED needs the router's org directory: LOOM_CELL set, "
             "with LOOM_STORAGE_AUTHORITY=postgres (a single-cell router is enough)"
+        )
+    if settings.self_signup_new_org and not name and settings.storage_authority == "postgres":
+        return (
+            "LOOM_SELF_SIGNUP_NEW_ORG under LOOM_STORAGE_AUTHORITY=postgres needs the router's "
+            "org directory: LOOM_CELL set (a single-cell router is enough)"
         )
     if not name:
         return ""

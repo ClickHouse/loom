@@ -265,10 +265,10 @@ def test_session_judging_and_contrasts_record_no_failure_when_held(monkeypatch, 
     llm = SimpleNamespace(complete=_raise(error))
     result = so.DistillResult()
     ch = _CH([{"org": "acme", "namespace": "n", "session_id": "s", "summary_text": "x"}])
-    asyncio.run(so.label_sessions(ch, llm, so.DistillConfig(), result))
+    asyncio.run(so.label_sessions(ch, llm, so.DistillConfig(), result, refused=()))
     assert result.failures == [] and ch.inserted == []
     monkeypatch.setattr(so, "_contrast_pair", _raise(error))
-    asyncio.run(so.distil_contrasts(ch, llm, so.DistillConfig(), result))
+    asyncio.run(so.distil_contrasts(ch, llm, so.DistillConfig(), result, refused=()))
     assert result.failures == [] and result.reflections_written == 0
 
 

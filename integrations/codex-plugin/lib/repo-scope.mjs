@@ -25,6 +25,7 @@ import path from "node:path";
 import {
   askedStatePath,
   checkoutStatePath,
+  decodeTokenClaims,
   git,
   postBounded,
   resolveCodeRepo,
@@ -201,8 +202,10 @@ export function repoLookupOutcome(repos, slug, branch = "", at = "") {
  *  a fork's feature branch reads the upstream's default-branch index.
  *  Returns `{ unresolved }`, `{ indexed: false }`, or
  *  `{ hit, via, checkoutSlug, matchedSlug }`. A miss carries `unreadable`
- *  when the answer lists a candidate's index that the caller may not read. */
-export function candidateLookupOutcome(repos, remotes, branch = "") {
+ *  when the answer lists a candidate's index that the caller may not read;
+ *  `delegated` says the caller's token acts by the grants of the account that
+ *  created it. */
+export function candidateLookupOutcome(repos, remotes, branch = "", delegated = false) {
   if (repos == null || !Array.isArray(repos.repos)) return { unresolved: true };
   for (const r of remotes || []) {
     const o = repoLookupOutcome(repos, r.slug, branch, r.at);
@@ -219,13 +222,15 @@ export function candidateLookupOutcome(repos, remotes, branch = "") {
   const refused = (remotes || [])
     .map((c) => repos.repos.find((r) => r && r.readable === false && named(r, c) && !onAnotherHost(r.repo, c.at)))
     .find(Boolean);
-  return refused ? { indexed: false, unreadable: refusedRow(refused) } : { indexed: false };
+  return refused ? { indexed: false, unreadable: refusedRow(refused, delegated) } : { indexed: false };
 }
 
 /** What the entry keeps of a row the caller may not read: the repository and
  *  its namespace, why the server refused (`not_member`, `token_scope`,
- *  `closed`), how the namespace is joined and where the caller stands. */
-function refusedRow(row) {
+ *  `closed`, or none where a grant read failed), how the namespace is joined, where the caller stands, and whether
+ *  its token is delegated: such a token's standing is its own rows, while the
+ *  server refuses it by the grants of the account that created it. */
+function refusedRow(row, delegated) {
   const word = (v) => String(v || "").slice(0, 200);
   return {
     repo: word(row.repo),
@@ -233,6 +238,7 @@ function refusedRow(row) {
     reason: word(row.unreadable_reason),
     joinPolicy: word(row.join_policy),
     standing: word(row.my_status),
+    delegated: Boolean(delegated),
   };
 }
 
@@ -665,13 +671,17 @@ async function askIndexedRepo(
     const budget = timeoutMs ?? resolveTimeoutMs(env);
     const deadline = Date.now() + budget;
     const full = remotes.filter((r) => r.slug.includes("/")).map((r) => r.stated);
+    // Read from the token itself, unverified: it only picks the refusal's words. A token
+    // minted for its creator's own subject has one set of rows, as `code.repos` reads it.
+    const { sub, creator } = decodeTokenClaims(bearer);
+    const delegated = Boolean(creator) && creator !== sub;
     let repos = await post("code.repos", { consumer, repos: full }, { token: bearer, serverUrl, timeoutMs: budget });
-    let match = candidateLookupOutcome(repos, remotes, branch);
+    let match = candidateLookupOutcome(repos, remotes, branch, delegated);
     if (!match.hit && !match.unresolved && full.length < slugs.length && full.length) {
       // A bare configured name needs the whole readable listing to match on.
       const left = Math.max(MIN_STATUS_MS, deadline - Date.now());
       repos = await post("code.repos", { consumer, repos: [] }, { token: bearer, serverUrl, timeoutMs: left });
-      match = candidateLookupOutcome(repos, remotes, branch);
+      match = candidateLookupOutcome(repos, remotes, branch, delegated);
     }
     if (match.unresolved) {
       // `by` names the hook whose lookup went unanswered: the prompt hook asks

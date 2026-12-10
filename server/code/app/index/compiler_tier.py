@@ -32,6 +32,7 @@ from server.code.app.index.untrusted_files import FileRefused
 from server.code.domain.index import tier_health as tier_health_rules
 from server.code.domain.index.repos import checkout_for, externally_indexed
 from server.code.domain.index.tier_health import REFUSAL_HELD
+from server.core import org_registry
 from server.core.errors import caller_text
 from server.settings import settings
 from server.workers import pass_context
@@ -133,7 +134,10 @@ async def run_tier[R: TierResult](
     # stalled tier is diagnosable.
     with record_pass(worker) as rec:
         repo = CodeRepo()
-        for cfg in configured_repos():
+        # A repo whose org is not active on this cell waits.
+        for cfg in org_registry.taken(
+            configured_repos(), await org_registry.work_refused(), lambda c: c.org
+        ):
             if externally_indexed(cfg) or not await worker_owns(repo, cfg, producer):
                 await tier_health.forget(repo, cfg.org, cfg.namespace, not_run)
                 continue
