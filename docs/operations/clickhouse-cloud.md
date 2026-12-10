@@ -181,6 +181,48 @@ leaves the overlay's `s3`. A replica without the bucket answers a new original's
 410, and in a user's erasure deletes its row but not its object.
 `loom knowledge migrate-originals` moves the older originals afterwards
 ([where originals are stored](../features/knowledge.md#where-originals-are-stored)).
+Before adopting the overlay, run the vector codes check below against the deployment's
+ClickHouse.
+
+### Vector codes on a cell
+
+With `postgres.host` set, the overlay's `postgres.settingsFile` stores a cell's vectors
+coded and keeps its reads at full precision until they are measured. A ClickHouse-only
+deployment that takes the overlay keeps the defaults for all three values.
+
+- `vector_codec_required: true` makes `loom migrate`, and so the boot migration, refuse
+  before any statement while new vector tables would be created plain: a plain table is
+  coded only by a rebuild with every writer stopped.
+- `vector_search_quantized_codes: false` holds codes-first reads off.
+- `namespace_scan_ceiling_rows: 25000` flags writes to a namespace whose full-precision
+  search no longer fits 200 ms.
+
+Before the first install, enable `enable_quantized_codec` for the service and
+`allow_suspicious_codecs` for Loom's user, run the check query of
+[recommended settings](deployment.md#recommended-clickhouse-settings), then:
+
+```bash
+LOOM_VECTOR_CODEC_REQUIRED=true loom migrate --dry-run
+```
+
+It exits 1, naming the remedy, while new vector tables would be created plain, whether
+or not a file is pending. The overlay assumes a coded install. On a deployment that
+already serves, run the same check first; on exit 1, either code its vector tables with
+`scripts/ops/vector_codec_rebuild.py` in a maintenance window
+([recommended settings](deployment.md#recommended-clickhouse-settings)) or adopt the
+overlay with `--set postgres.settingsFile.vector_codec_required=false`. Otherwise the next
+release that carries a migration fails the boot migration on every new pod and the
+rollout stalls. A coded cell whose service loses the settings-profile override refuses the
+same way at its next migration; restoring the override clears it.
+
+The hold ends when a run of `scripts/ops/vector_codes_recall.py` without `--org` exits 0
+([measure codes-first recall](deployment.md#measure-codes-first-recall)). Then set
+`vector_search_quantized_codes: true` and `namespace_scan_ceiling_rows` to the ceiling its
+last line prints in the overlay's `postgres.settingsFile`, and `helm upgrade` rolls every
+process. Change both only there, never with `loom settings set`, so the overlay stays the
+one source. Run the tool again at each upgrade, and with `--org` and `--namespace` where a
+write reports `namespace_over_scan_ceiling`, raising the ceiling to what passed; when a
+read fails, set the switch back to `false`.
 
 ## Rotating the password and the CA
 

@@ -41,3 +41,19 @@ def test_a_cell_that_names_no_bucket_refuses_to_start(tmp_path: Path) -> None:
     values = read_settings_file(str(path), set(Settings.model_fields))
     with pytest.raises(ValueError, match="needs LOOM_DOCUMENT_S3_BUCKET"):
         Settings.model_validate(values)
+
+
+@pytest.mark.parametrize(
+    ("overlays", "postgres"),
+    [(helm_cell_values.CELL, True), (helm_cell_values.CLICKHOUSE_ONLY_CELL, False)],
+    ids=["postgres cell", "clickhouse-only cell"],
+)
+def test_only_a_postgres_cell_requires_codes_and_holds_codes_first_off(
+    tmp_path: Path, overlays: tuple[str, ...], postgres: bool
+) -> None:
+    path = tmp_path / "loom.yaml"
+    path.write_text(helm_cell_values.cell_settings_file(overlays))
+    loaded = Settings.model_validate(read_settings_file(str(path), set(Settings.model_fields)))
+    assert loaded.vector_codec_required is postgres
+    assert loaded.vector_search_quantized_codes is not postgres
+    assert loaded.namespace_scan_ceiling_rows == (25_000 if postgres else 1_000_000)

@@ -79,6 +79,10 @@ settingsFile:
   memory_ask_recency_weight: 0.3
 ```
 
+With `postgres.host` set, the file also holds the entries of `postgres.settingsFile`, which
+an overlay that serves both storage authorities keeps for the Postgres one; a key in both
+is refused.
+
 The chart always renders the settings file (an empty `settings` map when `settingsFile`
 is empty), mounts it at `/app/config/loom.yaml` on every pod and on the publish, reseal
 and rollback-check Jobs (each from its own copy, rendered with the Job), and rolls the
