@@ -1157,6 +1157,24 @@ def _provider_clients_left_as_found() -> Iterator[None]:
         )
 
 
+@pytest.fixture(autouse=True)
+def _provider_keys_left_empty() -> Iterator[None]:
+    """Start and end every test with no saved provider keys installed.
+
+    Loading a model configuration (`provider_runtime.load_active_configuration`)
+    installs the keys saved with it, and `provider_key` answers from the installed
+    keys before it reads the environment, so keys a test leaves installed are the
+    keys of every later test in the process. The process starts with none, so there
+    is nothing to save and put back. Installed keys are product state, so they are
+    dropped here rather than failing the test that installed them.
+    """
+    from server.core.provider_keys import install_provider_keys
+
+    install_provider_keys({})
+    yield
+    install_provider_keys({})
+
+
 def _is_repo_file(path: str, *, tests: bool) -> bool:
     """Whether `path` is a repository file outside a dot directory such as .venv, and,
     unless `tests`, outside tests/ (whose fakes are the doubles)."""
