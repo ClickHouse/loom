@@ -170,7 +170,11 @@ async def test_a_read_that_serves_without_the_mirror_says_the_entry_is_indexed_e
             row = {"indexed_commit": HEAD, "blob_sha": "b" * 40, "chunk_count": 1, "lang": "py"}
             return {"src/a.py": row}
 
-    async def as_of(*_: Any) -> dict[str, Any]:
+        async def state_rows(self, org: str, ns: str, keys: list[str]) -> dict[str, Any]:
+            return {"git_head": {"value": HEAD}}  # the marks a read of such an entry takes
+
+    async def as_of(*_: Any, since: Any) -> dict[str, Any]:
+        assert since.head == HEAD  # the block is handed the marks taken before the read
         return {}
 
     monkeypatch.setattr(index_status, "CodeRepo", Repo)

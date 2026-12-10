@@ -17,9 +17,9 @@ revision instead.
 | `branch`        | the branch the namespace tracks                                                                                                                      |
 | `indexed_at`    | when that commit landed                                                                                                                              |
 | `lag_commits`   | first-parent commits between `commit` and the mirror's fetched tip; `-1` unknown                                                                     |
-| `stale`         | `lag_commits` > `LOOM_CODE_STALE_AFTER_COMMITS` (default 5), the mirror fetch is overdue, or a shipped index is half applied                         |
+| `stale`         | `lag_commits` > `LOOM_CODE_STALE_AFTER_COMMITS` (default 5), the mirror fetch is overdue, or a shipped index is half applied or was while read       |
 | `status`        | `fresh` (at the tip), `behind` (under the stale threshold), `stale`, `unknown` (lag `-1`)                                                            |
-| `stale_reason`  | `mirror_not_fetched` when the lag is counted against a mirror that stopped fetching; `shipment_unfinished` while a shipped index is half applied     |
+| `stale_reason`  | `mirror_not_fetched`: the lag is counted against a mirror that stopped fetching; `shipment_unfinished`: a shipped index is, or was, half applied     |
 | `fetched_at`    | with `stale_reason`: when the mirror last fetched                                                                                                    |
 | `failing_tiers` | present while a tier is failing on the entry: `tier`, `kind`, `failing_since`, `failed_passes`, `fix`, and for a tier with a watermark `lag_commits` |
 
@@ -57,6 +57,17 @@ way is not replaced by a complete snapshot: rows of that shipment's commit are t
 under `commit`. The block reads that state and the entry's head on every call, cached or
 not: once a shipment is applied to its end, the next answer of every replica is at that
 shipment's commit.
+
+An answer reads its rows before it makes the block, so the same reason also covers a
+shipment that was applied while the answer was read. The answer reads the entry's
+shipment state before its first read of the index and again when it makes the block. It
+is stale, with `stale_reason: shipment_unfinished`, when either read names an unfinished
+shipment, or when the head or the shipment last applied differs between the two: a
+shipment that began after the first read, one that reached its end before the second,
+and one that did both inside the read. `commit` is the head as it is after the read. An
+answer never says fresh over rows that were read while a shipment was written, at the
+cost of one more small read for each answer of such an entry. An entry this deployment
+indexes itself reads nothing more.
 
 - `code.index_status` (one namespace) and `code.repos` (every readable entry) return
   `clone_head`, `clone_fetched_at` and `fetch_overdue` (older than

@@ -762,6 +762,15 @@ the block it caches. The same statement reads `git_head`. The worker that applie
 shipment is another process than the replicas that answer, and it drops only its own
 cached block, so a replica builds its block again when the head it reads is not the
 block's commit: its next answer after a shipment's end is at that shipment's commit.
+That is the index at the moment the block is made, and an answer reads its rows before
+that. So an answer takes the marks before its first read of index rows (`shipment_watch`
+in `server/code/app/common.py`: the row, `git_head` and `index_shipment`, one statement)
+and hands them to the block it makes after its last one. The block is stale, with the
+same reason, when either read names a batch, or when the head or `index_shipment`
+differs between the two. A shipment that begins and ends inside the read names no batch
+at either end: it leaves another `index_shipment`, and another head unless it is a
+complete snapshot of the head's own commit. Every handler that carries the block goes
+through `as_of_watch`, `as_of_beside` or `as_of_across`, which a test holds the tree to.
 `git_head` and the published tip still name the commit before while the row names a
 batch, so a reader that would call the index settled or caught up from those two asks
 the row too (`shipment_unfinished` in `server/code/domain/index/state.py`): discovery of

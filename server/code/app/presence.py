@@ -150,9 +150,10 @@ async def run(
     op: str,
 ) -> list[dict[str, Any]]:
     """Authorize every namespace (fail closed), then run the single op per
-    namespace beside its as_of read, concurrently, under one deadline. A
-    namespace still running at the deadline is cancelled and reported
-    unknown(deadline); one that raised is unknown(error:<code>)."""
+    namespace with the as_of block that holds across it (`_one`), the namespaces
+    concurrently, under one deadline. A namespace still running at the deadline is
+    cancelled and reported unknown(deadline); one that raised is
+    unknown(error:<code>)."""
     from server.code.app import search_fanout as fanout
     from server.code.app.common import resolve_code_identity
     from server.code.store.index import CodeRepo
@@ -187,16 +188,17 @@ async def run(
 
 
 async def _one(org: str, ns: str, repo: Any, call: Awaitable[Any]) -> Answered:
-    """One namespace: the op and its provenance block side by side. The op's
-    own error is caught here — a failing namespace is an unknown row, not a
-    failed request — but a cancellation propagates so the deadline holds."""
-    from server.code.app.common import index_as_of
+    """One namespace: the op and the provenance block that holds across it
+    (`as_of_across`). The op's own error is caught here — a failing namespace is an
+    unknown row, not a failed request — but a cancellation propagates so the deadline
+    holds."""
+    from server.code.app.common import as_of_across, index_as_of
 
     t0 = time.monotonic()
     out: Any = None
     err: BaseException | None = None
     try:
-        out, as_of = await asyncio.gather(call, index_as_of(repo, org, ns))
+        out, as_of = await as_of_across(index_as_of, repo, org, ns, call)
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001 — per-namespace, disclosed as unknown

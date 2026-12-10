@@ -23,6 +23,8 @@ from server.code.api.models_grep import (
 )
 from server.code.app.common import (
     answer_args,
+    as_of_beside,
+    as_of_watch,
     index_as_of,
     new_trace_run_id,
     require_code_intel,
@@ -271,13 +273,6 @@ async def _bounded_scan(
     if code_deadline.broke(time.monotonic() - t0, limit_s):
         budget.drop("scan stopped at the deadline; hits are those read so far")
     return out
-
-
-def _as_of_early(repo: CodeRepo, org: str, ns: str) -> asyncio.Future[dict[str, Any]]:
-    """The freshness block starts with the grep, not after it — it depends on neither the
-    chunks nor the spans. `index_as_of` is cached 30 s per namespace and fail-open (never
-    raises), so a request that errors before awaiting it leaves no failed task behind."""
-    return asyncio.ensure_future(index_as_of(repo, org, ns))
 
 
 @dataclass
@@ -544,7 +539,7 @@ async def _grep_lines(
     """mode=matches: matching lines with the enclosing unit's span."""
     limit = input.effective_limit
     served_limit = page_limit or limit
-    as_of = _as_of_early(repo, org, ns)  # Beside the reads
+    as_of = await as_of_beside(index_as_of, repo, org, ns)  # Across the reads
     # The scan's notes are the pool's, which later pages name again; this page's own
     # reads (context, definitions, neighbours) note only on this page.
     with degradations.unit():
@@ -1582,6 +1577,7 @@ async def _serve_grep_page(
     files = list(dict.fromkeys(m["path"] for m in page))
     context: dict[str, Any] = {}
     budget = code_deadline.start(input.deadline_ms, started=started)
+    across = await as_of_watch(index_as_of, repo, org, ns)  # before the page's own reads
     if input.context_lines:
         complete_contexts = (
             frozenset(
@@ -1665,9 +1661,7 @@ async def _serve_grep_page(
             has_more=has_more,
             chunks_matched=int(payload.get("chunks_matched") or 0),
             truncated=bool(payload.get("truncated")) or has_more,
-            as_of=paging.disclose(
-                await index_as_of(repo, org, ns), page_commit="", offset=offset, fallback=""
-            ),
+            as_of=paging.disclose(await across.after(), page_commit="", offset=offset, fallback=""),
             trace_run_id=trace_run_id,
             partial=bool(payload.get("partial") or context_budget.get("partial")),
             partial_reason=_notes(
@@ -1779,7 +1773,7 @@ async def _grep_files(
     from server.code.app import message_grep as mg
 
     limit = input.effective_limit
-    as_of = _as_of_early(repo, org, ns)  # Beside the reads
+    as_of = await as_of_beside(index_as_of, repo, org, ns)  # Across the reads
     note = ""
     kw: dict[str, Any] = {"scope": scope} if scope is not None and scope.has_path_filters else {}
     kw.update(case_sensitive=input.case_sensitive, path_prefix=input.path_prefix, limit=limit)
@@ -1871,7 +1865,7 @@ async def _grep_message(
     from server.code.app import message_grep as mg
 
     limit = input.effective_limit
-    as_of = _as_of_early(repo, org, ns)  # Beside the reads
+    as_of = await as_of_beside(index_as_of, repo, org, ns)  # Across the reads
     pattern = input.pattern
     assert isinstance(pattern, str)  # Validated in _code_grep.
     parsed = mg.split_message(pattern)

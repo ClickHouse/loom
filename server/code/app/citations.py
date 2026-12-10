@@ -35,6 +35,7 @@ from typing import Any
 
 from server.code.api.models_verify import CodeVerifyCitationsOutput
 from server.code.app.common import (
+    as_of_watch,
     index_as_of,
     new_trace_run_id,
     path_coverage,
@@ -946,6 +947,7 @@ async def handle_code_verify_citations(input: Any) -> Any:
     started = time.monotonic()
     org, ns = resolve_code_identity(input.org, input.namespace)
     repo = CodeRepo()
+    across = await as_of_watch(index_as_of, repo, org, ns)
     cfg = repo_for_namespace(org, ns)
     ex = cit.extract(input.text, limit=input.limit)
     namespaces = await _readable_namespaces(org, ns, input.base_namespace.strip())
@@ -960,7 +962,7 @@ async def handle_code_verify_citations(input: Any) -> Any:
         pending = _pending(pending)
     await _judge_line_refs(repo, org, namespaces, cfg, ex)
     ex.citations = cit.fold_shorthands(ex.citations)
-    as_of = await index_as_of(repo, org, ns)
+    as_of = await across.after()
     at, pr = await _git_legs(repo, org, ns, namespaces, cfg, input, as_of, ex.citations)
     verdict = cit.top_verdict(ex.citations)
     counts = cit.counts_of(ex.citations)

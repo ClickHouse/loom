@@ -13,6 +13,7 @@ import asyncio
 import base64
 import dataclasses
 import gzip
+import inspect
 import json
 import time
 import uuid
@@ -39,6 +40,7 @@ from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index import repos, tier_health
 from server.code.domain.index import state as index_state
 from server.code.workers import paths_apply as worker
+from server.core.ch import sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
 from server.llm import customer
@@ -2641,3 +2643,378 @@ def test_the_pass_outcome_names_what_the_worker_counts(env: Any) -> None:
     assert (result.batches_applied, result.batches_failed, result.paths) == (1, 0, 1)
     assert (result.embedded, result.embed_stubs, result.partial) == (0, 1, False)
     assert worker.MAX_PASS_SECONDS == 900.0
+
+
+# ---------------------------------------------------------------------------
+# An answer's freshness block holds across its reads
+# ---------------------------------------------------------------------------
+
+_STALE = {"stale": True, "stale_reason": "shipment_unfinished", "status": "stale"}
+
+
+class _Statements:
+    """The store as a replica that answers reads it: the name of each statement it
+    issues, and which of them it read sequentially consistent."""
+
+    def __init__(self, store: kit.MemoryStore) -> None:
+        self.store = store
+        self.issued: list[str] = []
+        self.consistent: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        read = getattr(self.store, name)
+        if not inspect.iscoroutinefunction(read):
+            return read
+
+        async def issued(*args: Any, **kw: Any) -> Any:
+            self.issued.append(name)
+            if sequential_reads_active():
+                self.consistent.append(name)
+            return await read(*args, **kw)
+
+        return issued
+
+
+@pytest.fixture
+def answers(env: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Statements]:
+    """A replica that answers for the entries while another process applies the
+    shipments: nothing the apply does drops this process's cached block. `code.files`
+    lists the live file rows of the in-memory index."""
+    from server.code.app import common, files
+
+    store = _Statements(env.store)
+    monkeypatch.setattr(apply, "invalidate_index_as_of", lambda org, ns: None)  # elsewhere
+    monkeypatch.setattr(settings, "code_ingest_round_files", 1)
+    monkeypatch.setattr(files, "CodeRepo", lambda: store)
+    monkeypatch.setattr(files, "schedule_code_trace", lambda **row: None)
+    _listed_files(env)
+    for ns in (NS, "code-here"):
+        common.invalidate_index_as_of(ORG, ns)
+    yield store
+    for ns in (NS, "code-here"):
+        common.invalidate_index_as_of(ORG, ns)
+
+
+def _listed_files(env: Any, meanwhile: Any = None) -> None:
+    """`code.files`' read of an entry: the paths of its live file rows. `meanwhile` runs
+    once the rows are read and before the answer has them, as an apply on another
+    process does."""
+
+    async def list_files(org: str, ns: str, **scope: Any) -> tuple[list[dict[str, Any]], int]:
+        rows = sorted(str(r["path"]) for r in env.store.live("code_files", org, ns))
+        if meanwhile is not None:
+            await meanwhile()
+        return [{"path": path} for path in rows], len(rows)
+
+    env.store.list_files = list_files
+
+
+async def _files_of(ns: str = NS) -> tuple[list[str], dict[str, Any]]:
+    """`code.files` over the entry: (the paths it returns, its `as_of`)."""
+    from server.code.api.models_grep import CodeFilesInput
+    from server.code.app import files
+
+    out = await files.handle_code_files(CodeFilesInput(org=ORG, namespace=ns, glob="src/**"))
+    return [str(f["path"]) for f in out.files], out.as_of
+
+
+async def _at_a_then_a_delta(env: Any) -> str:
+    """The index applied at A (`src/a.py`), and a delta to B of two files staged: with
+    one file a round, the delta is half applied after one pass of a spent budget."""
+    at_a = _ship(env, 1, [_file("src/a.py", "f", commit=A)], commit_sha=A, remote_head=A, ahead=0)
+    assert await _apply(env, at_a) == "applied"
+    files = [_file(f"src/g{i}.py", f"g{i}", commit=B) for i in range(2)]
+    return _ship(env, 2, files, commit_sha=B, base_sha=A, remote_head=B, ahead=0)
+
+
+async def _half(env: Any, batch_id: str) -> None:
+    env.clock.allow(1)
+    assert await _apply(env, batch_id) == "partial"
+
+
+async def _whole(env: Any, batch_id: str) -> None:
+    env.clock.allow(float("inf"))
+    assert await _apply(env, batch_id) == "applied"
+
+
+async def test_a_presence_row_is_stale_when_a_shipment_begins_after_its_marks_are_read(
+    env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements
+) -> None:
+    """`code.symbol` with `presence` runs the single-namespace op and the namespace's
+    freshness block. The replica reads the entry's shipment marks and sees A settled.
+    Then a shipment names B unfinished and applies its first round, and only then does
+    the op's query read: it finds the definition B added. The row says so under a block
+    that is stale, with the reason, and not as fresh at A: the marks are read again
+    once the op has answered, and the block is made from the two."""
+    from server.code.api.models_symbol import CodeSymbolInput
+    from server.code.app import common, presence, search_fanout
+
+    delta = await _at_a_then_a_delta(env)
+    warm = await common.index_as_of(answers, ORG, NS)  # the replica answered before
+    assert (warm["commit"], warm["status"]) == (A, "fresh")
+    marks_read = asyncio.Event()
+    state_rows = env.store.state_rows
+
+    async def marks(org: str, ns: str, keys: list[str]) -> Any:
+        try:
+            return await state_rows(org, ns, keys)
+        finally:
+            marks_read.set()
+
+    async def definition(sub: Any) -> Any:
+        await asyncio.wait_for(marks_read.wait(), 5)  # the data query reads after the marks
+        await _half(env, delta)  # B is named, and its first round is live
+        found = env.store.live("code_symbols", ORG, sub.namespace, name=sub.name)
+        return SimpleNamespace(definitions=[SimpleNamespace(**row) for row in found])
+
+    async def authorized(org: str, namespaces: list[str], *, op: str) -> None:
+        return None
+
+    blocks: list[dict[str, Any]] = []
+    row_of = presence._symbol_row
+
+    def row_and_block(ns: str, answered: Any) -> dict[str, Any]:
+        blocks.append(answered[1])
+        return row_of(ns, answered)
+
+    monkeypatch.setattr(env.store, "state_rows", marks)
+    monkeypatch.setattr(search_fanout, "authorize", authorized)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: answers)
+    monkeypatch.setattr(presence, "_symbol_row", row_and_block)
+    out = await presence.symbol_presence(
+        CodeSymbolInput(org=ORG, namespace=NS, name="g0", presence=True), definition
+    )
+    [row] = out.presence
+    assert (row["verdict"], row["path"]) == ("present", "src/g0.py")  # B's definition
+    assert (row["indexed_commit"], row["index_status"]) == (A, "stale")
+    assert {k: blocks[0][k] for k in _STALE} == _STALE and blocks[0]["commit"] == A
+    # the marks before the op and the marks after it: two statements, no state read
+    assert answers.issued[1:] == ["state_rows", "state_rows"]
+
+
+async def test_an_answer_read_while_a_shipment_was_half_applied_is_stale_after_its_end(
+    env: Any, answers: _Statements
+) -> None:
+    """The mirror image, on a handler that makes its block after its read. `code.files`
+    lists the entry while a shipment to B is half applied, and the shipment reaches its
+    end before the block is made: the head is B by then and the state names no
+    shipment. The listing holds one of B's two files, so the block is stale, with the
+    reason, at the head as it is now. The marks taken before the read name the
+    shipment."""
+    delta = await _at_a_then_a_delta(env)
+    await _half(env, delta)
+
+    async def ends() -> None:
+        await _whole(env, delta)
+
+    _listed_files(env, ends)
+    paths, as_of = await _files_of()
+    assert paths == ["src/a.py", "src/g0.py"]  # read between B's two rounds
+    assert {k: as_of[k] for k in _STALE} == _STALE and as_of["commit"] == B
+    _listed_files(env)
+    paths, as_of = await _files_of()  # the next answer reads B whole
+    assert paths == ["src/a.py", "src/g0.py", "src/g1.py"]
+    assert (as_of["commit"], as_of["status"], as_of.get("stale_reason")) == (B, "fresh", None)
+
+
+async def test_a_shipment_applied_whole_inside_one_read_makes_the_answer_stale(
+    env: Any, answers: _Statements
+) -> None:
+    """A shipment begins and ends while one answer reads: the state names no shipment
+    before the read nor after it. A delta moves the head, and the answer, which listed
+    the files of the head before, is stale at the head after. A complete snapshot of
+    the head's own commit leaves the head where it was: the shipment last applied is
+    what differs, and the answer is stale all the same."""
+    delta = await _at_a_then_a_delta(env)
+
+    async def delta_applied() -> None:
+        await _whole(env, delta)
+
+    _listed_files(env, delta_applied)
+    paths, as_of = await _files_of()
+    assert paths == ["src/a.py"]  # A's files, under a head that is B by now
+    assert {k: as_of[k] for k in _STALE} == _STALE and as_of["commit"] == B
+
+    again = [_file("src/a.py", "f", commit=B), _file("src/h.py", "h", commit=B)]
+    snapshot = _ship(env, 3, again, commit_sha=B, remote_head=B, ahead=0)
+
+    async def snapshot_applied() -> None:
+        await _whole(env, snapshot)
+
+    _listed_files(env, snapshot_applied)
+    paths, as_of = await _files_of()
+    assert paths == ["src/a.py", "src/g0.py", "src/g1.py"]  # before the snapshot retired two
+    assert {k: as_of[k] for k in _STALE} == _STALE and as_of["commit"] == B
+    _listed_files(env)
+    paths, as_of = await _files_of()
+    assert paths == ["src/a.py", "src/h.py"] and (as_of["commit"], as_of["status"]) == (B, "fresh")
+
+
+async def test_an_answer_no_shipment_touched_is_fresh_at_the_head_for_two_small_reads(
+    env: Any, answers: _Statements
+) -> None:
+    """Nothing is applied across the read: the answer is fresh at the head. An entry
+    another Loom instance indexes costs it two statements beside its own read, each
+    sequentially consistent: the marks before the read and, after it, the state the
+    block is built from, or the marks again while the block is cached."""
+    await _at_a_then_a_delta(env)  # the delta stays staged
+    paths, as_of = await _files_of()
+    assert paths == ["src/a.py"]
+    assert (as_of["commit"], as_of["stale"], as_of["status"]) == (A, False, "fresh")
+    assert "stale_reason" not in as_of
+    assert answers.issued == ["state_rows", "list_files", "all_state"]
+    assert answers.consistent == ["state_rows", "all_state"]
+    answers.issued.clear()
+    assert (await _files_of())[1] == as_of
+    assert answers.issued == ["state_rows", "list_files", "state_rows"]
+
+
+async def test_an_entry_indexed_here_answers_with_the_statements_it_did(
+    env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements
+) -> None:
+    """An entry this deployment indexes itself takes no marks: its answers issue the
+    statements they did, one for the block while it is not cached and none after, and
+    none of them sequentially consistent. A fan-out row still reads its block beside
+    its op, not after it."""
+    from server.code.app import presence
+
+    here = "code-here"
+    await env.store.set_state(ORG, here, "git_head", A)
+    await env.store.set_state(ORG, here, "index_shipment_unfinished", _id(9), detail=B)  # inert
+    block_read = asyncio.Event()
+    all_state = env.store.all_state
+
+    async def whole(org: str, ns: str) -> Any:
+        block_read.set()
+        return await all_state(org, ns)
+
+    async def op() -> str:
+        await asyncio.wait_for(block_read.wait(), 5)  # the block is read while the op runs
+        return "rows"
+
+    async def op_alone() -> str:
+        return "rows"
+
+    monkeypatch.setattr(env.store, "all_state", whole)
+    out, as_of, _, failed = await presence._one(ORG, here, answers, op())
+    assert (out, failed) == ("rows", None)
+    assert (as_of["commit"], as_of["stale"]) == (A, False) and "stale_reason" not in as_of
+    assert answers.issued == ["all_state"]
+    answers.issued.clear()
+    assert (await presence._one(ORG, here, answers, op_alone()))[1] == as_of
+    assert answers.issued == []  # the cached block
+
+    from server.code.app import common
+
+    common.invalidate_index_as_of(ORG, here)
+    paths, listed_as_of = await _files_of(here)
+    assert paths == [] and listed_as_of == as_of
+    assert answers.issued == ["list_files", "all_state"]
+    answers.issued.clear()
+    assert (await _files_of(here))[1] == as_of and answers.issued == ["list_files"]
+    assert answers.consistent == []
+
+
+async def test_a_block_started_before_the_reads_is_made_when_it_is_awaited(
+    env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements
+) -> None:
+    """`code.grep` asks for its block before its scan and awaits it after. For an entry
+    another Loom instance indexes that takes the marks first and makes the block at the
+    await, so a shipment that begins during the scan is in it. Marks that cannot be
+    read leave the answer without a block, noted once: a block made from the later
+    read alone would say nothing of the rows read before it."""
+    from server.code.app import common
+
+    delta = await _at_a_then_a_delta(env)
+    held = await common.as_of_beside(common.index_as_of, answers, ORG, NS)
+    assert answers.issued == ["state_rows"]  # the marks, and no block yet
+    await _half(env, delta)
+    block = await held
+    assert {k: block[k] for k in _STALE} == _STALE and block["commit"] == A
+
+    async def down(org: str, ns: str, keys: list[str]) -> Any:
+        raise ConnectionError("the state did not answer")
+
+    degradations.begin()
+    with monkeypatch.context() as unread:
+        unread.setattr(env.store, "state_rows", down)
+        across = await common.as_of_watch(common.index_as_of, answers, ORG, NS)
+    assert await across.after() == {}
+    assert degradations.current() == ["code_index: as_of_unread (ConnectionError)"]
+
+
+async def test_a_branch_read_while_a_shipment_was_applied_is_unknown_to_backport_gap(
+    env: Any, monkeypatch: pytest.MonkeyPatch, answers: _Statements
+) -> None:
+    """`code.backport_gap` reads which symbols and files a branch's index holds and
+    returns verdicts, with no block of its own. A shipment begins while it reads: the
+    rows are of two commits, so neither `present` nor `absent` holds, and the branch is
+    unknown with the reason. Applied to its end, the branch answers."""
+    from server.code.app import backport, search_fanout
+
+    delta = await _at_a_then_a_delta(env)
+    begins = [delta]
+
+    async def symbol_names_present(org: str, ns: str, symbols: list[str]) -> dict[str, list[str]]:
+        if begins:
+            await _half(env, begins.pop())
+        rows = env.store.live("code_symbols", org, ns)
+        return {str(r["name"]): [str(r["path"])] for r in rows if r["name"] in symbols}
+
+    async def live_paths_present(org: str, ns: str, files: list[str]) -> set[str]:
+        return {str(r["path"]) for r in env.store.live("code_files", org, ns)} & set(files)
+
+    async def authorized(org: str, namespaces: list[str], *, op: str) -> None:
+        return None
+
+    env.store.symbol_names_present = symbol_names_present
+    env.store.live_paths_present = live_paths_present
+    monkeypatch.setattr(search_fanout, "authorize", authorized)
+    degradations.begin()
+    asked, wall = ["f", "g0", "gone"], 5000
+    rows = await backport._symbol_presence(ORG, answers, [NS], asked, wall)  # type: ignore[arg-type]
+    assert rows == {name: {NS: ("unknown", "shipment_unfinished")} for name in asked}
+    files = ["src/a.py", "src/gone.py"]
+    assert await backport._file_presence(answers, ORG, NS, files) == ([], [], False)  # type: ignore[arg-type]
+    assert degradations.current() == [
+        "code_index: symbol_presence_unread (shipment_unfinished)",
+        "code_index: file_presence_unread (shipment_unfinished)",
+    ]
+    await _whole(env, delta)
+    rows = await backport._symbol_presence(ORG, answers, [NS], asked, wall)  # type: ignore[arg-type]
+    assert rows == {
+        "f": {NS: ("present", "")},
+        "g0": {NS: ("present", "")},
+        "gone": {NS: ("absent", "")},
+    }
+    assert await backport._file_presence(answers, ORG, NS, files) == (  # type: ignore[arg-type]
+        ["src/a.py"],
+        ["src/gone.py"],
+        True,
+    )
+
+
+async def test_code_ask_keys_its_abstain_cache_by_a_settled_head_alone(
+    env: Any, answers: _Statements
+) -> None:
+    """`code.ask` needs the indexed head before it answers: it keys the cached abstain.
+    For an entry another Loom instance indexes that head is the one its marks name, and
+    the block the answer carries is made after the answer, across it. While the marks
+    name an unfinished shipment no head keys the cache: an abstain over a half-applied
+    index is neither found nor stored. An entry indexed here reads its block first, as
+    it did."""
+    from server.code.app import ask
+
+    delta = await _at_a_then_a_delta(env)
+    across, early, head = await ask._head_before(answers, ORG, NS)  # type: ignore[arg-type]
+    assert (early, head) == ({}, A) and answers.issued == ["state_rows"]
+    await _half(env, delta)  # the shipment begins while the question is answered
+    block = await across.after()
+    assert {k: block[k] for k in _STALE} == _STALE and block["commit"] == A
+    assert (await ask._head_before(answers, ORG, NS))[1:] == ({}, "")  # type: ignore[arg-type]
+
+    here = "code-here"
+    await env.store.set_state(ORG, here, "git_head", A)
+    across, early, head = await ask._head_before(answers, ORG, here)  # type: ignore[arg-type]
+    assert across.watch is None and (early["commit"], head) == (A, A)
+    assert await across.after() == early

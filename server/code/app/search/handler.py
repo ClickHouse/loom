@@ -10,7 +10,9 @@ from typing import Any
 
 from server.code.api.models_search import CodeSearchInput, CodeSearchOutput
 from server.code.app.common import (
+    AsOfAcross,
     answer_args,
+    as_of_watch,
     embedding_coverage_note,
     index_as_of,
     new_trace_run_id,
@@ -94,6 +96,8 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         )
         return not_covered
 
+    # every path below reads index rows: the marks are taken before the first of them
+    across = await as_of_watch(index_as_of, repo, org, ns)
     scope = _scope_of(input)
 
     # A continuation is a point read of the pool an earlier call ranked: no thresholds, no
@@ -101,7 +105,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
     # re-searched and says so.
     if input.cursor:
         page, fallback, offset = await _serve_search_page(
-            input, org, ns, repo, started, scope=scope
+            input, org, ns, repo, started, scope=scope, across=across
         )
         if page is not None:
             return page
@@ -178,6 +182,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
                 repo,
                 embedding_model=embedding_model,
                 started=started,
+                across=across,
             )
 
     res = await run_search(
@@ -247,6 +252,7 @@ async def _code_search(input: CodeSearchInput) -> CodeSearchOutput:
         memo_key=memo_key if memo_on else None,
         scope=scope,
         pool_noted=pool_noted,
+        across=across,
     )
 
 
@@ -318,6 +324,7 @@ async def _finish_search(
     memo_key: str | None,
     scope: SearchScope,
     pool_noted: list[str],
+    across: AsOfAcross,
 ) -> CodeSearchOutput:
     """The trace row, the span, the cursor and the output of a searched answer; memoized
     under `memo_key` unless it is transient. `pool_noted`: the notes the ranked pool
@@ -360,7 +367,7 @@ async def _finish_search(
         matched_files=res.matched_files or None,
     )
 
-    as_of = await index_as_of(repo, org, ns)
+    as_of = await across.after()
     next_cursor = _issue_search_cursor(
         input,
         org,
@@ -453,6 +460,7 @@ async def _replay_memo_hit(
     *,
     embedding_model: str,
     started: float,
+    across: AsOfAcross,
 ) -> CodeSearchOutput:
     """A memo hit replayed with the current freshness block, traced and stamped on the span like
     a computed search."""
@@ -462,7 +470,7 @@ async def _replay_memo_hit(
     out: CodeSearchOutput = memo.replay(
         hit,
         CodeSearchOutput,
-        as_of=await index_as_of(repo, org, ns),
+        as_of=await across.after(),
         trace_run_id=trace_run_id,
     )
     # The coverage is this call's, not the stored search's
@@ -596,7 +604,14 @@ def _issue_search_cursor(
 
 
 async def _serve_search_page(
-    input: CodeSearchInput, org: str, ns: str, repo: CodeRepo, started: float, *, scope: SearchScope
+    input: CodeSearchInput,
+    org: str,
+    ns: str,
+    repo: CodeRepo,
+    started: float,
+    *,
+    scope: SearchScope,
+    across: AsOfAcross,
 ) -> tuple[CodeSearchOutput | None, str, int]:
     """(page, "", offset) served from the pool row, or (None, reason, offset)
     when the row could not be read — the caller re-searches and discloses
@@ -710,7 +725,7 @@ async def _serve_search_page(
             has_more=has_more,
             route=route,
             as_of=paging.disclose(
-                await index_as_of(repo, org, ns),
+                await across.after(),
                 page_commit=str(row["indexed_commit"] or ""),
                 offset=offset,
                 fallback="",
