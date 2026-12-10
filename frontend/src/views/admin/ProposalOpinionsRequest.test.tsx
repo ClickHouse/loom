@@ -97,8 +97,8 @@ describe("The Get opinions dialog", () => {
     expect(curatorOpinionsRequest).toHaveBeenCalledTimes(1);
   });
 
-  it("Ask the model sends the same ids and closes once the request is queued", async () => {
-    // Fails when the request names other rows than the plan, is sent as a plan, or leaves
+  it("Ask the model sends the rows the plan asks about and closes once the request is queued", async () => {
+    // Fails when the request names a row the plan passed over, is sent as a plan, or leaves
     // the dialog open over a filed request.
     vi.mocked(curatorOpinionsRequest)
       .mockResolvedValueOnce(PLAN)
@@ -106,9 +106,31 @@ describe("The Get opinions dialog", () => {
     const { dialog, onSent, onClose } = await open();
     await userEvent.click(within(dialog).getByRole("button", { name: "Ask the model" }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(curatorOpinionsRequest).mock.calls[1][1]).toMatchObject({ memoryIds: IDS, dryRun: false });
+    expect(vi.mocked(curatorOpinionsRequest).mock.calls[1][1]).toMatchObject({
+      memoryIds: ["m1", "m2", "m3"],
+      dryRun: false,
+    });
     expect(onSent).toHaveBeenCalledWith("curq-1700000000");
     expect(toast).toHaveBeenCalledWith("Asked the model about 3 proposals", "ok");
+  });
+
+  it("a request that files nothing reads the plan of every selected row again", async () => {
+    // Fails when the dialog closes over a request that was not filed, or shows the plan of
+    // the asked rows alone.
+    const none = { ...PLAN, asked: [], estimate: { calls: 0, usd: 0, priced: true } };
+    vi.mocked(curatorOpinionsRequest)
+      .mockResolvedValueOnce(PLAN)
+      .mockResolvedValueOnce({ ...none, dry_run: false, passed_over: [], state: "nothing_to_ask" })
+      .mockResolvedValueOnce(none);
+    const { dialog, onSent, onClose } = await open();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ask the model" }));
+    await waitFor(() => expect(curatorOpinionsRequest).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(curatorOpinionsRequest).mock.calls[2][1]).toMatchObject({ memoryIds: IDS, dryRun: true });
+    await waitFor(() =>
+      expect(within(dialog).getByRole("button", { name: "Ask the model" })).toHaveAttribute("aria-disabled", "true"),
+    );
+    expect(onSent).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("Ask the model is unavailable when every row was passed over", async () => {

@@ -95,17 +95,20 @@ export function ProposalOpinionsRequest({
   );
 
   const send = async () => {
-    if (ids === null || busy) return;
+    if (ids === null || busy || !plan) return;
     setBusy(true);
     try {
-      const answer = await curatorOpinionsRequest(scope, { memoryIds: ids, dryRun: false });
+      // The request names only the rows the plan would ask about: a row it passed over
+      // cannot become a call the admin was not shown.
+      const asked = plan.asked.map((p) => p.memory_id);
+      const answer = await curatorOpinionsRequest(scope, { memoryIds: asked, dryRun: false });
       if (answer.state !== "queued") {
-        // Decided or given an opinion since the plan: the answer is the plan now.
-        setPlan(answer);
+        // Decided or given an opinion since the plan: the plan of every selected row is read again.
+        setRead((n) => n + 1);
         return;
       }
-      const asked = answer.asked.length;
-      toast(`Asked the model about ${asked.toLocaleString()} ${asked === 1 ? "proposal" : "proposals"}`, "ok");
+      const count = answer.asked.length;
+      toast(`Asked the model about ${count.toLocaleString()} ${count === 1 ? "proposal" : "proposals"}`, "ok");
       onSent?.(answer.request_id);
       onClose();
     } catch (e) {

@@ -1640,8 +1640,10 @@ on this text and guide); the estimated cost, or "unknown" for a model with no li
 (the namespace's guide and each proposal's text, cut to 2,000 characters, to the
 deployment's model provider); and that the request starts at the curator's next check,
 within 5 minutes, and cannot be withdrawn once sent. **Cancel** holds the focus when the
-dialog opens. **Ask the model** files the request and closes the dialog; it is unavailable
-when every selected row was passed over. A prerequisite of the curator that is not met is
+dialog opens. **Ask the model** files the request for the proposals the plan would ask
+about, never for a row it passed over, and closes the dialog; it is unavailable when every
+selected row was passed over. A request that files nothing, because every row was decided
+or given an opinion since the plan, reads the plan again. A prerequisite of the curator that is not met is
 shown with its title and who can change it, a namespace outside `assist` mode reads that
 opinions are asked for in that mode, a request that is already queued or running is said,
 and a busy curator offers **Retry**. The rows stay selected when the dialog closes.
