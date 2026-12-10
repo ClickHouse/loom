@@ -76,8 +76,9 @@ class OtherClaim(BaseModel):
     actor: str  # the writer of the claim's head
     term: str  # as written
     applies_to: dict[str, str]
-    # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string
-    # or the response already carries `RESPONSE_BODIES` bodies.
+    # The definition's `body`, cut at `OTHER_BODY_CHARS`; null when it is not a string,
+    # when the response already carries `RESPONSE_BODIES` bodies, or when the search
+    # keeps reviewed rows only and no person other than the writer attested the text.
     body: str | None
 
 

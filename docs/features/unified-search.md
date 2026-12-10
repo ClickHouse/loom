@@ -156,7 +156,8 @@ it applies to (`team=<value>, product=<value>`, or `no declared scope`). Keys, n
 percent-escaped, so stored text cannot close the label or add a writer. A definition served without its text reads
 `(text not shown)`. The first item of a text ends with `(every claim: memory.definitions.disputes)`, the read that
 lists every definition of the name. Another definition that is itself a hit is printed once, in its own place, and
-its text starts with the lead. In the block each line of an item's text is indented under the item, so a line of it
+its text starts with the lead. A definition whose other definition is already printed under an earlier hit starts
+with the lead that names it. In the block each line of an item's text is indented under the item, so a line of it
 starts neither an item nor a paragraph; on the plain hit lines of a later page the text is on one line, cut at 200
 characters. A token narrowed to one user or session is served no dispute object and so no item, and a definition
 whose dispute was not read (`dispute: unknown`) has none. The structured result keeps the object on the hit.
@@ -362,7 +363,8 @@ working memory, profile, pins or a guide change.
   line is: one that does not fit is left out and the list goes on. A definition whose state is `suspected` or
   `confirmed`, and whose other definitions are not all printed, ends with
   `(disputed: other definitions of this name are not shown)`. Another definition that is itself a hit is printed
-  once, where it ranks, and its text starts with the lead. A printed other definition is a served row: the pack's
+  once, where it ranks, and its text starts with the lead. A definition whose other definition is already printed
+  under an earlier hit starts with the lead that names it. A printed other definition is a served row: the pack's
   receipts name its version and hash, and the `use_guidance` list holds no entry for it. Under a memory search
   that keeps reviewed rows only, a definition whose current text no person other than its writer attested is
   listed without its text and the object reads `incomplete`

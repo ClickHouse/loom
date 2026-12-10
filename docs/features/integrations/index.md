@@ -124,7 +124,8 @@ loom memory-search --namespace <ns> --query "retry policy for the ingest queue" 
 
 `--json-agent` prints one JSON envelope (`command`, `query`, `namespace`, `results`; each
 result has `memory_key`, `content`, `similarity`, `source`, `temporal_anchor`,
-`namespace`). Without it the output is a readable list.
+`namespace`, and `use_guidance` when the server serves it). Without it the output is a
+readable list.
 
 | Flag            | Default                                                                   |
 | --------------- | ------------------------------------------------------------------------- |

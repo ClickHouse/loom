@@ -273,6 +273,39 @@ async def test_a_claim_that_is_also_a_hit_is_printed_once_with_the_lead(
     assert leads == ["", ""] and [item.memory_key for item in under[0]] == [B]
 
 
+async def test_a_definition_whose_other_claim_an_earlier_hit_printed_names_it_in_its_lead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A and B each share a name with C, which is no hit, and none with each other.
+    leads, under = place_dispute_items([(A, _detail(_other(C))), (B, _detail(_other(C)))])
+    assert [[item.memory_key for item in items] for items in under] == [[C], []]
+    named_c = 'DISPUTED with definition/c (name "active%20user"): none is preferred'
+    assert leads[0] == "" and leads[1].startswith(named_c)
+    # "this one" stays the definition on the printed line.
+    scoped = _detail(
+        _other(C, applies_to={"team": "Sales"}), state="alternatives", applies_to={"team": "Growth"}
+    )
+    leads, _ = place_dispute_items([(A, _detail(_other(C))), (B, scoped)])
+    assert leads[1] == (
+        'ALTERNATIVE to definition/c (name "active%20user"): this one applies to '
+        "team=Growth, definition/c applies to team=Sales."
+    )
+    # A hit that is itself another claim of a printed definition keeps that lead.
+    leads, _ = place_dispute_items(
+        [(A, _detail(_other(C), _other(B))), (B, _detail(_other(C), _other(A)))]
+    )
+    assert leads[1] == _LEAD
+    hits = [_hit(A, _detail(_other(C))), _hit(B, _detail(_other(C)), text="sixty days")]
+    section = (await _memories(monkeypatch, hits)).sections["memories"]
+    assert [line.split("]")[0] for line in _items(section)] == [
+        "- [memory:n/definition/a by=unknown",
+        "- [memory:n/definition/c by=agent:c",
+        "- [memory:n/definition/b by=unknown",
+    ]
+    assert _items(section)[2].startswith(f"- [memory:n/definition/b by=unknown] {named_c}")
+    assert section.count("[memory:n/definition/c") == 1 and DISPUTE_UNSHOWN not in section
+
+
 async def test_the_printed_other_claim_is_in_the_sections_rows_and_receipts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

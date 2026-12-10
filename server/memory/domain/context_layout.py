@@ -107,33 +107,41 @@ def disputed(detail: Any) -> bool:
     return bool(detail) and _of(detail, "state") not in BOTH_STAND
 
 
+def _lead(state: Any, name: str, key: str, own_scope: Any, key_scope: Any) -> str:
+    """What the line of one definition starts with to name another, `key`, that holds
+    its name: fixed text chosen by the dispute's state, every stored text in it escaped
+    (`label_part`). `own_scope` is what the definition on the line applies to and
+    `key_scope` what the named one does."""
+    served = label_part(key)
+    named = f'{served} (name "{label_part(name)}")'
+    if state == ALTERNATIVES:
+        return (
+            f"ALTERNATIVE to {named}: this one applies to {_scope(own_scope)}, "
+            f"{served} applies to {_scope(key_scope)}."
+        )
+    if state == ALLOWED:
+        return f"BOTH APPLY with {named}."
+    return f"DISPUTED with {named}: none is preferred, so show both or ask which applies."
+
+
+def _name(detail: Any) -> str:
+    names = list(_of(detail, "names") or [])
+    return str(names[0]) if names else ""
+
+
 def dispute_items(key: str, detail: Any) -> list[DisputeItem]:
     """One item per other claim of `detail`, the dispute object served with the
     definition under `key` (a model or its wire form), in the object's order. The lead
-    is fixed text chosen by the object's state; every stored text in it is escaped
-    (`label_part`). A claim served without a body says so in its place."""
-    names = list(_of(detail, "names") or [])
-    served = label_part(key)
-    named = f'{served} (name "{label_part(names[0]) if names else ""}")'
-    state = _of(detail, "state")
+    names `key` (`_lead`). A claim served without a body says so in its place."""
+    state, name, scope = _of(detail, "state"), _name(detail), _of(detail, "applies_to")
     items: list[DisputeItem] = []
     for other in _of(detail, "others") or []:
-        if state == ALTERNATIVES:
-            lead = (
-                f"ALTERNATIVE to {named}: this one applies to "
-                f"{_scope(_of(other, 'applies_to'))}, {served} applies to "
-                f"{_scope(_of(detail, 'applies_to'))}."
-            )
-        elif state == ALLOWED:
-            lead = f"BOTH APPLY with {named}."
-        else:
-            lead = f"DISPUTED with {named}: none is preferred, so show both or ask which applies."
         body = _of(other, "body")
         items.append(
             DisputeItem(
                 memory_key=str(_of(other, "memory_key") or ""),
                 actor=str(_of(other, "actor") or ""),
-                lead=lead,
+                lead=_lead(state, name, key, _of(other, "applies_to"), scope),
                 body=_NO_TEXT if body is None else str(body),
             )
         )
@@ -144,29 +152,40 @@ def place_dispute_items(
     hits: Sequence[tuple[str, Any]],
 ) -> tuple[list[str], list[list[DisputeItem]]]:
     """Where one text prints the other claims of its definitions, each claim once.
-    `hits` are the text's hits in print order, each as its key and its dispute object
-    (None without one); a hit that cannot be a claim of the addressed namespace has the
-    key "". Answers, by hit: the lead its own text starts with when it is another claim
-    of a printed definition (the first by key of those that list it; "" otherwise), and
-    the items printed under it, which are its other claims that are no hit and that no
-    earlier hit printed."""
+    `hits` are the text's hits, each as its key and its dispute object (None without
+    one); a hit that cannot be a claim of the addressed namespace has the key "".
+    Answers, by hit: the lead its own text starts with ("" for none), and the items
+    printed under it, which are its other claims that are no hit and that no earlier
+    hit printed. A hit that is another claim of a hit starts with the lead that names
+    that hit (the first by key of those that list it); otherwise a hit whose other
+    claim an earlier hit printed starts with the lead that names the claim."""
     at: dict[str, int] = {}
     for i, (key, _) in enumerate(hits):
         if key:
             at.setdefault(key, i)
     leads = [""] * len(hits)
+    # The hit whose lead names hit i; "" while the lead names a claim that is no hit.
     lists_it = [""] * len(hits)
     under: list[list[DisputeItem]] = [[] for _ in hits]
     printed: set[str] = set()
     for i, (key, detail) in enumerate(hits):
         if not key or not detail:
             continue
-        for item in dispute_items(key, detail):
+        others = _of(detail, "others") or []
+        for other, item in zip(others, dispute_items(key, detail), strict=True):
             hit = at.get(item.memory_key)
             if hit is None:
                 if item.memory_key not in printed:
                     printed.add(item.memory_key)
                     under[i].append(item)
+                elif not leads[i]:
+                    leads[i] = _lead(
+                        _of(detail, "state"),
+                        _name(detail),
+                        item.memory_key,
+                        _of(detail, "applies_to"),
+                        _of(other, "applies_to"),
+                    )
             elif not lists_it[hit] or key < lists_it[hit]:
                 leads[hit], lists_it[hit] = item.lead, key
     return leads, under
