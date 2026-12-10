@@ -12,11 +12,18 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
+from server.auth.context import creator_grant_memo, current_auth
+from server.auth.delegation import write_ceiling
 from server.auth.grant_claims import account_change, grant_change, to_its_end_within_claims
 from server.core import grant_cache, instances, org_quota, pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_seconds
-from server.core.errors import BackendUnavailableError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.grant_sql import LIVE_GRANT
 from server.erasure.app import ledger_reads as erasure_ledger
 from server.erasure.domain.failure_reason import caller_audit_subject
@@ -42,6 +49,7 @@ from server.memory.app import snapshot_rows as memory_snapshot
 from server.memory.app.provenance import require_capture_resolver_support, writer_actor
 from server.memory.store.write_fence import live_heads_added
 from server.observability import audit
+from server.operations.base import Role
 from server.settings import settings
 
 _CAPTURE_FIELDS = {
@@ -301,21 +309,34 @@ class _RestoreRun:
         setup_done: bool = True,
     ) -> dict[str, Any] | None:
         org, namespace = self.scope
+        auth = current_auth()
+        if auth is not None and (
+            (
+                (auth.has_ns_roles() or auth.creator)
+                and write_ceiling(auth, org, namespace) != Role.ADMIN
+            )
+            or (auth.write_namespaces and not auth.can_write(org, namespace))
+        ):
+            raise AuthInsufficientError("Restore requires administrator write access to the target")
         with own_write_reads():
             target = await namespaces_repo.fetch_row(org, namespace, ch=self.ch)
         if target is not None:
-            if plan and _owns_restore_setup(self, target, plan):
-                if not setup_done:
-                    return target
-                # The bound restore may resume while its setup administrator grant is active.
-                grantee = registration.admin_grantee(namespace, self.caller)
+            if not setup_done and plan and _owns_restore_setup(self, target, plan):
+                return target
+            # Each batch needs the creator's current grant, including after a mid-restore revoke.
+            memo = creator_grant_memo.set(None)
+            try:
                 with own_write_reads():
-                    grant = await grants_repo.find_active_grant(org, namespace, grantee, ch=self.ch)
-                if grant is not None and grant.role == "admin":
-                    return target
-            await _registry.require_admin_of_existing(
-                target, org, namespace, self.caller, visibility=None, owner_may_complete=False
-            )
+                    await _registry.require_admin_of_existing(
+                        target,
+                        org,
+                        namespace,
+                        self.caller,
+                        visibility=None,
+                        owner_may_complete=False,
+                    )
+            finally:
+                creator_grant_memo.reset(memo)
         elif not allow_create:
             raise PreconditionFailedError("The restore target is no longer registered")
         else:

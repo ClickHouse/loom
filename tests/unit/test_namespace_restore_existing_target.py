@@ -10,6 +10,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,7 @@ from server.identity.api.models import (
     NamespaceRegisterInput,
     NamespaceRestoreInput,
     NamespaceSnapshotOutput,
+    _SnapshotGrantRow,
 )
 from server.identity.app import namespace as h
 from server.identity.app import namespace_snapshot
@@ -744,21 +746,40 @@ def _capture_payload(payload: NamespaceSnapshotOutput) -> NamespaceSnapshotOutpu
 async def test_restore_creator_can_finish_grant_after_namespace_insert(
     wire, monkeypatch, delegated: bool
 ) -> None:
+    from server.auth import delegation
+
     install, _grants = wire
     caller = "sa:restore" if delegated else "owner@x"
     ch = install(None, caller, Role.WRITER)
-    if delegated:
-        set_current_auth(
-            AuthInfo(
-                subject=caller,
-                org=ORG,
-                namespaces=("*",),
-                roles=(Role.WRITER,),
-                is_service_account=True,
-                creator="owner@x",
-            )
-        )
+    auth = AuthInfo(
+        subject=caller,
+        org=ORG,
+        namespaces=("*",),
+        roles=(Role.ADMIN if delegated else Role.WRITER,),
+        is_service_account=delegated,
+        creator="owner@x" if delegated else "",
+    )
+    set_current_auth(auth)
+    grant_active = True
+
+    async def creator_active(*_a: Any) -> bool:
+        return True
+
+    async def live_grant(org: str, ns: str, subject: str) -> Role | None:
+        if grant_active and any(
+            (row["org"], row["namespace"], row["subject"], row["role"])
+            == (org, ns, subject, "admin")
+            for row in ch.rows_for("loom.namespace_grants")
+        ):
+            return Role.ADMIN
+        return None
+
+    monkeypatch.setattr(delegation, "creator_account_active", creator_active)
+    monkeypatch.setattr(authz, "grant_role_for", live_grant)
     inp = _restore_input()
+    restored_grant = _SnapshotGrantRow(subject="reader@x", role="viewer", granted_by="owner@x")
+    inp.payload.grants = [restored_grant]
+    inp.payload.grant_count = 1
     grant = h.insert_admin_grant
 
     async def interrupt(*_a: Any, **_k: Any) -> None:
@@ -786,21 +807,56 @@ async def test_restore_creator_can_finish_grant_after_namespace_insert(
     assert any(row["event"] == "setup" for row in ch.rows_for("loom.namespace_restore_progress"))
 
     monkeypatch.setattr(namespace_snapshot, "_finish_restore", finish)
-    lookup = namespace_snapshot.grants_repo.find_active_grant
+    scoped = replace(auth, namespaces=(NS,), ns_roles=((NS, "admin"),))
+    narrowed = [
+        replace(scoped, ns_roles=((NS, "writer"),)),
+        replace(scoped, write_namespaces=("other",)),
+    ]
+    if delegated:
+        narrowed.append(replace(auth, roles=(Role.WRITER,)))
+    before = list(ch.inserts)
+    for token in narrowed:
+        set_current_auth(token)
+        with pytest.raises(AuthInsufficientError):
+            await namespace_snapshot.handle_namespace_restore(inp)
+        assert ch.inserts == before
 
-    async def no_active_grant(*_a: Any, **_k: Any) -> None:
-        return None
-
-    monkeypatch.setattr(namespace_snapshot.grants_repo, "find_active_grant", no_active_grant)
+    set_current_auth(auth)
+    grant_active = False
     with pytest.raises(AuthInsufficientError):
         await namespace_snapshot.handle_namespace_restore(inp)
-    monkeypatch.setattr(namespace_snapshot.grants_repo, "find_active_grant", lookup)
+    assert ch.inserts == before
+    grant_active = True
 
+    set_current_auth(scoped if delegated else auth)
     result = await namespace_snapshot.handle_namespace_restore(inp)
     assert result.restored
     assert not (await namespace_snapshot.handle_namespace_restore(inp)).restored
-    (admin,) = ch.rows_for("loom.namespace_grants")
+    admin, reader = ch.rows_for("loom.namespace_grants")
     assert (admin["subject"], admin["role"]) == ("owner@x", "admin")
+    assert (reader["subject"], reader["role"]) == ("reader@x", "viewer")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delegated", [False, True])
+async def test_restore_refuses_setup_with_a_scoped_writer_ceiling(wire, delegated: bool) -> None:
+    install, _grants = wire
+    caller = "sa:restore" if delegated else "owner@x"
+    ch = install(None, caller, Role.WRITER)
+    set_current_auth(
+        AuthInfo(
+            subject=caller,
+            org=ORG,
+            namespaces=(NS,),
+            roles=(Role.WRITER,),
+            is_service_account=delegated,
+            creator="owner@x" if delegated else "",
+            ns_roles=((NS, "writer"),),
+        )
+    )
+    with pytest.raises(AuthInsufficientError):
+        await namespace_snapshot.handle_namespace_restore(_restore_input())
+    assert ch.inserts == []
 
 
 @pytest.fixture
