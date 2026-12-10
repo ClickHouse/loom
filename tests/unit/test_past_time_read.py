@@ -601,6 +601,7 @@ async def test_a_read_by_id_resolves_its_key_behind_the_delivery_barrier(
     async def _read(*_a: Any, **_k: Any) -> past_time.PastRead:
         return past_time.PastRead({"k": answer}, coverage)
 
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit", _admit)
     monkeypatch.setattr(memory_repo, "get_by_id", _head_in_scope)
     monkeypatch.setattr(past_time.store, "key_of_id", _key_of_id)
@@ -656,6 +657,7 @@ async def test_a_read_by_id_outside_the_callers_scope_waits_at_no_barrier(
     async def _history_namespace(*_a: Any, **_k: Any) -> str:
         return "ns"
 
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit", _behind)
     monkeypatch.setattr(memory_repo, "get_by_id", _no_head)
     monkeypatch.setattr(past_time.store, "key_of_id", _no_key)
@@ -667,6 +669,85 @@ async def test_a_read_by_id_outside_the_callers_scope_waits_at_no_barrier(
     never_written = past_time.unresolved(INSTANTS).coverage
     assert (out.found, out.verdict, out.coverage) == (False, "no_recorded_assertion", never_written)
     assert scopes == [("head" if live else "history", own_user)]
+
+
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("inside", [True, False])
+@pytest.mark.parametrize("narrowed", [True, False])
+async def test_a_read_by_id_on_clickhouse_alone_reads_its_key_once(
+    monkeypatch: pytest.MonkeyPatch, live: bool, inside: bool, narrowed: bool
+) -> None:
+    """On ClickHouse alone there is no delivery barrier, so a token narrowed to one user
+    resolves the id's key with the one scoped history read a whole-namespace token sends:
+    an id outside the scope answers as one never written, and one inside it resolves.
+    Fails when the scope pre-check runs here too: a live id sends the head reads of
+    loom.memory first, and an id with no live head reads the history twice."""
+    from server.core.ch import sequential_reads_active
+    from server.identity.domain.read_scope import (
+        WHOLE_NAMESPACE,
+        ReadFilters,
+        read_filters_bound,
+    )
+    from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.app import handlers, id_namespace, read_receipts
+    from server.memory.store import pg_memory
+    from tests.unit.ch_fake import RecordingCH
+
+    version = INSTANTS.record_ns - 1
+    answer = _judge(_bounds(version), _head(version), rows=[_row(version)])
+    coverage = past_time._coverage(
+        INSTANTS, "ns", [answer], history=past_time.HistoryStart(), window=None
+    )
+    scope = (
+        ReadFilters(scope="own_user", user_id="u-1", session_id=None)
+        if narrowed
+        else WHOLE_NAMESPACE
+    )
+    sequential: list[bool] = []
+
+    def _history(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        sequential.append(sequential_reads_active())
+        key = {"agent": "a", "user_id": "u-1", "session_id": "-", "memory_key": "k"}
+        return [key] if inside else []
+
+    async def _no_barrier(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("ClickHouse alone has no delivery barrier")
+
+    async def _namespace(*_a: Any, **_k: Any) -> str | None:
+        return "ns" if live else None
+
+    async def _history_namespace(*_a: Any, **_k: Any) -> str:
+        return "ns"
+
+    async def _read(*_a: Any, **_k: Any) -> past_time.PastRead:
+        return past_time.PastRead({"k": answer}, coverage)
+
+    assert not past_time.pg.enabled()
+    ch = RecordingCH().on("FROM loom.memory_versions", _history).install(monkeypatch)
+    monkeypatch.setattr(pg_memory, "barrier", _no_barrier)
+    monkeypatch.setattr(id_namespace, "namespace_for_id", _namespace)
+    monkeypatch.setattr(handlers, "_history_namespace_of_id", _history_namespace)
+    monkeypatch.setattr(past_time, "read_keys", _read)
+    asked = MemoryGetByIdInput(org="o", memory_id=_MEMORY_ID, as_of=_ASKED)
+    token = read_receipts._notes.set({})
+    try:
+        with read_filters_bound(None, scope):
+            out = await handlers._memory_get_by_id_at(asked, INSTANTS)
+    finally:
+        read_receipts._notes.reset(token)
+    [read] = ch.calls
+    assert "FROM loom.memory_versions" in read.sql
+    assert ("u-1" in read.params.values()) == narrowed
+    assert sequential == [True]
+    if inside:
+        assert (out.found, out.memory_key) == (True, "k")
+    else:
+        never_written = past_time.unresolved(INSTANTS).coverage
+        assert (out.found, out.verdict, out.coverage) == (
+            False,
+            "no_recorded_assertion",
+            never_written,
+        )
 
 
 # ------------------------------------------------------------------ a field whitelist

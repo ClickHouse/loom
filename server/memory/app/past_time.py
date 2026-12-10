@@ -681,14 +681,17 @@ async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> 
     an id never written. The `read_keys` that follows in the same request passes
     `admitted=True`.
 
-    A narrowed scope decides before the barrier, so an id outside it answers None at
-    once, as an id never written does, whatever the namespace has yet to deliver.
+    Under the Postgres authority a narrowed scope decides before the barrier, so an id
+    outside it answers None at once, as an id never written does, whatever the
+    namespace has yet to deliver; on ClickHouse alone the one scoped key read decides.
     `live`: the id has a live head in `namespace`, which holds its user and session
     before the history does; an id with none is in the history already."""
     import server.memory.store as memory_repo
 
     scope = request_scope()
-    if scope.narrowed:
+    # Only the Postgres authority has a barrier to decide before. On ClickHouse alone
+    # the scoped read below answers an id outside the scope as one never written.
+    if scope.narrowed and pg.enabled():
         if live:
             inside: object = await memory_repo.get_by_id(
                 memory_id,
