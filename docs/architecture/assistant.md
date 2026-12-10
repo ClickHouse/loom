@@ -110,6 +110,18 @@ Disconnects close and join the model and tool work before final accounting.
 The dashboard's existing namespace starters and draft cards use their existing
 operations. A write remains the person's explicit action under their own role.
 
+What each of the three may change:
+
+- **Inspect** (`memory.inspect`, `knowledge.inspect`): reads; nothing changes.
+- **Tune** (`namespace.tune`): reads; it drafts changes and applies none.
+- **Apply** (`namespace.tune_apply`): writes the guide and the categories of one
+  namespace, only from drafts the server computes again and a person selected by id,
+  through `namespace.guide_set` and `namespace.register_category` under the caller's
+  writer role. It changes no extraction rule, no deployment setting and no stored memory
+  or document, and it is on no assistant roster: the assistant drafts and explains, and
+  a person applies
+  ([applying drafts](../features/namespaces-and-sharing.md#applying-the-drafts-a-person-selected)).
+
 ### Asking again
 
 A retry is the caller's choice. Model requests are sent once per logical turn; an

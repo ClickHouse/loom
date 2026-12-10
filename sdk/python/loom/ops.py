@@ -392,6 +392,7 @@ OpName = Literal[
     "namespace.summary",
     "namespace.taxonomy",
     "namespace.tune",
+    "namespace.tune_apply",
     "namespace.validate",
     "namespace.worklist",
     "observe.crystallize",
@@ -854,6 +855,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.summary",
     "namespace.taxonomy",
     "namespace.tune",
+    "namespace.tune_apply",
     "namespace.validate",
     "namespace.worklist",
     "observe.crystallize",
@@ -5162,6 +5164,18 @@ OPS: dict[str, OpSpec] = {
         8000,
         False,
         True,
+    ),
+    "namespace.tune_apply": OpSpec(
+        "namespace.tune_apply",
+        "NamespaceTuneApplyInput",
+        "NamespaceTuneApplyBody",
+        "NamespaceTuneApplyOutput",
+        True,
+        "writer",
+        "experimental",
+        5000,
+        True,
+        False,
     ),
     "namespace.validate": OpSpec(
         "namespace.validate",
@@ -23149,6 +23163,76 @@ class ChunkingSample(TypedDict, total=False):
     embedder_model: Required[str]
     input_token_limit: NotRequired[Optional[int]]
     current: Required["ChunkStats"]
+
+
+class NamespaceTuneApplyInput(TypedDict, total=False):
+    "Apply the guide and category drafts of `namespace.tune` that a person reviewed,"
+
+    org: Required[str]
+    namespace: Required[str]
+    proposals: Required[list["TuneApplyProposal"]]
+    min_rows: NotRequired[int]
+    max_category_proposals: NotRequired[int]
+
+
+class TuneApplyProposal(TypedDict, total=False):
+    target: Required[
+        Literal[
+            "extraction_instructions.request",
+            "namespace.category",
+            "namespace.guide",
+            "settings.knowledge_chunking",
+            "settings.document_extractors_json",
+        ]
+    ]
+    id: Required[str]
+    current_revision: NotRequired[Optional[int]]
+
+
+class NamespaceTuneApplyBody(TypedDict, total=False):
+    "Apply the guide and category drafts of `namespace.tune` that a person reviewed,"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    proposals: Required[list["TuneApplyProposal"]]
+    min_rows: NotRequired[int]
+    max_category_proposals: NotRequired[int]
+
+
+class NamespaceTuneApplyOutput(TypedDict, total=False):
+    results: Required[list["TuneApplyResult"]]
+    applied: NotRequired[int]
+    noop: NotRequired[int]
+    refused: NotRequired[int]
+    not_proposed: NotRequired[int]
+    not_applicable: NotRequired[int]
+    failed: NotRequired[int]
+
+
+class TuneApplyResult(TypedDict, total=False):
+    id: Required[str]
+    target: Required[
+        Literal[
+            "extraction_instructions.request",
+            "namespace.category",
+            "namespace.guide",
+            "settings.knowledge_chunking",
+            "settings.document_extractors_json",
+        ]
+    ]
+    status: Required[
+        Literal["applied", "noop", "refused", "not_proposed", "not_applicable", "failed"]
+    ]
+    code: NotRequired[str]
+    detail: NotRequired[str]
+    revision: NotRequired[Optional[int]]
+    undo: NotRequired[Optional["TuneUndo"]]
+
+
+class TuneUndo(TypedDict, total=False):
+    op: Required[str]
+    restore_revision: Required[int]
+    expected_revision: Required[int]
 
 
 class NamespaceValidateInput(TypedDict, total=False):
