@@ -65,8 +65,8 @@ CLIENT_CODES = frozenset(
 def counts_toward_sli(event: AgentEvent) -> bool:
     """Whether `sli_minute` counts the row: a request of a registered op, not a marked
     one, and not in a mirror's or a code store's namespace. The view's WHERE
-    (schemas/migrations/106) leaves out the first three, and the emitter stores no row of
-    a reserved namespace for the view to read."""
+    (schemas/migrations/106) applies every condition but the code store's name; the
+    emitter stores no row of either reserved form."""
     from server.core.naming import is_reserved_name
 
     return (
