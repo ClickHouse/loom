@@ -408,24 +408,20 @@ async def copies_outside(
     """How many live copies the sync wrote for the registration its namespace's mirror
     stores, and how many of them `selection` does not hold, which the source's next turn
     retires. (0, 0) for a `live` registration, which keeps none, and for a namespace
-    without a mirror. The two counts are two reads: a copy a running turn writes for a
-    selected resource between them is counted as stored, so the second count is never
-    negative."""
+    without a mirror. Both counts come from the one listing the turn's sweep reads, so a
+    copy a running turn writes or retires meanwhile moves both or neither."""
     source = held.source
     if held.config.mode == "live":
         return 0, 0
     mirror = await mirrors.live_mirror(source.org, source.namespace)
     if not mirror:
         return 0, 0
-    tag = source_id_tag(source.source_id)
     with sequential_reads():
-        stored = await source_store.count_documents(source.org, mirror, tag)
-        if not stored:
-            return 0, 0
-        uris = [resource_uri(source.source_id, item.id) for item in selection]
-        inside = await source_store.copies_at(source.org, mirror, tag, uris)
-    stored = max(stored, len(inside))
-    return stored, stored - len(inside)
+        stored = await source_store.source_revisions(
+            source.org, mirror, source_id_tag(source.source_id), searchable_only=False
+        )
+    selected = {resource_uri(source.source_id, item.id) for item in selection}
+    return len(stored), sum(copy["source_uri"] not in selected for copy in stored)
 
 
 class _Evidence(BaseModel):

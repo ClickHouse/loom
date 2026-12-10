@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 from uuid import UUID
 
 import anyio
@@ -42,7 +42,11 @@ from server.knowledge.app.mcp_worker_authority import (
 )
 from server.knowledge.app.mcp_worker_read import WorkerReadRefused
 from server.knowledge.app.mcp_worker_routes import WorkerRoutes
-from server.knowledge.domain.mcp_identity import ResourceIdentity, selection_sha256
+from server.knowledge.domain.mcp_identity import (
+    ResourceIdentity,
+    resource_uri,
+    selection_sha256,
+)
 from server.knowledge.domain.mcp_worker_setup import (
     MAX_SELECTION_GRANT_AGE_SECONDS,
     MAX_SETUP_RESOURCES,
@@ -61,7 +65,11 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     encode_worker_source,
 )
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
+from server.knowledge.domain.sources import (
+    SYNC_WORKER_ACTOR,
+    KnowledgeSource,
+    source_id_tag,
+)
 from server.knowledge.store import sources as source_store
 from server.knowledge.store.pg_mcp_worker_approvals import (
     LIVE,
@@ -919,10 +927,11 @@ async def test_a_replacement_changes_nothing_but_the_selection(setup, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_a_copy_written_between_the_two_counts_retires_nothing(setup, monkeypatch) -> None:
-    """Fails when a copy a running turn writes for a selected resource, after the stored
-    copies were counted and before the selected ones were read, makes the count of copies
-    to retire negative."""
+async def test_the_copies_to_retire_are_counted_from_one_listing(setup, monkeypatch) -> None:
+    """Fails when the stored copies and the ones the selection does not hold are counted
+    from more than one read of the mirror: a copy a running turn writes or retires between
+    two reads would move one count and not the other, so a removed resource's copy could
+    answer as kept."""
     await setup.register(await setup.preview())
     row = _held(setup, monkeypatch)
     config, selected = decode_worker_source(row)
@@ -930,14 +939,18 @@ async def test_a_copy_written_between_the_two_counts_retires_nothing(setup, monk
         source=row, config=config.model_copy(update={"mode": "snapshot"}), selection=selected
     )
     monkeypatch.setattr(setup_source.mirrors, "live_mirror", AsyncMock(return_value="mirror"))
-    monkeypatch.setattr(setup_source.source_store, "count_documents", AsyncMock(return_value=1))
-
-    async def copies_at(_org: str, _mirror: str, _tag: str, uris: list[str]) -> dict[str, bool]:
-        return dict.fromkeys(uris, False)
-
-    monkeypatch.setattr(setup_source.source_store, "copies_at", copies_at)
-    assert len(selected) == 2
-    assert await setup_source.copies_outside(held, selected) == (2, 0)
+    removed = resource_uri(row.source_id, "doc:removed")
+    stored = [resource_uri(row.source_id, item.id) for item in selected] + [removed]
+    listing = AsyncMock(return_value=[{"source_uri": uri} for uri in stored])
+    monkeypatch.setattr(setup_source.source_store, "source_revisions", listing)
+    for read in ("count_documents", "copies_at"):
+        monkeypatch.setattr(setup_source.source_store, read, AsyncMock(side_effect=AssertionError))
+    assert await setup_source.copies_outside(held, selected) == (3, 1)
+    assert await setup_source.copies_outside(held, selected[:1]) == (3, 2)
+    tag = source_id_tag(row.source_id)
+    assert listing.await_args_list == [call("org", "mirror", tag, searchable_only=False)] * 2
+    listing.return_value = []
+    assert await setup_source.copies_outside(held, selected) == (0, 0)
 
 
 def test_a_new_registrations_fingerprint_is_unchanged() -> None:
