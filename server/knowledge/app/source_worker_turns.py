@@ -62,7 +62,7 @@ from server.core.errors import (
 )
 from server.core.hashing import sha256_document_text, sha256_text
 from server.core.pg_lease import PublicationPending
-from server.core.ratelimit import admit_route
+from server.core.ratelimit import admit_route, org_charged
 from server.core.shielded import finish_cleanup, shielded
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import (
@@ -277,14 +277,16 @@ async def handle_knowledge_source_worker_claim(
         return KnowledgeSourceWorkerClaimOutput(status="none", retry_after_s=idle)
     # An agent's subject reads its own namespace and nothing else, whatever names it.
     home = agents.home_of(subject)
-    # A claim names no namespace, so the transport draws no bucket for it: the poll's
-    # buckets are drawn here, on the caller's home or its own slot, before the first read.
+    # A claim names no namespace, so the transport draws no namespace bucket for it: the
+    # poll's is drawn here, on the caller's home or its own slot, before the first read.
+    # The org's bucket only when the transport's early charge did not draw it.
     admit_route(
         "knowledge.source.worker.claim",
         home or _poll_slot(subject),
         org=input.org,
         actor=subject,
         traffic_class=current_traffic_class(),
+        org_tier=not org_charged(),
     )
     rows: dict[tuple[str, str], _Due] = {}
     with sequential_reads():  # a registration another replica just wrote is the current one

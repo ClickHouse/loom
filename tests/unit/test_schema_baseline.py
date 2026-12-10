@@ -224,8 +224,9 @@ def test_the_journal_files() -> None:
         "175_local_org_directory.sql",
         "176_retention_restamp.sql",
         "177_org_usage.sql",
-        "178_captured_conflict_provenance.sql",
-        "179_namespace_restore_progress.sql",
+        "178_ttl_merge_interval.sql",
+        "179_captured_conflict_provenance.sql",
+        "180_namespace_restore_progress.sql",
     ]
 
 

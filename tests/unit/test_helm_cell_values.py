@@ -77,3 +77,27 @@ def test_the_overlay_clears_payloads_at_a_daily_backup_with_the_derived_horizon(
     assert loaded.pg_payload_clear_enabled is True
     assert loaded.ch_backup_interval_minutes == 1440
     assert loaded.pg_payload_restore_horizon_minutes == 0
+
+
+@pytest.mark.parametrize(
+    "overlays",
+    [helm_cell_values.CELL, helm_cell_values.CLICKHOUSE_ONLY_CELL],
+    ids=["postgres cell", "clickhouse-only cell"],
+)
+def test_a_cell_keeps_the_event_ledgers_90_days_in_both_modes(
+    tmp_path: Path, overlays: tuple[str, ...]
+) -> None:
+    path = tmp_path / "loom.yaml"
+    path.write_text(helm_cell_values.cell_settings_file(overlays))
+    loaded = Settings.model_validate(read_settings_file(str(path), set(Settings.model_fields)))
+    assert loaded.retention_agent_events_days == 90
+
+
+@pytest.mark.parametrize(
+    "overlays", [(), helm_cell_values.EKS, helm_cell_values.CLOUD], ids=["chart", "eks", "cloud"]
+)
+def test_without_the_cell_overlay_the_event_ledgers_are_kept_forever(
+    overlays: tuple[str, ...],
+) -> None:
+    rendered = helm_cell_values.cell_settings_file(overlays, bucket="")
+    assert "retention_agent_events_days" not in rendered

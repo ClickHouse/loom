@@ -10,13 +10,13 @@ for by its tag at the next pass. Only the supervisor-lease holder writes the led
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from server.core.ch_names import split_table
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.repo_base import _CHClient, _default_client
 from server.core.retention_stamps import read_time
+from server.core.table_settings import table_setting
 from server.erasure.domain.retention_restamp import Entry, Statement, key
 
 
@@ -210,22 +210,7 @@ async def patch_bytes(table: str, *, ch: _CHClient | None = None) -> tuple[int, 
 async def patch_limit(table: str, *, ch: _CHClient | None = None) -> int:
     """`max_uncompressed_bytes_in_patches` of `table`: its own setting, else the
     server's."""
-    ch = ch or _default_client()
-    db, name = split_table(table)
-    row = await ch.query_one(
-        "SELECT engine_full FROM system.tables WHERE database = {db:String} AND name = {t:String}",
-        params={"db": db, "t": name},
-    )
-    own = re.search(
-        r"max_uncompressed_bytes_in_patches = (\d+)", str((row or {}).get("engine_full"))
-    )
-    if own:
-        return int(own.group(1))
-    row = await ch.query_one(
-        "SELECT value FROM system.merge_tree_settings"
-        " WHERE name = 'max_uncompressed_bytes_in_patches'"
-    )
-    return int((row or {}).get("value") or 0)
+    return await table_setting(ch or _default_client(), table, "max_uncompressed_bytes_in_patches")
 
 
 async def patched_partitions(

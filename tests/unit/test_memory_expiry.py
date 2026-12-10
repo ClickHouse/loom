@@ -339,7 +339,7 @@ def test_the_gate_holds_a_sweep_to_the_namespace_the_admin_token_covers(
     monkeypatch.setattr(authz, "grant_role_for", no_grant)
     # What an admitted call leaves (the restricted-access audit, first-write
     # registration) writes to ClickHouse; the gate's decision is what is tested.
-    monkeypatch.setattr(gates, "_admitted", admitted)
+    monkeypatch.setattr(gates, "admitted", admitted)
     op = next(o for o in ALL_OPERATIONS if o.name == "memory.sweep_expired")
     token = AuthInfo(
         subject="sa:ops",

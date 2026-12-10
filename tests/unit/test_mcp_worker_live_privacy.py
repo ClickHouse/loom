@@ -221,7 +221,8 @@ async def test_live_refuses_unbounded_ignored_argument_names_in_both_transports(
     monkeypatch.setattr(mcp_call, "_emit_refused", Mock())
     request = Mock(body=AsyncMock(return_value=json.dumps(arguments).encode()))
     with pytest.raises(HTTPException) as refused:
-        await http._read_body(knowledge_source_live, request, "r", None)
+        parsed = await http._parse_body(knowledge_source_live, request, "r")
+        http._checked_body(knowledge_source_live, "r", parsed, None)
     assert refused.value.status_code == 422
     assert len(str(refused.value.detail)) < 512
     response = mcp_call._validated_input(1, knowledge_source_live, arguments, "r")
@@ -318,7 +319,8 @@ async def test_live_refuses_an_escaped_lone_surrogate_argument_name(monkeypatch)
         rb'"resource_id":"mcp://example/test","\ud800":true}'
     )
     with pytest.raises(HTTPException) as refusal:
-        await http._read_body(knowledge_source_live, request, "r", None)
+        parsed = await http._parse_body(knowledge_source_live, request, "r")
+        http._checked_body(knowledge_source_live, "r", parsed, None)
     assert refusal.value.status_code == 422
     response = mcp_call._validated_input(1, knowledge_source_live, await request.json(), "r")
     assert JSONResponse(response).status_code == 200
