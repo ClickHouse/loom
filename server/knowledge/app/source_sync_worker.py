@@ -130,15 +130,16 @@ async def require_current(src: KnowledgeSource) -> None:
             raise sync.SourceGone(sync._cursor_of(src))
 
 
-type Authority = Literal["current", "gone", "unserved"]
+type Authority = Literal["current", "gone", "revoked", "unserved"]
 
 
 async def authority(src: KnowledgeSource, directory: LiveSourceDirectory) -> Authority:
     """`current` while the collection approves the registration's mode at its generation and
     the owner's worker account is active at the registered generation, as `CurrentRead`
     checks them for each request; `gone` when a read no longer matches, which no later read
-    undoes for this registration; `unserved` when this process's routes file does not
-    provision the profile. A read that fails raises."""
+    undoes for this registration; `revoked` when the account still matches and its owner
+    disconnected it, which asked for no copy's deletion; `unserved` when this process's
+    routes file does not provision the profile. A read that fails raises."""
     try:
         config, _ = decode_worker_source(src)
     except WorkerSourceRefused:
@@ -157,12 +158,11 @@ async def authority(src: KnowledgeSource, directory: LiveSourceDirectory) -> Aut
     if (
         approval != config.approval_generation
         or record is None
-        or not record.active
         or record.binding.connection_generation != config.owner_connection_generation
         or record.binding.profile_digest != config.profile_digest
     ):
         return "gone"
-    return "current"
+    return "current" if record.active else "revoked"
 
 
 async def account_current(src: KnowledgeSource, directory: LiveSourceDirectory) -> bool:
@@ -610,7 +610,9 @@ async def _sync_copies(
         # This process's routes file does not provision the profile: an operator's matter.
         result.fail("unavailable", "unavailable")
         return
-    if not await connected_accounts.worker_owner_standing(src):
+    # A revoked account keeps the registration and every copy, unserved, until the
+    # source is retired.
+    if held == "revoked" or not await connected_accounts.worker_owner_standing(src):
         result.fail("owner_unavailable", "owner_unavailable")
         return
     work = _Turn(src, directory, run, result, requested)

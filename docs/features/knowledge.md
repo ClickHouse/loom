@@ -561,9 +561,9 @@ the account at once, then asks the worker to delete the stored token, and answer
 became of the credential: `deleted`; `kept`, for a credential an operator wrote, which
 the operator removes; `pending`, when the worker has not confirmed the deletion yet, so
 run it again; or `none`, when you have no account there. Sources that read through the
-account stop. Their stored copies are kept, stop being served once their access goes
-unconfirmed past the stale window, and are removed when the source is retired, so a
-disconnect deletes no document. Connecting again creates a new connection
+account stop. Their stored copies are kept, stop being served at once, and are removed
+when the source is retired, so a disconnect deletes no document. Connecting again
+creates a new connection
 ([worker account stores](../architecture/mcp-source-worker-boundary.md#worker-account-stores)).
 
 | Code                     | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |

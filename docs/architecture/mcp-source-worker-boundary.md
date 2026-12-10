@@ -799,10 +799,12 @@ that fail apart, and Loom's comes first:
   worker marks its binding record revoked and then deletes every version of its token
   record ([credentials](mcp-source-worker.md#credentials)).
 - **What is kept.** A record an operator wrote is not deleted. No stored copy is deleted
-  and no source is retired: a source that read through the account stops at its next
-  turn or read, its copies stop being served once their access goes unconfirmed past the
-  stale window (`knowledge_source_acl_stale_seconds`), and they are removed when the
-  source is retired. A person who connects again gets a new connection.
+  and no source is retired. A live source that read through the account refuses its next
+  read. A source that keeps copies stops serving them at once, since the mirror read
+  gate needs the owner's account current, and its sync turns read and confirm nothing
+  ([stored copies and refresh](#stored-copies-and-refresh)); the registration and the
+  copies stay until the source is retired. A person who connects again gets a new
+  connection.
 
 The answer's `credential` is one word for every account found: `deleted` when the worker
 confirmed each deletion; `kept` when a credential is an operator's record, the profile
@@ -975,14 +977,19 @@ Nothing confirms a copy while the owner's standing, the approval or the worker a
 fails, so they fail closed together.
 
 An approval or worker account read that no longer matches the registration (the
-collection's approval at another generation or gone, the owner's worker account
-inactive or at another generation) ends the registration, since nothing restores that
+collection's approval at another generation or gone, the owner's worker account missing
+or at another generation) ends the registration, since nothing restores that
 generation: under the namespace's source lease, once a read there confirms it, the row
 goes inactive, its copies are queued for retirement and its sync state reads
 `owner_inactive`, as for a connected source whose owner left
-(`source_sync_connected.ensure_current`). A read that fails, a routes file that does not
-provision the profile in that process, and a lost writer grant or directory standing
-keep the registration and every copy, unserved once the stale window passes.
+(`source_sync_connected.ensure_current`). A worker account its owner disconnected, still
+at the registered generation, ends nothing: the owner asked for the token's deletion and
+for no copy's, so the turn fails `owner_unavailable` before any read, and the
+registration and every copy stay, unserved from the disconnect on, until the source is
+retired by its removal, its namespace's retirement or its owner's erasure. A read that
+fails, a routes file that does not provision the profile in that
+process, and a lost writer grant or directory standing keep the registration and every
+copy, unserved once the stale window passes.
 
 The mirror read gate admits a worker source's copies to its owner alone: the latest row
 of the name must be the same registration the request first read, still copied, the

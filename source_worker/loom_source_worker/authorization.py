@@ -313,11 +313,9 @@ class AuthorizationService:
                 break
             # No record: a finish may still be on its way. The record it would create is
             # written here and revoked, so that finish redeems nothing.
-            profile = self._profiles.get(binding.profile_digest)
-            if profile is None or binding.org not in profile.organizations:
-                break
-            block, audience = profile.authorization, profile.config.bearer_audience
-            if block is None or audience is None:
+            try:
+                block, audience = self._reviewed(binding)
+            except ReadFailure:
                 break
             created = CredentialRecord(
                 binding=granted.model_copy(update={"generation": 1}),

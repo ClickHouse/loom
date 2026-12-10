@@ -31,7 +31,7 @@ from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.store import pg_mcp_worker_enrollment as accounts
 from server.knowledge.store import pg_worker_row_lock as row_lock
 from server.knowledge.store.pg_worker_row_lock import WorkerRowBusy
-from server.knowledge.store.sources import list_sources
+from server.knowledge.store.sources import reads_through
 
 if TYPE_CHECKING:
     from asyncpg import Connection
@@ -135,11 +135,11 @@ async def _copies(input: WorkerDisconnectInput, found: _Found) -> Literal["kept"
     """Whether an active source of the collection reads through one of the accounts."""
     if not found:
         return "none"
-    connections = {str(account.connection_id) for account, _generation in found}
+    connections = [str(account.connection_id) for account, _generation in found]
     # The read must see every replica's commits.
     with sequential_reads():
-        sources = await list_sources(input.org, input.namespace)
-    return "kept" if any(src.connection_id in connections for src in sources) else "none"
+        reads = await reads_through(input.org, input.namespace, connections)
+    return "kept" if reads else "none"
 
 
 def _credential(

@@ -14,6 +14,7 @@ import contextlib
 import json
 import logging
 import sys
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -370,22 +371,44 @@ async def test_a_live_read_is_denied_before_the_companion_answers(scene: _Scene)
 
 @pytest.mark.asyncio
 async def test_stored_copies_are_kept_and_the_source_is_not_retired(
-    scene: _Scene, ch_client: Any
+    scene: _Scene, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from server.code.app.index.pass_budget import PassBudget
+    from server.core.diagnostics import private_work
+    from server.knowledge.app import mcp_worker_runtime as runtime
+    from server.knowledge.app import mirrors, source_sync, source_sync_worker
+    from server.knowledge.app.mcp_worker_pg_directory import live_directory
+    from server.knowledge.domain.mcp_identity import resource_uri
     from server.knowledge.domain.mcp_worker_source import (
         WORKER_SOURCE_VERSION,
         WorkerSourceConfig,
         encode_worker_source,
     )
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, source_id_tag
+    from server.knowledge.store import pg_mcp_worker_approvals as approvals
+    from server.knowledge.store import source_retirements
     from server.knowledge.store import sources as store
+    from server.settings import settings
 
+    # A deployment that keeps copies: the profile and the collection's approval take the
+    # snapshot mode, and the sync reads the accounts as a worker process does.
+    world = scene.world
+    monkeypatch.setattr(settings, "knowledge_source_worker_copies_enabled", True)
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    world.provision(person_authorization=True, copies=True)
+    world.generation = await world.approve(
+        expected=world.generation, modes=approvals.LIVE | approvals.SNAPSHOT
+    )
+    routes = runtime.current_routes()
+    assert routes is not None
+    directory = live_directory(routes)
+    monkeypatch.setattr(runtime, "_directory", directory)
     connection = await scene.connect("alice")
     config = WorkerSourceConfig(
         version=WORKER_SOURCE_VERSION,
-        worker_id=scene.world.worker_id,
-        profile_digest=scene.world.digest,
-        approval_generation=scene.world.generation,
+        worker_id=world.worker_id,
+        profile_digest=world.digest,
+        approval_generation=world.generation,
         owner_connection_id=connection,
         owner_connection_generation=1,
         selection_generation=1,
@@ -404,19 +427,44 @@ async def test_stored_copies_are_kept_and_the_source_is_not_retired(
     await store.insert_worker_registration(source)
     registered = await store.get_source(scene.org, scene.namespace, "handbook")
     assert registered is not None
+
+    async def current() -> None:
+        return None
+
     # A copy where the source's sync writes it, under the tag that makes it the source's.
-    mirror, tag = registered.mirror or scene.namespace, source_id_tag(registered.source_id)
+    mirror = await mirrors.ensure_mirror(scene.org, scene.namespace, still_current=current)
+    tag = source_id_tag(registered.source_id)
+    uri = resource_uri(registered.source_id, "doc:one")
     ch_client.insert(
         "loom.documents",
-        [[scene.org, mirror, "worker://doc-one", "Handbook", [tag], SYNC_WORKER_ACTOR]],
+        [[scene.org, mirror, uri, "Handbook", [tag], SYNC_WORKER_ACTOR]],
         column_names=["org", "namespace", "source_uri", "title", "tags", "actor"],
     )
     assert await store.count_documents(scene.org, mirror, tag) == 1
+    assert await source_sync_worker.authority(registered, directory) == "current"
     assert _answer(await scene.disconnect("alice")) == ("ok", 1, "deleted", "kept")
-    # A disconnect is not an erasure: the copy's row and the source's row are as they were.
+    # The source's next turn, with its copy due: it confirms nothing and ends nothing.
+    started = time.monotonic()
+    run = source_sync.Pass(PassBudget(started, started + 60), 40)
+
+    async def turn() -> Any:
+        with private_work():  # as the pass runs a mirrored source's turn
+            return await source_sync_worker.turn(registered, {}, run)
+
+    # A task of its own, so the worker identity the turn sets stays in it.
+    result = await asyncio.create_task(turn())
+    assert (result.status, result.complete) == ("owner_unavailable", False)
+    assert await source_sync_worker.authority(registered, directory) == "revoked"
+    # A disconnect is not an erasure: the copy's row and the source's row are as they
+    # were, and no retirement is queued for the copies.
     assert await store.count_documents(scene.org, mirror, tag) == 1
     kept = await store.get_source(scene.org, scene.namespace, "handbook")
-    assert kept is not None and kept.active and kept.connection_id == str(connection)
+    assert kept is not None and kept.active and not kept.pending_delete
+    assert kept.connection_id == str(connection)
+    queued = source_retirements.Retirement(
+        scene.org, scene.namespace, "handbook", registered.source_id, registered.kind, mirror
+    )
+    assert not await source_retirements.pending(queued)
     # Another person's source on another account does not make this caller's `kept`.
     await scene.connect("bob")
     assert _answer(await scene.disconnect("bob")) == ("ok", 1, "deleted", "none")

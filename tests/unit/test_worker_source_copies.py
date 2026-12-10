@@ -196,6 +196,7 @@ class _World:
         self.role: Role | None = Role.WRITER
         self.approval: int | None = 7
         self.account_active = True
+        self.account_generation = 9
         self.permitted = True
         self.ended: list[Any] = []
         self.source_reads = 0
@@ -247,7 +248,7 @@ class _World:
         return self.approval
 
     async def _connection(self, org, namespace, owner, worker, connection) -> Any:
-        binding = ReaderConnection(owner, worker, connection, 9, _DIGEST)
+        binding = ReaderConnection(owner, worker, connection, self.account_generation, _DIGEST)
         return CurrentConnection(binding, self.account_active)
 
     async def _write(self, src, item, uri, text, **kw: Any) -> bool:
@@ -799,7 +800,7 @@ async def test_a_gone_approval_or_account_ends_the_registration(world, ending, l
     if lost == "approval":
         world.approval = 8
     elif lost == "account":
-        world.account_active = False
+        world.account_generation = 10  # enrolled again: nothing restores the registered one
     else:
         world.approval = None
     with pytest.raises(source_sync.SourceGone):
@@ -812,6 +813,24 @@ async def test_a_gone_approval_or_account_ends_the_registration(world, ending, l
         ("state", "handbook", {"status": "owner_inactive"}),
     ]
     assert not world.worker.calls and not world.retired
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_owner_account_keeps_the_registration_and_every_copy(world, ending) -> None:
+    # A disconnect asks for the token's deletion, not the copies': the turn reads and
+    # confirms nothing, and writes nothing.
+    world.stored = {_uri(i) for i in _IDS}
+    world.account_active = False
+    result, _ = await world.turn(_detail(datetime.now(UTC) - timedelta(seconds=2000)))
+    assert result.status == "owner_unavailable" and not result.complete
+    assert ending == [] and not world.retired
+    assert not world.worker.calls and not world.listings
+    assert await source_sync_worker.authority(world.src, world.directory) == "revoked"
+    # A revoked account at another generation, or under another approval, is gone.
+    world.account_generation = 10
+    assert await source_sync_worker.authority(world.src, world.directory) == "gone"
+    world.account_generation, world.approval = 9, 8
+    assert await source_sync_worker.authority(world.src, world.directory) == "gone"
 
 
 @pytest.mark.asyncio

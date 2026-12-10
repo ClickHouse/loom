@@ -593,7 +593,8 @@ A second call answers the same word and writes nothing. The revocation needs no
 state key and no client secret, and calls no endpoint: the reviewed profile
 names no revocation endpoint, so the token is deleted here and not revoked at
 the authorization server. A mount that fails answers `unavailable` and a slow
-one `timeout`; Loom then reports the deletion as pending and asks again.
+one `timeout`; Loom then reports the deletion as pending, and the person's next
+disconnect asks again.
 
 **The state key.** Mount the same value in every replica. It protects an
 authorization while it is in flight, which is at most ten minutes, so replacing
