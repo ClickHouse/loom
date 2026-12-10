@@ -82,6 +82,8 @@ _SYSTEM_PATHS = (
 # macOS: each job runs under a Seatbelt profile (`_seatbelt_profile`), started by
 # seatbelt_exec.py, in place of bwrap.
 _SEATBELT = sys.platform == "darwin"
+# Linux: each job starts at OOM score 1000 (`_oom_argv`); macOS has no such score.
+_LINUX = sys.platform == "linux"
 _SEATBELT_EXEC = Path(__file__).with_name("seatbelt_exec.py")
 # What a macOS job may read besides its own paths, the toolchains, the server's python
 # and /dev's sinks and random sources (`_SEATBELT_BASE`): the system, the command line
@@ -807,6 +809,24 @@ def _prlimit_argv() -> list[str]:
     return [prlimit, *(f"{option}={value}:{value}" for option, value in _rlimits()), "--"]
 
 
+@functools.cache
+def _choom() -> str | None:
+    """util-linux's `choom`, looked up once per process."""
+    choom = shutil.which("choom")
+    if choom is None:
+        logger.warning("choom not on PATH: repository jobs start at the server's OOM score")
+    return choom
+
+
+def _oom_argv() -> list[str]:
+    """`choom` starting a job at OOM score 1000 before it execs, so the job and each
+    process it forks are what the kernel kills first under memory pressure, not the
+    server. Nothing off Linux or without choom: the job then runs at the server's score."""
+    if not _LINUX or (choom := _choom()) is None:
+        return []
+    return [choom, "-n", "1000", "--"]
+
+
 class JobOptions(TypedDict, total=False):
     """`run_job`'s options. `writable` and `readonly` are host paths mounted at
     the same place; they must exist. With `network` the job reaches public
@@ -904,6 +924,7 @@ async def _start_bwrap(
     fd = _seccomp_fd()
     try:
         return await asyncio.create_subprocess_exec(
+            *_oom_argv(),
             *_prlimit_argv(),
             *_bwrap_argv(argv, scratch=scratch, binds=binds, fd=fd),
             env=env,
@@ -1172,7 +1193,9 @@ async def _run_plain(argv: Sequence[str], **job: Unpack[JobOptions]) -> JobResul
     secrets: tuple[bytes, ...] = ()
     if "network_git" in job and git_proxy.configured():
         env, secrets = await git_proxy.job_env(env, job["network_git"])
-    proc = await asyncio.create_subprocess_exec(*argv, env=env, cwd=job.get("cwd"), **_pipes(job))
+    proc = await asyncio.create_subprocess_exec(
+        *_oom_argv(), *argv, env=env, cwd=job.get("cwd"), **_pipes(job)
+    )
     done = await _result(proc, job, (*secrets, *_forwarded_spellings(job)))
     # Stdout the caller parses is the remote's refs, which git never mixes its own
     # words into: masking a ref that happens to spell the password would corrupt it.

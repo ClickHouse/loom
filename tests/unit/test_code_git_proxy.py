@@ -131,7 +131,7 @@ async def test_a_network_git_job_gets_the_proxy_and_its_credentials_in_its_own_e
     assert config["http.sslCAInfo"] == str(tmp_path / "ca.pem")
     # git takes the last value: ssh, which no HTTP proxy carries, is off for this job
     assert config["protocol.ssh.allow"] == "never"
-    assert spawned.argv == argv
+    assert spawned.argv == [*sandbox._oom_argv(), *argv]
     # the caller's mapping, which a harness environment is built like, is left alone
     assert given == before
 

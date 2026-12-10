@@ -564,8 +564,10 @@ def _no_repo_job_sandbox() -> Iterator[None]:
 
     before = sandbox._available
     sandbox._available = False
+    sandbox._choom.cache_clear()  # a path found under a stubbed shutil.which stays here
     yield
     sandbox._available = before
+    sandbox._choom.cache_clear()
 
 
 @pytest.fixture(autouse=True)

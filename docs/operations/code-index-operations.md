@@ -882,6 +882,13 @@ instead (_On macOS_ below). On Linux:
   hard total. The colours set `pids_limit: 8192` on each container as that backstop.
   Each job also has a wall-clock timeout that kills its whole tree; the job's pid namespace
   guarantees no process it started outlives it;
+- an OOM score: on Linux each repository job, with or without the sandbox, starts
+  through `choom` at `oom_score_adj` 1000, which every process it forks inherits, so
+  under memory pressure the kernel kills the largest job before the server. A killed job
+  moves no tier commit, and its tier retries on the next pass. Without `choom` on `PATH`
+  (the image has it) jobs start at the server's own score, and each server process logs
+  one warning. The score is a preference, not a bound: a job may lower it back to the
+  container's own;
 - bounded output in the server: a job's stderr, and the stdout of a build, install or
   clone, keep only their last 1 MiB; a command whose stdout Loom parses (`ls-remote`,
   fetch) may print up to 64 MiB, and past that the whole job is killed and fails. A file
@@ -1042,8 +1049,9 @@ _Without the sandbox_ says what that runs, and the
 has the released stack's commands.
 
 **Requirements.** On Linux, `bwrap` and `prlimit` (util-linux) on `PATH` (the image has
-both) and unprivileged user namespaces; macOS needs nothing. Docker's defaults block
-bwrap three ways, and the colour compose relaxes each as narrowly as it can:
+both) and unprivileged user namespaces; util-linux's `choom` is optional (the OOM score
+above); macOS needs nothing. Docker's defaults block bwrap three ways, and the colour
+compose relaxes each as narrowly as it can:
 
 ```yaml
 security_opt:
