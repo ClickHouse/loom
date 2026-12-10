@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -95,8 +95,11 @@ def own_pass(control_plane_url: str) -> Iterator[Pass]:
     passes = Pass(loop)
     selection = rule_store.due
 
-    async def own(now: datetime, limit: int) -> list[tuple[str, str, str]]:
-        return [key for key in await selection(now, 100_000) if key[0] in passes.orgs][:limit]
+    async def own(
+        now: datetime, limit: int, *, refused: Sequence[str]
+    ) -> list[tuple[str, str, str]]:
+        due = await selection(now, 100_000, refused=refused)
+        return [key for key in due if key[0] in passes.orgs][:limit]
 
     async def start() -> None:
         await client.connect()
@@ -602,8 +605,10 @@ def test_a_rule_another_pass_ran_since_the_read_is_not_run_again(
     selection = rule_store.due
     between: list[dict[str, Any]] = []
 
-    async def overtaken(now: datetime, limit: int) -> list[tuple[str, str, str]]:
-        keys = await selection(now, limit)
+    async def overtaken(
+        now: datetime, limit: int, *, refused: Sequence[str]
+    ) -> list[tuple[str, str, str]]:
+        keys = await selection(now, limit, refused=refused)
         if not between:
             between.append({})
             between[0] = await worker.run_pass()
