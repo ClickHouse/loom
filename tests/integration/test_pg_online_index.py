@@ -153,12 +153,13 @@ async def test_install_from_empty(database) -> None:
     assert await _migrate(connect) == _journal()
 
 
-async def _until(conn: Any, sql: str, *args: Any) -> None:
-    async with asyncio.timeout(8):
-        for _ in range(800):
-            if await conn.fetchval(sql, *args):
-                return
-            await asyncio.sleep(0.01)
+async def _until(conn: Any, sql: str, *args: Any, seconds: float = 8) -> None:
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(seconds):
+            while True:
+                if await conn.fetchval(sql, *args):
+                    return
+                await asyncio.sleep(0.01)
     pytest.fail("Postgres did not reach the expected migration state")
 
 
@@ -311,7 +312,8 @@ async def test_a_killed_router_migrator_ends_its_build_and_the_next_run_rebuilds
         tx = snapshot.transaction(isolation="repeatable_read")
         await tx.start()
         await snapshot.fetchval("SELECT count(*) FROM loom_router.placements")
-        with (tmp_path / "migrate.log").open("wb") as log:
+        log = tmp_path / "migrate.log"
+        with log.open("wb") as out:
             migrator = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-m",
@@ -319,35 +321,35 @@ async def test_a_killed_router_migrator_ends_its_build_and_the_next_run_rebuilds
                 "router",
                 "migrate",
                 env={**os.environ, "LOOM_ROUTER_PG_DSN": settings.router_pg_dsn},
-                stdout=log,
-                stderr=log,
+                stdout=out,
+                stderr=out,
             )
         try:
             pid = None
-            async with asyncio.timeout(30):
-                while pid is None:
-                    assert migrator.returncode is None, (tmp_path / "migrate.log").read_text()
-                    pid = await conn.fetchval(
-                        "SELECT pid FROM pg_stat_progress_create_index "
-                        "WHERE datname = current_database() "
-                        "AND phase = 'waiting for old snapshots'"
-                    )
-                    await asyncio.sleep(0.05)
+            try:
+                async with asyncio.timeout(30):
+                    while pid is None:
+                        assert migrator.returncode is None, log.read_text()
+                        pid = await conn.fetchval(
+                            "SELECT pid FROM pg_stat_progress_create_index "
+                            "WHERE datname = current_database() "
+                            "AND phase = 'waiting for old snapshots'"
+                        )
+                        await asyncio.sleep(0.05)
+            except TimeoutError:
+                pytest.fail(f"no build waits on the old snapshot after 30 s:\n{log.read_text()}")
             migrator.kill()
             await migrator.wait()
             # The old snapshot is still open: only the dead-client checks end the build.
-            for _ in range(125):
-                if not await conn.fetchval(
-                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid = $1) "
-                    "OR EXISTS(SELECT 1 FROM pg_locks WHERE locktype = 'advisory' "
-                    "AND database = (SELECT oid FROM pg_database "
-                    "WHERE datname = current_database()))",
-                    pid,
-                ):
-                    break
-                await asyncio.sleep(0.2)
-            else:
-                pytest.fail("the killed migrator's session still runs 25 s later")
+            await _until(
+                conn,
+                "SELECT NOT (EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid = $1) "
+                "OR EXISTS(SELECT 1 FROM pg_locks WHERE locktype = 'advisory' "
+                "AND database = (SELECT oid FROM pg_database "
+                "WHERE datname = current_database())))",
+                pid,
+                seconds=25,
+            )
         finally:
             if migrator.returncode is None:
                 migrator.kill()

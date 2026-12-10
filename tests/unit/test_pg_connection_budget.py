@@ -382,14 +382,14 @@ def test_the_workers_child_runs_its_own_postgres_sizes(monkeypatch) -> None:
     assert env["LOOM_PG_DEDICATED_LONG_MAX_SESSIONS"] == "3"
 
 
-@pytest.mark.asyncio
-async def test_every_session_sends_the_dead_client_checks(monkeypatch) -> None:
-    """The pool, a dedicated session and the retirement proof each start with keepalives
-    and with the connection check, which stops a statement whose client is gone."""
-    sent: list[dict[str, str]] = []
+class _Stop(Exception):
+    pass
 
-    class _Stop(Exception):
-        pass
+
+@pytest.fixture
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+    """Records each new pool's and session's `server_settings`; a session then raises `_Stop`."""
+    sent: list[dict[str, str]] = []
 
     async def create_pool(_dsn: str, **kw: Any) -> FakePool:
         sent.append(kw["server_settings"])
@@ -401,6 +401,13 @@ async def test_every_session_sends_the_dead_client_checks(monkeypatch) -> None:
 
     monkeypatch.setattr(asyncpg, "create_pool", create_pool)
     monkeypatch.setattr(asyncpg, "connect", connect)
+    return sent
+
+
+@pytest.mark.asyncio
+async def test_every_session_sends_the_dead_client_checks(monkeypatch, sent) -> None:
+    """The pool, a dedicated session and the retirement proof each start with keepalives
+    and with the connection check, which stops a statement whose client is gone."""
     monkeypatch.setattr(settings, "pg_dsn", "postgres://u@h/d")
     monkeypatch.setattr(pg, "_pools", weakref.WeakKeyDictionary())
     await pg.open_pool()
@@ -417,26 +424,11 @@ async def test_every_session_sends_the_dead_client_checks(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_router_directory_sessions_send_the_dead_client_checks(monkeypatch) -> None:
+async def test_the_router_directory_sessions_send_the_dead_client_checks(monkeypatch, sent) -> None:
     """The router's pool and its `loom router migrate` session end with a killed or
     vanished process too, so a stopped index build frees its lock for the next run."""
     from server.router import directory
 
-    sent: list[dict[str, str]] = []
-
-    class _Stop(Exception):
-        pass
-
-    async def create_pool(_dsn: str, **kw: Any) -> FakePool:
-        sent.append(kw["server_settings"])
-        return FakePool()
-
-    async def connect(_dsn: str, **kw: Any) -> Any:
-        sent.append(kw["server_settings"])
-        raise _Stop
-
-    monkeypatch.setattr(asyncpg, "create_pool", create_pool)
-    monkeypatch.setattr(asyncpg, "connect", connect)
     monkeypatch.setattr(settings, "router_pg_dsn", "postgres://u@h/router")
     monkeypatch.setattr(directory, "_pool", None)
     await directory.pool()
