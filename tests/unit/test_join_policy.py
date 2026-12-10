@@ -249,10 +249,11 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
 ) -> None:
     """To a caller with no grant or request there, `namespace.join` answers a closed
     namespace as an absent name, so browse lists one, with `include_closed`, only to its
-    member (under any of their spellings, or a delegated token's creator, with that
-    standing), a flat admin or a caller with auth off, as `code.repos` lists one. It
-    decides in SQL, before the LIMIT: a stranger's one-row page holds the open repository,
-    not nothing."""
+    member (under any of their spellings, or a delegated token or its creator), a flat
+    admin or a caller with auth off, as `code.repos` lists one. A delegated token's
+    standing is its own rows, which its leave ends, and its role the one its gate admits:
+    its creator's within its claim. It decides in SQL, before the LIMIT: a stranger's
+    one-row page holds the open repository, not nothing."""
     import asyncio
 
     from server.auth.directory import directory
@@ -278,7 +279,9 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
         "('o', 'mem-closed', 'Alice@X.com', 'admin', 'active', now(), 'ann', 1), "
         "('o', 'mem-closed', 'alice', 'viewer', 'active', now(), 'ann', 1), "
         "('o', 'mem-closed', 'alice@x.com', 'writer', 'pending', now(), 'ann', 1), "
-        "('o', 'code-closed', 'Carol@X.com', 'viewer', 'pending', now(), 'ann', 1)",
+        "('o', 'code-closed', 'Carol@X.com', 'viewer', 'pending', now(), 'ann', 1), "
+        # a delegated token's own grant, which its gate reads only on a restricted row
+        "('o', 'code-closed', 'tok', 'viewer', 'active', now(), 'ann', 1)",
     )
 
     async def _none(*_a: Any) -> set[str]:
@@ -320,15 +323,105 @@ def test_browse_lists_a_closed_namespace_only_to_its_member_or_a_flat_admin(
         "code-open": ("none", ""),
     }
     assert standing("tok", "viewer", creator="alice") == {
-        "mem-closed": ("member", "admin"),
+        "mem-closed": ("none", "viewer"),
+        "code-closed": ("member", ""),
         "code-open": ("none", ""),
     }
+    assert standing("tok", "writer", creator="alice")["mem-closed"] == ("none", "writer")
     assert listed("alice", "viewer") == ["mem-closed", "code-open"]
     assert listed("alice", "viewer", include_closed=False) == ["code-open"]
     assert sorted(listed("root", "admin")) == ["code-closed", "code-open", "mem-closed"]
     monkeypatch.setattr(ns_app, "resolve_subject", lambda *_a: "you")
     assert sorted(listed("", "viewer")) == ["code-closed", "code-open", "mem-closed"]  # auth off
     assert listed("root", "admin", include_closed=False) == ["code-open"]
+
+
+def test_browse_lists_a_delegated_token_s_role_as_its_gate_admits_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A delegated token's role is its creator's within the token's claim
+    (`authz._check_delegated`): on a memory namespace only where the claim reaches, on a
+    configured repository wherever the creator's grant is (a code read needs that grant
+    alone), but not on a `code` row with no configured entry, which the gate does not count
+    as code; on a restricted repository only where the claim names it, at the lower of
+    the creator's grant and the token's own; none where the restrictions are unread. Its
+    standing is its own grant or request."""
+    import asyncio
+
+    from server.auth.directory import directory
+    from server.identity.api.models import NamespaceBrowseInput
+    from server.identity.app import namespace as ns_app
+    from server.identity.store import namespace_guides
+    from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+    from tests.unit.principals import acting_as, principal
+
+    if CLICKHOUSE is None:
+        pytest.skip("clickhouse binary not installed")
+    ch = LocalCH(
+        ddl("namespaces"),
+        ddl("namespace_grants"),
+        "INSERT INTO loom.namespaces (org, namespace, kind, visibility, join_policy, "
+        "requires_approval, classification, active, created_at, updated_at) VALUES "
+        "('o', 'mem', 'memory', 'public', 'open', 0, 'standard', 1, now(), now()), "
+        "('o', 'code-cfg', 'code', 'private', 'open', 0, 'standard', 1, now(), now()), "
+        "('o', 'code-bare', 'code', 'private', 'open', 0, 'standard', 1, now(), now()), "
+        "('o', 'code-r', 'code', 'private', 'approval', 1, 'restricted', 1, now(), now())",
+        "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_at,"
+        " granted_by, version) VALUES "
+        "('o', 'mem', 'alice', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'code-cfg', 'alice', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'code-bare', 'alice', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'code-r', 'alice', 'admin', 'active', now(), 'ann', 1), "
+        "('o', 'code-r', 'tok', 'viewer', 'active', now(), 'ann', 1), "
+        "('o', 'mem', 'tok', 'viewer', 'pending', now(), 'tok', 1)",
+    )
+
+    async def _restricted(*_a: Any) -> set[str]:
+        return {"code-r"}
+
+    async def _unread(*_a: Any) -> None:
+        return None
+
+    async def _guides(org: str, names: list[str]) -> dict[str, Any]:
+        return {n: {"revision": 1, "summary": f"about {n}"} for n in names}
+
+    async def _spellings(org: str, subject: str, **_k: Any) -> list[str]:
+        return [subject]
+
+    for target in ("server.core.ch", "server.identity.app.namespace"):
+        monkeypatch.setattr(f"{target}.get_client", lambda: ch)
+    monkeypatch.setattr(ns_app, "_restricted_names", _restricted)
+    monkeypatch.setattr(ns_app, "subject_aliases", _spellings)
+    monkeypatch.setattr(namespace_guides, "summaries", _guides)
+    monkeypatch.setattr(directory(), "restricted_code_namespaces", lambda org: set())
+    configured = {"code-cfg", "code-r"}
+    monkeypatch.setattr(
+        directory(), "code_entry", lambda org, ns: object() if ns in configured else None
+    )
+
+    def browse(*named: str) -> list[Any]:
+        token = principal(
+            "viewer", org="o", subject="tok", namespaces=("team-a", *named), creator="alice"
+        )
+        with acting_as(token):
+            body = NamespaceBrowseInput(org="o", limit=100)
+            return asyncio.run(ns_app.handle_namespace_browse(body)).rows
+
+    def listed(*named: str) -> dict[str, tuple[str, str]]:
+        return {r.namespace: (r.my_status, r.my_role) for r in browse(*named)}
+
+    assert listed() == {
+        "mem": ("pending", ""),
+        "code-cfg": ("none", "viewer"),
+        "code-bare": ("none", ""),
+        "code-r": ("member", ""),
+    }
+    assert listed("code-r")["code-r"] == ("member", "viewer")
+    # A guide summary shows on a public row, and on a private one only where a role is listed:
+    # `namespace.guide_get` refuses the token on the row with no configured entry.
+    assert {r.namespace for r in browse() if r.guide_summary} == {"mem", "code-cfg"}
+    monkeypatch.setattr(ns_app, "_restricted_names", _unread)
+    assert {role for _, role in listed("code-r").values()} == {""}
 
 
 @pytest.mark.asyncio

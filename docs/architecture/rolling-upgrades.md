@@ -3245,6 +3245,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `frontend/src/views/admin/Proposals.test.tsx` check both sides, and the
      mixed-version gate does not check this rule.
 
+176. **A delegated token's standing in `namespace.browse`** (no migration): for a token
+     with a `creator` claim, N's browse lists the token's own grant or request as
+     `my_status` and the role its gate admits as `my_role` (`authz.delegated_role`), and
+     with `include_closed` also lists a closed namespace where only the token's own row
+     is, as `code.repos` does under rule 169. N-1 lists the creator's standing and role
+     and lists a closed namespace by the creator's rows alone. N's browse shows a guide
+     summary on a private repository only where it lists a role; N-1 shows one where the
+     creator is a member. N's `tracker.source.list` also lists no `held_role` for such a
+     token on a restricted namespace while `LOOM_RESTRICTED_SERVE=false`, where N-1 lists
+     one. A client that reads a replica of each build sees one or the other until its
+     next read; the server checks every join, leave and read on both builds, and no gate
+     holds the rollout. `tests/unit/test_join_policy.py` and
+     `tests/unit/test_delegated_role.py` check N's side, and the mixed-version gate does
+     not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,

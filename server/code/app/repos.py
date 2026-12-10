@@ -297,7 +297,6 @@ def _my_role(auth: Any, state: _DirectoryState, key: tuple[str, str], *, readabl
         creator=grant_role(role),
         own=grant_role((state.own_roles or {}).get(key)),
         restricted=is_restricted_cached(*key),
-        code=True,
     )
     return "" if held is None else held.name.lower()
 

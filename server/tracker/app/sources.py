@@ -357,7 +357,6 @@ def _held(
             creator=creator,
             own=authz.grant_role(own),
             restricted=restricted,
-            code=False,
         )
     elif own:
         return own
