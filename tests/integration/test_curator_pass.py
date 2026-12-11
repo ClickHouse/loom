@@ -42,7 +42,6 @@ import math
 import time
 import uuid
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -74,70 +73,18 @@ from server.tasks.domain.session_runs import (
     PASS_AGENT,
     PASS_GOAL,
     PASS_VERSION_BASE,
-    is_pass_run_id,
     pass_run_id,
     pass_started_s,
 )
-from tests.integration._resources import unique_org
+from tests.integration._curator import OWNER, _asks, _Model, _opinion_counts, _Org, _propose
 
 pytestmark = pytest.mark.asyncio
 
-OWNER = "owner@example.com"
 # What `last_pass` says of the model work and the repeated questions of a pass that
 # called no model and decided no question.
 NO_MODEL_WORK = {"model": "not_called", "llm_calls": 0, "spend_usd": 0.0, "questions": []}
 # The `opinions` section of a namespace where no verdict is served and none is withheld.
 NO_OPINIONS: dict[str, Any] = {"items": [], "withheld": [], "unavailable": "", "request": None}
-
-
-class _Org:
-    """A fresh org, its admin's token, and the calls a test makes in it."""
-
-    def __init__(self, client: httpx.AsyncClient, mint_test_token: Any) -> None:
-        self.client = client
-        self.org = unique_org("curator-tick")
-        self.token = mint_test_token(
-            org=self.org, namespaces=["*"], roles=["org_admin", "admin"], subject="tick-admin"
-        )
-        # Reads the deployment's settings, which an org's admin does not.
-        self.operator = mint_test_token(org="*", roles=["platform_admin"], subject="tick-operator")
-
-    async def call(self, op: str, **body: Any) -> Any:
-        r = await self.client.post(
-            f"/v1/{op}",
-            json={"org": self.org, **body},
-            headers={"Authorization": f"Bearer {self.token}"},
-        )
-        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:400]}"
-        return r.json()
-
-    async def namespace(self, mode: str) -> str:
-        """A new memory namespace of the org, registered with `mode`."""
-        name = f"team-{uuid.uuid4().hex[:8]}"
-        await self.call("namespace.register", namespace=name, owner_email=OWNER, curator_mode=mode)
-        return name
-
-    async def switch_on(self) -> bool:
-        """Whether the server under test runs with the deployment's curator switch."""
-        r = await self.client.post(
-            "/v1/admin/settings.list",
-            json={"prefix": "curator_enabled"},
-            headers={"Authorization": f"Bearer {self.operator}"},
-        )
-        assert r.status_code == 200, r.text[:400]
-        (row,) = [s for s in r.json()["settings"] if s["name"] == "curator_enabled"]
-        return bool(row["value"])
-
-    async def status(self, namespace: str) -> dict[str, Any]:
-        """What the server under test answers for the namespace, with the queue's
-        counts as its one section."""
-        return await self.call("curator.status", namespace=namespace, sections=["proposals"])
-
-    async def passes(self, namespace: str, **filters: Any) -> list[dict[str, Any]]:
-        """The pass rows `run.list` serves of the namespace, oldest first."""
-        listed = await self.call("run.list", namespace=namespace, agent=PASS_AGENT, **filters)
-        rows = [r for r in listed["runs"] if is_pass_run_id(r["run_id"])]
-        return sorted(rows, key=lambda r: r["run_id"])
 
 
 @pytest.fixture
@@ -430,44 +377,6 @@ async def test_a_failed_pass_is_reported_with_its_outcome(
 GUIDE = "GUIDE-MARK This namespace holds how the team deploys."
 
 
-class _Model:
-    """A model in place of the deployment's: it answers every call with one object,
-    charges `cost_usd` for it under the name `charged_as` and keeps each prompt it was
-    sent."""
-
-    def __init__(self, answer: str, cost_usd: float = 0.0, charged_as: str = "scripted-1") -> None:
-        self.answer = answer
-        self.cost_usd = cost_usd
-        self.charged_as = charged_as
-        self.prompts: list[str] = []
-
-    async def complete(self, system: str, user: str, **kw: Any) -> Any:
-        self.prompts.append(user)
-        if self.cost_usd:
-            cost_accumulator.report_charge(self.charged_as, self.cost_usd)
-        return SimpleNamespace(text=self.answer)
-
-
-def _asks(monkeypatch: pytest.MonkeyPatch, model: _Model) -> None:
-    """The tick asks `model`, as a deployment with a provider asks its own."""
-    monkeypatch.setattr(curator_gates, "no_model_error", lambda: "")
-    monkeypatch.setattr(curator_opinions.llm_client, "get_llm_client", lambda: model)
-
-
-async def _propose(org: _Org, namespace: str, key: str, value: Any, **more: Any) -> dict[str, Any]:
-    filed = await org.call(
-        "memory.set",
-        namespace=namespace,
-        agent="bot",
-        memory_key=key,
-        value=value,
-        proposed=True,
-        **more,
-    )
-    assert filed["status"] == "proposed", filed
-    return filed
-
-
 async def _advice(org: _Org, namespace: str) -> dict[str, Any]:
     """What `memory.proposals` advises for each pending proposal, by key."""
     listed = await org.call("memory.proposals", namespace=namespace)
@@ -583,11 +492,6 @@ def _withheld(answer: dict[str, Any]) -> dict[str, str]:
     """Why each withheld opinion of a `curator.status` answer is withheld, by key, in
     the order listed."""
     return {w["memory_key"]: w["reason"] for w in answer["opinions"]["withheld"]}
-
-
-def _opinion_counts(answer: dict[str, Any]) -> tuple[int, int]:
-    """The served verdicts and the withheld opinions the queue's section counts."""
-    return answer["proposals"]["with_opinion"], answer["proposals"]["opinion_withheld"]
 
 
 async def test_editing_a_proposal_withholds_its_opinion_with_the_reason(
@@ -800,14 +704,15 @@ async def test_setup_says_why_no_opinion_was_given(
     model = _Model('{"verdict": "fits", "reason": "in_scope"}')
     _asks(monkeypatch, model)
     team = await org.namespace("assist")
-    await _propose(org, team, "deploy-window", "Deploys wait for a second review.")
+    await _proposed(org, team, "deploy-window", 1)
 
     assert (await worker.run_pass())["failed"] == 0
     (row,) = await org.passes(team)
     meta = row["metadata"]
     assert (row["status"], meta["mode"], meta["outcome"]) == ("completed", "assist", "ok")
     assert (meta["model"], meta["llm_calls"], meta["opinions"]) == ("not_called", 0, [])
-    assert model.prompts == []
+    # The tick also asks about the proposals other namespaces of the store hold.
+    assert _sent(model, team) == []
 
     served = await org.call("curator.status", namespace=team, sections=["opinions", "budget"])
     assert served["last_pass"]["model"] == "not_called"

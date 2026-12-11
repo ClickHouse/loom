@@ -801,7 +801,7 @@ Raised in `server/transport/mcp_call.py`, `server/transport/mcp_op.py`.
 
 #### `ORDER_RECENT_NEEDS_A_WORD`
 
-HTTP 422, raised as `server.core.errors.OrderRecentNeedsAWordError`. 422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no word to match: add one, or read documents by date with `knowledge.list`. Category `input`, retryable: no.
+HTTP 422, raised as `server.core.errors.OrderRecentNeedsAWordError`. 422 — a `knowledge.search` asks for `order: "recent"` with a query that holds no word to match and no `contains`: add one, or read documents by date with `knowledge.list`. Category `input`, retryable: no.
 
 #### `ORDER_RECENT_NEEDS_LEXICAL`
 
@@ -1146,6 +1146,10 @@ Raised in `server/memory/app/curation.py`.
 #### `TOKEN_NAME_TAKEN`
 
 Raised in `server/identity/app/me_service_accounts.py`.
+
+#### `TOO_MANY_TOKENS`
+
+HTTP 422, raised as `server.core.errors.TooManyTokensError`. 422 — a `knowledge.search` asks for `match: "all"` with more words in its query than one statement takes a term for: shorten the query, or send `contains` for an exact string. Category `input`, retryable: no.
 
 #### `UNKNOWN_ARGUMENT`
 

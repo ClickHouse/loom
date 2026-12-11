@@ -737,6 +737,10 @@ jobs:
       # The web pods switch every compiler tier off; the chart's list matches COMPILER_TIER_SWITCHES.
       - name: compiler tiers off the web pods
         run: python3 -m scripts.gates.helm_compiler_tiers
+      # The alert rules: one PrometheusRule, every rule scoped to the release's job, the
+      # chart values in place and the service name refused elsewhere.
+      - name: alert rules
+        run: python3 -m scripts.gates.helm_alerts
       - name: install promtool v3.5.0
         run: |
           curl -sSfL -o /tmp/prometheus.tgz https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz
@@ -746,6 +750,9 @@ jobs:
       # The server-fault SLO expression monitoring.md states, run as a recording rule.
       - name: server-fault SLO rule tests
         run: python3 -m scripts.gates.server_fault_promtool
+      # Every alert rule, rendered: each fires and stays quiet where its tests say.
+      - name: alert rule tests
+        run: make check-alerts PYTHON=python3
 
   agent-plugins:
     needs: validate-ref
@@ -1441,6 +1448,8 @@ jobs:
           tests/integration/test_knowledge_bulk.py
           tests/integration/test_knowledge_bulk_delete.py
           tests/integration/test_knowledge_get.py
+          tests/integration/test_knowledge_citations_check.py
+          tests/integration/test_citation_erased_source.py
           tests/integration/test_knowledge_ingest_queue.py
           tests/integration/test_knowledge_sharing.py
           tests/integration/test_knowledge_restore.py
@@ -1497,6 +1506,7 @@ jobs:
           tests/integration/test_pg_delivery_barrier.py
           tests/integration/test_pg_owned_cleanup.py
           tests/integration/test_pg_refusal_hints.py
+          tests/integration/test_pg_usage_reconcile.py
           tests/integration/test_cell_unset_gate_pg.py
           tests/integration/test_cell_cli_unset_pg.py
           tests/integration/test_cell_probe_stores.py
@@ -1504,6 +1514,7 @@ jobs:
           tests/integration/test_upgrade_vacuum_check_pg.py
           tests/integration/test_backup_drill_pg.py
           tests/integration/test_cell_prepare.py
+          tests/integration/test_cell_heartbeat.py
           tests/integration/test_cell_prepared_bot_native.py
           tests/integration/test_cell_bot_bootstrap_native.py
           tests/integration/test_capacity_observations_native.py

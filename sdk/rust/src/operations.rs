@@ -3767,6 +3767,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::ConflictsResolveOutput>, crate::CallFailure> {
         self.call("conflicts.resolve", &request, options).await
     }
+    /// Call `conflicts.bulk_accept`.
+    pub async fn conflicts_bulk_accept(
+        &self,
+        request: crate::ConflictsBulkAcceptInput,
+    ) -> Result<crate::ConflictsBulkAcceptOutput, crate::Error> {
+        self.conflicts_bulk_accept_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `conflicts.bulk_accept` with per-request options and metadata.
+    pub async fn conflicts_bulk_accept_with_options(
+        &self,
+        request: crate::ConflictsBulkAcceptInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::ConflictsBulkAcceptOutput>, crate::CallFailure> {
+        self.call("conflicts.bulk_accept", &request, options).await
+    }
     /// Call `conflicts.allowlist_list`.
     pub async fn conflicts_allowlist_list(
         &self,
@@ -6194,6 +6212,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::RunRevisionRunsOutput>, crate::CallFailure> {
         self.call("run.revision_runs", &request, options).await
     }
+    /// Call `run.compare_revisions`.
+    pub async fn run_compare_revisions(
+        &self,
+        request: crate::RunCompareRevisionsInput,
+    ) -> Result<crate::RunCompareRevisionsOutput, crate::Error> {
+        self.run_compare_revisions_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.compare_revisions` with per-request options and metadata.
+    pub async fn run_compare_revisions_with_options(
+        &self,
+        request: crate::RunCompareRevisionsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunCompareRevisionsOutput>, crate::CallFailure> {
+        self.call("run.compare_revisions", &request, options).await
+    }
     /// Call `calibration.get`.
     pub async fn calibration_get(
         &self,
@@ -6986,6 +7022,25 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CodeRepoSetSourceOutput>, crate::CallFailure> {
         self.call("code.repo.set_source", &request, options).await
+    }
+    /// Call `code.repo.set_documents`.
+    pub async fn code_repo_set_documents(
+        &self,
+        request: crate::CodeRepoSetDocumentsInput,
+    ) -> Result<crate::CodeRepoSetDocumentsOutput, crate::Error> {
+        self.code_repo_set_documents_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo.set_documents` with per-request options and metadata.
+    pub async fn code_repo_set_documents_with_options(
+        &self,
+        request: crate::CodeRepoSetDocumentsInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoSetDocumentsOutput>, crate::CallFailure> {
+        self.call("code.repo.set_documents", &request, options)
+            .await
     }
     /// Call `code.index_errors`.
     pub async fn code_index_errors(

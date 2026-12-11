@@ -1240,6 +1240,10 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
         return json(runGetFixture(runRowsFixture(options.runRows ?? 0, ns), String(body.run_id ?? "")));
       case "/v1/run.reliance":
         return json(runRelianceFixture(String(body.namespace ?? ns)));
+      case "/v1/run.revision_runs":
+        return json(
+          revisionRunsFixture(String(body.namespace ?? ns), String(body.kind ?? "memory"), String(body.key ?? "")),
+        );
       case "/v1/tracker.source.list":
         calls.trackerSources++;
         if (trackerSources === null) {
@@ -1532,6 +1536,72 @@ function runRelianceFixture(namespace: string): Record<string, unknown> {
   return {
     ...RUN_RELIANCE_FIXTURE,
     items: RUN_RELIANCE_FIXTURE.items.map((item) => ({ namespace, ...item })),
+  };
+}
+
+/** `run.revision_runs` for one item (RunRevisionRunsOutput in
+ *  server/tasks/api/models_revision.py): two revisions of it, the newer with a readable
+ *  run, the older with runs stored where the call did not read. */
+function revisionRunsFixture(namespace: string, kind: string, key: string): Record<string, unknown> {
+  const memory = kind === "memory";
+  const revision = (version: string, over: Record<string, unknown>) => ({
+    versions: [version],
+    written_at: memory ? "2026-09-19T08:00:00.000Z" : null,
+    comparable: true,
+    revision_recorded: true,
+    first_served_at: "2026-09-19T09:00:00.000Z",
+    last_served_at: "2026-09-20T08:00:00.000Z",
+    receipts: 3,
+    unlabelled_receipts: 0,
+    runs: 1,
+    runs_readable: 1,
+    grades: { pass: 1, fail: 0, ungraded: 0 },
+    reported: memory ? 1 : null,
+    retrieved_only: memory ? 0 : null,
+    reliance_unknown: memory ? 0 : null,
+    runs_elsewhere: 0,
+    runs_ambiguous: 0,
+    reports: null,
+    resolved_reports: null,
+    flags: [],
+    runs_listed: [
+      {
+        namespace,
+        run_id: "run-0001",
+        status: "completed",
+        grade: "pass",
+        grade_source: "ci",
+        graded_at: "2026-09-20T08:05:00.000Z",
+        duration_ms: 42000,
+        reported: memory ? true : null,
+      },
+    ],
+    session_runs: 0,
+    readers: 2,
+    statement: "The record holds 3 reads of it by 2 readers. 1 run read it.",
+    ...over,
+  });
+  return {
+    found: true,
+    kind,
+    key,
+    since: "2026-08-21T00:00:00Z",
+    until: "2026-09-20T09:00:00Z",
+    revisions: [
+      revision(memory ? "1789891260000000000" : "2", {}),
+      revision(memory ? "1789804800000000000" : "1", {
+        runs: 2,
+        runs_readable: 0,
+        runs_elsewhere: 2,
+        grades: { pass: 0, fail: 0, ungraded: 0 },
+        reported: memory ? 0 : null,
+        runs_listed: [],
+        statement: "2 runs are not shown: their rows are in a namespace this call did not read.",
+      }),
+    ],
+    revisions_total: 2,
+    truncated: false,
+    statement: `The record holds reads of 2 revisions of this ${kind}.`,
   };
 }
 

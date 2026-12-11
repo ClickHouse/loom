@@ -458,7 +458,7 @@ def test_code_refresh_runs_the_ingest_pass_as_its_caller(monkeypatch) -> None:
 
     async def run_repo(cfg: Any, result: Any, budget: Any) -> Any:
         record()
-        return SimpleNamespace(cfg=cfg, bootstrap=True, walk=False)
+        return SimpleNamespace(cfg=cfg, bootstrap=True, walk=False, documents=False)
 
     async def leg(plan: Any, result: Any, budget: Any) -> None:
         record()

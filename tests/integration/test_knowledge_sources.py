@@ -228,6 +228,8 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "copies_withheld_at": "",
         "copies_delete_at": "",
         "copies_withheld": None,
+        "verified_gap_seconds": 0,
+        "outside_bound": "",
         "next_due_at": "",
         "documents_seen": 0,
         "changed": 0,

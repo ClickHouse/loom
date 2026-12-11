@@ -15,6 +15,13 @@ from types import SimpleNamespace
 from typing import Any
 
 from server.memory.domain import code_change
+from server.memory.domain.context_layout import (
+    dispute_item_line,
+    one_item,
+    place_dispute_items,
+    unshown_note,
+    unshown_notes,
+)
 
 READER_EXCERPT_CHARS = 2000
 
@@ -58,7 +65,9 @@ def reader_instructions() -> str:
     )
 
 
-def render_reader_block(hits: list[Any], question: str = "", *, label_namespace: str = "") -> str:
+def render_reader_block(
+    hits: list[Any], question: str = "", *, label_namespace: str = "", namespace: str = ""
+) -> str:
     """One paragraph per hit: `[date] [memory_key] (type) excerpt`, in the
     order `memory.ask` would read them for this question (chronological for
     temporal questions, rank order otherwise). A hit with use guidance names its next
@@ -69,7 +78,17 @@ def render_reader_block(hits: list[Any], question: str = "", *, label_namespace:
     before its excerpt which state its code is in, the commit its link was anchored
     at and the day it was written, and one whose code is now at another name or path
     says where (`code_change.hit_note`). The block then opens with what was compared
-    (`code_change.compared`)."""
+    (`code_change.compared`).
+
+    A definition whose guidance carries a dispute object is followed, inside its
+    paragraph, by one indented item per other claim (`dispute_items`): data with its own
+    writer, each on lines indented under it, so a blank line in a body starts no
+    paragraph. A claim that is itself a hit of `namespace`, the namespace the search
+    addressed, is printed once, in its own paragraph, whose text starts with the lead.
+    A disputed definition whose dispute object is incomplete says so
+    (`unshown_notes`): once for the definitions that share a key with it, at the end of
+    the paragraph that holds the last of them printed, and after the read that lists
+    every claim when no line named it yet."""
     if not hits:
         return ""
     from server.memory.app.ask.rendering import evidence_order
@@ -79,8 +98,19 @@ def render_reader_block(hits: list[Any], question: str = "", *, label_namespace:
     objs = [SimpleNamespace(**h) if isinstance(h, dict) else h for h in hits]
     ordered, _mode = evidence_order(objs, None, question)
     keys = {str(_get(h, "memory_key") or "") for h in ordered}
+    disputes = [
+        (
+            str(_get(h, "memory_key") or "")
+            if (_get(h, "namespace") or namespace) == namespace
+            else "",
+            _get(_get(h, "use_guidance"), "definition_dispute"),
+        )
+        for h in ordered
+    ]
+    leads, under = place_dispute_items(disputes)
     parts = []
-    for h in ordered:
+    read_named = False
+    for h, lead, claims, noted in zip(ordered, leads, under, unshown_notes(disputes), strict=True):
         key = str(_get(h, "memory_key") or "")
         mtype = str(_get(h, "memory_type") or "memory")
         if label_namespace and _get(h, "namespace") == label_namespace:
@@ -90,8 +120,19 @@ def render_reader_block(hits: list[Any], question: str = "", *, label_namespace:
         step = _get(guidance, "next_step") if guidance else ""
         use = f" [use: {step}]" if step else ""
         code = code_change.hit_note(h)
+        text = f"{lead} {text}" if lead else text
+        items = ""
+        for claim in claims:
+            line = dispute_item_line(claim, body_chars=None, read=not read_named)
+            # Each line of the item is indented under the paragraph's first.
+            items += "\n  " + one_item(line).replace("\n", "\n  ")
+            read_named = True
+        note = ""
+        if noted:
+            note, read_named = unshown_note(read=not read_named), True
         parts.append(
-            f"[{_date_of(h)}] [{key}]{use} ({mtype}){code} {text}{_restatement_note(h, keys)}"
+            f"[{_date_of(h)}] [{key}]{use} ({mtype}){code} {text}"
+            f"{_restatement_note(h, keys)}{items}{note}"
         )
     compared = code_change.compared(str(_get(h, "code_state") or "") for h in ordered)
     return "\n\n".join([compared, *parts] if compared else parts)

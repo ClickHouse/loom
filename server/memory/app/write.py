@@ -183,12 +183,12 @@ async def handle_memory_set(
             # only 5xx is infrastructure, so a policy problem never points the operator at
             # infrastructure.
             outcome = "rejected" if 400 <= e.status_code < 500 else _WRITE_OUTCOME_UNMAPPED
-        count_write(input.namespace, outcome)
+        count_write(outcome)
         raise
     except ChecksRequiredError as e:
         # A required suite's refusal is the namespace's rule, not a failure of the store.
         # The request carried the held value, so the hash of a `high` row is its own.
-        count_write(input.namespace, "rejected")
+        count_write("rejected")
         e.mark_value_carried()
         raise
     except Exception:
@@ -196,7 +196,7 @@ async def handle_memory_set(
         # exceptions or a bare RuntimeError, and the repository and namespace_types modules
         # raise no HTTPException at all. Counted here so a ClickHouse outage shows as
         # `error`, then re-raised untouched — this is an accounting hook, not error handling.
-        count_write(input.namespace, _WRITE_OUTCOME_UNMAPPED)
+        count_write(_WRITE_OUTCOME_UNMAPPED)
         raise
     # A base64, double-encoded or over-cap value is stored as given (a value is a value) and
     # the response says so once per shape, so the agent can fix its side.
@@ -463,7 +463,7 @@ async def _set_prepare_value(w: _SetWrite) -> None:
     _sens_tags = sensitivity_tags(effective_sensitivity, input.tags or [])
     if _sens_tags:
         input = input.model_copy(update={"tags": [*(input.tags or []), *_sens_tags]})
-        count_attribute_tags(input.namespace, _attr_tags)
+        count_attribute_tags(_attr_tags)
     w.input = input
     w.serialized_value = serialized_value
     w.new_sha = new_sha
@@ -636,11 +636,19 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # from the live row; the builder resets the ones about the old value.
         import server.memory.store as memory_repo
 
-        memory_row = memory_repo.build_revision_row(existing, memory_row)
+        memory_row = memory_repo.build_revision_row(
+            existing,
+            memory_row,
+            capture_origin=app_provenance.revision_capture_origin(
+                str(existing.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
+            ),
+        )
     else:
         import server.memory.store as memory_repo
 
-        memory_row = memory_repo.build_first_version_row(memory_row, now=now_naive)
+        memory_row = memory_repo.build_first_version_row(
+            memory_row, now=now_naive, capture_origin=app_provenance.capture_origin()
+        )
     w.memory_id = memory_id
     w.had_existing_row = had_existing_row
     w.writer_actor = writer_actor

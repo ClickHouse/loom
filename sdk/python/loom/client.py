@@ -477,6 +477,15 @@ class CodeOps:
             await self._agent.call("code.repo.set_access", body, **options),
         )
 
+    async def repo_set_documents(
+        self, body: _ops.CodeRepoSetDocumentsBody | None = None, /, **options: Any
+    ) -> _ops.CodeRepoSetDocumentsOutput:
+        """`code.repo.set_documents`."""
+        return cast(
+            "_ops.CodeRepoSetDocumentsOutput",
+            await self._agent.call("code.repo.set_documents", body, **options),
+        )
+
     async def repo_set_source(
         self, body: _ops.CodeRepoSetSourceBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoSetSourceOutput:
@@ -671,6 +680,15 @@ class ConflictsOps:
         return cast(
             "_ops.ConflictsAllowlistRemoveOutput",
             await self._agent.call("conflicts.allowlist_remove", body, **options),
+        )
+
+    async def bulk_accept(
+        self, body: _ops.ConflictsBulkAcceptBody | None = None, /, **options: Any
+    ) -> _ops.ConflictsBulkAcceptOutput:
+        """`conflicts.bulk_accept`."""
+        return cast(
+            "_ops.ConflictsBulkAcceptOutput",
+            await self._agent.call("conflicts.bulk_accept", body, **options),
         )
 
     async def list(
@@ -3702,6 +3720,15 @@ class RunOps:
     ) -> _ops.RunBeginOutput:
         """`run.begin`."""
         return cast("_ops.RunBeginOutput", await self._agent.call("run.begin", body, **options))
+
+    async def compare_revisions(
+        self, body: _ops.RunCompareRevisionsBody | None = None, /, **options: Any
+    ) -> _ops.RunCompareRevisionsOutput:
+        """`run.compare_revisions`."""
+        return cast(
+            "_ops.RunCompareRevisionsOutput",
+            await self._agent.call("run.compare_revisions", body, **options),
+        )
 
     async def complete(
         self, body: _ops.RunCompleteBody | None = None, /, **options: Any

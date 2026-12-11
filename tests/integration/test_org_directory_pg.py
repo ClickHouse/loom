@@ -1013,6 +1013,24 @@ async def test_org_admin_rows_grant_revoke_and_grant_again(first_cell: Any) -> N
     assert await org_admins.is_admin("acme", "ann")
 
 
+async def test_a_role_read_after_a_postgres_removal_mints_a_writer_and_takes_no_lease(
+    first_cell: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A code exchange after a removal: its mint reads the primary's row again."""
+    from server.auth import login
+    from server.core import leases
+
+    def _no_lease(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a cell's admin writes take no lease")
+
+    monkeypatch.setattr(leases, "holding", _no_lease)
+    await pg.execute("INSERT INTO loom.tenancy (org) VALUES ('acme') ON CONFLICT DO NOTHING")
+    await org_admins.grant("acme", "ann")
+    assert (await login.roles_at_issue("ann", "acme", ["org_admin"]))[0] == ["org_admin"]
+    await org_admins.revoke("acme", "ann")
+    assert (await login.roles_at_issue("ann", "acme", ["org_admin"]))[0] == ["writer"]
+
+
 async def test_jit_walks_past_a_name_holding_a_live_postgres_admin_row(
     first_cell: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -243,6 +243,43 @@ async def test_settings_are_listed_from_the_ordinary_rows(monkeypatch: pytest.Mo
     assert shown["previous"] == 0.25 and shown["previous_truncated"] is False
 
 
+async def test_the_cell_action_answers_the_warning_without_source_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a cell action's answer carries a source's org, namespace or name out
+    of the cell, or loses the count of the sources the warning named."""
+    from server.insights.app import cell_admin_actions as actions
+    from server.insights.app import settings_changes
+
+    name = "knowledge_source_worker_copy_withhold_seconds"
+    row = {"env": "", "default": 129600, "live": True, "description": ""}
+    warning = {
+        "code": "bound_shorter_than_turns",
+        "setting": name,
+        "previous": 129600,
+        "previous_source": "default",
+        "sources": [
+            {"org": "acme", "namespace": "fleet-scout", "name": "notes", "gap_seconds": 7200},
+            {"org": "acme", "namespace": "fleet-scout", "name": "wiki", "gap_seconds": 9000},
+        ],
+        "more": 3,
+    }
+    change = AsyncMock(
+        return_value=({**row, "name": name, "value": 3600, "source": "override"}, [warning])
+    )
+    monkeypatch.setattr(settings_changes, "change", change)
+    monkeypatch.setattr(
+        actions, "current_auth", lambda: SimpleNamespace(subject="sa:automation-alpha")
+    )
+    out = await actions.settings_set(  # type: ignore[arg-type]
+        SimpleNamespace(name=name, value=3600, clear=False, expected=None)
+    )
+    assert out["setting"]["value"] == 3600
+    (answered,) = out["warnings"]
+    assert answered == {**warning, "sources": [], "more": 5}
+    assert "acme" not in str(out) and "fleet-scout" not in str(out)
+
+
 @pytest.mark.parametrize(
     ("behind", "lifetime", "accepted"), [(1, 60, True), (20, 60, True), (0, 61, False)]
 )

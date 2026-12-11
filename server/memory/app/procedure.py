@@ -518,7 +518,7 @@ async def handle_procedure_record_run(
     try:
         from server.observability.metrics import record_procedure_run
 
-        record_procedure_run(namespace=input.namespace, ok=input.ok)
+        record_procedure_run(ok=input.ok)
     except Exception:  # noqa: BLE001 — telemetry never fails the op
         pass
     return ProcedureRecordRunOutput(

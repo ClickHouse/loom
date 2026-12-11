@@ -9,6 +9,10 @@ or behind a host's prefix, are found with the report's own patterns and labelled
 
 A skill text that names something new fails here until the name is labelled, and
 `docs/architecture/skills.md` states the counts: the page is held to this table.
+
+The same table holds the arguments the check reports of each text's example calls
+(`unknown_argument`): a repository skill that starts to pass an argument its operation
+does not take fails here until the text is corrected or the pair is listed.
 """
 
 from __future__ import annotations
@@ -20,8 +24,9 @@ from itertools import combinations
 
 import pytest
 
-from server.identity.app.skills import operations_report
+from server.identity.app.skills import operations_report, taken_arguments
 from server.identity.domain import skill_format as sf
+from server.identity.domain.skill_arguments import argument_findings
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from tests.unit.test_skill_format_repository_folders import _packages
@@ -54,12 +59,15 @@ class Text:
     `not_an_operation`: an answered name that is a false match.
     `missed`: a name outside a code span that the text means as an operation or tool.
     `not_missed`: a name outside a code span that is no operation.
+    `arguments`: the `(operation, argument)` pairs the check reports of the text's
+    example calls, each an argument the operation does not take.
     """
 
     operation: frozenset[str] = frozenset()
     not_an_operation: frozenset[str] = frozenset()
     missed: frozenset[str] = frozenset()
     not_missed: frozenset[str] = frozenset()
+    arguments: frozenset[tuple[str, str]] = frozenset()
 
 
 def _names(*lines: str) -> frozenset[str]:
@@ -258,6 +266,14 @@ def _answered(files: Files, *, code_upload_tools: bool = False) -> dict[str, boo
     return {entry.name: entry.known for entry in report}
 
 
+def _arguments(files: Files, *, code_upload_tools: bool = False) -> set[tuple[str, ...]]:
+    """Each `(operation, argument)` pair the check reports of a package's example calls.
+    It calls the rule itself, so a folder the package rules refuse is measured too."""
+    taken = taken_arguments(OPERATIONS_BY_NAME, code_upload_tools=code_upload_tools)
+    # A message quotes the two names in backticks, after the file and the line.
+    return {tuple(n.message.split("`")[1::2]) for n in argument_findings(files, taken)}
+
+
 def _outside(files: Files) -> set[str]:
     """The names of a package's Markdown files that the report does not answer: its own
     two patterns run over every line, and a tool name behind a host's prefix."""
@@ -367,6 +383,24 @@ def test_a_mirror_answers_the_names_of_its_text() -> None:
             f"{copy} answers other names than {source}: give it its own entry in LABELS"
         )
         assert _outside(folders[copy]) == _outside(folders[source]), copy
+
+
+def test_repository_skills_report_the_expected_arguments() -> None:
+    folders = _folders()
+    wrong: dict[str, dict[str, list[tuple[str, ...]]]] = {}
+    for folder in sorted(LABELS.keys() | MIRRORS.keys()):
+        expected = set(LABELS[MIRRORS.get(folder, folder)].arguments)
+        reported = _arguments(folders[folder])
+        if reported != expected:
+            wrong[folder] = {
+                "correct the text, or list in arguments": sorted(reported - expected),
+                "no longer reported": sorted(expected - reported),
+            }
+    assert not wrong, wrong
+    # The rule is live on these texts: the same call with an argument its operation
+    # lacks is reported.
+    call = '`loom_op {op: "memory.update", arguments: {memory_key: "a", pinned: true}}`\n'
+    assert _arguments([("SKILL.md", call)]) == {("memory.update", "pinned")}
 
 
 def test_page_counts_equal_the_table() -> None:

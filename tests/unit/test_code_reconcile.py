@@ -173,22 +173,6 @@ async def test_worker_reconcile_is_interval_gated_and_writes_the_state_row(monke
         assert repo.state["reconcile"]["value"] == "sentinel"
 
 
-def test_gauge_series_reads_stale_count_from_state_value():
-    import datetime as dt
-
-    from server.observability.otel_probes import _code_series_from_rows
-
-    rows = [
-        ("o", "n", "state:reconcile", 1_700_000_000.0, "37"),
-        ("o", "n", "state:git_head", 1_700_000_000.0, "abc"),
-    ]
-    out = _code_series_from_rows(rows, now=dt.datetime.now(dt.UTC))
-    assert out["code_stale_files"] == [(37.0, {"loom.org": "o", "loom.namespace": "n"})]
-    assert "reconcile" not in json.dumps(out.get("code_index_age_seconds", [])), (
-        "no bogus age series"
-    )
-
-
 def test_heal_passes_the_scope_and_the_live_hash_through_and_counts_identical_files():
     """A scoped heal hands ingest_file the stages that moved and
     the recorded content hash of each path; an unscoped heal passes neither

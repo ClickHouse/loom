@@ -312,6 +312,46 @@ def _server_env(settings: Any, data: Path, port: int) -> dict[str, str]:
     return env
 
 
+def restore_cleanup(args: argparse.Namespace) -> int:
+    """`loom lite --restore-cleanup`: on a stopped Lite's data directory, apply this
+    release's migrations, then `loom restore-cleanup` (with `--apply` when given), each a
+    child under the settings and key the server would get. The cleanup runs on the
+    schema it was written for, so a dry run migrates the copy too, as its next start
+    would. Nothing is served."""
+    settings = _settings(args)
+    if settings is None:
+        return 2
+    data = Path(settings.chdb_path).expanduser().resolve()
+    # Every Lite start leaves metadata/; a directory without it would get a new, empty
+    # store that the cleanup finds nothing in.
+    if not (data / "metadata").is_dir():
+        print(f"✗ {data} is not a Loom Lite data directory", file=sys.stderr)
+        return 2
+    lock = _lock(data)
+    try:
+        if lock is None or _already_running(data):
+            print(f"✗ another loom lite holds {data}: stop it first", file=sys.stderr)
+            return 1
+        if settings.jwt_secret_is_dev_default() and not (data / SECRET_FILE).exists():
+            # A new key would open none of the credentials the cleanup revokes.
+            print(
+                f"✗ {data} has no {SECRET_FILE}: restore it with the directory, or set the "
+                "LOOM_JWT_SECRET it was written with",
+                file=sys.stderr,
+            )
+            return 2
+        env = _server_env(settings, data, args.port)
+        cleanup = ["restore-cleanup", "--apply" if args.apply else "--dry-run"]
+        for step in (["migrate"], cleanup):
+            done = subprocess.run([sys.executable, "-m", "server.cli", *step], env=env, check=False)
+            if done.returncode:
+                return done.returncode
+        return 0
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
 def _bundled_extractor(settings: Any, data: Path, env: dict[str, str]) -> _Extractor | None:
     """The reference extractor, named in the server's `env`, unless the settings
     name an extractor of their own or none is installed."""

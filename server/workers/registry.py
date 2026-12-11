@@ -367,6 +367,17 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.usage_fold",
         "usage_fold_enabled",
         "usage_fold_interval_seconds",
+        behind_interval="usage_fold_behind_interval_seconds",
+    ),
+    # Raises the Postgres usage counter rows the fold passed short of their totals. A tick
+    # every 300 s; a walk starts once a `usage_reconcile_interval_seconds`. Off with the
+    # fold: the counters then freeze, as documented.
+    _Worker(
+        "usage_reconcile",
+        "server.memory.workers.usage_reconcile",
+        "usage_fold_enabled",
+        300,
+        runs_under="postgres",
     ),
     # A tick every 300 s; a namespace's pass is due once a `curator_cadence_seconds`.
     _Worker("curator", "server.memory.workers.curator", "curator_enabled", 300),
@@ -662,6 +673,16 @@ _WORKERS: tuple[_Worker, ...] = (
         # the retirement queue, which stops starting sources at three quarters
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Deletes the retired chunk versions of imported documents past
+    # knowledge_retired_version_purge_seconds; no statement while that is 0. A pass that
+    # stopped at a bound of its own is followed by the next one after the behind interval.
+    _Worker(
+        "knowledge_retired_purge",
+        "server.knowledge.workers.retired_purge",
+        None,
+        3600,
+        behind_interval="knowledge_retired_purge_behind_interval_seconds",
+    ),
     # Builds, verifies and drops the document vector index of each namespace whose
     # method is `hnsw`; one read of the state table when there is none.
     _Worker(
@@ -859,6 +880,13 @@ def enabled_worker_names() -> list[str]:
     return [row.name for row in _WORKERS if _is_enabled(row)]
 
 
+def runs_nowhere_else() -> bool:
+    """Whether a worker this process does not run runs nowhere. True under chDB, whose data
+    directory one process opens (Settings._check_chdb); false on a server, where a workers
+    pod may run what this process does not."""
+    return settings.storage == "chdb"
+
+
 def worker_spec(name: str) -> WorkerSpec:
     """The spec of worker `name`, whether or not this process runs it."""
     return _spec_for(next(row for row in _WORKERS if row.name == name))
@@ -931,6 +959,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
     "knowledge_source_retire": "finishes queued source deletions",
+    "knowledge_retired_purge": "deletes replaced versions of imported-class documents, by age",
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
@@ -971,6 +1000,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.memory.workers.usage_fold._fold_batch",
             "server.memory.workers.usage_fold.acted_pass",
         )
+    ),
+    "usage_reconcile": _picks(
+        "server.memory.workers.usage_reconcile.run_pass",
+        "server.memory.workers.usage_reconcile._step",
     ),
     "curator": _picks(
         "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"

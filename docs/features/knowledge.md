@@ -14,6 +14,14 @@ runbooks and specifications. The source-sync worker must be enabled, and the cal
 be allowed to read that namespace. See [document sources](#document-sources) and
 [repository scope in unified search](./unified-search.md#loom_search).
 
+A repository's own Markdown files need no source. With
+`code.repo.set_documents` the code ingest pass keeps one document for each selected file
+in the same namespace, at `repo-doc:<repo id>:<path>`, tagged `source-kind:repo_file` and
+`repo:<id>`, with a link to the code host and the date of the commit that last changed
+the file. `knowledge.search` reads them when `namespaces` names that namespace, beside
+any collection the call names. See
+[Markdown files as documents](code-index/repositories.md#markdown-files-as-documents).
+
 This groups the repository's documents for retrieval. The
 [memory-to-symbol links](../concepts/memory.md#memories-linked-to-code) track memories
 against changing definitions; they do not turn every document into a symbol-linked memory.
@@ -594,7 +602,7 @@ creates a new connection
 | `OVERLOADED`             | Another write of the namespace's sources held the lease past a short wait; or `add` or `update` would store a source a build without items cannot read while such a build may still serve ([rolling upgrades](../architecture/rolling-upgrades.md), rule 49); or an `update` or `rotate` found the source's items, config or credential changed by another write during its probe (503, `retry_after_s`).                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `SOURCE_ADDRESS_TAKEN`   | `knowledge.source.worker.put` names a document whose address holds a live document the source does not own (409); nothing is written.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `SOURCE_TAGS_LOCKED`     | A write that keeps the sync worker as a document's author changes its `source:*` tags.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `SOURCE_METADATA_LOCKED` | A re-save that keeps the sync worker as a document's author adds, drops or changes a `source_*` key of its metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `SOURCE_METADATA_LOCKED` | A re-save that keeps the sync worker, or the code pass that writes a repository's Markdown files, as a document's author adds, drops or changes a `source_*` key of its metadata.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `SOURCE_NOT_FOUND`       | No active source of that name in the namespace (404); for `remove` with `delete_documents=true`, no source of that name was ever registered there.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `CONFIRM_REQUIRED`       | `remove`'s `confirm` is not the source's name.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
@@ -884,6 +892,9 @@ The source list says what follows from the last verification. For each assigned 
 - `copies_delete_at`: when they are deleted unless it does.
 - `copies_withheld`: how many of its copies are withheld now, present only between those
   two times, and 0 when the source holds no copy.
+- `verified_gap_seconds` and `outside_bound`: the seconds between its last two verified
+  turns, and `withhold` or `delete` when that is longer than the bound past which its
+  copies are withheld or deleted, so the source loses them between every two turns.
 
 `knowledge.source.list` also answers `copy_counts.withheld_sources`, how many of the
 namespace's sources are between the two times. `loom knowledge source list --namespace
@@ -894,8 +905,9 @@ show it as served while a search still leaves its copies out.
 In the dashboard, a withheld source's row reads "Copies withheld" where a source that
 waits for nobody reads "Synced", and says under it how many copies are withheld, since
 when nobody verified the connection, and when they are deleted unless the worker verifies
-them. A source that waits for a person keeps its own badge and shows the same line. The
-Library's **Sources** button carries a warning mark, and its name says how many sources
+them. A source that waits for a person keeps its own badge and shows the same line. A
+source whose turns arrive less often than a bound says so under its row, below that line.
+The Library's **Sources** button carries a warning mark, and its name says how many sources
 have withheld copies. The section opens from the address: `/library?namespace=<namespace>&sources=open`.
 
 The bound covers three cases:
@@ -1684,6 +1696,8 @@ an exact-key leg, and fuses them by reciprocal rank:
 | ------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `search_mode`       | `hybrid`    | `semantic` (vector only) or `lexical` (BM25 only) pins one leg.                                                                                                                                                                                  |
 | `order`             | `relevance` | `recent` returns the documents that hold a word of the query, newest first, one hit per document ([ordering by date](#ordering-by-date)).                                                                                                        |
+| `match`             | `any`       | `all` keeps only the chunks whose text or context holds every word of the query ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                      |
+| `contains`          | unset       | Keep only the chunks whose text holds this exact string, in any case ([exact matches](#matching-every-word-or-an-exact-string)).                                                                                                                 |
 | `lexical_weight`    | `1.0`       | The BM25 leg's weight in fusion. Lower it when the query's tokens are everywhere (paths, boilerplate).                                                                                                                                           |
 | `namespace_scope`   | `all_mine`  | `this` searches only `namespace`; `all_mine` fans out over the caller's namespaces.                                                                                                                                                              |
 | `uri_prefix`        | `[]`        | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
@@ -1739,7 +1753,8 @@ a request can only ask for the more exact method.
 
 A filtered search is always ranked by the scan, which filters before it ranks and is
 exact. The filters are `tags`, `since_seconds`, `since`, `until`, `uri_prefix`,
-`session_ids`, `source_classes`, `formats` and `block_types`: an index would apply
+`session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"` and
+`contains`: an index would apply
 them to the rows its graph returned and give short pages. The vector leg reads more
 rows than `top_k`: three times as many with `collapse_sections`, three times that
 again in hybrid mode, and at least a reranker's head. A hybrid search with the default
@@ -1770,7 +1785,7 @@ nothing reads `searched` with `hits: 0`, and one that was never reached reads
 `cut_off`. A source's namespace must be one the request reads, so name it in
 `namespaces` when it is not the addressed one. The filters on stored chunks (`tags`,
 the date and time fields, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
-`block_types`) are refused beside `live_sources` (422). Without `live_sources` the
+`block_types`, `match: "all"`, `contains`) are refused beside `live_sources` (422). Without `live_sources` the
 answer has no `live` key. The statuses, their reasons and what a caller may learn about
 a source are in [live-source search](../architecture/live-source-search.md#named-sources-on-knowledgesearch).
 
@@ -1814,6 +1829,63 @@ in the same words as the command. A live hit opens no document, and the browser 
 neither the picked sources nor the hits. A search at a record time offers no live
 source.
 
+### Matching every word or an exact string
+
+Two fields of `knowledge.search` keep only the chunks that hold what the request names.
+Both filter every leg in every `search_mode`, the pass over a
+[mirrored source's](#who-reads-a-sources-copies) copies and a search at a record time,
+and both only narrow the namespaces the request reads.
+
+- `match: "all"` keeps a chunk when its text or its context (title, description,
+  breadcrumb) holds every word of the query. The default, `any`, leaves the lexical leg
+  to match on one word. A word is what the lexical leg matches: a run of letters or
+  digits of three bytes or more, in any case. A query that holds no word is not
+  narrowed. A query of more than 32 words is refused with 422 `TOO_MANY_TOKENS`:
+  shorten it, or send `contains`.
+- `contains` keeps a chunk when its text holds the string as written, in any case: 1 to
+  200 characters. It finds what words split: an error code, a UUID, a hyphenated setting
+  name, a quoted log line. It reads the chunk's text and not its context. A string that
+  occurs nowhere answers an empty page.
+
+```bash
+loom call knowledge.search query="quota error" contains=ERR_QUOTA_EXCEEDED
+loom call knowledge.search query="replica lag alert" match=all search_mode=lexical
+loom call knowledge.search query="" contains=3f2a9c1e-7b4d-4e8a-9c0f-5d6e7f8a9b0c \
+  search_mode=lexical order=recent
+```
+
+```python
+hits = await agent.knowledge.search("quota error", contains="ERR_QUOTA_EXCEEDED")
+hits = await agent.knowledge.search("replica lag alert", match="all")
+```
+
+With `contains`, a search [ordered by date](#ordering-by-date) needs no word in its
+query: the string says which documents to list. A server that predates the fields names
+them in `ignored_args` and answers without the filter
+([rolling upgrades](../architecture/rolling-upgrades.md)); the Python client's `search`
+and `search_page` raise `LoomError` on such an answer. One that orders by date refuses
+such a search whose query holds no word with 422 `ORDER_RECENT_NEEDS_A_WORD`, since it
+does not read `contains`.
+
+Each word of `match: "all"` is one term of every leg's statement,
+`(hasAnyTokens(content_lc, [word]) OR hasAnyTokens(context_lc, [word]))`. `contains` is
+`position(content_lc, lowerUTF8({needle:String})) > 0`: the string is a bound parameter
+and ClickHouse lower-cases both sides. When the string holds a whole token, a run of
+ASCII letters and digits with a separator before and after it inside the string, the
+statement also asks for those tokens with `hasAllTokens(content_lc, [...])`. The
+string's first and last run are never among them, because the text may continue them:
+`rror-42-ab` is in `error-42-abc`, and only `42` is a whole token of it.
+
+`loom.chunks` builds its two text indexes when rows are inserted, and its merges leave
+them out. A part that still has its index is pruned by the tokens of a term. A merged
+part has none: there a search with `contains` reads the lower-case text column of every
+live chunk in its scope, and one with `match: "all"` both lower-case text columns, so
+the cost grows with the scope. Name a source with `uri_prefix` to bound a literal
+lookup: the prefix is a primary-key range. `bench/documents_scale.py --leg literal`
+measures both part states and holds the lookups on merged parts to a p95 of 1,500 ms
+over a namespace of 1,500,000 chunks and 500 ms inside a source of 500,000, one search
+at a time.
+
 ### Filtering by date
 
 `since` and `until` on `knowledge.search` and `knowledge.list` keep the documents dated
@@ -1849,6 +1921,10 @@ loom call knowledge.search query="deploy window" tags:='["runbook","prod"]' \
   tags_every:=true since=2024-03-01T00:00:00Z
 loom call knowledge.list since=2024-03-01T00:00:00Z until=2024-03-31T23:59:59Z
 ```
+
+The dashboard's Library offers the same filters: a date range on the documents list, and
+on **Find a passage** one row with the date range, every tag, the order by date, every
+word and an exact text ([the Library's filters](dashboard.md#the-pages)).
 
 ### Listing by date
 
@@ -1914,7 +1990,10 @@ with the live version dated latest, which is not always the one written last. Th
 are not scored: `score`, `lexical_score` and `similarity` are 0, `distance` is 1, and
 `source` is `knowledge_recent` in place of `knowledge`, so the retrieval-quality metrics
 record no similarity for the page. A query that matches no document answers an empty
-page. `order` applies to the stored documents: the `live` section of a request that
+page. A request that sends
+[`contains`](#matching-every-word-or-an-exact-string) needs no word in its query: it
+lists the documents with a chunk whose text holds the string. `order` applies to the
+stored documents: the `live` section of a request that
 names [`live_sources`](#searching-named-live-sources) keeps its sources' order.
 
 A hit's `source_modified_at` is read from its live document after the page is ordered,
@@ -1940,11 +2019,11 @@ same way.
 
 Three requests are refused with 422, each message naming what to send:
 
-| Code                         | The request                                                                                         | Send instead                                                                          |
-| ---------------------------- | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `ORDER_RECENT_NEEDS_LEXICAL` | `search_mode` is `hybrid` (the default) or `semantic`.                                              | `search_mode: "lexical"`.                                                             |
-| `ORDER_RECENT_NO_RERANK`     | `rerank` names a reranker, or `narrow_spans` is true.                                               | Neither field, or `rerank: "none"`; the deployment's default reranker is not applied. |
-| `ORDER_RECENT_NEEDS_A_WORD`  | The query holds no word the lexical leg matches: a run of letters or digits of three bytes or more. | A query with a word, or `knowledge.list` with `since` and `until`.                    |
+| Code                         | The request                                                                                                                              | Send instead                                                                          |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `ORDER_RECENT_NEEDS_LEXICAL` | `search_mode` is `hybrid` (the default) or `semantic`.                                                                                   | `search_mode: "lexical"`.                                                             |
+| `ORDER_RECENT_NO_RERANK`     | `rerank` names a reranker, or `narrow_spans` is true.                                                                                    | Neither field, or `rerank: "none"`; the deployment's default reranker is not applied. |
+| `ORDER_RECENT_NEEDS_A_WORD`  | The query holds no word the lexical leg matches (a run of letters or digits of three bytes or more) and the request sends no `contains`. | A query with a word, `contains`, or `knowledge.list` with `since` and `until`.        |
 
 With a vector leg the date cannot be the sort key: ClickHouse pushes the top-k into the
 vector scan only when the distance is the one sort key
@@ -1985,7 +2064,8 @@ while True:
   cursor, and it does not expire.
 - **What must stay the same.** The query's words, `namespace`, `namespace_scope`,
   `namespaces`, `tags`, `tags_every`, `since_seconds`, `since`, `until`, `uri_prefix`,
-  `session_ids`, `source_classes`, `formats` and `block_types`. `since_seconds` is
+  `session_ids`, `source_classes`, `formats`, `block_types`, `match` and `contains`.
+  `since_seconds` is
   compared as sent, so its window moves with the clock between pages. `top_k` may change
   from page to page.
 - **A short page.** A page can hold fewer than `top_k` hits, or none, and still carry a
@@ -2027,7 +2107,7 @@ by first, the ones it keeps one row of, as its first `PREWHERE` condition:
 ```sql
 PREWHERE (dated_at, namespace, source_uri, doc_version)
         < ({c_at:DateTime}, {c_ns:String}, {c_uri:String}, {c_version:UInt64})
-    AND <the words of the query>
+    AND <the words of the query, or the string of contains when it holds none>
 ```
 
 ClickHouse returns no row at or before the position, and reads the two text columns only
@@ -2781,6 +2861,49 @@ the min age well above the floor there (the 3600 default leaves about 45 minutes
 every Loom process to one replica. `loom doctor` warns about this topology
 (`replica_consistency`).
 
+### How long a replaced version is kept
+
+A replaced version's chunks stay in `loom.chunks`, listed as retired in
+`loom.chunk_supersessions`. For a document whose row has the class `imported` (a synced
+source's copy, a document `loom instance import` brought in, or a write that declared
+`source_class: imported`), the `knowledge_retired_purge` worker deletes them. For a
+document of any other class they stay until an erasure or an opt-in retention TTL
+removes them. The class is the one of the document's latest write.
+
+| The imported document | Its retired versions are deleted                                       |
+| --------------------- | ---------------------------------------------------------------------- |
+| is live               | `LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS` after each was replaced |
+| was deleted           | 90 days after the delete, and no sooner than that setting              |
+
+The setting is 604,800 seconds (seven days) by default. 0 keeps every version, and a
+value from 1 to 3,599 is refused. It takes effect without a restart:
+`loom settings set knowledge_retired_version_purge_seconds <seconds>`. In a namespace
+whose vector search method is `hnsw`, a value under seven days leaves the index rows of
+purged versions unflagged until the index is built again, at most seven days later;
+searches near rewritten documents then fall back to the scan.
+
+- The live version of a document is never deleted, and neither is any version of a
+  document whose row has another class, or of an address that holds no document row.
+- `knowledge.restore` brings a deleted document back for 89 days with the version its
+  delete retired, so a deleted document keeps every version for 90. A pass leaves the
+  versions of a document written in the ten minutes before it began, so a restore that
+  lands during a pass keeps the version it made live. A document rewritten more often
+  than that keeps its replaced versions until a pass begins ten minutes after a write.
+- A purged version is gone from `knowledge.get` with `revision`, from the `revisions`
+  of `knowledge.inspect`, and from a read with `known_as_of`: in a namespace that
+  holds a document of class `imported`, a time older than the setting lists the
+  `retention_window` gap
+  ([reading a document at a past time](#reading-a-document-at-a-past-time)). A
+  namespace whose imported documents were all written again under another class lists
+  no gap once ClickHouse has merged their rows.
+- The worker runs hourly and in bounded passes
+  ([Deletes and mutations](../architecture/clickhouse.md#deletes-and-mutations)): a
+  pass sends at most 16 delete statements to each table, each for one namespace. After
+  a pass that stopped at that bound or at its time budget, the next one starts
+  `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS` (300) later, so a backlog
+  leaves at up to 192 statements an hour. Its pass record on
+  `/v1/admin/workers.status` counts the versions it read, purged and kept.
+
 ### Reloading a corpus
 
 A script that loads a corpus from another system runs again when a load was cut off or
@@ -2882,8 +3005,9 @@ at a record time between `deleted_at` and the restore answers the document as de
 
 `loom.chunks` keeps the chunks of every ingestion and `loom.chunk_supersessions` when
 each was retired, so the passages a namespace served at a record time can be read
-again. Documents have one clock, the record time: `knowledge.get` and
-`knowledge.search` take `known_as_of` and no `as_of`.
+again. The retired versions of an imported document are kept for a window
+([how long](#how-long-a-replaced-version-is-kept)). Documents have one clock, the
+record time: `knowledge.get` and `knowledge.search` take `known_as_of` and no `as_of`.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/knowledge.get" -H "Authorization: Bearer $LOOM_TOKEN" \
@@ -3537,6 +3661,7 @@ reports, facts or documents records the investigation as a
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED`, `…_INTERVAL_SECONDS`, `…_IDLE_INTERVAL_SECONDS`, `…_MAX_PASS_SECONDS`, `…_DOCUMENTS_PER_PASS`, `…_FULL_INTERVAL_SECONDS`, `…_MAX_FILE_BYTES` | Whether and how often the sync worker pulls sources, how long it sleeps when there are none, how long one pass may run, how many documents a pass handles, how often a source is listed whole and the largest file it ingests ([Knowledge](../reference/configuration.md#knowledge)). |
 | `LOOM_KNOWLEDGE_GAPS_*`                                                                                                                                                            | Knowledge gaps: whether misses are recorded, the asker threshold and the daily grouping ([Knowledge](../reference/configuration.md#knowledge)).                                                                                                                                       |
 | `LOOM_RETENTION_CHUNKS_DAYS`, `LOOM_RETENTION_DOCUMENTS_DAYS`                                                                                                                      | Opt-in table TTLs; 0 keeps rows forever ([Retention](../reference/configuration.md#retention)).                                                                                                                                                                                       |
+| `LOOM_KNOWLEDGE_RETIRED_VERSION_PURGE_SECONDS`, `LOOM_KNOWLEDGE_RETIRED_PURGE_BEHIND_INTERVAL_SECONDS`                                                                             | How long a replaced version of a document of class `imported` is kept, and how soon the next purge pass follows one that stopped at a bound ([above](#how-long-a-replaced-version-is-kept)).                                                                                          |
 
 ## Limits
 

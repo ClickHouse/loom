@@ -351,15 +351,14 @@ def rows_read() -> bool:
 
 def marked() -> bool | None:
     """Whether this process's pooled sessions keep the tenancy marker, as the last read
-    found it (`refresh`); None until a read lands, so under the ClickHouse authority, where
-    nothing is read, always None."""
+    found it (`refresh`); None until a read lands."""
     return _view.marked
 
 
 def reported_mode() -> str:
     """The state a heartbeat reports as its tenancy mode: the state the last read rows make
     (`open`, `recording`, `enforced` or `partial`; a later cell's `recording` reads
-    `enforced`), '' only before a read lands or in a process that never reads them."""
+    `enforced`), '' only before the first read lands."""
     return _view.state() if rows_read() else ""
 
 
@@ -700,6 +699,9 @@ def start_refresh_loop() -> asyncio.Task[None]:
     return asyncio.get_running_loop().create_task(_run(), name="loom-cell-refresh")
 
 
+NEEDS_POSTGRES = "LOOM_CELL needs LOOM_STORAGE_AUTHORITY=postgres"
+
+
 def settings_problem() -> str:
     """Why this process must not start with its cell settings ('' when it may). Run in
     the lifespan."""
@@ -725,7 +727,7 @@ def settings_problem() -> str:
     if not NAME.fullmatch(name):
         return f"LOOM_CELL={name!r} is not 1 to 32 of a-z, 0-9 and '-'"
     if settings.storage_authority != "postgres":
-        return "LOOM_CELL needs LOOM_STORAGE_AUTHORITY=postgres"
+        return NEEDS_POSTGRES
     if not settings.auth_actually_required() or settings.mcp_auth_mode == "open":
         return "LOOM_CELL needs authentication on every transport (LOOM_MCP_AUTH_MODE not open)"
     if not normalise_host(settings.public_base_url):

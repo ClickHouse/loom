@@ -427,12 +427,11 @@ def _strike_out(value: dict[str, Any], traces: list[Any], limit: int) -> tuple[i
     return strikes, False
 
 
-def _record_evolve_metric(namespace: str, out: dict[str, Any]) -> None:
+def _record_evolve_metric(out: dict[str, Any]) -> None:
     try:
         from server.observability.metrics import record_procedure_evolve
 
         record_procedure_evolve(
-            namespace=namespace,
             result=(
                 "reverted"
                 if out.get("gate") == "revert"
@@ -573,7 +572,7 @@ async def handle_procedure_evolve(input: ProcedureEvolveInput) -> ProcedureEvolv
         input.memory_key,
         mutate,
     )
-    _record_evolve_metric(input.namespace, out)
+    _record_evolve_metric(out)
     return _evolve_output(input, version, out)
 
 

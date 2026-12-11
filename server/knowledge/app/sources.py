@@ -89,6 +89,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorker,
 )
 from server.knowledge.app import (
+    copy_bounds,
     copy_freshness,
     source_access,
     source_probes,
@@ -599,6 +600,7 @@ def _assigned_sync(
     shown["copies_withheld_at"] = times.withheld_at.replace(microsecond=0).isoformat()
     shown["copies_delete_at"] = times.delete_at.replace(microsecond=0).isoformat()
     shown["copies_withheld"] = 0 if times.withheld(now) else None
+    shown["outside_bound"] = copy_bounds.outside_bound(shown["verified_gap_seconds"])
     return KnowledgeSourceSync(**shown)
 
 

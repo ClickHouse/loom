@@ -2254,6 +2254,107 @@
           }
          ]
         },
+        "forget-tier": {
+         "prog": "loom code forget-tier",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.code:_cmd_forget_tier"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "tier",
+            "org",
+            "namespace"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--tier"
+           ],
+           "dest": "tier",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": [
+            "fetch",
+            "ingest",
+            "clang",
+            "typescript",
+            "go",
+            "python",
+            "clang_full"
+           ],
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "the tier whose failing records to drop",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only this org's entries",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--namespace"
+           ],
+           "dest": "namespace",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "only entries of this namespace",
+           "metavar": null
+          }
+         ]
+        },
         "scip-delta": {
          "prog": "loom code scip-delta",
          "usage": null,
@@ -3280,6 +3381,7 @@
         "scip-full": "loom code scip-full",
         "scip-lock-path": "loom code scip-lock-path",
         "entry-lock": "loom code entry-lock",
+        "forget-tier": "loom code forget-tier",
         "scip-delta": "loom code scip-delta",
         "entries": "loom code entries",
         "warm": "loom code warm",
@@ -3371,6 +3473,11 @@
          "dest": "entry-lock",
          "help": "Run a command under the entry's compiler-tier lock (this host's file and the deployment's lease): exit 75 when another pass holds it, 3 when the lease is lost mid-run (the command is stopped).",
          "metavar": "entry-lock"
+        },
+        {
+         "dest": "forget-tier",
+         "help": "Drop the failing health records of a tier nothing runs any more (its worker off on every instance), on every configured entry or those --org and --namespace name. Stop the tier's cron jobs first (scip-delta, scip-full, entry-lock --tier); a code.refresh call records fetch and ingest again, as a live result. Skips an org this cell does not admit, a namespace being erased and an entry whose lock another pass holds (exit 1: rerun later); exit 2 when --org and --namespace name no configured entry. Exit 4 while the tier's worker passed within two of its intervals plus pass deadlines on any instance; only finished supervisor passes count, so roll the switch-off out to every instance first. Under Loom Lite, run it with the server stopped: it refuses at once while the worker is enabled.",
+         "metavar": "forget-tier"
         },
         {
          "dest": "scip-delta",
@@ -12462,7 +12569,9 @@
         "help",
         "port",
         "path",
-        "open"
+        "open",
+        "restore_cleanup",
+        "apply"
        ]
       }
      ],
@@ -12527,6 +12636,36 @@
        "type": null,
        "required": false,
        "help": "Open the dashboard in a browser once it is up",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--restore-cleanup"
+       ],
+       "dest": "restore_cleanup",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With Lite stopped, after restoring its data directory from a backup: apply this release's migrations, then run `loom restore-cleanup` on it under Lite's settings and key. The cleanup is a dry run unless --apply, and the migrations apply either way; serves nothing",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--apply"
+       ],
+       "dest": "apply",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "With --restore-cleanup: apply the cleanup",
        "metavar": null
       }
      ]
@@ -16290,6 +16429,93 @@
        "type": null,
        "required": false,
        "help": "run the erasures and redactions again and publish (default: dry run)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--dry-run"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreTrueAction",
+       "default": true,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "report what --apply would write, write nothing (the default)",
+       "metavar": null
+      }
+     ]
+    },
+    "restore-cleanup": {
+     "prog": "loom restore-cleanup",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {
+      "dry_run": true,
+      "apply_gated": true,
+      "func": "server.cli.restore:_cmd_restore_cleanup"
+     },
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help",
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
+     "mutually_exclusive": [
+      {
+       "required": false,
+       "dests": [
+        "dry_run",
+        "dry_run"
+       ]
+      }
+     ],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--apply"
+       ],
+       "dest": "dry_run",
+       "action": "_StoreFalseAction",
+       "default": true,
+       "const": false,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "stop and purge this deployment's connected accounts and crawl sources (default: dry run)",
        "metavar": null
       },
       {
@@ -22598,6 +22824,7 @@
     "namespaces-gc": "loom namespaces-gc",
     "erasure-re-verify": "loom erasure-re-verify",
     "reconcile": "loom reconcile",
+    "restore-cleanup": "loom restore-cleanup",
     "authority": "loom authority",
     "org-usage": "loom org-usage",
     "router": "loom router",
@@ -22869,6 +23096,11 @@
      "metavar": "reconcile"
     },
     {
+     "dest": "restore-cleanup",
+     "help": "After a restore of a ClickHouse-only deployment or a Loom Lite directory, end the connected-account and crawl-source authority the restored copy brought back. Stop every server and worker first. Dry run by default.",
+     "metavar": "restore-cleanup"
+    },
+    {
      "dest": "authority",
      "help": "The deployment's memory authority.",
      "metavar": "authority"
@@ -23015,7 +23247,7 @@
     },
     {
      "dest": "curator",
-     "help": "Report what in a namespace needs a person, set its curator mode and name its reminders inbox (`loom curator --help`).",
+     "help": "Report what in a namespace needs a person, ask a model about chosen proposals, set its curator mode and name its reminders inbox (`loom curator --help`).",
      "metavar": "curator"
     },
     {

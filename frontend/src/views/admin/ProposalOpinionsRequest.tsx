@@ -4,7 +4,7 @@ import { ApiError, type Identity } from "../../api";
 import { curatorOpinionsRequest, type CuratorOpinionsRequest } from "../../api/curator";
 import { CHANGED_BY } from "../../components/CuratorSetup";
 import { toast } from "../../components/Toast";
-import { Modal, ModalFooter } from "../../components/ui/Modal";
+import { Modal, ModalFooter, type ModalProps } from "../../components/ui/Modal";
 import { Unavailable } from "../../components/ui/Unavailable";
 import { humanizeError } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -66,10 +66,13 @@ export function ProposalOpinionsRequest({
   scope,
   onClose,
   onSent,
+  layer,
 }: {
   ids: string[] | null;
   scope: Pick<Identity, "org" | "namespace">;
   onClose: () => void;
+  /** "confirm" when the dialog opens over another one. */
+  layer?: ModalProps["layer"];
   /** The request was filed: its id, as `curator.status` reports it. */
   onSent?: (requestId: string) => void;
 }) {
@@ -128,6 +131,7 @@ export function ProposalOpinionsRequest({
       title="Get opinions"
       description="Ask the deployment's model whether each selected proposal fits the namespace's guide."
       className="w-full max-w-[640px]"
+      layer={layer}
       // Enter on a plan that has just opened does not send it.
       onOpenAutoFocus={(e) => {
         e.preventDefault();
