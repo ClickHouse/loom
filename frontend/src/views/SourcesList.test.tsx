@@ -1129,6 +1129,66 @@ describe("SourcesList", () => {
       },
     );
 
+    // Fails when a person who returns from a connection to a place with no source yet is
+    // told nothing of how it ended, because the accounts were refused or unavailable or
+    // their read failed; or when saying it costs a second read of the accounts.
+    it.each([
+      ["connected", "Your account is connected.", () => Promise.resolve({ status: "denied" }), {}, false],
+      ["declined", "You declined; nothing was connected.", () => Promise.resolve({ status: "unavailable" }), {}, false],
+      ["unavailable", "The account could not be connected.", () => Promise.reject(failure()), {}, false],
+      // A place that takes no new source, opened by its admin.
+      [
+        "connected",
+        "Your account is connected.",
+        () => Promise.reject(new ApiError({ status: 404 })),
+        { accepts_sources: false },
+        true,
+      ],
+    ])(
+      "an empty place says how a connection ended whatever the accounts answer: %s",
+      async (word, sentence, answer, listed, manageable) => {
+        useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
+        sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [], ...listed });
+        sources.listWorkerAccounts.mockImplementation(answer);
+        history.replaceState(null, "", `/library?namespace=docs&sources=open&worker_account=${word}`);
+        const panel = section(manageable);
+        const said = await within(panel).findByText(sentence);
+        expect(said.closest('[role="status"]')).not.toBeNull();
+        await waitFor(() => expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1));
+        await act(async () => {
+          await sources.listWorkerAccounts.mock.results[0]?.value.catch(() => {});
+        });
+        expect(within(panel).getByText(sentence)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Sources" })).toHaveAttribute("aria-expanded", "true");
+        expect(screen.queryByRole("button", { name: "Worker accounts" })).toBeNull();
+        expect(sources.listWorkerAccounts).toHaveBeenCalledTimes(1);
+        expect(window.location.search).toBe("?namespace=docs&sources=open");
+        panel.remove();
+      },
+    );
+
+    // Fails when the key leaves the address before its sentence is on the page: a reader
+    // whose list read failed is shown no section, and the reload would say nothing.
+    it("the returned answer stays in the address until its sentence is on the page", async () => {
+      sources.listKnowledgeSources.mockRejectedValue(failure());
+      history.replaceState(null, "", "/library?namespace=docs&sources=open&worker_account=connected");
+      let panel = section();
+      await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        await sources.listKnowledgeSources.mock.results[0]?.value.catch(() => {});
+      });
+      expect(panel).toBeEmptyDOMElement();
+      expect(window.location.search).toBe("?namespace=docs&sources=open&worker_account=connected");
+      panel.remove();
+      cleanup();
+
+      sources.listKnowledgeSources.mockResolvedValue(LISTED);
+      panel = section();
+      expect(await within(panel).findByText("Your account is connected.")).toBeInTheDocument();
+      expect(window.location.search).toBe("?namespace=docs&sources=open");
+      panel.remove();
+    });
+
     // Fails when the answer a connection returned with is not said, is said again on the
     // next mount or after a reload, or its key stays in the address.
     it.each([

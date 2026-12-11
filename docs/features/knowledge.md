@@ -612,7 +612,9 @@ here" means the server refused the start. A profile an operator provisions shows
 for the connection the operator gives. The browser returns to the Library of the
 collection, whose Sources section says once how the attempt ended: "Your account is
 connected.", "You declined; nothing was connected." or "The account could not be
-connected." An expired attempt stays on the return page, which says to connect again.
+connected." A collection that has no source yet shows the section for that sentence,
+whatever the accounts answer by then. An expired attempt stays on the return page, which
+says to connect again.
 **Disconnect** asks first and then says what became of the credential, as below; after
 `pending` the row offers **Try again**.
 

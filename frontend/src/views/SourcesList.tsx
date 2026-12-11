@@ -6,7 +6,8 @@
  * sources, and a writer manages the sources they added from their own connected account.
  * A worker source is paused, resumed, refreshed and retired from its row. Where the
  * server answers a member's own worker accounts, the Library's open section shows "Worker
- * accounts", and says once how a connection the person started there ended.
+ * accounts"; whatever they answer, it says once how a connection the person started there
+ * ended.
  * Read once when the card is opened (a folded card asks nothing) or the Library's place
  * view opens, the read deciding whether its button shows; the dialogs load on first
  * use. The counts are information only: nothing waits for a person to confirm a row.
@@ -92,11 +93,15 @@ const WorkerAccountsDialog = lazy(() =>
   import("../flows/WorkerAccounts").then((m) => ({ default: m.WorkerAccountsDialog })),
 );
 
-/** A sentence said once. A live region announces a change to its text, not the text it
- *  mounts with: it mounts empty and takes its text once it is on the page. */
+/** How a returned connection ended, said once. A live region announces a change to its
+ *  text, not the text it mounts with: it mounts empty and takes its text once it is on the
+ *  page, which is when its key leaves the address. */
 function Said({ text }: { text: string }) {
   const [on, setOn] = useState(false);
-  useEffect(() => setOn(true), []);
+  useEffect(() => {
+    setOn(true);
+    setViewParam("worker_account", null);
+  }, []);
   return (
     <p role="status" className="text-sm">
       {on ? text : ""}
@@ -277,14 +282,17 @@ export function SourcesList(props: SourcesListProps) {
   const scope = useStore(actorScope);
   const { section } = props;
   // How a connection of the person's own account ended, which the page the authorization
-  // server returns to puts in the Library's address: said once, and the key leaves. Held
-  // here: the list below starts again when the caller's role arrives.
+  // server returns to puts in the Library's address: said once. The key leaves when the
+  // sentence is on the page (`Said`), so a list that is still loading, or that failed, keeps
+  // it for a reload; a word with no sentence leaves at once. Held here: the list below
+  // starts again when the caller's role arrives.
   const [returned, setReturned] = useState("");
   useEffect(() => {
     const word = section ? urlParam("worker_account") : null;
     if (word === null) return;
-    setViewParam("worker_account", null);
-    setReturned(workerAccountWords(word));
+    const sentence = workerAccountWords(word);
+    if (!sentence) setViewParam("worker_account", null);
+    setReturned(sentence);
   }, [section]);
   return (
     <ScopedSourcesList
@@ -509,13 +517,14 @@ function ScopedSourcesList({
   // The Library's section hides while its list loads, on an empty place that takes
   // no source or that this caller cannot add to, and from a non-admin when the list failed.
   // An empty place stays shown once the caller's worker accounts answered: an account is
-  // connected before the place's first worker source exists.
+  // connected before the place's first worker source exists. It is shown too while it has
+  // a returned connection's end to say, whatever the accounts answer.
   const empty = state.kind === "ready" && state.sources.length === 0;
   const closedAndEmpty = empty && (!state.accepts || !state.selfService);
   const nothingForReader = empty && !canAdd;
   const loading = state.kind === "loading";
   const failedForReader = state.kind !== "ready" && !loading && !canAdd;
-  const nothingToShow = (closedAndEmpty || nothingForReader) && !accountsEntry;
+  const nothingToShow = (closedAndEmpty || nothingForReader) && !accountsEntry && !returned;
   const hidden = !!section && (nothingToShow || loading || failedForReader);
   // Asked once, when the Library's section is open and its list is read: a Library load
   // with the section closed reads nothing more, a repository card's list (no section) never
