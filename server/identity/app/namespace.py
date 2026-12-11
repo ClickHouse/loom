@@ -404,11 +404,11 @@ def refuse_curator_mode(row: dict[str, Any]) -> None:
         )
 
 
-async def admit_review_policy_change(before: str, after: str, ch: CHClient) -> str:
-    """Refuse a change of the namespace's review rule from the stored `before` to the
-    stored `after` unless a person makes it, and a turn-on unless the server requires
-    sign-in and every live replica enforces the rule. Answers the person's actor, which
-    the change's audit row names. The caller has passed the admin check."""
+async def admit_review_policy_change(after: str, ch: CHClient) -> str:
+    """Refuse a change of the namespace's review rule to the stored `after` unless a
+    person makes it, and a turn-on unless the server requires sign-in and every live
+    replica enforces the rule. Answers the person's actor, which the change's audit row
+    names. The caller has passed the admin check."""
     from server.auth.context import current_auth
     from server.auth.machines import fleet_at
     from server.core.errors import AuthInsufficientError, OverloadedError
@@ -613,18 +613,6 @@ async def _applies_by(ch: Any, org: str, lowers: bool, lengthens: bool) -> datet
         return None
 
 
-async def _insert_registry_row(ch: Any, row: dict[str, Any], *, committed: bool) -> None:
-    """Write the namespace's row. `committed`: the insert is in the table before this
-    returns, as a changed review rule needs: the next write, through any replica, reads
-    it."""
-    if committed:
-        await ch.insert(
-            "loom.namespaces", [row], settings={"async_insert": 0, "wait_for_async_insert": 1}
-        )
-    else:
-        await ch.insert("loom.namespaces", [row])
-
-
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -670,13 +658,19 @@ async def handle_namespace_register(
         refuse_curator_mode(row)
         rule_was = str((existing or {}).get("review_policy") or "")
         rule_by = (
-            await admit_review_policy_change(rule_was, row["review_policy"], ch)
+            await admit_review_policy_change(row["review_policy"], ch)
             if row["review_policy"] != rule_was
             else ""
         )
         async with retention_admitted(row, existing, lengthens, ch):
             with identity_write(input.org):
-                await _insert_registry_row(ch, row, committed=bool(rule_by))
+                # A changed rule is in the table before the call answers: the next
+                # write, through any replica, reads it.
+                await ch.insert(
+                    "loom.namespaces",
+                    [row],
+                    settings={"async_insert": 0, "wait_for_async_insert": 1} if rule_by else None,
+                )
         if rule_by:
             await audit.emit(
                 "namespace.review_policy",

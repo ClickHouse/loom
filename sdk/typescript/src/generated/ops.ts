@@ -11428,7 +11428,7 @@ export interface NamespaceRegisterInput {
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
   /** `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's */
   curator_mode?: "off" | "findings" | "assist" | null;
-  /** `off` or `independent`. Under `independent`, new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH */
+  /** Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_requir */
   review_policy?: "off" | "independent" | null;
 }
 

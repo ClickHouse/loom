@@ -17,13 +17,19 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
+import subprocess
+import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+import yaml
 
 from server.core import pg
 from server.core.ch import get_client, set_query_tag
@@ -40,6 +46,7 @@ from tests.integration._spawn import loom_server
 
 pytestmark = pytest.mark.lite_zero_server_uuid  # the module starts a second Loom server
 
+ROOT = Path(__file__).resolve().parents[2]
 NS = "team"
 AGENT = "release-bot"
 ALICE = "alice@loom.test"
@@ -394,6 +401,75 @@ async def test_another_ops_rewrite_of_the_namespace_row_keeps_the_rule(
     _review_required(space.set("facts/new", "from a bot", "bot"))
 
 
+# ----------------------------------------------------------- the operator's import
+
+
+def _instance(*args: str) -> subprocess.CompletedProcess[str]:
+    """`loom instance <args>` as an operator runs it: a process of its own, whose writes
+    name `process:cli:instance`."""
+    return subprocess.run(
+        [sys.executable, "-m", "server.cli", "instance", *args],
+        cwd=ROOT,
+        env=os.environ,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+
+def test_an_instance_import_restores_served_rows_into_a_namespace_with_the_rule_on(
+    space: _Space,
+    mint_test_token: Callable[..., str],
+    control_plane_url: str,
+    strict: str,
+    tmp_path: Path,
+) -> None:
+    """Fails when the rule refuses the operator's import, which writes as no person: its
+    restore into a namespace it created with the source's rule on, or its merge into a
+    namespace whose rule a person turned on. Fails too when either namespace reads `off`
+    afterwards, or stores a service account's new content."""
+    restored, merged = "the release train leaves on Tuesdays", "the freeze starts on Friday"
+    source = _Space(mint_test_token, control_plane_url, strict)
+    try:
+        # Shared rows the source serves: in a namespace whose rule is then turned on,
+        # which the import creates, and in one the target's own `team` takes in.
+        there = {"namespace": "reviewed"}
+        assert source.register(**there).status_code == 200
+        assert source.set("facts/restored", restored, "bot", **there).status_code == 200
+        assert source.register(**there, review_policy="independent").status_code == 200
+        assert source.register().status_code == 200
+        assert source.set("facts/merged", merged, "bot").status_code == 200
+        source.serves("facts/restored", restored, **there)
+        source.serves("facts/merged", merged)
+    finally:
+        source.http.close()
+    space.turn("independent")
+
+    bundle, mapping = tmp_path / "bundle", tmp_path / "map.yaml"
+    chosen = ("--namespace", "reviewed", "--namespace", NS)  # not the person's own one
+    exported = _instance("export", "--org", source.org, *chosen, "--out", str(bundle))
+    assert exported.returncode == 0, exported.stderr
+    decisions = {"namespaces": {f"{source.org}/{NS}": {"merge": NS}}}
+    mapping.write_text(yaml.safe_dump({"orgs": {source.org: space.org}, **decisions}))
+    dry = _instance("import", "--bundle", str(bundle), "--map", str(mapping))
+    assert dry.returncode == 0, dry.stdout + dry.stderr
+    digest = re.search(r"^plan (\w+)$", dry.stdout, re.M)
+    assert digest, dry.stdout
+    plan = ("--map", str(mapping), "--expect-plan", digest[1], "--apply")
+    applied = _instance("import", "--bundle", str(bundle), *plan)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+
+    for namespace, key, value in (
+        ("reviewed", "facts/restored", restored),
+        (NS, "facts/merged", merged),
+    ):
+        landed = space.serves(key, value, namespace=namespace)
+        assert (landed["actor"], landed["source_class"]) == ("process:cli:instance", "imported")
+        rule = space.call("namespace.get", {"namespace": namespace}, "alice")["review_policy"]
+        assert rule == "independent", namespace
+        _review_required(space.set("facts/new", "from a bot", "bot", namespace=namespace))
+
+
 # -------------------------------------------------------------- in this process
 
 
@@ -583,6 +659,7 @@ async def test_writes_racing_the_turn_on_are_never_served_after_it(space: _Space
     headers = {"Authorization": f"Bearer {space.tokens['bot']}"}
     gate = asyncio.Semaphore(at_once)
     answered = asyncio.Event()
+    rule_on = asyncio.Event()
     done = 0
     turned_on_at: list[float] = []
     # key -> (when its last send began, its status)
@@ -596,6 +673,8 @@ async def test_writes_racing_the_turn_on_are_never_served_after_it(space: _Space
             nonlocal done
             key = f"race/{n}"
             began = 0.0
+            if n >= writes - at_once:  # the last ones begin after the turn-on answered
+                await rule_on.wait()
 
             async def _send() -> httpx.Response:
                 nonlocal began
@@ -620,6 +699,7 @@ async def test_writes_racing_the_turn_on_are_never_served_after_it(space: _Space
             await answered.wait()
             await asyncio.to_thread(space.turn, "independent")
             turned_on_at.append(time.monotonic())
+            rule_on.set()
 
         await asyncio.gather(_turn_on(), *(_one(n) for n in range(writes)))
 

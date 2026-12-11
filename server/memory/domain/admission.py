@@ -37,8 +37,10 @@ def admit(
     one: a commit function that leaves it out fails when it is called in a unit test,
     not on a write in production.
 
-    A candidate the answer does not name refuses with 503: a read that failed, and a
-    commit path that made none, write a pin and refuse new content."""
+    A candidate the suite answer does not name refuses with 503: a read that failed, and
+    a commit path that made none, write a pin and refuse new content. A candidate of the
+    review rule whose namespace `rules` does not name refuses with 503 too, a pin
+    included."""
     enforce_review(rows, current)
     enforce_policy(rows, current, writer=writer, rules=rules)
     held, unanswered = suite_gate.held(suite_gate.newest(rows), current, suite)

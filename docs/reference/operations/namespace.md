@@ -440,7 +440,7 @@ Create a shared memory workspace within an org; caller (a delegated token: its c
 | `proposal_policy` | `ProposalPolicy \| None` | `None` | The owner's rule for proposals (facts written with memory.set proposed=true): under mode `auto`, `run.grade` rejects one once its failed graded runs reach `reject_after_fails` (0 = never), and no policy accepts one. |
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
-| `review_policy` | `Literal['off', 'independent'] \| None` | `None` | `off` or `independent`. |
+| `review_policy` | `Literal['off', 'independent'] \| None` | `None` | Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_required`: `off` (the default) or `independent`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

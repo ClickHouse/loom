@@ -239,12 +239,12 @@ class NamespaceRegisterInput(BaseModel):
     review_policy: Literal["off", "independent"] | None = Field(
         default=None,
         description=(
-            "`off` or `independent`. Under `independent`, new shared memory (no "
-            "`user_id` and no `session_id`) from a service account or a pipeline is "
-            "refused with 403 `AUTH_INSUFFICIENT`, reason `review_required`; a person's "
-            "write and a write that keeps the served content are stored. Only a signed-in "
-            "person who administers the namespace changes it, and it turns on only on a "
-            "server that requires sign-in, once every replica enforces it (503 "
+            "Whether new shared memory (no `user_id` and no `session_id`) from a service "
+            "account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason "
+            "`review_required`: `off` (the default) or `independent`. A person's write "
+            "and a write that keeps the served content are stored either way. Only a "
+            "signed-in person who administers the namespace changes it, and it turns on "
+            "only on a server that requires sign-in, once every replica enforces it (503 "
             "`OVERLOADED` until then). None keeps the stored rule."
         ),
     )

@@ -108,8 +108,9 @@ async def commit(
     `publisher_lease` False: nobody publishes it here, so the delivery worker may at once.
 
     A batch the namespace review rule judges holds its organisation's policy generations
-    from before the read of the rule to the commit: a rule turned on in between moves
-    them, and the commit answers 503 `ADMISSION_CONTENDED` for its caller to retry."""
+    from before the read of the rule to the commit. A rule turned on in between moves
+    them: generations this function took answer 503 `ADMISSION_CONTENDED`, and ones the
+    caller captured go to the caller as `AdmissionMoved`."""
     from server.core import idempotency
 
     if _writer is None:

@@ -3448,6 +3448,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/integration/test_sql_surface_live_ch.py` runs N-1's recognition statement
      against a user N created and against one N-1 created that N then granted, and the
      mixed-version gate does not check this rule.
+
 185. **Hint rows for unmarked long literals** (Postgres migration
      `031_memory_refusals_unmarked.sql`, rows of kind `unmarked` in
      `loom.memory_refusals`): the migration writes a hint beside every stored literal

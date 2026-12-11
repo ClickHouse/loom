@@ -454,9 +454,11 @@ sequenceDiagram
    then reads the namespace's review rule from ClickHouse
    ([the review rule](security.md#the-review-rule)), before the transaction and with no
    lock held. The transaction holds those generations (`check_policy`): a rule changed
-   after the read moves one, and the commit answers 503 `ADMISSION_CONTENDED` for its
-   caller to send again. A commit whose rows would serve content then reads the
-   namespace's required regression suites from ClickHouse, also before the transaction
+   after the read moves one. A write whose admission captured them (`memory.set`) starts
+   over from its guards; a commit that took them itself answers 503
+   `ADMISSION_CONTENDED` for its caller to send again. A commit whose rows would serve
+   content then reads the namespace's required regression suites from ClickHouse, also
+   before the transaction
    ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit
    of tombstones, rejections or proposals reads neither. Then one transaction
    (`pg_memory.commit_versions`), locks taken in one order
