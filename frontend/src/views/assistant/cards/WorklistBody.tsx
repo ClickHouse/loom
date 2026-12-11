@@ -22,12 +22,13 @@ import { useCardSection } from "./section";
  * served and how the runs it was served to were graded; an entry, which is not a memory
  * row, names its label, its state and since when it waits. Every number is a field of the
  * answer: the card adds, subtracts and compares none, and shows a null as words, never 0.
- * Neither carries a value. A conflict or a stale verification opens in the memory drawer
- * under the writer's identity; a proposal, a review and a disputed definition open their
- * address in the Review queue, a report opens the queue's Reports tab at the report, and a
- * skill draft opens its skill's page on Changes. A kind the answer did not read for the
- * caller is one line with no number. The card settles nothing: it links to where a person
- * does.
+ * Neither carries a value. A conflict, a fact whose evidence changed or a stale
+ * verification opens in the memory drawer under the writer's identity; a proposal, a
+ * review and a disputed definition open their address in the Review queue, a report opens
+ * the queue's Reports tab at the report, a drafted answer opens its Learnings tab at the
+ * candidate, and a skill draft opens its skill's page on Changes. A kind the answer did
+ * not read for the caller is one line with no number. The card settles nothing: it links
+ * to where a person does.
  */
 
 /** Where an entry opens: the page, its query and the link's accessible name. */
@@ -58,8 +59,33 @@ const DISPUTE_STATE: Record<string, string> = {
   confirmed: "Disagreement confirmed",
 };
 
+/** What happened to the document a fact cites, in words; a state a later server answers
+ *  shows as its own words. */
+const EVIDENCE_STATE: Record<string, string> = {
+  source_changed: "Source changed",
+  source_gone: "Source gone",
+};
+
+/** A memory row's state in words; null for a row that carries none. */
+const itemState = (state: string | undefined): string | null =>
+  state ? (Object.hasOwn(EVIDENCE_STATE, state) ? EVIDENCE_STATE[state] : kindWords(state)) : null;
+
 const KINDS: Record<string, KindSpec> = {
   conflict: { label: "Conflicts", opens: "drawer" },
+  curator_draft: {
+    // The Review queue's words for them, and its Learnings tab at the candidate: the
+    // address the Curator tab's list of drafted answers opens.
+    label: "Drafted answers",
+    link: (e) =>
+      e.ref
+        ? {
+            view: "admin:review_queue",
+            query: { tab: "learnings", candidate: e.ref },
+            name: `Open the drafted answer ${e.label} in the Review queue`,
+          }
+        : null,
+    stateWords: () => "Waiting for review",
+  },
   definition_dispute: {
     label: "Disputed definitions",
     // The Definitions tab, its differing names filtered to the dispute's first name.
@@ -70,6 +96,7 @@ const KINDS: Record<string, KindSpec> = {
     }),
     stateWords: (state) => (Object.hasOwn(DISPUTE_STATE, state) ? DISPUTE_STATE[state] : kindWords(state)),
   },
+  evidence_changed: { label: "Evidence changed", opens: "drawer" },
   proposal: { label: "Proposals", opens: "proposal" },
   report: {
     label: "Reports",
@@ -259,7 +286,7 @@ export function WorklistBody({ result, namespace }: { result: NamespaceWorklist;
       ))}
       {waiting.length > 0 && (
         <p className="text-xs text-text-muted leading-relaxed">
-          Learnings and duplicates are decided in the Review queue and are not listed here.
+          Learnings other than drafted answers and duplicates are decided in the Review queue and are not listed here.
         </p>
       )}
       {admin ? (
@@ -384,6 +411,9 @@ function Row({
   const runs = runsPart(item, answer.runs_evidence);
   if (runs !== null) windowed.push(runs);
   const steward = stewardLine(item, answer);
+  // What the kind found on the row: it starts the line that holds the row's own facts.
+  const state = itemState(item.state);
+  const found: ReactNode[] = state === null ? [] : [state];
   // The row's own numbers, over all time.
   const facts: ReactNode[] = [];
   if (item.used_count > 0 || item.harm_count > 0)
@@ -458,11 +488,11 @@ function Row({
           writer tells two copies of a key apart. An answer that says nothing of the
           namespace's reads or of runs keeps its numbers on one line. */}
       {total == null && answer.runs_evidence == null ? (
-        <Facts facts={[...windowed, ...facts]} />
+        <Facts facts={[...found, ...windowed, ...facts]} />
       ) : (
         <>
           {windowed.length > 0 && <Facts facts={windowed} />}
-          <Facts facts={facts} />
+          <Facts facts={[...found, ...facts]} />
         </>
       )}
     </li>
