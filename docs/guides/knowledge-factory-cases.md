@@ -6,7 +6,8 @@ Needs a disposable org on a Loom server and the three tokens of the
 runs one case per command. Without a flag it runs `correction`, the loop the workflow
 guide describes. `run --case NAME` runs another, and `run --help` lists each case with
 its stages. This page gives, for each other case, the command, what its stages do, what
-the result holds and what the cleanup removes.
+the result holds and what the cleanup removes, and then the
+[opt-in stages](#opt-in-stages) that `run --stage NAME` adds to a case.
 
 Every role is scripted and no call is answered by a model, as in the default case. A
 `--case` that names no case is a usage error, exit code 2, that lists the cases. The
@@ -294,6 +295,125 @@ From the command line the reliance read of a run over other collections is:
 loom call run.reliance namespace=<team> run_id=<id> \
   namespaces:='["<collection>", "<collection>"]'
 ```
+
+## Opt-in stages
+
+A case can have stages that a run makes only when asked. `run --stage NAME` adds one
+after the case's own stages, and the flag may be repeated: a name given twice runs
+once. `run --help` lists each case's opt-in stages under the case. The default case has
+`stewardship`, and the case `two-source` has none.
+
+```sh
+python sdk/python/examples/knowledge_factory.py run --stage stewardship \
+  --result kf-result.json
+```
+
+The run order is fixed, whatever the order of the flags: the case's own stages, with
+`--transport mcp` the stage `mcp_run`, and then the selected opt-in stages in the order
+`run --help` lists them. Every opt-in stage runs after `evidence`, the last stage of the
+default loop, because a stage ahead of it would change what `evidence` reads. The
+default stages therefore read the same in every selection. When a default stage fails,
+the run stops there and the selected stages stay `not_run`.
+
+A name that is not an opt-in stage of the chosen case is a usage error, exit code 2,
+before any call or file. Its message lists the case's opt-in stages and not the word
+typed. The flag has no environment variable.
+
+Preflight asks the deployment for the ops and request fields of each selected stage
+beside the case's own, and a missing one ends the run `unavailable`, exit code 4,
+before any write. A stage that is not selected is not probed: a run without the flag is
+not refused for an op that only an opt-in stage calls.
+
+The result lists the selected stages in `stages_selected`, in run order, and holds one
+entry of `stages` for each, after the case's own. The coverage entry of a selected
+stage reads exercised. In a run without the flag its `needs` names the flag.
+
+### Stewardship
+
+`--stage stewardship` gives the definition the loop corrected a
+[steward](../features/memory/history-and-provenance.md#stewardship) and a dated review
+of its text. The target is the namespace-wide row of the definition, so every call
+that names it sends `target_kind: "memory"`, the definition's key and `agent: "-"`: a
+client otherwise puts the caller's agent on the call.
+
+1. The reviewer and the reporter each read the definition with `memory.get`. Both must
+   be served the `content_sha256` of the revision `publication` recorded: the text to
+   review is the published text.
+2. The curator's `stewardship.assign` is refused for its role, 403 `AUTH_INSUFFICIENT`,
+   and the reviewer's `stewardship.get` answers `found: false`.
+3. The reviewer, a person with `admin` on the team namespace, assigns itself as steward
+   with `review_every_days: 90`. The answer reads `changed: true` and names the steward
+   as the reviewer's subject in lower case.
+4. The steward's own list, `stewardship.list` with `mine: true`, holds the definition
+   with the state `never_reviewed`.
+5. The steward records a review with `stewardship.review`: `result: "confirmed"` and,
+   as `if_match_sha256`, the hash its own `memory.get` served. No stewardship answer
+   carries a content hash, so the hash the stage records is the one it sent.
+6. The steward's `stewardship.get` reads the state `current`, the newest review
+   `confirmed` with `of_current_content: true`, and a `next_review_at` between 89 and
+   91 days after the review's `reviewed_at`. Both dates are of the one answer, so the
+   check reads no clock of the client. The review is not compared by version: a
+   confirmed review attests the memory, which writes a version of the row with the
+   same text.
+7. The reporter's search has the governed definition as its first result, with the
+   published text, and its `memory.get` serves the `content_sha256` it served before
+   the review. A review changes no text, and a state changes no read.
+
+A read that must show the assign or the review is repeated for up to 10 s. The stage
+prints one line:
+
+```text
+  stewardship: never_reviewed -> current, next review in 90 days
+```
+
+Its entry of `stages` holds:
+
+| Field                 | Holds                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------- |
+| `assignment`          | `target_kind`, `target_key`, `steward` and `review_every_days`, as the assign answered them |
+| `state_before`        | The state the steward's list showed after the assign: `never_reviewed`                      |
+| `state_after`         | The state after the review: `current`                                                       |
+| `reviewed`            | `sha256`, the hash the review sent, and `result` and `of_current_content` of the review     |
+| `next_review_in_days` | The whole days from the review to the next one: 90; `not_recorded` without a next review    |
+
+The entry holds no date, so the results of two runs compare equal.
+
+The stage fails on an assign the curator is admitted to, a definition that has a
+steward before the assign, an item that does not read `never_reviewed` after it, a
+review recorded for other text, after which the item reads `out_of_date`, a next review
+outside 89 to 91 days, a definition that is not governed after the review, and a
+changed content hash. A review answered 409 `PRECONDITION_FAILED` means that the text
+changed between the read and the review: the stage fails and does not read the text
+again to review it unseen. An assign or a review that gets no usable answer fails the
+stage and is not sent again. The reviewer sends no assign for a definition that has a
+steward, and no review of an item that does not read `never_reviewed`.
+
+While a replica that does not record stewardship is live, an assign or a review
+answers 503 and the stage ends `failed`: run the stage after the rollout.
+
+`cleanup` is the one of the default case. The assignment and the review are rows of the
+team namespace and are erased with it.
+
+`tests/unit/test_sdk_example_knowledge_factory_stage_stewardship.py` runs the stage
+against a scripted server, and `tests/integration/test_sdk_example_knowledge_factory_stages.py`
+against a live one, where it also compares the result with the fixture's
+`stage-stewardship/expected.json`.
+
+On each surface:
+
+| Operation                                                                                              | MCP                                               | SDK                                    | CLI                            | Dashboard                                             |
+| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------- | -------------------------------------- | ------------------------------ | ----------------------------------------------------- |
+| `stewardship.assign` with `target_kind`, `target_key`, `agent`, `steward`, `review_every_days`         | `loom_op`                                         | `agent.client.stewardship.assign(...)` | `loom call stewardship.assign` | Review queue, Stewardship tab (`/admin/review_queue`) |
+| `stewardship.list` with `mine`                                                                         | `loom_op`                                         | `agent.client.stewardship.list(...)`   | `loom call stewardship.list`   | Review queue, Stewardship tab (`/admin/review_queue`) |
+| `stewardship.review` with `target_kind`, `target_key`, `agent`, `result`, `if_match_sha256`            | `loom_op`                                         | `agent.client.stewardship.review(...)` | `loom call stewardship.review` | Review queue, Stewardship tab (`/admin/review_queue`) |
+| `stewardship.get` with `target_kind`, `target_key`, `agent`                                            | `loom_op`                                         | `agent.client.stewardship.get(...)`    | `loom call stewardship.get`    | Review queue, Stewardship tab (`/admin/review_queue`) |
+| `memory.get` with `memory_key`                                                                         | `loom_op`                                         | `agent.client.memory.get(...)`         | `loom call memory.get`         | Memories (`/memories`)                                |
+| `memory.search` with `query`, `namespace_scope`, `search_mode`, `rerank`, `bodies`, `retrieval_budget` | none: an agent searches memory with `loom_search` | `agent.client.memory.search(...)`      | `loom call memory.search`      | Memories (`/memories`)                                |
+
+The example makes these calls over HTTP with the Python SDK's `call_with_meta`. Over
+MCP each stewardship op and `memory.get` is reached by name through `loom_op`. A review
+needs a person's token on every surface. In the dashboard the Review queue's
+Stewardship tab shows the item, its steward, its state and its last and next review.
 
 ## Related
 

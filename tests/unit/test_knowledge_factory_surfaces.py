@@ -106,12 +106,20 @@ def section(page: Path, heading: str) -> str:
     return "\n".join(rest[:end])
 
 
+def case_modules(kf: Any) -> list[str]:
+    """The files that hold a case's stages or one of its opt-in stages."""
+    cases = kf.CASES.values()
+    held = [case.module for case in cases if case.module]
+    return held + [file_name for case in cases for _, _, file_name in case.opt_in]
+
+
 def test_the_cases_page_lists_every_op_of_a_module_with_the_fields_it_sends() -> None:
     listed = listed_in(PAGES[1].read_text())
     kf = load_example()
-    # The modules of the cases: the page of the cases lists no other module's ops.
-    modules = [case.module for case in kf.CASES.values() if case.module]
-    assert modules and kf.MCP_MODULE not in modules
+    # The modules of the cases and of their opt-in stages: the page of the cases lists
+    # no other module's ops.
+    modules = case_modules(kf)
+    assert len(modules) > 1 and kf.MCP_MODULE not in modules
     needs: dict[str, list[str]] = {}
     for name in modules:
         needs.update(load_example(name).NEEDS)
@@ -125,8 +133,9 @@ def test_the_guide_lists_every_op_of_the_mcp_stage_with_the_fields_it_sends() ->
     needs = load_example(kf.MCP_MODULE).NEEDS
     over_mcp = section(GUIDE, "## Over MCP")
     assert listed_in(over_mcp) == {op: sorted(fields) for op, fields in needs.items()}
-    # Every module beside the entry is a case's or the MCP stage's, so each is on a page.
-    modules = {case.module for case in kf.CASES.values() if case.module} | {kf.MCP_MODULE}
+    # Every module beside the entry is a case's, an opt-in stage's or the MCP stage's,
+    # so each is on a page.
+    modules = {*case_modules(kf), kf.MCP_MODULE}
     assert {path.name for path in siblings()} == modules
     # The search goes through its own tool and every other op through `loom_op`.
     for row in surface_rows(over_mcp):

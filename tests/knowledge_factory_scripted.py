@@ -9,6 +9,7 @@ import functools
 import json
 import re
 import uuid
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from types import ModuleType
@@ -47,6 +48,8 @@ READS = frozenset(
         "search.query",
         "memory.proposals",
         "memory.provenance",
+        "stewardship.list",
+        "stewardship.get",
         "erasure.status",
         "erasure.list",
     }
@@ -217,9 +220,11 @@ class ScriptedLoom:
         # the shared scope still read the search document of the promotion before.
         self.search_documents_late = 0
         self.erasure: dict[str, Any] = {"status": "completed", "residue_count": 0}
+        # The hash a review is recorded against in place of the one it names; '' for none.
+        self.review_binds = ""
         tables = ("namespaces", "grants", "rows", "shared", "documents", "runs", "reports")
         # A collection by name, and the names of the deleted ones, which are never free.
-        tables += ("collections", "deleted", "corrections")
+        tables += ("collections", "deleted", "corrections", "stewardship")
         self.state: dict[str, Any] = {name: {} for name in (*tables, "erasures")} | {"audit": []}
         self.before = copy.deepcopy(self.state)
         self.lagging: dict[tuple[str, str], list[Any]] = {}
@@ -502,6 +507,8 @@ class ScriptedLoom:
         """A definition is governed while its source row holds the approved text."""
         source = {"namespace": shared["namespace"], "memory_key": shared["memory_key"]}
         row = self.row(source, agent="-")
+        if "a reviewed definition lapses" in self.wrong:
+            return False
         return row is not None and row["content_sha256"] == shared["content_sha256"]
 
     def on_memory_definitions_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
@@ -1025,6 +1032,109 @@ class ScriptedLoom:
             outcome.update(promoted=True, promotion_event=event)
         return outcome
 
+    # ---- stewardship -------------------------------------------------------------------
+
+    def now(self) -> datetime:
+        """The scripted clock as a date: the instant the next version would be written at."""
+        return datetime.fromtimestamp(0, UTC) + timedelta(microseconds=self.clock // 1000)
+
+    def steward_item(self, held: dict[str, Any]) -> dict[str, Any]:
+        """A target under stewardship as every op serves it. Its state is derived from
+        its newest review and the row's live text: a review of other text reads out of
+        date, and only a confirmed review of the live text has a next review."""
+        row = self.live_row(held)
+        newest = held["reviews"][-1] if held["reviews"] else None
+        fresh = "current" if "a new assignment reads current" in self.wrong else "never_reviewed"
+        state, due, last = fresh, None, None
+        if newest is not None:
+            of_live = newest["sha256"] == row["content_sha256"]
+            state = "out_of_date" if not of_live else newest["result"]
+            if state == "confirmed":
+                late = "the next review is 60 days after the review" in self.wrong
+                days = 60 if late else held["review_every_days"]
+                state, due = "current", (newest["at"] + timedelta(days=days)).isoformat()
+            last = self.steward_review(newest)
+        names = ("target_kind", "target_key", "agent", "steward", "review_every_days")
+        item = {name: held[name] for name in names}
+        item.update(responsible=held["steward"], assigned_by=held["assigned_by"], problem=None)
+        item.update(assigned_at=held["assigned_at"].isoformat())
+        return {**item, "state": state, "next_review_at": due, "last_review": last}
+
+    def live_row(self, held: dict[str, Any]) -> Any:
+        """The memory row a target under stewardship names, as it is now."""
+        named = {"namespace": held["namespace"], "memory_key": held["target_key"]}
+        return self.row(named, agent=held["agent"])
+
+    def steward_review(self, review: dict[str, Any]) -> dict[str, Any]:
+        """One review as an answer holds it: no content and no content hash."""
+        served = {"reviewed_by": review["by"], "reviewed_at": review["at"].isoformat()}
+        served.update(result=review["result"], target_version=review["version"])
+        return {**served, "target_version_text": str(review["version"])}
+
+    def stewarded(self, body: Any) -> tuple[str, Any]:
+        """The key of the target a body names, and its assignment when it has one."""
+        key = "|".join((body["namespace"], body["target_kind"], body["target_key"], body["agent"]))
+        return key, self.state["stewardship"].get(key)
+
+    def on_stewardship_assign(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """An assignment that says what is stored answers `changed: false`. A steward is
+        stored as its subject in lower case."""
+        key, held = self.stewarded(body)
+        asked = {"steward": body["steward"].lower(), "review_every_days": body["review_every_days"]}
+        if held is not None and {name: held[name] for name in asked} == asked:
+            return 200, {"changed": False, "item": self.steward_item(held)}
+        self.clock += 1001
+        names = ("namespace", "target_kind", "target_key", "agent")
+        held = {**{name: body[name] for name in names}, **asked, "reviews": []}
+        held.update(assigned_by=actor(who), assigned_at=self.now())
+        self.state["stewardship"][key] = held
+        self.audited("stewardship.assign", who, call)
+        return 200, {"changed": True, "item": self.steward_item(held)}
+
+    def on_stewardship_list(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        held = [
+            h for h in self.state["stewardship"].values() if h["namespace"] == body["namespace"]
+        ]
+        if body.get("mine"):
+            held = [found for found in held if found["steward"] == who["sub"].lower()]
+        return 200, {"items": [self.steward_item(found) for found in held], "truncated": False}
+
+    def on_stewardship_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        _, held = self.stewarded(body)
+        if held is None:
+            return 200, {"found": False, "item": None, "reviews": []}
+        row = self.live_row(held)
+        reviews = [
+            {
+                **self.steward_review(found),
+                "of_current_content": found["sha256"] == row["content_sha256"],
+            }
+            for found in reversed(held["reviews"])
+        ]
+        return 200, {"found": True, "item": self.steward_item(held), "reviews": reviews}
+
+    def on_stewardship_review(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """A review is a person's, of a target under stewardship, and names the hash of
+        the live text. A confirmed one attests the memory: a new version of the row
+        with the same text."""
+        if who["sa"]:
+            return 403, refusal("AUTH_INSUFFICIENT")
+        _, held = self.stewarded(body)
+        if held is None:
+            return 422, refusal("VALIDATION_FAILED")
+        row = self.live_row(held)
+        refused = self.stale("stale review", row["content_sha256"])
+        if refused and body["if_match_sha256"] != row["content_sha256"]:
+            return refused
+        self.clock += 1001
+        if body["result"] == "confirmed":
+            row["version"] = self.clock
+        review = {"by": actor(who), "at": self.now(), "result": body["result"]}
+        review.update(sha256=self.review_binds or body["if_match_sha256"], version=row["version"])
+        held["reviews"].append(review)
+        self.audited("stewardship.review", who, call)
+        return 200, {"item": self.steward_item(held)}
+
     def on_run_begin(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         run_id = uuid.UUID(self.new_id()).hex
         run = {"namespace": body["namespace"], "status": "active", "grade": "", "searched": []}
@@ -1115,7 +1225,7 @@ class ScriptedLoom:
         for table in ("rows", "shared", "documents"):
             kept = self.state[table].items()
             self.state[table] = {k: v for k, v in kept if not k.startswith(namespace + "|")}
-        for table in ("runs", "reports", "corrections"):
+        for table in ("runs", "reports", "corrections", "stewardship"):
             kept = self.state[table].items()
             self.state[table] = {k: v for k, v in kept if v["namespace"] != namespace}
         erasure_id = self.new_id()
