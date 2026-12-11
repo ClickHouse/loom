@@ -272,6 +272,11 @@ depends on the filter checks that list. `loom memory-search --reviewed-only` sen
 `bodies: "full"` with the field, checks that list, prints no hit and exits 1 when the
 field is in it.
 
+`search.query` and `context.pack` take the field too: each runs this search with it and
+names the sections it did not search or left out
+([`loom_search`](../unified-search.md#reviewed-rows-only),
+[`context.pack`](../unified-search.md#a-pack-of-reviewed-rows-only)).
+
 ### Kinds
 
 A row's kind is the name in its `kind:<name>` tag (`kind:false_positive`,
