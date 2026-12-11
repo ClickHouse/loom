@@ -64,8 +64,6 @@ MAX_SPELLINGS = 20  # not a setting: bounds one draft's text
 # `loom.memory`'s sort key (agent, session_id, memory_key); with them, as a type row
 # has, these reads would follow the rows that state a triple instead of the namespace.
 GRAPH_ROWS_READ = 5_000_000
-# The error a read past `max_rows_to_read` throws (TOO_MANY_ROWS).
-TOO_MANY_ROWS = 158
 _CAPPED = {"max_rows_to_read": GRAPH_ROWS_READ, "read_overflow_mode": "throw"}
 
 

@@ -1594,8 +1594,8 @@ tune card calls on Accept or Reject. The entity types are the one draft a model 
 the server sends the namespace's untyped entity names and their relation profiles,
 framed as untrusted data, under the spend cap and the org's customer policy. It keeps a
 type only when its name is a plain name the server checks and no other entry holds it,
-blanks a definition that names a sampled entity (compared as entity names are folded),
-and cuts a definition to 160 characters. An accepted definition goes into extraction
+blanks a definition that is not ASCII or that names a sampled entity (compared as entity
+names are folded, accents removed), and cuts a definition to 160 characters. An accepted definition goes into extraction
 prompts as written while its type is among the namespace's first 20 accepted types, so
 reading the definition before Accept is the control for what the model wrote.
 

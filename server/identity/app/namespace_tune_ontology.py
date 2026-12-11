@@ -8,8 +8,8 @@ namespace only, come from one model call over the entities the most rows state f
 that no accepted type labels, each with the relations it takes part in. A drafted name is one
 no entry of the namespace holds at any status, a verb compared in every form a write
 stores it in, so a name an admin rejected is not drafted again. A type's name is no
-sampled entity, its members are names from the sample and its definition names none of
-them, so accepting a type draft stores no memory text in `loom.namespace_ontology`. A verb
+sampled entity, its members are names from the sample and its definition is ASCII and names
+none of them, so accepting a type draft stores no memory text in `loom.namespace_ontology`. A verb
 draft names a relation as the namespace's triples already store it.
 
 A draft is applied with `namespace.register_ontology` (status `accepted`) and declined
@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import unicodedata
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -301,8 +302,10 @@ async def _type_drafts(
         run.skipped.append(f"ontology.entity_types: {len(entities)} untyped entities")
         return []
     profiles: dict[str, list[str]] = {}
+    # A relation the model may echo into a definition is one a verb draft could store.
     for p in await store.relation_profiles(i.org, i.namespace, entities):
-        profiles.setdefault(str(p["entity"]), []).append(f"{p['relation']}:{p['role']}")
+        if PLAIN_NAME.fullmatch(str(p["relation"])):
+            profiles.setdefault(str(p["entity"]), []).append(f"{p['relation']}:{p['role']}")
     data = {
         "min_members": i.min_rows,
         "registered": sorted(name for kind, name in taken if kind == "entity_type"),
@@ -335,30 +338,23 @@ async def _type_drafts(
     return drafts
 
 
-# Scripts written without spaces between words, or that join particles to a noun (Thai,
-# Lao, Myanmar, Khmer, kana, Han, Hangul): a word boundary cannot be found in them.
-_UNSPACED = re.compile(
-    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf"
-    "\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]"
-)
-_UNSPACED_RUN = re.compile(_UNSPACED.pattern + "+")
-
-
 def _words(text: str) -> str:
-    """`text` folded as entity names are (`fold_case`), as its letters and digits, one
-    space between runs: `Billing-API`, `billing api` and `ＢＩＬＬＩＮＧ api` are all
-    `billing api`. A run in a script `_UNSPACED` covers is a run of its own, so
-    `Jira에서` is `jira 에서`."""
-    spaced = _UNSPACED_RUN.sub(lambda m: f" {m.group()} ", fold_case(text))
-    return " ".join(re.findall(r"[^\W_]+", spaced))
+    """`text` folded as entity names are (`fold_case`), without combining marks or format
+    characters, as its letters and digits, one space between runs: `Billing-API`,
+    `billing api`, `ＢＩＬＬＩＮＧ api` and `Bïlling API` are all `billing api`."""
+    bare = "".join(
+        c
+        for c in unicodedata.normalize("NFKD", fold_case(text))
+        if unicodedata.category(c)[0] != "M" and unicodedata.category(c) != "Cf"
+    )
+    return " ".join(re.findall(r"[^\W_]+", bare))
 
 
 def _names_one(text: str, names: set[str]) -> bool:
     """Whether `text` holds one of `names` (each as its `_words`) as whole words, in any
-    case and with any separators between them; a name in a script `_UNSPACED` covers
-    counts anywhere in the text."""
+    case and with any separators between them."""
     words = f" {_words(text)} "
-    return any(n in words if _UNSPACED.search(n) else f" {n} " in words for n in names if n)
+    return any(f" {n} " in words for n in names if n)
 
 
 def _types_from_reply(
@@ -369,8 +365,9 @@ def _types_from_reply(
 ) -> list[TuneProposal]:
     """The model's types the server keeps: a plain lower-case name that no entry holds and
     that holds no sampled entity, with at least `min_rows` members from the sample, the
-    first `MAX_MEMBERS` of them listed; a definition that names a sampled entity, whole or
-    as cut, is left for the admin to write."""
+    first `MAX_MEMBERS` of them listed. A definition that is not ASCII, or that names a
+    sampled entity whole or as cut, is left for the admin to write: outside ASCII a word
+    boundary can hide (a prefix joined to a name, a vowel mark, a soft hyphen)."""
     i = run.inp
     sample = set(entities)
     spelled = {_words(e) for e in entities if e != SELF_SUBJECT}
@@ -390,7 +387,8 @@ def _types_from_reply(
         taken.add(("entity_type", _words(name)))
         # Checked uncut and cut: the cut can end on a sampled name the full text only holds.
         cut = " ".join(t.definition.split())[:DESCRIPTION_CHARS]
-        definition = "" if _names_one(t.definition, spelled) or _names_one(cut, spelled) else cut
+        leaks = _names_one(t.definition, spelled) or _names_one(cut, spelled)
+        definition = cut if t.definition.isascii() and not leaks else ""
         members = grouped[:MAX_MEMBERS]
         named = ", ".join(f"`{m}`" for m in members)
         if len(grouped) > len(members):

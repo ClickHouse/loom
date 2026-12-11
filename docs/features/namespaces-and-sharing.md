@@ -1368,7 +1368,7 @@ its triples. Each graph read scans the namespace's live rows and its triple rows
 stops at 5,000,000 rows read: where one row in ten states a triple, the type sample (which
 scans the live rows twice) stops near 2,000,000 live rows and the verb count near
 3,500,000, and where every row states two, near 700,000 and 1,000,000. Past it the
-section is named in `skipped` with the cap. Once a namespace accepts any verb, extraction answers
+section is named in `skipped` as past a row cap. Once a namespace accepts any verb, extraction answers
 its writers with an `ontology_warnings` entry for each verb it uses that is not
 accepted. The built-in assistant's `namespace.tune` call drafts no ontology entries; the
 tune card shows them with Accept and Reject.
@@ -1388,8 +1388,8 @@ tune card shows them with Accept and Reject.
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads
   give an accepted type and those whose name has an identifier shape (a path, a URL, a
-  commit, an error code, a version), each with the three relations it takes part in
-  most. A fact's topics and files are not entities here: extraction never types them.
+  commit, an error code, a version), each with those of the three relations it takes part
+  in most that are plain ASCII names, as a verb draft's are. A fact's topics and files are not entities here: extraction never types them.
   The call runs under the namespace's daily spend cap and its customer policy, and waits
   at most `namespace_tune_types_timeout_s` (default 20). The server keeps a type whose
   name is lower case (letters, digits and `_`, at most 32 characters) and that groups at
@@ -1397,10 +1397,9 @@ tune card shows them with Accept and Reject.
   a sampled entity as whole words (`alice_team`) is dropped, and so is one a registered
   entry spells with other case or separators (`Billing Service` for `billing_service`).
   `user`, the name every first-person form is stored as, does not count as a sampled
-  entity there. A definition that names a sampled entity, in any case and with any
-  separators between its words (a name in a script written without spaces, such as
-  Chinese, counts anywhere in it), is dropped, and one that does not is cut to 160
-  characters, so accepting a type draft stores no memory text in the ontology; a verb
+  entity there. A definition that is not ASCII, or that names a sampled entity in any
+  case, with any separators between its words and with or without accents, is dropped,
+  and one that does not is cut to 160 characters, so accepting a type draft stores no memory text in the ontology; a verb
   draft names a relation as the namespace's triples store it. An accepted definition goes
   into extraction prompts as written while the type is among the first 20 accepted by
   name (a session capture's prompt has none). A dropped definition is

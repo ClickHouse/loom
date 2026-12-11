@@ -34,6 +34,8 @@ WIDTH_MISMATCH_CODE = 190
 # A statement names a table or a database that does not exist.
 UNKNOWN_TABLE_CODE = 60
 UNKNOWN_DATABASE_CODE = 81
+# A read past its `max_rows_to_read` (TOO_MANY_ROWS).
+TOO_MANY_ROWS_CODE = 158
 
 
 def is_transient_network_error(e: BaseException) -> bool:

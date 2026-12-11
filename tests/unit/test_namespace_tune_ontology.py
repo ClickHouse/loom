@@ -426,35 +426,33 @@ async def test_no_sampled_entity_reaches_a_name_or_a_definition(world: World) ->
 
 
 @pytest.mark.asyncio
-async def test_a_name_in_a_script_without_spaces_blanks_a_definition_holding_it(
-    world: World,
-) -> None:
+async def test_a_definition_outside_ascii_is_left_for_the_admin(world: World) -> None:
     people = ["alice", "bob", "carol", "dave", "erin"]
-    world.sample = [*SAMPLE, "北京", "서울", "stripe", "jira", "aws", "istanbul", "fiber"]
+    world.sample = [*SAMPLE, "北京", "أمازون", "גוגל", "café nero", "Ｂｉｌｌｉｎｇ"]
     world.reply = {
         "types": [
+            # A name in a script without spaces, a prefix joined to a name, a soft hyphen
+            # inside one, and text that names nothing: none is ASCII.
             {"name": "client", "definition": "总部位于北京的客户", "members": people},
-            {"name": "office", "definition": "서울에서 운영하는 사무실", "members": people},
-            # A Latin name joined to such a script, or to a particle, is a word of its own.
-            {"name": "buyer", "definition": "使用Stripe的客户", "members": people},
-            {"name": "ticket", "definition": "Jira에서 관리하는 작업", "members": people},
-            # As stored entity names are folded: compatibility forms and the dotted capital I.
-            {"name": "workload", "definition": "ＡＷＳ上で動くサービス", "members": people},
-            {"name": "site", "definition": "İstanbul'daki ofis", "members": people},
-            {"name": "link", "definition": "A ﬁber line.", "members": people},
-            # A name in a spaced script still counts only as whole words.
+            {"name": "buyer", "definition": "عملاء بأمازون", "members": people},
+            {"name": "office", "definition": "שירותים בגוגל", "members": people},
+            {"name": "crew", "definition": "Al\u00adice's crew.", "members": people},
+            {"name": "group", "definition": "Une équipe.", "members": people},
+            # Names compared as stored names are folded, and without their marks.
+            {"name": "shop", "definition": "Like Cafe Nero.", "members": people},
+            {"name": "unit", "definition": "Runs billing jobs.", "members": people},
             {"name": "store", "definition": "Keeps ledgers.", "members": people},
         ]
     }
     drafts, _, _ = await _drafts(draft_entity_types=True, max_ontology_proposals=8)
     assert [(d.proposed, d.apply.args["description"]) for d in drafts] == [
         ("client", ""),
-        ("office", ""),
         ("buyer", ""),
-        ("ticket", ""),
-        ("workload", ""),
-        ("site", ""),
-        ("link", ""),
+        ("office", ""),
+        ("crew", ""),
+        ("group", ""),
+        ("shop", ""),
+        ("unit", ""),
         ("store", "Keeps ledgers."),
     ]
 
@@ -687,4 +685,4 @@ async def test_each_graph_read_stops_at_its_row_cap(
     # Its section names the cap, not a failure class an outage would also give.
     run = tune.TuneRun(NamespaceTuneInput(org="o", namespace="ns"))
     assert await run.guarded("ontology.verbs", reads[0], None) is None
-    assert run.skipped == ["ontology.verbs: the read passed its 5,000,000-row cap"]
+    assert run.skipped == ["ontology.verbs: the read passed a row cap"]

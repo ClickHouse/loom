@@ -39,7 +39,7 @@ from functools import partial
 from typing import Any
 
 from server.auth.sharing import is_personal
-from server.core.ch_errors import error_code
+from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.datetimes import naive_utc_now
 from server.identity.api.models_findings import FindingEvidence
 from server.identity.api.models_namespace_catalog import (
@@ -187,9 +187,10 @@ class TuneRun:
             return await read()
         except Exception as exc:  # noqa: BLE001 — a read-only draft; one section must not sink the rest
             log.warning("namespace.tune %s skipped: %s", section, exc)
+            # A graph read's cap, or an operator's `max_rows_to_read` on any section.
             why = (
-                f"the read passed its {store.GRAPH_ROWS_READ:,}-row cap"
-                if error_code(exc) == store.TOO_MANY_ROWS
+                "the read passed a row cap"
+                if error_code(exc) == TOO_MANY_ROWS_CODE
                 else type(exc).__name__
             )
             self.failed[section] = f"{section}: {why}"
