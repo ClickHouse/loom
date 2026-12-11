@@ -366,7 +366,10 @@ retires the copy it holds. An item's revision is the `revision` column, and the 
 time when the profile maps none.
 
 The checkpoint is a time, an id and two flags: whether the listing has pages left, and
-whether it began at the table's start. A `full` call starts at the table's start,
+whether it began at the table's start. The id is held in base64, so the checkpoint of
+an id of 2,048 bytes fits a commit whatever characters the id holds. A listed row
+without a time or an id raises `upstream_unavailable`, because no cursor can pass it. A
+`full` call starts at the table's start,
 unless its checkpoint is an unfinished listing that began there, which it goes on
 with. Any other call goes on with an unfinished listing, or starts 60 seconds before
 the time of a finished one. The last page is `complete` only when one call read the
@@ -376,8 +379,10 @@ does not move the cursor, as a time column finer than a millisecond can cause, r
 `protocol`.
 
 **Fetch.** One statement by the row's id, with the container predicate repeated, which
-reads the deleted and private marks again: no row, and a row that is marked, refuse
-with `protocol`. The statement answers an empty body for a row over 4,000,000 bytes,
+reads the deleted and private marks again: no row, a row that is marked, and a row
+whose body is `NULL` refuse with `protocol`, which costs the one document. A title,
+link, date or revision that is `NULL`, and a date before 1970, read as none. The
+statement answers an empty body for a row over 4,000,000 bytes,
 and `fetch` raises `too_large`. The document's date is the `date` column, and the
 row's time when the profile maps none; its media type follows `body_format`. Its tags
 are the row's, without a tag over 64 characters, a tag that starts with a prefix the

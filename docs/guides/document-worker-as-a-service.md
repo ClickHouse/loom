@@ -550,6 +550,8 @@ does not hold.
 | A wrong password, a missing grant, a column that does not exist                                                                                            | ClickHouse answers an exception: the turn ends `failed` with `upstream_unavailable`.                         |
 | An `updated_at` column finer than a millisecond whose page does not advance                                                                                | The turn ends `failed` with `protocol`.                                                                      |
 | A row whose body is over 4,000,000 bytes                                                                                                                   | The row is counted in `sync.unconverted_reasons.too_large`, and the turn goes on.                            |
+| A row whose body is `NULL`                                                                                                                                 | The row is counted in `sync.unconverted`, and the turn goes on.                                              |
+| A row whose title, link, date or revision is `NULL`                                                                                                        | The row is imported without that value.                                                                      |
 
 A turn that failed retires no copy and is retried from the committed checkpoint.
 

@@ -456,10 +456,6 @@ _EXCEPTION = (
             "upstream_unavailable",
         ),
         (httpx.Response(200, json=[{"id": "a", "at": "1"}]), "upstream_unavailable"),
-        (
-            httpx.Response(200, json={"data": [{"id": "a", "at": "soon"}], "rows": 1}),
-            "upstream_unavailable",
-        ),
         (httpx.Response(200, content=b""), "upstream_unavailable"),
         (
             httpx.Response(500, text="Code: 396. DB::Exception: Limit for result exceeded"),
@@ -499,6 +495,36 @@ async def test_a_cut_body_or_an_exception_in_the_body_is_upstream_unavailable(
     table = Table(_rows(1))
     table.instead[("body", 1)] = answer
     assert await _refused(table.reader(profile(password)).fetch("row-1", deadline=_soon())) == code
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        b'{"id":"a","at":"soon"}',
+        b'{"id":"a","at":null}',
+        b'{"id":"a","at":"-1"}',
+        b'{"id":"","at":"1"}',
+        b'{"id":null,"at":"1"}',
+        b'{"id":"\\ud800","at":"1"}',
+    ],
+)
+async def test_a_listed_row_without_a_time_or_an_id_ends_the_turn(
+    password: Path, row: bytes
+) -> None:
+    """Fails when a listing goes on past a row its cursor cannot name, so the rows
+    after it are listed again without end, when half of a surrogate pair in an id
+    raises anything but a reader's refusal, or when the same answer to a read by key
+    costs more than the one document."""
+    answer = httpx.Response(200, content=b'{"data":[' + row + b'],"rows":1}')
+    table = Table(_rows(1))
+    table.instead[("listing", 1)] = answer
+    assert await _refused(_pages(table.reader(profile(password)))) == "upstream_unavailable"
+
+    table = Table(_rows(1))
+    table.instead[("body", 1)] = answer
+    assert await _refused(table.reader(profile(password)).fetch("row-1", deadline=_soon())) == (
+        "protocol"
+    )
 
 
 async def test_an_origin_that_does_not_answer_is_upstream_unavailable(password: Path) -> None:
@@ -627,6 +653,52 @@ async def test_an_oversized_or_reserved_tag_is_left_out(
         "https://example.com/a",
         "2026-01-05T00:00:00+00:00",
     )
+
+
+@pytest.mark.parametrize(
+    "key", ['"' * 2048, "\\" * 2048, "\x01" * 2048, "é" * 1024, "\U0001f600" * 512, "a" * 2048]
+)
+async def test_a_checkpoint_fits_a_commit_for_every_id_a_copy_may_have(
+    password: Path, key: str
+) -> None:
+    """Fails when the cursor after a row whose id is at the bound of a copy's id is
+    longer than the 4096 bytes a commit takes, so the turn that lists the row never
+    commits and the listing never passes it, or when the listing does not go on from
+    that cursor at the row after it."""
+    table = Table([Row(key, START_MS), Row("after", START_MS + 1)])
+    held = profile(password, page_rows=1)
+    first, *rest = await _pages(table.reader(held))
+    assert len(first.checkpoint.encode()) <= 4096 and first.more
+    assert _ids([first, *rest]) == [key, "after"]
+    assert _ids(await _pages(table.reader(held), first.checkpoint)) == ["after"]
+    assert table.of("listing")[-2]["id"] == key
+
+
+async def test_a_row_with_an_unusable_value_costs_that_row_and_not_the_turn(
+    password: Path,
+) -> None:
+    """Fails when a row whose body is NULL ends the turn, so the rows listed after it
+    are never uploaded, when that row is uploaded, or when a NULL title, link, date or
+    revision, or a date before 1970, costs a row its upload."""
+    rows = _rows(4)
+    rows[1].body = None
+    rows[2].title = rows[2].link = rows[2].revision = rows[2].date = None
+    rows[3].date = -86_400_000
+    table, loom = Table(rows), _Held()
+    report = await _turn(loom, table, profile(password, "date", "revision"))
+    assert (report.error, report.listing) == ("", "complete")
+    assert (report.counts["listed"], report.counts["uploaded"], report.counts["failed"]) == (
+        4,
+        3,
+        1,
+    )
+    puts = {put["document_id"]: put for put in loom.sent("put")}
+    assert sorted(puts) == ["row-1", "row-3", "row-4"]
+    bare = puts["row-3"]
+    assert (bare["title"], bare["source_link"], bare["modified_at"]) == ("row-3", "", "")
+    # Without a revision of its own, the row's time names its content.
+    assert bare["revision"] == str(START_MS + 3000)
+    assert puts["row-4"]["modified_at"] == ""
 
 
 async def test_a_row_over_the_upload_bound_is_counted_and_the_turn_goes_on(
@@ -787,7 +859,8 @@ async def test_an_outage_mid_listing_resumes_from_the_checkpoint(password: Path)
     first = await _turn(loom, table, held)
     assert (first.error, first.listing) == ("upstream_unavailable", "partial")
     assert (first.counts["uploaded"], first.retired, loom.retired) == (4, 0, [])
-    resumed = {"at": START_MS + 4000, "id": "row-4", "more": True, "whole": True}
+    # The checkpoint holds the id in base64.
+    resumed = {"at": START_MS + 4000, "id": "cm93LTQ=", "more": True, "whole": True}
     assert json.loads(loom.checkpoint) == resumed
 
     del table.sent[:]

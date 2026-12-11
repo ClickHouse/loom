@@ -24,6 +24,7 @@ is reported gone and never read.
 from __future__ import annotations
 
 import asyncio
+import base64
 import ipaddress
 import json
 import logging
@@ -344,17 +345,22 @@ def _rows(body: bytes) -> list[dict[str, Any]]:
 
 def _encode(at: int, key: str, *, more: bool, whole: bool) -> str:
     """The checkpoint after the row `(at, key)`: `more` while its listing has pages
-    left, `whole` when that listing began at the table's start."""
-    return json.dumps({"at": at, "id": key, "more": more, "whole": whole}, separators=(",", ":"))
+    left, `whole` when that listing began at the table's start. The id is written in
+    base64, four characters for three bytes whatever it holds, so the checkpoint of an
+    id of MAX_ID_BYTES fits the 4096 bytes a commit takes; as a JSON string, a quote
+    doubles and a control character grows sixfold."""
+    held = base64.b64encode(key.encode()).decode("ascii")
+    return json.dumps({"at": at, "id": held, "more": more, "whole": whole}, separators=(",", ":"))
 
 
 def _decode(checkpoint: str | None) -> tuple[int, str, bool, bool]:
     """A checkpoint's time, id, `more` and `whole`. One this reader did not write
     starts the listing at the table's start, which is always a listing it may make."""
+    start = 0, "", False, False
     try:
         data = json.loads(checkpoint) if checkpoint and len(checkpoint) <= 4096 else None
     except (ValueError, RecursionError):
-        data = None
+        return start
     if (
         not isinstance(data, dict)
         or set(data) != {"at", "id", "more", "whole"}
@@ -364,8 +370,12 @@ def _decode(checkpoint: str | None) -> tuple[int, str, bool, bool]:
         or type(data["more"]) is not bool
         or type(data["whole"]) is not bool
     ):
-        return 0, "", False, False
-    return data["at"], data["id"], data["more"], data["whole"]
+        return start
+    try:
+        key = base64.b64decode(data["id"], validate=True).decode()
+    except ValueError:
+        return start
+    return data["at"], key, data["more"], data["whole"]
 
 
 def _stamp(at: int) -> str:
@@ -374,26 +384,36 @@ def _stamp(at: int) -> str:
     return f"{at // 1000}.{at % 1000:03d}"
 
 
-def _milliseconds(value: object) -> int:
-    """A time a statement answered as the text of its milliseconds."""
+def _milliseconds(value: object) -> int | None:
+    """A time a statement answered as the text of its milliseconds; None for a NULL,
+    a time before 1970 and anything that is no such text."""
     try:
         at = int(value) if isinstance(value, str) else -1
     except ValueError:
-        at = -1
-    if not 0 <= at < 10**15:
-        raise ReaderError("upstream_unavailable")
-    return at
+        return None
+    return at if 0 <= at < 10**15 else None
 
 
-def _time(at: int) -> str:
-    return (_EPOCH + timedelta(milliseconds=at)).isoformat()
+def _time(at: int | None) -> str:
+    """The time with its offset; '' for no time."""
+    return "" if at is None else (_EPOCH + timedelta(milliseconds=at)).isoformat()
 
 
 def _text(row: dict[str, Any], name: str) -> str:
+    """A string of a row; '' for a NULL and for a value of another type."""
     value = row.get(name)
-    if not isinstance(value, str):
-        raise ReaderError("upstream_unavailable")
-    return value
+    return value if isinstance(value, str) else ""
+
+
+def _key(row: dict[str, Any]) -> str | None:
+    """The id a listing answered; None for one a checkpoint cannot hold: no string,
+    an empty one, or text that is no UTF-8 (half of a surrogate pair)."""
+    key = _text(row, "id")
+    try:
+        key.encode()
+    except UnicodeEncodeError:
+        return None
+    return key or None
 
 
 def _link(link: str) -> str:
@@ -422,11 +442,8 @@ def kept_tags(values: object) -> tuple[tuple[str, ...], int]:
 
 def _revision(row: dict[str, Any], at: int) -> str:
     """What names the row's content: its `revision` column, and its time when the
-    profile maps none or the row's is empty."""
-    revision = row.get("revision", "")
-    if not isinstance(revision, str):
-        raise ReaderError("upstream_unavailable")
-    return revision or str(at)
+    profile maps none or the row's is empty or NULL."""
+    return _text(row, "revision") or str(at)
 
 
 class TableReader:
@@ -507,7 +524,11 @@ class TableReader:
             items: list[Listed] = []
             gone: list[str] = []
             for row in found:
-                listed_at, listed_id = _milliseconds(row.get("at")), _text(row, "id")
+                listed_at, listed_id = _milliseconds(row.get("at")), _key(row)
+                if listed_at is None or listed_id is None:
+                    # The statement answers a time and an id for every row: without
+                    # them the cursor cannot pass the row.
+                    raise ReaderError("upstream_unavailable")
                 if (listed_at, listed_id) <= (at, key):
                     # Named already: a second row of one key, or a time column finer
                     # than the millisecond the cursor holds.
@@ -537,14 +558,19 @@ class TableReader:
         row = found[0]
         if row.get("too_large"):
             raise ReaderError("too_large")
-        updated = _milliseconds(row.get("at"))
+        body, updated = row.get("body"), _milliseconds(row.get("at"))
+        if not isinstance(body, str) or updated is None:
+            # A NULL body is this row's defect: the engine counts `protocol` against
+            # the one document, and the rows listed after it are still read. A NULL
+            # title, link, date or revision reads as none.
+            raise ReaderError("protocol")
         tags, left_out = kept_tags(row.get("tags"))
         if left_out:
             log.info("table source left out tags: source=%r tags=%d", self._source, left_out)
         return SyncDocument(
             id=document_id,
             title=_text(row, "title") or document_id,
-            text=_text(row, "body"),
+            text=body,
             link=_link(_text(row, "link")),
             revision=_revision(row, updated),
             modified_at=_time(_milliseconds(row.get("date"))),

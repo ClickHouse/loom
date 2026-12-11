@@ -51,7 +51,15 @@ OPTIONAL = {
 }
 # 2026-01-05T00:00:00Z in milliseconds: the time of the first scripted row.
 START_MS = 1_767_571_200_000
-_UNESCAPES = {"\\\\": "\\", "\\t": "\t", "\\n": "\n", "\\r": "\r", "\\0": "\0"}
+_UNESCAPES = {
+    "\\\\": "\\",
+    "\\t": "\t",
+    "\\n": "\n",
+    "\\r": "\r",
+    "\\0": "\0",
+    "\\b": "\b",
+    "\\f": "\f",
+}
 
 
 def secret(path: Path, text: str) -> Path:
@@ -85,15 +93,16 @@ def profile(password_file: Path, *optional: str, **keys: Any) -> Profile:
 
 @dataclass
 class Row:
-    """One row of the scripted table. `at` and `date` are milliseconds since 1970."""
+    """One row of the scripted table. `at` and `date` are milliseconds since 1970. A
+    value a test sets to None is a NULL of a Nullable column."""
 
     id: str
     at: int
-    body: str = "text"
-    title: str = ""
-    link: str = ""
-    date: int = START_MS
-    revision: str = ""
+    body: str | None = "text"
+    title: str | None = ""
+    link: str | None = ""
+    date: int | None = START_MS
+    revision: str | None = ""
     tags: list[Any] = field(default_factory=list)
     deleted: int = 0
     private: int = 0
@@ -213,14 +222,15 @@ class Table(httpx.AsyncBaseTransport):
         row = self._one(values)
         if row is None:
             return []
-        too_large = len(row.body.encode()) > int(values["text_bytes"])
+        too_large = row.body is not None and len(row.body.encode()) > int(values["text_bytes"])
+        date = row.date if ".`updated_at`" in statement else row.at
         answer = {
             "title": row.title,
             "too_large": int(too_large),
             "body": "" if too_large else row.body,
             "link": row.link,
             "at": str(row.at),
-            "date": str(row.date if ".`updated_at`" in statement else row.at),
+            "date": None if date is None else str(date),
             **self._marks_of(statement, row),
         }
         if " AS tags" in statement:
