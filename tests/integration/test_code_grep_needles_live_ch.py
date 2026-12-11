@@ -254,8 +254,8 @@ def test_a_case_insensitive_search_regex_still_prunes_on_the_text_index(
             f"{GREP_FINAL_SETTINGS}"
         )
         granules = _granules(reader, sql, params)
-        # The text index is asked about the granules the primary key kept: the parts
-        # read may hold other tenants' rows, which the key leaves out before it.
+        # The text index is asked about the granules the primary key kept, in every part
+        # read: the key leaves out other tenants' granules but the ones that span this org.
         scoped, _ = granules["pk"]
         assert scoped >= 3, granules  # the match and the near misses sit apart
         assert granules["text"] == (1, scoped), (pattern, cond, granules)

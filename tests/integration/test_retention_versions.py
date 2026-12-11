@@ -163,6 +163,7 @@ def _expire(ch_client: Any) -> None:
     background merge left one meanwhile, and any other merge that cannot be made fails
     here with its reason."""
     ch_client.command(f"ALTER TABLE {TABLE} MATERIALIZE TTL SETTINGS mutations_sync = 2")
+    refused: DatabaseError | None = None
     for _ in range(EXPIRE_ROUNDS):
         empty = ch_client.query(
             "SELECT name FROM system.parts WHERE database = 'loom' AND table = 'memory_versions'"
@@ -180,9 +181,10 @@ def _expire(ch_client: Any) -> None:
         except DatabaseError as e:
             if _UNEQUAL_PROJECTIONS not in str(e):
                 raise
+            refused = e
         else:
             return
-    raise AssertionError(f"{TABLE} still held an empty part after {EXPIRE_ROUNDS} merges")
+    raise AssertionError(f"{TABLE} was not merged in {EXPIRE_ROUNDS} tries") from refused
 
 
 def _versions(ch_client: Any, me: dict[str, str]) -> dict[str, list[int]]:
