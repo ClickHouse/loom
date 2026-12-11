@@ -175,6 +175,37 @@ test("loom-status Node check warns when only this shell's environment finds Node
   }
 });
 
+test("loom-status Node check applies the settings of the directory Claude Code started in", NEEDS_NO_GUI_NODE, () => {
+  const f = fixture();
+  try {
+    f.put("uname", "echo Darwin");
+    f.put("node", `if [ "$1" = --version ]; then echo v22.0.0; else exec "${process.execPath}" "$@"; fi`);
+    const write = (dir, name, env) => {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, name), JSON.stringify({ env }));
+    };
+    write(path.join(f.dir, ".claude"), "settings.json", { LOOM_NODE_SYSTEM_DIRS: "" });
+    f.env.CLAUDE_PLUGIN_ROOT = path.join(f.dir, "plugin");
+    const project = path.join(f.dir, "repo");
+    const elsewhere = path.join(f.dir, "other");
+    fs.mkdirSync(elsewhere);
+    // A PATH in the project's settings.local.json reaches the hooks there only.
+    write(path.join(project, ".claude"), "settings.local.json", { PATH: f.bin });
+    const at = (cwd) => spawnSync("/bin/sh", [helper, "--check"], { encoding: "utf8", env: f.env, cwd }).stdout;
+    assert.doesNotMatch(at(project), /Found only/);
+    assert.match(at(elsewhere), /Found only/);
+    // A later file wins: the project's settings.json under its settings.local.json.
+    write(path.join(project, ".claude"), "settings.json", { PATH: "/nowhere" });
+    assert.doesNotMatch(at(project), /Found only/);
+    // Started in the home directory, its settings.json is the user's own, read once,
+    // and its settings.local.json applies.
+    write(path.join(f.dir, ".claude"), "settings.local.json", { PATH: f.bin });
+    assert.doesNotMatch(at(f.dir), /Found only/);
+  } finally {
+    fs.rmSync(f.dir, { recursive: true, force: true });
+  }
+});
+
 test("loom-status Node check under Claude Code judges the node on PATH, not the launcher's pick", () => {
   const f = fixture();
   try {
