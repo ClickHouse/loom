@@ -71,6 +71,12 @@ async def unregistered_live(
 
 
 _AT = "org = {org:String} AND namespace = {ns:String}"
+_ERASURE_SCOPE = (
+    "((scope_type = 'namespace' AND scope_value = {ns:String})"
+    " OR (scope_type = 'namespace_list' AND has(if(JSONType(scope_value) = 'Array',"
+    " JSONExtract(scope_value, 'Array(String)'),"
+    " JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String})))"
+)
 # Tables outside the erasure census whose live rows a later owner of the name would
 # inherit (a grant, an outside target, a source, a mirror, a tree node, an identity
 # link, an open erasure), each with the condition that makes its row live. Every other
@@ -90,16 +96,21 @@ STATE_TABLES: dict[str, str] = {
     "loom.qa_sources": "FINAL WHERE org = {org:String} AND active"
     " AND JSONHas(namespaces_json, {ns:String})",
     "loom.collections": f"FINAL WHERE {_AT} AND NOT deleted",
-    "loom.sso_links": f"FINAL WHERE {_AT} AND linked = 1",
+    # sso_links, sql_access and erasure_requests are not sorted by the name. Each lists
+    # the keys that ever had a row of the name, from a projection sorted by it (migration
+    # 187), then reads those keys' newest versions through the table's own key. The
+    # inner filter is part of the outer one, so a key whose newest version is live is
+    # always listed.
+    "loom.sso_links": "FINAL WHERE email IN (SELECT email FROM loom.sso_links"
+    f" WHERE {_AT}) AND {_AT} AND linked = 1",
     # A SQL user granted the name would read a new owner's rows through the SQL surface.
-    "loom.sql_access": f"FINAL WHERE {_AT} AND granted",
+    "loom.sql_access": "FINAL WHERE user_name IN (SELECT user_name FROM loom.sql_access"
+    f" WHERE {_AT}) AND {_AT} AND granted",
     # An open erasure of the name, alone or in a list (an array or {"namespaces": [...]}),
     # would sweep a new owner's rows as its own.
-    "loom.erasure_requests": "FINAL WHERE org = {org:String} AND status != 'completed'"
-    " AND ((scope_type = 'namespace' AND scope_value = {ns:String})"
-    " OR (scope_type = 'namespace_list' AND has(if(JSONType(scope_value) = 'Array',"
-    " JSONExtract(scope_value, 'Array(String)'),"
-    " JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String})))",
+    "loom.erasure_requests": "FINAL WHERE id IN (SELECT id FROM loom.erasure_requests"
+    f" WHERE org = {{org:String}} AND {_ERASURE_SCOPE})"
+    f" AND org = {{org:String}} AND status != 'completed' AND {_ERASURE_SCOPE}",
 }
 
 # The census tables a request writes a row about itself in, under the name it names,
@@ -122,10 +133,14 @@ async def in_use(
     org: str, namespace: str, tables: list[str], *, ch: _CHClient | None = None
 ) -> bool:
     """Whether (org, namespace) holds a row in any of `tables` or a live row in
-    `STATE_TABLES`, registered or not. One statement, each branch stopping at one row: a
-    census branch filters on (org, namespace), a state branch on its own live condition
-    (the few not keyed by (org, namespace) are listed in the sort-key test). A data row
-    counts whether or not it is tombstoned, as a stored row of the name."""
+    `STATE_TABLES`, registered or not. A data row counts whether or not it is
+    tombstoned, as a stored row of the name.
+
+    One statement, each branch stopping at one row. A fresh name matches nothing, so
+    each branch reads to the end of its range: the name's (org, namespace) range, or the
+    org's rows for the few tables keyed by org alone (listed in the sort-key test), and
+    never another org's. Under `sequential_reads` each table read costs a Keeper round
+    trip, and three state tables are read twice."""
     ch = ch or _default_client()
     branches = [f"(SELECT 1 FROM {t} {cond} LIMIT 1)" for t, cond in STATE_TABLES.items()]
     # The table names come from the erasure registry (census.namespace_tables), never

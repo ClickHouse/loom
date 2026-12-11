@@ -3528,6 +3528,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_sdk_skill_from_memory.py` checks the command against an answer
      that names the field, and the mixed-version gate does not check this rule.
 
+189. **The name-in-use lookup reads one tenant's rows** (migration
+     `187_name_lookup_projections.sql`: the projections `by_namespace` on
+     `loom.sso_links` and `loom.sql_access` and `by_scope` on `loom.erasure_requests`).
+     Each table gets the two settings a projection needs,
+     `deduplicate_merge_projection_mode` and `lightweight_mutation_projection_mode`,
+     both `rebuild`, and a copy of its parts' key columns sorted by the name. It adds no
+     column and no statement to a write: ClickHouse writes the projection with every
+     part, whichever build inserts. N's lookup lists the name's keys from the
+     projection, then reads those keys through the table's own key; N-1's reads the
+     whole table. Both answer alike. `MATERIALIZE PROJECTION` is a mutation that writes
+     the sorted copy into each stored part in the background, and the migration waits
+     for it as rule 124 says. A part that does not hold the projection yet is read in
+     the table's order, so it changes the rows a lookup reads and never its answer.
+     After a rollback the projections and the settings stay and N-1 keeps writing
+     through them. No gate holds the rollout. `tests/unit/test_signup_name_in_use.py`
+     and `tests/integration/test_name_in_use_scale.py` check N's side.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
