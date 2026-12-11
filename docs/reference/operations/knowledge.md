@@ -977,6 +977,8 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `search_mode` | `Literal['hybrid', 'semantic', 'lexical']` | `'hybrid'` | hybrid: the vector leg, the BM25 lexical leg and the exact-key leg (the query's identifiers looked up in an extracted file's chunk keys) fused by reciprocal rank; semantic: vector only; lexical: BM25 only. |
 | `order` | `Literal['relevance', 'recent']` | `'relevance'` | recent: the documents that hold a word of the query, newest first by the date `since` compares, one unscored hit per document; it needs `search_mode: "lexical"` and takes no `rerank` or `narrow_spans`. |
 | `cursor` | `str \| None` | `None` | The `next_cursor` of the page before, to read the next page of a search with `order: "recent"`; send it with the same query and filters (`top_k` may change). |
+| `match` | `Literal['any', 'all']` | `'any'` | all: keep only chunks whose text or context holds every word of the query (a run of letters or digits of three bytes or more), in every mode; a query of more than 32 words is refused (TOO_MANY_TOKENS). |
+| `contains` | `str \| None` | `None` | Keep only chunks whose text holds this exact string, in any case (1-200 characters): an error code, a UUID, a hyphenated name, a quoted line, which words would split. |
 | `lexical_weight` | `float` | `1.0` | Weight of the lexical leg in reciprocal-rank fusion (hybrid mode). 1.0 = equal weight; lower it for queries whose tokens are ubiquitous in the corpus (paths, boilerplate) where the lexical leg cannot discriminate. |
 | `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of a 1,500-character section. |
 | `collapse_sections` | `bool` | `True` | Keep one hit per (document, section): the best-ranked chunk represents its section and reports how many siblings it folded. |
@@ -1062,6 +1064,26 @@ Probe a registered document source with its stored credential or its owner's con
 | `summary` | `str` | One line: what was found, or why it failed. |
 | `checked_at` | `str` | When the probe ran, ISO UTC. |
 
+## `knowledge.source.exclude`
+
+Keep documents of one source out of it, or let them back in.
+
+`POST /v1/knowledge.source.exclude` · MCP `loom_knowledge_source_exclude` · role `writer` · write · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the source's documents live in. |
+| `name` | `str` | required | The source name. |
+| `add` | `list[str]` | *(computed)* | Addresses (`source_uri`) of the source's copies to exclude; default none. |
+| `remove` | `list[str]` | *(computed)* | Addresses of excluded documents to let back in; default none. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `name` | `str` | The source the list belongs to. |
+| `excluded` | `int` | How many documents the list holds now. |
+| `retired` | `list[str]` | The addresses of the copies this call retired. |
+
 ## `knowledge.source.inspect`
 
 One document source: its items, sync state, documents and who reads its copies.
@@ -1101,6 +1123,7 @@ One document source: its items, sync state, documents and who reads its copies.
 | `mine_decisions` | `bool` | Whether the sync worker mines the source's documents for decisions; false for a shared source with mining turned off, and for a mirrored source and one assigned to a worker subject, which are never mined. |
 | `worker` | `KnowledgeSourceWorker \| None` | A source worker's registration: how it reads and what it runs on; None for every other source. |
 | `assignment` | `KnowledgeSourceAssignment \| None` | The assignment of a source assigned to a worker subject, as the subject that assigned it wrote it; None for any other caller and every other source. |
+| `exclusions` | `list[KnowledgeSourceExclusion]` | The documents the source's exclusion list keeps out of it, in the order they were excluded, at most 1,000; [] for a list that cannot be read. |
 
 ## `knowledge.source.list`
 

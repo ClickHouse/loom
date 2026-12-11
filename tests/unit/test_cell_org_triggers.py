@@ -359,6 +359,7 @@ def test_doctor_names_every_other_defect_in_any_state() -> None:
 def test_doctor_refuses_a_cell_with_no_pg_dsn(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.cli import doctor_cell
 
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_dsn", "")
     rows = asyncio.run(doctor_cell._checks(object()))
     assert rows[0][1] == "FAIL" and "LOOM_PG_DSN" in rows[0][2]
@@ -367,8 +368,8 @@ def test_doctor_refuses_a_cell_with_no_pg_dsn(monkeypatch: pytest.MonkeyPatch) -
 @pytest.mark.parametrize(
     "raised,grade,text",
     [
-        ("mismatch", "FAIL", "deployment check refused"),
-        ("access", "FAIL", "deployment check refused"),
+        ("mismatch", "FAIL", "the deployment records the ClickHouse authority"),
+        ("access", "FAIL", "ClickHouse refused the read"),
         ("outage", "WARN", "not read"),
     ],
 )
@@ -389,6 +390,7 @@ def test_doctor_fails_only_on_a_refusal(
             raise _Denied("Code: 497. ACCESS_DENIED")
         raise OSError("connection refused")
 
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_dsn", "postgresql://x/y")
     monkeypatch.setattr(pg_profile, "recorded_authority", _recorded)
     rows = asyncio.run(doctor_cell._checks(object()))
@@ -402,6 +404,7 @@ def test_doctor_passes_before_the_first_boot(monkeypatch: pytest.MonkeyPatch) ->
     async def _none(_ch: Any) -> None:
         return None
 
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_dsn", "postgresql://x/y")
     monkeypatch.setattr(pg_profile, "recorded_authority", _none)
     rows = asyncio.run(doctor_cell._checks(object()))
@@ -453,6 +456,7 @@ def _recorded_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _recorded(_ch: Any) -> dict[str, Any]:
         return {"deployment_id": "dep-1", "epoch": 1}
 
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_dsn", "postgresql://x/y")
     monkeypatch.setattr(pg_profile, "recorded_authority", _recorded)
     monkeypatch.setattr(pg, "_expected", None)
@@ -500,6 +504,7 @@ def test_doctor_bounds_a_clickhouse_that_stalls(monkeypatch: pytest.MonkeyPatch)
     async def _stalls(_ch: Any) -> Any:
         await asyncio.sleep(3600)
 
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_dsn", "postgresql://x/y")
     monkeypatch.setattr(pg_profile, "recorded_authority", _stalls)
     monkeypatch.setattr(doctor_cell, "_SESSION_S", 0.05)

@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.delete_marks import carried_trace
+from server.memory.store.rows import CAPTURE_ORIGIN_SQL
 
 if TYPE_CHECKING:
     from server.memory.store.rows import MemoryRow
@@ -68,7 +69,8 @@ async def list_conflicted(
     located = await ch.query_all(
         f"""
         SELECT memory_id, memory_key, memory_type, version,
-               pinned, created_at, conflict_with, sensitivity
+               pinned, created_at, conflict_with, sensitivity,
+               {CAPTURE_ORIGIN_SQL} AS capture_origin
         FROM loom.memory FINAL
         WHERE {" AND ".join(where)}
         ORDER BY version DESC
@@ -118,6 +120,8 @@ async def ids_in_scope(
 ) -> set[str]:
     """The ids among `memory_ids` whose rows lie inside `scope`. A row's `conflict_with`
     has no cap, so the ids are bound a slice at a time; no id, no statement."""
+    if not memory_ids:
+        return set()
     params: dict[str, Any] = {"org": org, "ns": namespace, "ids": sorted(set(memory_ids))}
     sql = f"""
         SELECT DISTINCT toString(memory_id) AS mid
@@ -155,6 +159,86 @@ async def count_review(
     )
     row = rows[0] if rows else {}
     return int(row.get("conflicted") or 0), int(row.get("proposed") or 0)
+
+
+async def count_conflict_backlog(
+    org: str,
+    namespace: str,
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[str, dict[str, int]]:
+    """Count conflicted rows by resolver mark and conservative source evidence.
+
+    Counts are rows, not independent pairs: links can be reciprocal and a cluster can
+    connect more than two rows. Unknown provenance stays visible as its own bucket.
+    Without a current embedding mark, an unresolved memory still needs review. Both sides
+    read the conflicted rows' keys alone, so the cost follows the queue, not the namespace.
+    """
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    scope_filters = "".join(f" AND {part}" for part in scope_where(scope, params))
+    conflicted = f"""
+                FROM loom.memory FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND status = 'conflicted' AND tombstoned_at IS NULL
+                  {scope_filters}"""
+    rows = await ch.query_all(
+        f"""
+        SELECT judgement, provenance, count() AS n
+        FROM (
+            SELECT
+                multiIf(
+                    ifNull(e.matched, 0) = 0, 'pending_judgement',
+                    e.conflict_checked_at < toDateTime(2, 'UTC')
+                        AND (toUnixTimestamp(e.conflict_checked_at) = 1
+                             OR (toUnixTimestamp(e.conflict_checked_at) = 0
+                                 AND m.created_at < now() - INTERVAL 60 SECOND)),
+                        'pending_judgement',
+                    toUnixTimestamp(e.conflict_checked_at) = 2, 'resolver_judged',
+                    e.conflict_checked_at > toDateTime(2, 'UTC'), 'pending_judgement',
+                    'cosine_only'
+                ) AS judgement,
+                multiIf(
+                    m.capture_origin IN ('claude-code', 'codex'), 'plugin_captured',
+                    m.source_class = 'asserted' AND startsWith(m.actor, 'human:'),
+                        'caller_written',
+                    'unknown'
+                ) AS provenance
+            FROM (
+                SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256,
+                       created_at, source_class, actor, {CAPTURE_ORIGIN_SQL} AS capture_origin
+                {conflicted}
+            ) AS m
+            LEFT JOIN (
+                SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256,
+                       argMax(tuple(conflict_checked_at), version).1 AS conflict_checked_at,
+                       1 AS matched
+                FROM loom.memory_embeddings FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND scope = 'private' AND status IN ('active', 'conflicted')
+                  AND tombstoned_at IS NULL
+                  AND (agent, user_id, session_id, memory_key) IN (
+                      SELECT agent, user_id, session_id, memory_key {conflicted}
+                  )
+                GROUP BY org, namespace, agent, user_id, session_id, memory_key, content_sha256
+            ) AS e
+            USING (org, namespace, agent, user_id, session_id, memory_key, content_sha256)
+        )
+        GROUP BY judgement, provenance
+        """,
+        params=params,
+    )
+    result = {
+        judgement: {source: 0 for source in ("plugin_captured", "caller_written", "unknown")}
+        for judgement in ("pending_judgement", "resolver_judged", "cosine_only")
+    }
+    for row in rows:
+        judgement = str(row.get("judgement") or "")
+        provenance = str(row.get("provenance") or "")
+        if judgement in result and provenance in result[judgement]:
+            result[judgement][provenance] = int(row.get("n") or 0)
+    return result
 
 
 async def conflicted_keys(
@@ -237,6 +321,7 @@ async def settle(
     audit_note: str,
     when: datetime,
     skip: Callable[[MemoryRow], bool] | None = None,
+    expected_sha256: dict[str, str] | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]] | None:
     """A resolve's one write to `namespace`: the `tombstone` rows are tombstoned, with
@@ -245,6 +330,7 @@ async def settle(
     before a row is written, and the rows go in one insert, committed only over the
     heads read: a head that moves in between answers 503. `skip(head)` raises to refuse
     the write, or leaves a head, which leaves them all: the write is whole or not made.
+    Any `expected_sha256` guards apply to both activation and retirement.
     The ids are the rows' own, as stored.
 
     Returns each tombstoned row's identity tuple, memory_key, memory_id and tombstone
@@ -253,25 +339,34 @@ async def settle(
 
     if set(tombstone) & set(activate):
         raise ValueError("a row is on both sides of the write")
+
+    def keep(row: MemoryRow) -> dict[str, Any]:
+        return {"status": "active"}
+
     if not tombstone:
         if not activate:
             return None
         written = await memory_repo.write_versions_by_ids(
             org,
             activate,
-            lambda _row: {"status": "active"},
+            keep,
             ch=ch,
             namespace=namespace,
             skip=skip,
             strong=True,
             exact=True,
             whole=True,
+            guard_sha256=expected_sha256,
         )
         return [] if written else None
 
     def _note(row: memory_repo.MemoryRow) -> dict[str, Any]:
         trace = carried_trace(row.source_trace)  # the delete_version marker is not carried
         return {"source_trace": f"{trace} | {audit_note}" if trace else audit_note}
+
+    def _unchanged(row: memory_repo.MemoryRow) -> bool:
+        expected = (expected_sha256 or {}).get(str(row.memory_id))
+        return expected is not None and str(row.content_sha256 or "") != expected
 
     # The tombstone must reach memory_embeddings too, or the losing side of a
     # conflict keeps surfacing in search.
@@ -280,11 +375,18 @@ async def settle(
         tombstone,
         when=when,
         update=_note,
+        skip=(
+            (lambda row: _unchanged(row) or skip(row))
+            if expected_sha256 is not None and skip is not None
+            else _unchanged
+            if expected_sha256 is not None
+            else skip
+        ),
+        guard_sha256=expected_sha256,
         ch=ch,
         namespace=namespace,
-        skip=skip,
         strong=True,
-        beside={memory_id: {"status": "active"} for memory_id in activate},
+        beside={memory_id: keep for memory_id in activate},
         exact=True,
         whole=True,
     )
@@ -486,7 +588,8 @@ async def namespace_write_row(
     namespace has no row)."""
     ch = ch or _default_client()
     row = await ch.query_one(
-        "SELECT conflict_threshold, duplicate_threshold, default_conflict_policy "
+        "SELECT conflict_threshold, duplicate_threshold, default_conflict_policy, "
+        "captured_conflict_policy, captured_conflict_confidence "
         "FROM loom.namespaces FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
         params={"org": org, "ns": namespace},

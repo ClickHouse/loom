@@ -374,14 +374,17 @@ def failing_tiers(
     """The entry's failing tiers from their health records: tier, kind, failing_since, the
     failed passes in a row, the fix, and for a tier with a watermark how many commits
     that watermark trails the fetched tip by: `ingest_lag` (the block's own count) for the
-    parser tier, the published count for a compiler tier; -1 unknown."""
+    parser tier, the published count for a compiler tier; -1 unknown. A tier switched off
+    on Lite is left out (`switched_off_tiers`)."""
+    from server.code.app.index.tier_health import switched_off_tiers
     from server.code.app.index_status import published_clone_head, published_lags
     from server.code.domain.index import tier_health
 
     tip = published_clone_head(state, cfg.git_branch) if cfg else ""
+    off = switched_off_tiers()
     out: list[dict[str, Any]] = []
     for tier, health in tier_health.from_state(state).items():
-        if not health.failing:
+        if not health.failing or tier in off:
             continue
         row: dict[str, Any] = {
             "tier": tier,
@@ -922,7 +925,6 @@ def record_code_shunt(
     decision: str,
     count: int,
     tokens_saved: int,
-    namespace: str,
     reason: str = "",
 ) -> None:
     """Add to `loom.code.shunt` (attrs decision=hit|pass, reason = the pass reason from
@@ -947,7 +949,6 @@ def record_code_shunt(
         attrs = {
             "decision": decision if decision in ("hit", "pass") else "other",
             "reason": (reason or "")[:32],  # closed set: SHUNT_PASS_REASONS | unattributed | ''
-            "loom.namespace": (namespace or "-")[:64],
         }
         _SHUNT_COUNTER.add(max(1, int(count)), attributes=attrs)
         if tokens_saved > 0:
@@ -964,7 +965,7 @@ def reset_shunt_counters_for_tests() -> None:
 _OUTCOME_COUNTER: Any = None
 
 
-def record_code_outcome(*, action: str, reason: str, namespace: str) -> None:
+def record_code_outcome(*, action: str, reason: str) -> None:
     """Add to `loom.code.outcome` (attrs action = the retrieval outcome, reason = the
     fell_back_grep / ignored reason from OUTCOME_REASONS or ''). The table row stays the
     durable counter. Never raises."""
@@ -983,7 +984,6 @@ def record_code_outcome(*, action: str, reason: str, namespace: str) -> None:
             attributes={
                 "action": (action or "")[:32],
                 "reason": (reason or "")[:32],  # closed set: OUTCOME_REASONS | ''
-                "loom.namespace": (namespace or "-")[:64],
             },
         )
     except Exception:  # noqa: BLE001 — metrics never fail an op
@@ -995,13 +995,11 @@ _ASK_CACHE_COUNTERS: dict[str, Any] = {}
 
 def cache_outcome_label(cache: str) -> str:
     """The bounded label of a code.ask cache outcome: `reused_from:<ns>`
-    counts as `reused` (the namespace rides its own attribute)."""
+    counts as `reused`."""
     return "reused" if (cache or "").startswith("reused_from:") else (cache or "miss")[:16]
 
 
-def record_code_ask_cache(
-    *, cache: str, namespace: str, saved_ms: int = 0, saved_usd: float = 0.0
-) -> None:
+def record_code_ask_cache(*, cache: str, saved_ms: int = 0, saved_usd: float = 0.0) -> None:
     """Add to `loom.code.ask_cache` (attr outcome = hit | miss | stale | guarded |
     key_mismatch | negative | reused | bypassed) and, on a served entry, to
     `loom.code.ask_cache_saved_ms` / `loom.code.ask_cache_saved_usd`: the stored synthesis
@@ -1026,10 +1024,7 @@ def record_code_ask_cache(
                 description="synthesis cost a served code.ask cache entry saved",
                 unit="USD",
             )
-        attrs = {
-            "outcome": cache_outcome_label(cache),
-            "loom.namespace": (namespace or "-")[:64],
-        }
+        attrs = {"outcome": cache_outcome_label(cache)}
         _ASK_CACHE_COUNTERS["outcome"].add(1, attributes=attrs)
         if saved_ms > 0:
             _ASK_CACHE_COUNTERS["ms"].add(int(saved_ms), attributes=attrs)

@@ -663,3 +663,121 @@ def test_the_banner_names_ask_ais_model_as_the_server_holds_it(
     assert (held.assistant_model, held.local_llm_base_url) == ("qwen3:4b", "http://h:1/v1")
     rows = None
     assert lite._held_assistant(start, "http://127.0.0.1:7781") is start
+
+
+def _restored(tmp_path: Path) -> Path:
+    """A data directory as a Lite start leaves it, with the engine's metadata/."""
+    data = tmp_path / "lite"
+    (data / "metadata").mkdir(parents=True)
+    return data
+
+
+def _restore_cleanup(
+    monkeypatch: pytest.MonkeyPatch, data: Path, *, apply: bool = False, codes: tuple[int, ...] = ()
+) -> tuple[list[tuple[list[str], dict[str, str]]], int]:
+    """Run `loom lite --restore-cleanup` on `data` with each child it runs recorded and
+    exiting with the next of `codes` (0 past them); the children and the exit code."""
+    ran: list[tuple[list[str], dict[str, str]]] = []
+    exits = iter(codes)
+
+    def run(argv: list[str], *, env: dict[str, str], check: bool) -> Any:
+        ran.append((argv, env))
+        return subprocess.CompletedProcess(argv, next(exits, 0))
+
+    def no_start(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the restore cleanup starts no server, extractor or model fetch")
+
+    monkeypatch.setattr(lite.subprocess, "run", run)
+    monkeypatch.setattr(lite.subprocess, "Popen", no_start)
+    monkeypatch.setattr(lite, "_fetch_model", no_start)
+    for name in ("LOOM_JWT_SECRET", "LOOM_ENV_FILE", "LOOM_CHDB_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LOOM_EMBEDDING_MODEL", "fake-ngram-1024")
+    args = argparse.Namespace(
+        port=7781, path=str(data), open=False, restore_cleanup=True, apply=apply
+    )
+    return ran, lite.restore_cleanup(args)
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_the_restore_cleanup_migrates_then_cleans_under_lites_settings_and_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, apply: bool
+) -> None:
+    data = _restored(tmp_path)
+    key = lite.secret(data)
+    ran, code = _restore_cleanup(monkeypatch, data, apply=apply)
+    assert code == 0
+    assert [argv[-2:] if argv[-1].startswith("--") else argv[-1:] for argv, _ in ran] == [
+        ["migrate"],
+        ["restore-cleanup", "--apply" if apply else "--dry-run"],
+    ]
+    for argv, env in ran:
+        assert argv[:3] == [lite.sys.executable, "-m", "server.cli"]
+        assert env["LOOM_STORAGE"] == "chdb" and env["LOOM_CHDB_PATH"] == str(data)
+        assert env["LOOM_ENV_FILE"] == str(data / lite.SETTINGS_FILE)
+        assert env["LOOM_JWT_SECRET"] == key
+
+
+def test_the_restore_cleanup_stops_at_the_first_failing_step(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = _restored(tmp_path)
+    lite.secret(data)
+    ran, code = _restore_cleanup(monkeypatch, data, apply=True, codes=(1,))
+    assert code == 1 and [argv[-1] for argv, _ in ran] == ["migrate"]
+    ran, code = _restore_cleanup(monkeypatch, data, apply=True, codes=(0, 2))
+    assert code == 2 and len(ran) == 2
+
+
+def test_the_restore_cleanup_refuses_a_held_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _restored(tmp_path)
+    lite.secret(data)
+    other = lite._lock(data)
+    try:
+        ran, code = _restore_cleanup(monkeypatch, data)
+    finally:
+        os.close(other)
+    assert (ran, code) == ([], 1)
+    assert f"another loom lite holds {data}" in capsys.readouterr().err
+    # A server its killed supervisor left serving holds it too.
+    monkeypatch.setattr(lite, "_already_running", lambda d: "http://127.0.0.1:7781")
+    ran, code = _restore_cleanup(monkeypatch, data)
+    assert (ran, code) == ([], 1)
+
+
+def test_the_restore_cleanup_refuses_a_directory_without_its_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = _restored(tmp_path)
+    ran, code = _restore_cleanup(monkeypatch, data)
+    assert (ran, code) == ([], 2)
+    assert "has no loom.key" in capsys.readouterr().err
+    assert not (data / lite.SECRET_FILE).exists()  # no new key that opens nothing
+
+
+@pytest.mark.parametrize("made", [False, True])
+def test_the_restore_cleanup_refuses_a_directory_lite_never_started_on(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    made: bool,
+) -> None:
+    # A wrong --path, even one holding a key, would get a new empty store.
+    data = tmp_path / "lite"
+    if made:
+        data.mkdir()
+        lite.secret(data)
+    ran, code = _restore_cleanup(monkeypatch, data)
+    assert (ran, code) == ([], 2)
+    assert "is not a Loom Lite data directory" in capsys.readouterr().err
+
+
+def test_apply_without_the_restore_cleanup_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from server.cli import app
+
+    monkeypatch.setattr(lite, "run", lambda args: 0)
+    assert app.main(["lite", "--path", str(tmp_path / "lite"), "--apply"]) == 2

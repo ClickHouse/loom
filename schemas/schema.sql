@@ -16,7 +16,7 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 228 tables + 5 views + 21 materialized views.
+-- Counts: 228 tables + 6 views + 21 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
@@ -2131,12 +2131,25 @@ CREATE TABLE IF NOT EXISTS loom.erasure_requests
     `purge` Bool DEFAULT false,
     `actor` String DEFAULT '',
     `census` String DEFAULT '',
-    `mirror_marked` Bool DEFAULT false
+    `mirror_marked` Bool DEFAULT false,
+    PROJECTION by_scope
+    (
+        SELECT
+            org,
+            scope_type,
+            scope_value,
+            id
+        ORDER BY
+            org,
+            scope_type,
+            scope_value,
+            id
+    )
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY id
 TTL requested_at + toIntervalDay(90)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.erasure_reversals
 CREATE TABLE IF NOT EXISTS loom.erasure_reversals
@@ -2854,6 +2867,8 @@ CREATE TABLE IF NOT EXISTS loom.memory
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `capture_origin` LowCardinality(String) DEFAULT '',
+    `capture_sha256` String DEFAULT '',
     INDEX type_skip memory_type TYPE set(8) GRANULARITY 4,
     INDEX pinned_skip pinned TYPE set(2) GRANULARITY 4,
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -3184,6 +3199,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `content_excerpt_cased` String MATERIALIZED arrayStringConcat(arrayDistinct(arrayMap(w -> lower(w), arrayFilter(w -> (substring(w, 2) != lower(substring(w, 2))), extractAll(content_excerpt, '\\b[A-Za-z]{4,}\\b')))), ' ') CODEC(ZSTD(3)),
+    `content_excerpt_plain` String MATERIALIZED arrayStringConcat(arrayDistinct(arrayMap(w -> lower(w), arrayFilter(w -> (substring(w, 2) = lower(substring(w, 2))), extractAll(content_excerpt, '\\b[A-Za-z]{4,}\\b')))), ' ') CODEC(ZSTD(3)),
     INDEX entities_skip entities TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX conflict_checked_at_skip conflict_checked_at TYPE minmax GRANULARITY 4,
     INDEX tags_skip tags TYPE bloom_filter(0.01) GRANULARITY 4,
@@ -3195,7 +3212,9 @@ CREATE TABLE IF NOT EXISTS loom.memory_embeddings
     INDEX idx_valid_to_minmax valid_to TYPE minmax GRANULARITY 8,
     INDEX idx_invalid_at_minmax invalid_at TYPE minmax GRANULARITY 8,
     INDEX version_minmax version TYPE minmax GRANULARITY 1,
-    INDEX embedding_dim_minmax embedding_dim TYPE minmax GRANULARITY 1
+    INDEX embedding_dim_minmax embedding_dim TYPE minmax GRANULARITY 1,
+    INDEX content_excerpt_cased_text content_excerpt_cased TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000,
+    INDEX content_excerpt_plain_text content_excerpt_plain TYPE text(tokenizer = splitByNonAlpha) GRANULARITY 100000000
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(created_at)
@@ -3577,11 +3596,20 @@ CREATE TABLE IF NOT EXISTS loom.memory_usage_totals
     `used_count` Int64,
     `harm_count` Int64,
     `last_recalled_at` SimpleAggregateFunction(max, DateTime),
-    `bumped_at` SimpleAggregateFunction(max, DateTime)
+    `bumped_at` SimpleAggregateFunction(max, DateTime),
+    PROJECTION by_bumped
+    (
+        SELECT
+            org,
+            namespace,
+            memory_id,
+            bumped_at
+        ORDER BY bumped_at
+    )
 )
 ENGINE = SummingMergeTree
 ORDER BY (org, namespace, memory_id)
-SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS allow_dimensions_outside_sorting_key = 1, index_granularity = 8192, non_replicated_deduplication_window = 1000, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.memory_vector_state
 CREATE TABLE IF NOT EXISTS loom.memory_vector_state
@@ -3692,6 +3720,8 @@ CREATE TABLE IF NOT EXISTS loom.memory_versions
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `capture_origin` LowCardinality(String) DEFAULT '',
+    `capture_sha256` String DEFAULT '',
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_key_bloom_idx memory_key TYPE bloom_filter(0.01) GRANULARITY 4,
     PROJECTION by_key
@@ -4044,7 +4074,9 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `reminder_inbox` String DEFAULT '',
     `retention_changed_at` DateTime64(3) DEFAULT 0,
     `retention_lowered_at` DateTime64(3) DEFAULT 0,
-    `retention_lengthened_at` DateTime64(3) DEFAULT 0
+    `retention_lengthened_at` DateTime64(3) DEFAULT 0,
+    `captured_conflict_policy` LowCardinality(String) DEFAULT 'manual_review',
+    `captured_conflict_confidence` Float64 DEFAULT 0.98
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -4928,11 +4960,22 @@ CREATE TABLE IF NOT EXISTS loom.sql_access
     `org` String,
     `namespace` String,
     `granted` Bool,
-    `updated_at` DateTime64(3) DEFAULT now64(3)
+    `updated_at` DateTime64(3) DEFAULT now64(3),
+    PROJECTION by_namespace
+    (
+        SELECT
+            org,
+            namespace,
+            user_name
+        ORDER BY
+            org,
+            namespace,
+            user_name
+    )
 )
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (user_name, org, namespace)
-SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.sso_links
 CREATE TABLE IF NOT EXISTS loom.sso_links
@@ -4945,11 +4988,22 @@ CREATE TABLE IF NOT EXISTS loom.sso_links
     `linked_at` DateTime64(3, 'UTC'),
     `version` UInt64,
     `hosted_domain` String DEFAULT '',
-    `issuer` String DEFAULT ''
+    `issuer` String DEFAULT '',
+    PROJECTION by_namespace
+    (
+        SELECT
+            org,
+            namespace,
+            email
+        ORDER BY
+            org,
+            namespace,
+            email
+    )
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (email, org, namespace)
-SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.stewardship_events
 CREATE TABLE IF NOT EXISTS loom.stewardship_events
@@ -5281,7 +5335,7 @@ TTL minute + toIntervalDay(400)
 SETTINGS allow_dimensions_outside_sorting_key = 1, ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- ======================================================================
--- Views (5)
+-- Views (6)
 -- ======================================================================
 
 -- loom.sql_v1_agent_events
@@ -5843,6 +5897,84 @@ FROM
     )) AND (NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$'))
 )
 WHERE status != 'rejected';
+
+-- loom.sql_v1_runs
+CREATE VIEW IF NOT EXISTS loom.sql_v1_runs
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `run_id` String,
+    `agent` LowCardinality(String),
+    `user_id` String,
+    `session_id` String,
+    `status` Enum8('active' = 1, 'completed' = 2, 'failed' = 3, 'cancelled' = 4),
+    `started_at` DateTime64(3),
+    `completed_at` Nullable(DateTime64(3)),
+    `grade` LowCardinality(String),
+    `graded_at` Nullable(DateTime64(3)),
+    `memories_reported` UInt64
+)
+DEFINER = loom SQL SECURITY DEFINER
+AS WITH
+    scope AS
+    (
+        SELECT
+            org,
+            namespace
+        FROM loom.sql_access
+        FINAL
+        WHERE (user_name = currentUser()) AND granted
+    ),
+    restricted AS
+    (
+        SELECT
+            org,
+            namespace
+        FROM loom.namespaces
+        FINAL
+        WHERE classification = 'restricted'
+        UNION ALL
+        SELECT
+            org,
+            namespace
+        FROM loom.code_repos
+        FINAL
+        WHERE classification = 'restricted'
+    )
+SELECT
+    org,
+    namespace,
+    run_id,
+    agent,
+    user_id,
+    session_id,
+    status,
+    started_at,
+    completed_at,
+    grade,
+    graded_at,
+    length(memories_used) AS memories_reported
+FROM loom.agent_runs
+FINAL
+WHERE (((org, namespace) IN (
+    SELECT
+        org,
+        namespace
+    FROM scope
+)) OR (org IN (
+    SELECT org
+    FROM scope
+    WHERE namespace = '*'
+)) OR ((
+    SELECT count()
+    FROM scope
+    WHERE org = '*'
+) > 0)) AND ((org, namespace) NOT IN (
+    SELECT
+        org,
+        namespace
+    FROM restricted
+)) AND (NOT match(namespace, '^(acl|crs)-[0-9a-f]{24}$'));
 
 -- loom.sql_v1_usage_daily
 CREATE VIEW IF NOT EXISTS loom.sql_v1_usage_daily
@@ -6990,7 +7122,9 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.memory_versions_mv TO loom.memory_ve
     `expire_reason` String,
     `retention_days` UInt16,
     `org_retention_days` UInt16,
-    `warm_days` UInt16
+    `warm_days` UInt16,
+    `capture_origin` LowCardinality(String),
+    `capture_sha256` String
 )
 AS SELECT
     org,
@@ -7057,7 +7191,9 @@ AS SELECT
     expire_reason,
     retention_days,
     org_retention_days,
-    warm_days
+    warm_days,
+    capture_origin,
+    capture_sha256
 FROM loom.memory;
 
 -- loom.session_brief_revisions_mv

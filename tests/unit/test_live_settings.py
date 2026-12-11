@@ -3,9 +3,11 @@
 A read at module or class level, in a default argument, in `__init__`, in a cached
 function or in a function that assigns a module global keeps the value it saw
 first. A field named by a string (the worker registry builds its specs once, at
-start) is read where the test cannot follow. A field passed as the fallback of a
-calibration (`embedder_calibration.effective_*`) is replaced by the calibrated
-value whenever there is one. A field with any of these is not LIVE.
+start) is read where the test cannot follow, except as the argument of
+`settings_overrides.row`, which reads the field's row when it is called. A field
+passed as the fallback of a calibration (`embedder_calibration.effective_*`) is
+replaced by the calibrated value whenever there is one. A field with any of these
+is not LIVE.
 
 The LIVE set is pinned in tests/unit/snapshots/live_settings.json, so making a
 setting live, or no longer live, is a reviewed change:
@@ -57,6 +59,15 @@ def _calibrated(node: ast.AST) -> bool:
     return name in CALIBRATED
 
 
+def _row_lookup(node: ast.AST) -> ast.Constant | None:
+    """The string `settings_overrides.row("<field>")` names: the call reads the field's
+    value and source when it runs, so the read is where the call is."""
+    if not (isinstance(node, ast.Call) and ast.unparse(node.func) == "settings_overrides.row"):
+        return None
+    named = node.args[0] if len(node.args) == 1 and not node.keywords else None
+    return named if isinstance(named, ast.Constant) else None
+
+
 def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str]]:
     """(field, line, where) for every `x.<field>` and every string naming a field;
     `where` is "call" for a read in a plain function body."""
@@ -79,6 +90,10 @@ def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str
                 continue
             if _calibrated(child):
                 visit_expr(child, "a calibration fallback")
+                continue
+            if (named := _row_lookup(child)) is not None:
+                if named.value in fields:
+                    out.append((str(named.value), named.lineno, where))
                 continue
             note(child, where)
             visit(child, where)
@@ -157,8 +172,14 @@ def h():
     _client = Client(settings.h)
 def i():
     return effective_noise_floor(settings.i)
+def j():
+    return settings_overrides.row("j")["source"], other.row("k")
+ROW = settings_overrides.row("l")
+@functools.cache
+def m():
+    return settings_overrides.row("m")
 """
-    seen = {(f, w) for f, _, w in _reads(ast.parse(src), frozenset("abcdefghi"))}
+    seen = {(f, w) for f, _, w in _reads(ast.parse(src), frozenset("abcdefghijklm"))}
     assert seen == {
         ("a", "module level"),
         ("b", "class level"),
@@ -169,4 +190,8 @@ def i():
         ("g", "a string"),
         ("h", "a function that assigns a global"),
         ("i", "a calibration fallback"),
+        ("j", "call"),
+        ("k", "a string"),
+        ("l", "module level"),
+        ("m", "a cached function"),
     }

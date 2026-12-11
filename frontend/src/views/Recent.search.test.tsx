@@ -403,6 +403,46 @@ describe("Recent search with one key written by two sessions", () => {
     expect(screen.getAllByTestId("search-score")).toHaveLength(1);
   });
 
+  // Fails when the Memories list shows a disputed definition only inside "Why this result".
+  it("shows the chip on a ranked row's meta line", async () => {
+    feed(written("one"));
+    const use_guidance = {
+      next_step: "clarify_dispute",
+      reasons: ["dispute_unresolved"],
+      dispute: "unresolved",
+      definition_dispute: {
+        state: "suspected",
+        names: ["active user"],
+        applies_to: {},
+        others: [
+          {
+            memory_key: "definition/active-user-finance",
+            memory_id: "m-2",
+            content_sha256: "b".repeat(64),
+            actor: "human:dana@example.com",
+            term: "Active User",
+            applies_to: {},
+            body: "Signed in during the last 90 days.",
+          },
+        ],
+        incomplete: false,
+      },
+    };
+    vi.mocked(searchMemory).mockResolvedValue({
+      results: [ranked("one", { use_guidance })],
+      embedding_model: "fake",
+    } as never);
+    await search();
+    const card = (await screen.findByText("note of session one")).closest("[data-memory-key]") as HTMLElement;
+    expect(await within(card).findByText("Disputed")).toBeInTheDocument();
+    expect(within(card).getByTestId("search-score")).toBeInTheDocument();
+    // The row holds the badge alone: the other definitions are behind "Why this result".
+    expect(within(card).queryByRole("button", { name: /^Other definitions/ })).toBeNull();
+    await userEvent.click(within(card).getByRole("button", { name: "Why this result" }));
+    const why = await screen.findByTestId("search-why");
+    expect(within(why).getByRole("button", { name: "Other definitions (1)" })).toBeInTheDocument();
+  });
+
   it("keeps a ranked row visible but gives it no guidance or score when its revision is not the hit's", async () => {
     const oldVersion = "1800000000000000000";
     const newVersion = "1800000000000000002";

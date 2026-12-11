@@ -356,6 +356,108 @@ async def test_under_postgres_a_published_head_an_older_build_purged_is_dropped(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["get_many_by_uris", "revision_heads"])
+async def test_under_postgres_an_own_write_read_rereads_only_live_sources_with_no_head(
+    monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """Read without sequential consistency, a live source with no head may be a row
+    since erased or taken back: with `own_write` it is read again with sequential
+    consistency, in the statement that confirms a published head ClickHouse lacks. A
+    head-backed source and a deleted one with no head are not read again."""
+    from server.core import ch as ch_module
+    from server.core import pg
+    from server.knowledge.store import documents, pg_documents
+
+    deleted = datetime(2026, 5, 2, tzinfo=UTC)
+    rows = {
+        "a": {**_doc_row(), "source_uri": "a", "version": 2},
+        "b": {**_doc_row(), "source_uri": "b", "version": 2},
+        "c": {**_doc_row(), "source_uri": "c", "version": 2, "superseded_at": deleted},
+    }
+
+    async def _heads(
+        org: str, namespace: str, uris: list[str], *, columns: tuple[str, ...]
+    ) -> dict[str, Any]:
+        return {
+            "a": pg_documents.Head(rows["a"], owed=False),
+            "d": pg_documents.Head({**_doc_row(), "source_uri": "d", "version": 3}, owed=False),
+        }
+
+    async def _head_revisions(
+        org: str, namespace: str, held: dict[str, int]
+    ) -> dict[str, pg_documents.HeadRevision]:
+        return {"a": pg_documents.HeadRevision(2, 1, False, 0)}
+
+    class _CH(StubCH):
+        async def query_all(self, sql, params=None):
+            sequential = ch_module.sequential_reads_active()
+            self.query_all_calls.append((sql, {**(params or {}), "sequential": sequential}))
+            return [
+                {
+                    **row,
+                    "revision": 1,
+                    "text_bytes": 3,
+                    "deleted": row["superseded_at"] is not None,
+                }
+                for uri, row in rows.items()
+                if uri in params["uris"]
+            ]
+
+    async def _drop(org: str, namespace: str, uri: str, version: int) -> None:
+        pass
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_documents, "heads", _heads)
+    monkeypatch.setattr(pg_documents, "head_revisions", _head_revisions)
+    monkeypatch.setattr(pg_documents, "drop_unbacked", _drop)
+    reader = getattr(documents, read)
+    uris = ["a", "b", "c", "d"]
+
+    ch = _CH()
+    await reader("o", "n", uris, own_write=True, ch=ch)
+    assert [(p["uris"], p["sequential"]) for _, p in ch.query_all_calls] == [
+        (uris, False),
+        (["d", "b"] if read == "get_many_by_uris" else ["b"], True),
+    ]
+
+    # Without the flag, or inside a sequential scope, b is not read again.
+    for flag, scope in ((False, False), (True, True)):
+        ch = _CH()
+        if scope:
+            with ch_module.sequential_reads():
+                await reader("o", "n", uris, own_write=flag, ch=ch)
+        else:
+            await reader("o", "n", uris, own_write=flag, ch=ch)
+        reread = [p["uris"] for _, p in ch.query_all_calls[1:]]
+        assert reread == ([["d"]] if read == "get_many_by_uris" else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read", ["get_many_by_uris", "revision_heads"])
+@pytest.mark.parametrize("own_write", [False, True])
+async def test_under_clickhouse_own_write_makes_the_one_statement_sequential(
+    monkeypatch: pytest.MonkeyPatch, read: str, own_write: bool
+) -> None:
+    """Under the ClickHouse authority `own_write` runs the read's one statement with
+    sequential consistency, and the scope ends with the read."""
+    from server.core import ch as ch_module
+    from server.core import pg
+    from server.knowledge.store import documents
+
+    class _CH(StubCH):
+        async def query_all(self, sql, params=None):
+            sequential = ch_module.sequential_reads_active()
+            self.query_all_calls.append((sql, {**(params or {}), "sequential": sequential}))
+            return []
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    ch = _CH()
+    await getattr(documents, read)("o", "n", ["a", "b"], own_write=own_write, ch=ch)
+    assert [p["sequential"] for _, p in ch.query_all_calls] == [own_write]
+    assert not ch_module.sequential_reads_active()
+
+
+@pytest.mark.asyncio
 async def test_under_postgres_a_publish_whose_delivery_could_not_be_cleared_is_pending(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -585,3 +687,111 @@ async def test_under_postgres_an_address_check_reads_heads_without_their_rows(
     assert (("kb://head", "") in known) is owed
     assert all("h.row" not in sql for sql in statements)
     assert all("content" not in sql for sql, _ in ch.query_all_calls)
+
+
+@pytest.fixture
+def tally(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The ClickHouse authority with a documents limit, the org's tally at 1 (usage clamps
+    at zero, so a -1 shows only above it), and a head read that answers `heads` in order."""
+    from server.core import org_quota, pg
+    from server.knowledge.store import documents
+
+    org_quota.reset()
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    org_quota.set_limit("o", org_quota.DOCUMENTS, 5)
+    org_quota.record("o", org_quota.DOCUMENTS, 1)
+    state: dict[str, Any] = {"heads": [], "reads": 0}
+
+    async def head(*args: Any, **kwargs: Any) -> DocumentRow | None:
+        state["reads"] += 1
+        answer = state["heads"].pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(documents, "get_one", head)
+    yield state
+    org_quota.reset()
+
+
+def _head(version: int, *, deleted: bool = False) -> DocumentRow:
+    fields = {**_doc_row(), "org": "o", "version": version}
+    if deleted:
+        fields["superseded_at"] = datetime(2026, 5, 2)
+    return DocumentRow.model_validate(fields)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("head", "counted"), [(4, True), (5, False), (None, False)])
+async def test_head_is_counted_compares_the_heads_version(
+    tally: dict[str, Any], head: int | None, counted: bool
+) -> None:
+    from server.knowledge.store import documents
+
+    tally["heads"] = [_head(head) if head is not None else None]
+    assert await documents.head_is_counted("o", "ns", "u", 4) is counted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("postgres", [True, False])
+async def test_head_is_counted_reads_nothing_without_a_tally_to_correct(
+    tally: dict[str, Any], monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """Under the Postgres authority drop_version counts the head off; with no limit the
+    tally counts nothing."""
+    from server.core import org_quota, pg
+    from server.knowledge.store import documents
+
+    if postgres:
+        monkeypatch.setattr(pg, "enabled", lambda: True)
+    else:
+        org_quota.clear_limit("o", org_quota.DOCUMENTS)
+    assert await documents.head_is_counted("o", "ns", "u", 4) is False
+    assert tally["reads"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("head", "usage"),
+    [
+        (None, 0),
+        (_head(3, deleted=True), 0),  # the row the deleted version went over
+        (_head(5), 1),  # a write landed over it: the take's +1 counts that source
+        (_head(5, deleted=True), 1),  # a delete over it counted itself off
+    ],
+)
+async def test_count_off_counts_a_source_off_only_when_nothing_else_did(
+    tally: dict[str, Any], head: DocumentRow | None, usage: int
+) -> None:
+    from server.core import org_quota
+    from server.knowledge.store import documents
+
+    tally["heads"] = [head]
+    await documents.count_off("o", "ns", "u", 4)
+    assert org_quota.usage("o", org_quota.DOCUMENTS) == usage
+
+
+@pytest.mark.asyncio
+async def test_a_head_read_that_fails_counts_nothing_and_raises_nothing(
+    tally: dict[str, Any],
+) -> None:
+    from server.core import org_quota
+    from server.knowledge.store import documents
+
+    tally["heads"] = [TimeoutError("read timed out"), TimeoutError("read timed out")]
+    assert await documents.head_is_counted("o", "ns", "u", 4) is False
+    await documents.count_off("o", "ns", "u", 4)
+    assert org_quota.usage("o", org_quota.DOCUMENTS) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_of_the_head_read_still_propagates(tally: dict[str, Any]) -> None:
+    import asyncio
+
+    from server.knowledge.store import documents
+
+    tally["heads"] = [asyncio.CancelledError(), asyncio.CancelledError()]
+    with pytest.raises(asyncio.CancelledError):
+        await documents.head_is_counted("o", "ns", "u", 4)
+    with pytest.raises(asyncio.CancelledError):
+        await documents.count_off("o", "ns", "u", 4)

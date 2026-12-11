@@ -473,6 +473,17 @@ A delegated token is admitted by the person's grant, so that is the grant that m
   person administers it and the token's claim reaches admin there, and on a restricted
   name the token also holds an admin grant of its own and a claim naming it.
 
+### Captured credentials
+
+`service_accounts.create` with `capture_origin` (`claude-code` or `codex`; the **Credential
+type** of the dashboard's **New token** form) mints a service-account token whose
+writes are stamped as that integration's captures, for the namespace's
+[captured conflict policy](../features/memory/conflicts-and-refusal.md#the-conflict-resolver).
+It names one namespace with the `writer` role, the caller administers that namespace, the
+server requires sign-in, and a captured token cannot issue another; a token it delegates
+carries no origin. A token whose `capture_origin` claim names another integration, or that
+is not a service account's, is refused.
+
 ### Personal-agent reader identity
 
 `POST /v1/me/personal_tokens.create` accepts the same token options as

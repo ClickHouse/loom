@@ -145,11 +145,8 @@ def _plan(state: _State, now: int) -> _Walk | None:
 async def run_worker(
     worker: str, tables: Sequence[str], sweeps: Sequence[Sweep], *, database: bool = False
 ) -> SweepRun:
-    """One pass of a retention worker: the statistics read, then its sweeps. Idle under
-    the ClickHouse authority, and once a pass deleted nothing and left no sweep behind."""
-    if not pg.enabled():
-        pass_context.mark_idle()
-        return SweepRun()
+    """One pass of a retention worker: the statistics read, then its sweeps. Idle once a
+    pass deleted nothing and left no sweep behind."""
     until = budget_end(worker)
     with record_pass(worker) as rec:
         await read_stats(worker, tables, database=database)

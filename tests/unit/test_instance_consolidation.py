@@ -2290,7 +2290,7 @@ def test_an_original_changed_since_the_dry_run_stops_the_apply(
     monkeypatch.setattr(blacklist_guard, "_cache", [_cached("t", "z+q", "regex")])
     monkeypatch.setattr(blacklist_guard, "REGEX_WORK_BUDGET", 10)
 
-    async def changed(*_: Any) -> Any:
+    async def changed(*_: Any, **__: Any) -> Any:
         raise BundleError("original ab12: its bytes are not the manifest's")
 
     accepted: list[Any] = []
@@ -2454,6 +2454,7 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
     from server.auth import grant_claims, self_signup
     from server.cli import instance_import as imp
     from server.core import grant_cache
+    from server.core.retention_stamps import EPOCH
     from server.identity.store import namespaces as repo
 
     written: list[dict[str, Any]] = []
@@ -2521,6 +2522,12 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
             "created_at": AT,
             "updated_at": now,
             "tags": [],
+            # No retention of its own: nothing changed it.
+            "retention_days": 0,
+            "warm_days": 0,
+            "retention_changed_at": EPOCH,
+            "retention_lowered_at": EPOCH,
+            "retention_lengthened_at": EPOCH,
             **more,
         }
 
@@ -3647,5 +3654,10 @@ def test_a_landed_row_names_its_verifier_and_locker_as_the_plan_maps_them() -> N
         ("process:consolidation", "", ("process:consolidation", "")),  # a pipeline's own
         ("a note", "human:alice", ("a note", "human:alice-legacy")),  # no subject named
     ):
-        row = imp._row(run, d, _head("notes", "k", verified_by=verified, locked_by=locked))
+        row = imp._row(
+            run,
+            d,
+            _head("notes", "k", verified_by=verified, locked_by=locked, capture_origin="codex"),
+        )
         assert (row.verified_by, row.locked_by) == want, verified
+        assert "capture_origin" not in row.model_dump()

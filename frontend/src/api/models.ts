@@ -89,3 +89,5 @@ export const resetModelConfiguration = (expected_version: string) =>
   post<ModelSaveResult>("/v1/admin/models/reset", { expected_version });
 export const retryModelConfiguration = (config_id: string) =>
   post<ModelSaveResult>("/v1/admin/models/retry", { config_id });
+export const discardModelConfiguration = (config_id: string) =>
+  post<ModelSaveResult>("/v1/admin/models/discard", { config_id });

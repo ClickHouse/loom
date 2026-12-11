@@ -1282,6 +1282,7 @@ async def _dashboard_signed_in(
     identity: Identity, pending: dict[str, Any], *, verified_email: str = "", upstream: str = ""
 ) -> Response:
     """Deliver a short-lived token at `/me`, which never redirects to another origin."""
+    from server.auth.login import roles_at_issue
     from server.auth.revocation import subjects_revoked
 
     subject, org, namespaces, roles = identity
@@ -1289,7 +1290,9 @@ async def _dashboard_signed_in(
         subject, pending, upstream, org=org, verified_email=verified_email
     ):
         return refused
-    issued_at = int(time.time())  # before the read: a revocation after it postdates the token
+    # The identity was resolved before any issue time: its org_admin is read again after
+    # one, as the revocations are, so a removal either read misses postdates the token.
+    roles, issued_at = await roles_at_issue(subject, org, roles)
     try:
         revoked = await subjects_revoked([subject], issued_at=issued_at)
     except Exception as e:  # noqa: BLE001 — unchecked, nobody is signed in: the user retries
@@ -1349,20 +1352,26 @@ async def issue_tokens(
     snapshot, and a failed read raises so the caller puts the credential back.
     `generation` is the refresh token's place in its session's rotations."""
     from server.auth.device import DEVICE_CLIENT_ID
+    from server.auth.login import roles_at_issue
     from server.auth.revocation import subjects_revoked
 
     if await scim.refuses_subject(
         grant["subject"], org=grant["org"], verified_email=grant.get("verified_email", "")
     ):
         raise _invalid_grant("this person cannot sign in under the cell's provisioning policy")
-    issued_at = int(time.time())  # before the read: a revocation after it postdates the tokens
+    # Before the reads: a revocation after them postdates the tokens. The grant's roles were
+    # read by an earlier request (an authorize, a device sign-in, the last refresh), so
+    # org_admin is read again here. A failed read raises, as a failed revocation read does.
+    roles, issued_at = await roles_at_issue(
+        grant["subject"], grant["org"], list(grant["roles"]), read_must_answer=True
+    )
     if await subjects_revoked([grant["subject"]], issued_at=since):
         raise _invalid_grant("this account's tokens are revoked")
     access = mint_token(
         subject=grant["subject"],
         org=grant["org"],
         namespaces=list(grant["namespaces"]),
-        roles=list(grant["roles"]),
+        roles=roles,
         ttl_seconds=settings.oauth_access_token_ttl_seconds,
         is_service_account=False,
         session_id=grant["family"] or None,
@@ -1388,7 +1397,7 @@ async def issue_tokens(
             "subject": grant["subject"],
             "org": grant["org"],
             "namespaces": list(grant["namespaces"]),
-            "roles": list(grant["roles"]),
+            "roles": roles,
             "exp": issued_at + _REFRESH_TTL,
             "family": grant["family"],
             "generation": generation,
@@ -1721,10 +1730,10 @@ async def _revoke_upstream(grant: Grant | Device) -> None:
 
 
 # A first issue's provisioning decision may take its whole budget and still leave
-# _ISSUE_READS_S for the issue's own reads and writes (subjects_revoked, the grant row,
-# the key swap). A refresh or a first issue runs for at most _REFRESH_DEADLINE_S, a
-# failed one's put-back for _PUT_BACK_S more, each with one undo (claims.UNDO_S): 55 s,
-# inside the SDK's 60-second wait and _ABANDONED_S.
+# _ISSUE_READS_S for the issue's own reads and writes (an org admin's row,
+# subjects_revoked, the grant row, the key swap). A refresh or a first issue runs for at
+# most _REFRESH_DEADLINE_S, a failed one's put-back for _PUT_BACK_S more, each with one
+# undo (claims.UNDO_S): 55 s, inside the SDK's 60-second wait and _ABANDONED_S.
 # not a setting: _REFRESH_DEADLINE_S is derived from it and must stay inside the SDK's wait
 _ISSUE_READS_S = 5.0
 _REFRESH_DEADLINE_S = scim_people.SCIM_DECISION_S + _ISSUE_READS_S
@@ -1796,7 +1805,8 @@ async def _refresh_session(grant: Grant, refresh_token: str) -> dict[str, Any]:
         raise _invalid_grant("single sign-on is off here; sign in again")
     # The grant is a sign-in snapshot; each refresh re-checks the account
     # is still active and re-derives its roles, so neither a released
-    # account nor a removed host rides a rolling 30-day chain.
+    # account nor a removed host rides a rolling 30-day chain (org_admin:
+    # `issue_tokens`).
     roles = await refreshed_roles(grant["subject"], grant["org"], list(grant["roles"]))
     if roles is None:
         await end_session(grant, "account no longer active")

@@ -1,6 +1,5 @@
 """org_directory_sync — a cell's copy of its orgs' rows in the router's org directory
-(docs/architecture/cells.md, "The org directory"). With LOOM_CELL unset a pass does
-nothing.
+(docs/architecture/cells.md, "The org directory"). Runs only on a cell (LOOM_CELL).
 
 A pass reads the directory's feed of this cell's orgs past the seq it applied and, a page
 at a time, writes each listed org's directory row into loom.orgs, with its loom.tenancy row
@@ -89,9 +88,6 @@ async def _carry(row: dict[str, Any]) -> None:
 
 async def run_pass() -> int:
     """Rows applied."""
-    if not settings.cell:
-        pass_context.mark_idle()
-        return 0
     set_query_tag(f"worker.{WORKER}")
     with record_pass(WORKER) as rec:
         applied = await sync(settings.cell)

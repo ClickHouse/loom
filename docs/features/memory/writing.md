@@ -463,9 +463,28 @@ proposal names stay out of the fact graph, and accepting it does not add them: s
 again once it is established. A key that already holds a fact answers 409
 `KEY_HOLDS_FACT`. `memory.proposals` lists proposals with the graded runs that relied on
 each. A run in the proposal's namespace counts toward its trial when it names the key in
-`run.complete(memories_used=…)` and is graded with `run.grade`. Pass thresholds mark a
+`run.complete(memories_used=…)`, is graded with `run.grade`, and started at or after the
+proposal's current text was first written. Pass thresholds mark a
 proposal ready for review. With `proposal_policy.mode="auto"`, `reject_after_fails` can
 reject a proposal; automatic acceptance is refused. See [runs](../runs.md).
+
+The counts follow the text. A proposal's floor is the time its current text was first
+written in its present unbroken run of versions, read from the stored content hash of the
+key's history: `graded_passes`, `graded_fails` and `last_graded_at` are of the graded runs
+that started at or after it, and `graded_set_aside` counts the ones that started before
+it, which are neither a pass nor a fail. Proposing the key again with other text moves the
+floor to that write, and so does text that returns: a key that held A, then B, then A
+counts from the second A. A version that keeps the text (a pin, a tag, a lock) moves
+nothing, and a key that never held other text has no floor, so every graded run that named
+it counts. A version's write time holds whole seconds, and a run that started in the
+floor's second counts. When several pending proposals share a key, the latest floor among
+them decides for the key. The policy's rejection reads the same counts: a rewritten
+proposal is not rejected for the failed runs of the text it replaced. A grade whose keys
+hold more pending proposals than `LOOM_MEMORY_PROPOSALS_SCAN_CAP` judges only the keys
+whose pending proposal it read, and leaves the others to a later grade. A history that
+cannot be read fails the listing and rejects nothing. A server a release behind counts
+every graded run that named the key and answers no `graded_set_aside`; a client tells the
+two apart by that field.
 
 A copy rule's run writes proposals too: each memory the rule newly selects is stored in the
 rule's namespace as a `proposed` copy whose `actor` is the rule's owner and whose
@@ -550,8 +569,9 @@ does not know.
 | `sensitive`          | Marked sensitive              | `sensitivity` is `high`                                        | blocks `accept`  |
 | `checks_required`    | Required checks not satisfied | `checks.required` is set and `checks.state` is not `satisfied` | blocks `accept`  |
 | `policy_unmet`       | Evidence thresholds not met   | graded runs exist and `ready` is empty                         | none             |
-| `untested`           | No graded run relied on it    | no graded pass or fail                                         | none             |
+| `untested`           | No graded run relied on it    | no graded pass or fail of the current text                     | none             |
 | `stale`              | Waiting 14 days, never used   | first proposed 14 days ago or more, and `used_count` is 0      | none             |
+| `proposal_changed`   | Earlier runs set aside        | `graded_set_aside` is above 0                                  | none             |
 | `source_unavailable` | Source cannot be read         | `source.state` is `unavailable`                                | none             |
 | `same_text_pending`  | Same text also proposed       | another key's pending proposal holds the same text             | none             |
 
@@ -627,7 +647,8 @@ proposal's key opens its review, and `&key=<key>` in the address, the key percen
 opens the pending proposal under that key. The review shows the key, for a copy the
 namespace it came from with the copy rule and revision that proposed it, the source its
 writer stated and whether it can still be read, the proposer, the
-agent, when the fact was first proposed, its graded runs and the advice above the complete
+agent, when the fact was first proposed, its graded runs, which are the runs that started
+after this text was written, with the number of earlier runs set aside, and the advice above the complete
 text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
 and a rejection can carry a reason. A rejection cannot be undone: the fact has to be
 proposed again.
@@ -837,7 +858,7 @@ deploy_window
   proposed        2027-01-12 09:00:00.000 (3d ago)
   source          run <run id> (readable); class extracted
   same text       also proposed under deploy_day
-  graded runs     2 pass, 0 fail
+  graded runs     2 pass, 0 fail (runs that started after this text was written)
   advice          accept
     Meets the evidence thresholds
     Same text also proposed
@@ -878,7 +899,12 @@ each pending proposal under the key whole, with the `content_sha256` that
 proposal with no trace prints `not recorded` in place of the kind and the state. Under
 the source, for a proposal whose `same_text_total` is above 0, it prints the
 `same_text_keys` (`same text       also proposed under <key>, <key>`), then the total in
-brackets (`(7 keys)`) when the server counted more keys than it listed. Above
+brackets (`(7 keys)`) when the server counted more keys than it listed. The graded
+line says which runs it counts: `(runs that started after this text was written)` for
+an answer that carries `graded_set_aside`, followed, when that is above 0, by the line
+`set aside       <n> graded runs that started before this text` (`1 graded run` for
+one); for an answer without the field it says
+`(runs that relied on this key, not on this exact text)`. Above
 the hash it prints the `advice` with the `title` of each entry of `advice_reasons`, and the
 `checks`: the suite, its revision, the state, the cases by outcome, and `required` where
 the suite is required. Under the advice it prints the citations of a proposal that has a
@@ -897,7 +923,7 @@ standup_time
   proposer        human:alice@example.com
   proposed        2027-01-15 07:30:00.000 (4h ago)
   source          conversation (unavailable); class extracted
-  graded runs     2 pass, 0 fail
+  graded runs     2 pass, 0 fail (runs that started after this text was written)
   advice          -
     Meets the evidence thresholds
     A conflict is recorded
@@ -1037,7 +1063,11 @@ undecided keys by code. Against a server that requires a token it leaves out the
 written with no token and prints which case it left out. It counts calls and undecided
 keys: it does not measure a reviewer's time or whether a decision was right.
 `tests/unit/test_proposal_triage_fixture.py` fails when a `code` of the table above has
-no case. [Proposal triage on the labelled set](../../benchmarks/proposal-triage-set.md)
+no case. The set also checks, with a scripted model, four cases of a recommendation that
+follows its inputs: an opinion is withheld once the proposal's text or the namespace's
+guide changes, an unchanged proposal costs no second model call, and a reader who cannot
+read a proposal's stated source is served only that it is unavailable.
+[Proposal triage on the labelled set](../../benchmarks/proposal-triage-set.md)
 holds the figures of a run.
 
 The same run checks the listings it decides from. Every advice reason of every
@@ -1054,8 +1084,9 @@ does not run under the Postgres memory authority; the run prints it as not run.
 ## Facts that need a second look
 
 `curator.status` tells a namespace admin what waits for a person: how many proposals are
-pending and how long the oldest has waited, the accepted facts with a harm report or a
-failed graded run (`flagged`), the served facts whose linked code or source document
+pending and how long the oldest has waited, the accepted facts with an open report that
+they are incorrect or outdated, a harm report or a failed graded run (`flagged`), the
+served facts whose linked code or source document
 changed (`stale`), and [what to pin and what to unpin](#what-to-pin-and-what-to-unpin).
 The `stale` list includes a fact whose
 [cited document](../../architecture/curator.md#a-cited-document) holds another title or
@@ -1069,11 +1100,29 @@ the write is refused with 409 `PRECONDITION_FAILED` when the fact changed after 
 report. A high-sensitivity fact is listed with no write, because a report cites no hash
 of one.
 
+A fact somebody reported with
+[`knowledge.reports.submit`](../../architecture/knowledge-reports.md#filing-a-report) as
+`incorrect` or `outdated` leads the `flagged` list as `problem_reported` while a report
+on it is open, with its open reports as the count and the newest one's id as `ref`. The
+fact listed is the accepted row the report names: its agent, user, session and key.
+`flagged.reports` holds the namespace's open reports of each kind, when the oldest was
+filed, and the reported documents the namespace holds, each with its address, its count
+and its newest report's id. A document has no write to run: open its report and correct
+the document at its source. `not_listed` counts the reported items the answer does not
+list, such as a report on a deleted fact or on a mirrored copy. Reports that could not be
+read answer `unavailable: "unreadable"` with every count 0, which is not a count of none,
+and the command prints `reports: not computed (unreadable)`. Resolving or dismissing a
+report takes its fact or document off the list
+([the `flagged` section](../../architecture/curator.md#flagged)).
+
 ```console
 $ loom curator status --namespace support
 proposals: 3 pending, oldest 12 days; 5 filed and 2 decided in the last 7 days
-flagged: 1
+flagged: 2
+  Reported incorrect or outdated (2): returns-policy (report 7f3c2a9e5b1d4c60)  fix with memory.update_by_id
   Reported harmful (4): refund-window  fix with memory.update_by_id
+  Reported document (1): handbook/returns.md (report 2b8e6d1f0a4c7359)
+reports: 2 incorrect, 1 outdated, 4 missing knowledge; oldest 12 days
 stale: 0
 primer: guide 120 of 200 tokens; 3 pinned, 620 of 500 tokens; over budget
 pin: 1
@@ -1120,6 +1169,42 @@ revision. An opinion on a proposal edited since, or given under an earlier revis
 the guide, is withheld: `curator.status` lists the proposal under `opinions.withheld`
 with the reason, `proposal_changed` or `evidence_changed`, and no verdict, and counts
 it in `proposals.opinion_withheld`. The next pass asks about it again.
+
+A namespace admin asks for opinions on chosen proposals without waiting for the next
+pass, at most 20 a request. `loom curator opinions` names the proposals by key, and in
+the dashboard the **Proposals** tab's **Get opinions…** takes the selected rows and a
+review's **Get an opinion** the proposal under review. Each shows the plan first: the
+proposals the model would be asked about, the ones passed over with why, and the
+estimated cost. Nothing is sent to a model before `--apply` or **Ask the model**, and a
+sent request cannot be withdrawn.
+
+```console
+$ loom curator opinions --namespace support deploy-window refund-window payroll-note
+would ask the model about 2 proposals:
+  deploy-window  019a0000-0000-7000-8000-000000000001
+  refund-window  019a0000-0000-7000-8000-000000000002
+passed over 1:
+  payroll-note: Marked or read as sensitive
+estimated cost: $0.0028 for 2 calls
+starts at the curator's next check, within 5 minutes; a sent request cannot be withdrawn
+dry run: nothing was sent; re-run with --apply to send it
+```
+
+The curator's worker serves the request at its next check. `loom curator status` prints
+the namespace's newest request on one line, and the **Proposals** tab shows its state
+until it ends ([a request for opinions](../../architecture/curator.md#a-request-for-opinions)):
+
+| State          | What it means                                                                                                                           |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `queued`       | The request is filed and no worker took it yet.                                                                                         |
+| `running`      | A worker took it and asks the model about each proposal.                                                                                |
+| `done`         | The worker closed it. Fewer opinions than proposals means the model work stopped early; it says why.                                    |
+| `expired`      | No worker took it within 20 minutes, and none will. Ask again.                                                                          |
+| `abandoned`    | Its worker stopped or its model work failed before it finished, and it stored no opinion. Ask again.                                    |
+| `mode_changed` | The namespace left `assist` mode before a worker took the request or between two of its calls. Opinions are asked for in `assist` mode. |
+
+A request that expires or is abandoned twice points at the curator's worker, which an
+administrator of the deployment checks. A namespace holds one open request at a time.
 
 In this mode the curator sends content of this namespace to the deployment's model
 provider: the namespace's guide, the text of each pending proposal of its shared scope

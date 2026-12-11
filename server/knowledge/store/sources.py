@@ -935,6 +935,50 @@ async def read_states_of(
     }
 
 
+class GapSource(NamedTuple):
+    """An active assigned source and the seconds between its last two verified turns."""
+
+    org: str
+    namespace: str
+    name: str
+    gap_seconds: int
+
+
+async def sources_with_gap_above(
+    bound: int, *, limit: int, ch: _CHClient | None = None
+) -> tuple[int, list[GapSource]]:
+    """How many active sources assigned to a worker subject, of every org, hold a gap
+    between their last two verified turns (`verified_gap_s` of the sync state) above
+    `bound` seconds, and `limit` of them in the order of org, namespace and name. One
+    statement: the registry's active assignments select their state rows by the state
+    table's sorting key `(org, namespace, state_key)`, so what it reads follows the
+    assigned sources and not the rows the state table holds. A source whose state holds
+    no gap is left out."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT org, namespace, substring(state_key, {start:UInt64}) AS source_name, "
+        "JSONExtractUInt(detail, 'verified_gap_s') AS gap, count() OVER () AS found "
+        f"FROM {STATE_TABLE} FINAL "
+        "WHERE (org, namespace, state_key) IN ("
+        "SELECT org, namespace, concat({prefix:String}, name) "
+        f"FROM {TABLE} FINAL "
+        f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "AND worker_subject != '') "
+        "AND JSONExtractUInt(detail, 'verified_gap_s') > {bound:UInt64} "
+        "ORDER BY org, namespace, state_key LIMIT {limit:UInt64}",
+        params={
+            "prefix": STATE_KEY_PREFIX,
+            "start": len(STATE_KEY_PREFIX) + 1,
+            "bound": bound,
+            "limit": limit,
+        },
+    )
+    found = int(rows[0]["found"]) if rows else 0
+    return found, [
+        GapSource(str(r["org"]), str(r["namespace"]), str(r["source_name"]), int(r["gap"]))
+        for r in rows
+    ]
+
+
 # The org's sources shown to every reader of their namespace (`domain.served`) whose last
 # turn failed, newest failure first, each row with how many there are. The state of a
 # removed source stays, so the registry's active row is joined in; a mirror's own state
@@ -1039,7 +1083,8 @@ async def source_documents(
     the table's key does not cover."""
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri, title, "
-        "JSONExtractString(metadata, 'source_revision') AS source_revision, ingested_at "
+        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
+        "JSONExtractString(metadata, 'source_document_id') AS document_id, ingested_at "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND has(tags, {tag:String}) "
         "AND actor = {actor:String} AND superseded_at IS NULL "
@@ -1075,6 +1120,47 @@ async def copies_at(
         },
     )
     return {str(r["source_uri"]): bool(r["named"]) for r in rows}
+
+
+async def copies_named(
+    org: str,
+    namespace: str,
+    uris: list[str],
+    *,
+    tag: str = "",
+    prefix: str = "",
+    ch: _CHClient | None = None,
+) -> dict[str, tuple[str, str]]:
+    """{address: (title, the host's document id)} of the live documents the sync wrote
+    at `uris` that are one source's own: under `tag` for a source whose documents carry
+    its tag (`domain.home`), inside the key range `prefix` for an assigned source
+    (`assigned_prefix`). The id is '' for a copy whose metadata names none. Points of
+    the documents' sorting key inside `(org, namespace)`; no document's text is read."""
+    if not uris:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, title, "
+        "JSONExtractString(metadata, 'source_document_id') AS document_id "
+        "FROM loom.documents FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_uri IN {uris:Array(String)} AND startsWith(source_uri, {prefix:String}) "
+        "AND ({tag:String} = '' OR has(tags, {tag:String})) "
+        "AND actor = {actor:String} AND superseded_at IS NULL "
+        "LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "uris": sorted(set(uris)),
+            "prefix": prefix,
+            "tag": tag,
+            "actor": SYNC_WORKER_ACTOR,
+            "limit": len(set(uris)),
+        },
+    )
+    return {
+        str(r["source_uri"]): (str(r.get("title") or ""), str(r.get("document_id") or ""))
+        for r in rows
+    }
 
 
 # A reference definition whose destination is a picture's bytes, as a native
@@ -1461,6 +1547,7 @@ __all__ = [
     "AssignedRow",
     "DOCUMENTS_LIMIT",
     "DirectoryRow",
+    "GapSource",
     "REVISIONS_PAGE",
     "SUBJECT_SOURCES_MAX",
     "SubjectSource",
@@ -1496,6 +1583,7 @@ __all__ = [
     "source_documents",
     "source_revisions",
     "sources_in",
+    "sources_with_gap_above",
     "trust_made",
     "worker_history_exists",
     "worker_history_owners",

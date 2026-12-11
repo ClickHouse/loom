@@ -7,6 +7,9 @@ revision, and a fresh run is served the published definition and passes on other
     python knowledge_factory.py run --result kf-result.json
     python knowledge_factory.py cleanup --result kf-result.json --accept-org-cache-loss
 
+`run --case NAME` runs another case than this loop: `run --help` lists each case with
+its stages, and docs/guides/knowledge-factory-cases.md describes them.
+
 The reporter, the curator, the reviewer and the grader are scripted and no call is
 answered by a model: a pass shows that Loom keeps its contract, not that an agent reasons
 well. The inputs, the result document and the limits are in
@@ -19,6 +22,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import importlib.util
 import json
 import os
 import re
@@ -28,6 +32,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -73,6 +78,11 @@ MARKER = "kf-example-run:"
 # The check a run records once the server accepted `role`'s registration: `cleanup`
 # reads from it which namespaces the run made.
 REGISTERED = "{role}_namespace_registered_with_the_marker"
+# A collection a run creates is named from the run's own id and the fixture's name for
+# it, so no name is the operator's and none is used twice. The check is recorded once
+# the reviewer lists the collection it created: `cleanup` reads from it which exist.
+COLLECTION = "col-kf-{run_id}-{name}"
+CREATED = "{name}_collection_created_with_the_marker"
 RUN_HEADER = "X-Loom-Run-Id"
 # The read behind the revision a run stage prints, and the one behind a copy.
 SERVED_READ = "run.reliance: the newest version the run was served"
@@ -159,6 +169,21 @@ NEEDS: dict[str, list[str]] = {
     "erasure.list": ["limit"],
 }
 
+# The ops every case sends for preflight, the registration and `cleanup`.
+SHARED_NEEDS: dict[str, list[str]] = {
+    op: NEEDS[op]
+    for op in (
+        "namespace.get",
+        "grants.list",
+        "namespace.list_mine",
+        "namespace.register",
+        "memory.definitions.list",
+        "erasure.request",
+        "erasure.status",
+        "erasure.list",
+    )
+}
+
 STAGES = (
     "preflight",
     "setup",
@@ -172,31 +197,105 @@ STAGES = (
 )
 
 
-def _entry(kind: str, exercised: bool, gates: bool = True, **more: Any) -> dict[str, Any]:
-    return {"kind": kind, "exercised": exercised, "gates_qualified": gates, **more}
+@dataclass(frozen=True)
+class Case:
+    """One case `run --case` takes: what it does in one line, its stages in run order,
+    the file beside the entry that holds its stages, '' when the entry does, and the
+    flags `run` takes with this case alone, each with its line of help."""
+
+    line: str
+    stages: tuple[str, ...]
+    module: str = ""
+    flags: tuple[tuple[str, str], ...] = ()
 
 
-# What this version exercises: the one source for the result's `coverage` and for
-# `qualified`. An entry is switched to exercised by the change that adds its calls and
-# checks, never at run time.
-COVERAGE: dict[str, dict[str, Any]] = {
-    "run_1": _entry("stage", True),
-    "report": _entry("stage", True),
-    "investigation": _entry("stage", True),
-    "review": _entry("stage", True),
-    "publication": _entry("stage", True),
-    "run_2": _entry("stage", True),
-    "evidence": _entry("stage", True),
-    "control_question": _entry("criterion", True),
-    "curation_pass": _entry("criterion", False, needs="curation_pass"),
-    "revision_receipts": _entry("criterion", True),
-    "repeated_report": _entry("criterion", True),
-    "interrupted_pass_retry": _entry("criterion", False, needs="curation_pass"),
-    "stale_source_refusal": _entry("criterion", False, needs="curation_pass"),
-    "duplicate_publication_guard": _entry("criterion", False, needs="curation_pass"),
-    "real_agent_run": _entry("criterion", False, gates=False, needs="agent_runner"),
-    "mcp_path": _entry("criterion", False, gates=False, needs="mcp_client"),
+DEFAULT_CASE = "correction"
+CASES: dict[str, Case] = {
+    DEFAULT_CASE: Case("a correction through report, review and publication", STAGES),
+    "two-source": Case(
+        "a report that needs two collections, with a third outside the reply's audience",
+        ("preflight", "setup", "report_run", "wider_reply"),
+        "knowledge_factory_two_source.py",
+        (
+            (
+                "--source-unavailable",
+                "create the named collection empty, as a source that did not deliver",
+            ),
+        ),
+    ),
 }
+LOOP = f"--case {DEFAULT_CASE}"
+TWO_SOURCE = "--case two-source"
+
+
+def _entry(kind: str, by: str = "", gates: bool = True, needs: str = "") -> dict[str, Any]:
+    """A coverage entry: `by` is the flag that runs its checks, or `needs` the word for
+    what is not built."""
+    return {"kind": kind, "gates_qualified": gates, **({"by": by} if by else {"needs": needs})}
+
+
+# What the example can exercise: the one source for the result's `coverage` and for
+# `qualified`. An entry reads exercised in a run whose selection includes the flag it
+# names, and otherwise names that flag, or the word for what is not built. An entry
+# gains a flag in the change that adds its calls and checks. Only entries of the
+# default loop gate.
+COVERAGE: dict[str, dict[str, Any]] = {
+    "run_1": _entry("stage", LOOP),
+    "report": _entry("stage", LOOP),
+    "investigation": _entry("stage", LOOP),
+    "review": _entry("stage", LOOP),
+    "publication": _entry("stage", LOOP),
+    "run_2": _entry("stage", LOOP),
+    "evidence": _entry("stage", LOOP),
+    "control_question": _entry("criterion", LOOP),
+    "curation_pass": _entry("criterion", needs="curation_pass"),
+    "revision_receipts": _entry("criterion", LOOP),
+    "repeated_report": _entry("criterion", LOOP),
+    "interrupted_pass_retry": _entry("criterion", needs="curation_pass"),
+    "stale_source_refusal": _entry("criterion", needs="curation_pass"),
+    "duplicate_publication_guard": _entry("criterion", needs="curation_pass"),
+    "real_agent_run": _entry("criterion", gates=False, needs="agent_runner"),
+    "mcp_path": _entry("criterion", gates=False, needs="mcp_client"),
+    "two_source_report": _entry("criterion", TWO_SOURCE, gates=False),
+    "skills": _entry("extension", gates=False, needs="skill_stage"),
+    "stewardship": _entry("extension", gates=False, needs="stewardship_stage"),
+    "source_schema_check": _entry("extension", gates=False, needs="registered_database_source"),
+    "required_suite": _entry("extension", gates=False, needs="required_suite_stage"),
+    "audience": _entry("extension", TWO_SOURCE, gates=False),
+    "disputes": _entry("extension", gates=False, needs="dispute_case"),
+    "use_guidance": _entry("extension", gates=False, needs="use_guidance_stage"),
+}
+
+
+def coverage(case: str, stages: list[str]) -> dict[str, dict[str, Any]]:
+    """The result's `coverage` for a run of `case` with the opt-in `stages`: an entry
+    reads exercised when the selection includes its flag, and otherwise carries
+    `needs`, its flag or the word for what is not built."""
+    selection = {f"--case {case}", *(f"--stage {name}" for name in stages)}
+    out: dict[str, dict[str, Any]] = {}
+    for name, entry in COVERAGE.items():
+        exercised = entry.get("by") in selection
+        out[name] = {"kind": entry["kind"], "exercised": exercised}
+        out[name]["gates_qualified"] = entry["gates_qualified"]
+        if not exercised:
+            out[name]["needs"] = entry.get("by") or entry["needs"]
+    return out
+
+
+def sibling(file_name: str) -> ModuleType:
+    """The module `file_name` beside the entry, loaded by path: the command runs as a
+    script, so no import path is edited. It is loaded once and stays in `sys.modules`."""
+    path = Path(__file__).resolve().parent / file_name
+    held = sys.modules.get(path.stem)
+    if held is not None and getattr(held, "__file__", "") == str(path):
+        return held
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(file_name)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 class Stop(Exception):
@@ -312,10 +411,19 @@ def unset(args: argparse.Namespace, names: tuple[str, ...]) -> list[dict[str, st
     return out
 
 
-def load_fixture() -> tuple[dict[str, Any], list[dict[str, str]]]:
-    """The fixture files by name, and a miss for each that is absent or malformed."""
+def load_fixture(module: ModuleType | None = None) -> tuple[dict[str, Any], list[dict[str, str]]]:
+    """The fixture files by name, and a miss for each that is absent or malformed. For
+    a case with a `module`: what its `load_case` returns, under the case file's name,
+    or one miss with the loader's message. The default case's files are then not read."""
     data: dict[str, Any] = {}
     misses = []
+    if module is not None:
+        name = module.FIXTURE_FILES[0]
+        try:
+            data[name] = module.load_case(module.CASE_FOLDER)
+        except module.CaseError as error:
+            misses.append(miss("fixture", name, str(error)))
+        return data, misses
     for name in FIXTURE_FILES:
         try:
             text = (FIXTURE / name).read_text()
@@ -445,7 +553,9 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
     return {
         "mode": MODE,
         "status": "running",
-        "qualified": False,
+        "qualified": False if args.case == DEFAULT_CASE else None,
+        "case": args.case,
+        "stages_selected": [],
         "run": {
             "id": run_id,
             "marker": MARKER + run_id,
@@ -455,19 +565,22 @@ def new_result(args: argparse.Namespace, run_id: str) -> dict[str, Any]:
             "reporter_namespace": args.reporter_namespace,
             "subjects": {},
         },
-        "stages": [{"stage": name, "status": "not_run"} for name in STAGES],
+        "stages": [{"stage": name, "status": "not_run"} for name in CASES[args.case].stages],
         "runs": {},
         "links": [],
         "observations": {},
-        "coverage": {name: dict(entry) for name, entry in COVERAGE.items()},
+        "coverage": coverage(args.case, []),
         "checks": [],
         "ids": {},
         "cleanup": "not_run",
     }
 
 
-def qualified(result: dict[str, Any]) -> bool:
-    """True when the run passed and every gating coverage entry is exercised."""
+def qualified(result: dict[str, Any]) -> bool | None:
+    """True when the run passed and every gating coverage entry is exercised. None for
+    a run of another case than the default loop, whose entries alone gate."""
+    if result["case"] != DEFAULT_CASE:
+        return None
     gating = [entry for entry in result["coverage"].values() if entry["gates_qualified"]]
     return result["status"] == "passed" and all(entry["exercised"] for entry in gating)
 
@@ -539,16 +652,46 @@ def is_found(got: dict[str, Any]) -> bool:
     return bool(got.get("found"))
 
 
+async def collections(
+    read: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Every collection a caller lists, by name: `read` sends one `collection.list`
+    with the fields given, and the list is paged to its end. A cursor that comes back
+    a second time ends the read."""
+    found: dict[str, Any] = {}
+    cursors: set[str] = set()
+    fields: dict[str, Any] = {}
+    while True:
+        got = await read(fields)
+        found.update({entry["namespace"]: entry for entry in got.get("collections") or []})
+        cursor = got.get("next_cursor")
+        if not cursor or cursor in cursors:
+            return found
+        cursors.add(cursor)
+        fields = {"cursor": cursor}
+
+
 class Factory:
     """One run: the three clients, the result document and what a later stage needs
-    from an earlier one."""
+    from an earlier one. A case's module takes what it needs from the run it is given:
+    it imports neither the entry nor another module."""
+
+    Stop = Stop
+    Answer = Answer
 
     def __init__(
-        self, args: argparse.Namespace, fixture: dict[str, Any], misses: list[dict[str, str]]
+        self,
+        args: argparse.Namespace,
+        fixture: dict[str, Any],
+        misses: list[dict[str, str]],
+        module: ModuleType | None = None,
     ) -> None:
         self.args = args
         self.fixture = fixture
         self.fixture_misses = misses
+        # The module of a case whose stages are not the entry's, and what the run probes.
+        self.module = module
+        self.needs = NEEDS if module is None else {**SHARED_NEEDS, **module.NEEDS}
         self.run_id = secrets.token_hex(4)
         self.result = new_result(args, self.run_id)
         self.team, self.own = args.team_namespace, args.reporter_namespace
@@ -581,7 +724,7 @@ class Factory:
         name = stage or self.stage
         return next(entry for entry in self.result["stages"] if entry["stage"] == name)
 
-    async def send(self, role: str, op: str, *, label_run: str = "", **fields: Any) -> Answer:
+    async def send(self, role: str, op: str, /, *, label_run: str = "", **fields: Any) -> Answer:
         """One request as `role`, with the client's identity under the fields given.
         `label_run` labels a read with a run without filtering it."""
         agent = self.agents[role]
@@ -609,7 +752,7 @@ class Factory:
             raise Stop(status, f"{what}: {answer.text}", answer.request_id)
         return answer.data
 
-    async def call(self, role: str, op: str, **fields: Any) -> dict[str, Any]:
+    async def call(self, role: str, op: str, /, **fields: Any) -> dict[str, Any]:
         """`send`, for a call that must succeed."""
         return self.accepted(await self.send(role, op, **fields), f"{op} as {role}")
 
@@ -619,7 +762,7 @@ class Factory:
         """`poll` within the visibility wait, and say so when the wait is spent."""
         value, waited, seen = await poll(read, done, VISIBILITY_READS, VISIBILITY_POLL_S)
         if not seen:
-            say(f"  {self.stage}: a read did not show the expected write within {waited} ms")
+            say(f"  {self.stage}: a call did not show the expected write within {waited} ms")
         return value, waited, seen
 
     async def shown(self, read: Callable[[], Awaitable[Any]], done: Callable[[Any], bool]) -> Any:
@@ -627,6 +770,10 @@ class Factory:
         when the wait is spent, which the check that follows then fails on."""
         value, _, _ = await self.until(read, done)
         return value
+
+    def say(self, line: str) -> None:
+        """One line of what the stage that runs found, on standard error."""
+        say("  " + line)
 
     def check(self, name: str, passed: bool, detail: str = "", request_id: str = "") -> bool:
         self.result["checks"].append(
@@ -659,6 +806,16 @@ class Factory:
         return self.check(name, stale, answer.text, answer.request_id)
 
     # ---- reads several stages share ------------------------------------------------
+
+    def collection(self, name: str) -> tuple[str, str]:
+        """The name of the collection this run creates for the fixture's `name`, and
+        the check that records its creation."""
+        check = CREATED.format(name=name.replace("-", "_"))
+        return COLLECTION.format(run_id=self.run_id, name=name), check
+
+    async def collection_list(self, role: str) -> dict[str, Any]:
+        """Every collection `role` lists, by name."""
+        return await collections(lambda fields: self.call(role, "collection.list", **fields))
 
     async def definition(self, role: str) -> dict[str, Any]:
         """The namespace-wide definition row, as `role` reads it by key."""
@@ -830,7 +987,7 @@ class Factory:
         out: dict[tuple[str, str], dict[str, str]] = {}
         for role, agent in self.agents.items():
             try:
-                probe = await agent.probe(ops=list(NEEDS), fields=NEEDS)
+                probe = await agent.probe(ops=list(self.needs), fields=self.needs)
                 # The answer `probe` fetched, which carries the token's claims.
                 self.claims[role] = (await agent.capabilities()).claims
             except LoomError as error:
@@ -1618,7 +1775,7 @@ class Factory:
     async def run(self) -> None:
         """Run the stages in order; a stage that fails stops the run."""
         try:
-            for name in STAGES:
+            for name in CASES[self.args.case].stages:
                 entry = self.entry(name)
                 self.stage = name
                 await self.run_stage(name, entry)
@@ -1634,8 +1791,13 @@ class Factory:
                 await agent.close()
 
     async def run_stage(self, name: str, entry: dict[str, Any]) -> None:
+        """Run the entry's own stage for `preflight` and for every stage of the default
+        case, and otherwise the coroutine of that name in the case's module."""
         try:
-            await getattr(self, name)()
+            if self.module is None or name == STAGES[0]:
+                await getattr(self, name)()
+            else:
+                await getattr(self.module, name)(self)
         except Stop as stop:
             entry.update(status=stop.status, detail=stop.detail)
             if stop.request_id:
@@ -1649,10 +1811,37 @@ class Factory:
         say(f"{name}: {entry['status']}" + (f" ({entry['detail']})" if "detail" in entry else ""))
 
 
+def flag_name(flag: str) -> str:
+    """The name the parsed command line holds a flag's value under."""
+    return flag[2:].replace("-", "_")
+
+
+def flag_miss(args: argparse.Namespace, module: ModuleType, case: dict[str, Any]) -> str:
+    """The usage error for a flag of the run's case whose value the case's fixture does
+    not take, '' when there is none. The module words it from the fixture's names and
+    never from the word typed, which may be a token."""
+    for flag, _ in CASES[args.case].flags:
+        typed = getattr(args, flag_name(flag))
+        refused = module.flag_miss(flag, typed, case) if typed else ""
+        if refused:
+            return f"{flag}: {refused}"
+    return ""
+
+
 async def run(args: argparse.Namespace) -> int:
     say("This run checks Loom's contract with scripted roles; it does not measure an agent.")
-    fixture, misses = load_fixture()
-    factory = Factory(args, fixture, misses)
+    # A module is loaded only when its case is chosen.
+    file_name = CASES[args.case].module
+    module = sibling(file_name) if file_name else None
+    fixture, misses = load_fixture(module)
+    if module is not None and not misses:
+        # A flag of the case takes values the fixture names, so it is checked once the
+        # fixture loaded and before a client is built or a file is written.
+        refused = flag_miss(args, module, fixture[module.FIXTURE_FILES[0]])
+        if refused:
+            say(f"{Path(__file__).name} run: error: {refused}")
+            return 2
+    factory = Factory(args, fixture, misses, module)
     result = factory.result
     try:
         await factory.run()
@@ -1663,9 +1852,12 @@ async def run(args: argparse.Namespace) -> int:
         factory.save()
     print(json.dumps(result, indent=2))
     exercised = sum(1 for entry in result["coverage"].values() if entry["exercised"])
-    total = len(result["coverage"])
-    qualifies = str(result["qualified"]).lower()
-    say(f"{exercised} of {total} coverage entries exercised; qualified: {qualifies}")
+    counted = f"{exercised} of {len(result['coverage'])} coverage entries exercised"
+    if args.case == DEFAULT_CASE:
+        say(f"{counted}; qualified: {str(result['qualified']).lower()}")
+    else:
+        say(counted)
+        say(f"case {args.case}: {result['status']}; qualified is read from a default run")
     return EXIT[result["status"]]
 
 
@@ -1762,19 +1954,89 @@ async def marked(agent: Agent, marker: str) -> bool | None:
     return marker in (got.get("tags") or [])
 
 
+def is_collection(entry: dict[str, Any]) -> bool:
+    """Whether an entry of `erasures` records the delete of a collection."""
+    return entry.get("kind") == "collection"
+
+
+async def gone(agent: Agent, name: str) -> bool:
+    """Whether the list of `agent` stops showing the collection `name` within the
+    visibility wait."""
+
+    async def absent() -> bool:
+        return name not in await collections(lambda fields: agent.call("collection.list", fields))
+
+    _, _, seen = await poll(absent, bool, VISIBILITY_READS, VISIBILITY_POLL_S)
+    return seen
+
+
+async def delete_collection(agent: Agent, path: str, record: dict[str, Any], name: str) -> bool:
+    """Delete the collection `name` once, or settle the delete the file records for it.
+    Returns whether its erasure completed. The entry is written before the request is
+    sent: the erasure runs inside the request, so one that gets no usable answer may
+    have deleted, and the entry keeps every later pass from sending it again. The list
+    then says whether the collection is gone. No token of the example reads the status
+    of a collection's erasure, so an entry never changes once it holds an id. A refusal
+    removes the entry and is raised."""
+    held = (e for e in record["erasures"] if is_collection(e) and e["namespace"] == name)
+    entry = next(held, None)
+    if entry is None:
+        entry = {"namespace": name, "kind": "collection", "erasure_id": ""}
+        entry.update(status=REQUESTED, residue_count=None)
+        record["erasures"].append(entry)
+        write_result(path, record)
+        try:
+            got = await agent.call("collection.delete", {"namespace": name})
+        except LoomError as error:
+            answer = Answer.of(error)
+            if answer.refused:
+                record["erasures"].remove(entry)
+                write_result(path, record)
+                raise
+            say(f"{name}: collection.delete got no usable answer: {answer.text}")
+        else:
+            entry.update(erasure_id=str(got.get("erasure_id") or ""))
+            entry.update(status=str(got.get("erasure_status") or REQUESTED))
+            write_result(path, record)
+    if entry["status"] == REQUESTED and not entry["erasure_id"]:
+        # The delete got no usable answer, in this pass or an earlier one, and is not
+        # sent again either way.
+        if await gone(agent, name):
+            entry["status"] = "not_read"
+            write_result(path, record)
+            say(f"{name}: gone from collection.list; no token of the example reads its erasure")
+        else:
+            again = f"to send the delete again, remove its entry from `erasures` in {path}"
+            say(f"{name}: collection.list still shows it and no delete is sent again; {again}")
+        return False
+    say(f"{name}: collection erasure {entry['erasure_id'] or 'with no id'} {entry['status']}")
+    return bool(entry["status"] == "completed")
+
+
 def remains(erasures: list[dict[str, Any]]) -> list[str]:
     """What an erasure keeps, so a reader does not take the cleanup for a full delete."""
     erased = [entry for entry in erasures if entry["erasure_id"]]
-    if not erased:
+    names = ", ".join(e["namespace"] for e in erased if not is_collection(e))
+    # A collection whose delete got no answer and that the list no longer shows is
+    # deleted too: its name is spent, and the file holds no id of its erasure.
+    deleted = ", ".join(
+        e["namespace"]
+        for e in erasures
+        if is_collection(e) and (e["erasure_id"] or e["status"] == "not_read")
+    )
+    if not erased and not deleted:
         return []
-    names = ", ".join(e["namespace"] for e in erased)
     ids = ", ".join(e["erasure_id"] for e in erased)
-    return [
+    kept = [
         f"the registry rows of {names}: namespace.get still answers found, the names are spent",
         f"the admin grants namespace.register wrote on {names}",
+    ]
+    return [
+        *(kept if names else []),
+        *([f"the names of the deleted collections {deleted}: never used again"] if deleted else []),
         "the namespace the server provisioned for the reviewer's subject, with its grant",
         "the audit rows of the run and of this cleanup",
-        f"the erasure ledger rows {ids}",
+        *([f"the erasure ledger rows {ids}"] if ids else []),
     ]
 
 
@@ -1788,14 +2050,40 @@ def cleanup_misses(args: argparse.Namespace, run: dict[str, Any]) -> list[dict[s
     return out
 
 
+async def collection_states(agent: Agent, record: dict[str, Any]) -> dict[str, bool | None]:
+    """For each collection the run names: whether the reviewer's list shows it with
+    the run's marker in its description, and None when the list does not show it. A
+    collection whose delete the file records reads as marked, and the list is read
+    only when a name has no entry."""
+    run = record["run"]
+    recorded = {entry["namespace"] for entry in record["erasures"] if is_collection(entry)}
+    names = list(run.get("collections") or [])
+    states: dict[str, bool | None] = dict.fromkeys(names, True)
+    if set(names) <= recorded:
+        return states
+    listed = await collections(lambda fields: agent.call("collection.list", fields))
+    for name in set(names) - recorded:
+        shown = listed.get(name)
+        states[name] = shown and run["marker"] in str(shown.get("description") or "")
+    return states
+
+
+def created(record: dict[str, Any], name: str) -> bool:
+    """Whether the run recorded that it created the collection `name`."""
+    fixture_name = name.removeprefix(COLLECTION.format(run_id=record["run"]["id"], name=""))
+    check = CREATED.format(name=fixture_name.replace("-", "_"))
+    return any(c.get("name") == check and c.get("passed") for c in record.get("checks") or [])
+
+
 async def erase_marked(args: argparse.Namespace, record: dict[str, Any]) -> str:
-    """Erase each namespace of the run with the token that holds `admin` there. Returns
-    `completed`, `failed`, or `refused` when a namespace lacks the run's marker. An
-    erasure the file records, asked for or answered, is followed and never asked for
-    again."""
+    """Delete each collection the run created with the reviewer's token, then erase
+    each namespace of the run with the token that holds `admin` there. Returns
+    `completed`, `failed`, or `refused` when a collection or a namespace lacks the
+    run's marker, before any delete or erasure request. An erasure the file records,
+    asked for or answered, is followed and never asked for again."""
     run = record["run"]
     owners = [(REVIEWER, run["team_namespace"]), (REPORTER, run["reporter_namespace"])]
-    recorded = {entry["namespace"] for entry in record["erasures"]}
+    recorded = {entry["namespace"] for entry in record["erasures"] if not is_collection(entry)}
     checked = {check.get("name") for check in record.get("checks") or []}
     outcome = "completed"
     async with contextlib.AsyncExitStack() as stack:
@@ -1814,10 +2102,22 @@ async def erase_marked(args: argparse.Namespace, record: dict[str, Any]) -> str:
                 role: True if name in recorded else await marked(clients[role], run["marker"])
                 for role, name in owners
             }
-            unmarked = ", ".join(name for role, name in owners if states[role] is False)
-            if unmarked:
+            held = await collection_states(clients[REVIEWER], record)
+            lacking = [name for role, name in owners if states[role] is False]
+            lacking += [name for name, state in held.items() if state is False]
+            if lacking:
+                unmarked = ", ".join(lacking)
                 say(f"cleanup: refused: {unmarked} does not carry the marker {run['marker']}")
                 return "refused"
+            for name, state in held.items():
+                if state:
+                    if not await delete_collection(clients[REVIEWER], args.result, record, name):
+                        outcome = "failed"
+                elif created(record, name):
+                    say(f"{name}: absent, though the run created it: not deleted")
+                    outcome = "failed"
+                else:
+                    say(f"{name}: absent, nothing to delete")
             for role, name in owners:
                 if states[role]:
                     requester = run["subjects"][role]
@@ -1838,9 +2138,10 @@ async def erase_marked(args: argparse.Namespace, record: dict[str, Any]) -> str:
 
 
 async def cleanup(args: argparse.Namespace) -> int:
-    """Erase the namespaces this run registered, and only those: each must carry the
-    marker the result file holds. Sends nothing without the operator's consent, to
-    another deployment than the run's, or with a credential the operator did not name."""
+    """Delete the collections this run created and erase the namespaces it registered,
+    and only those: each must carry the marker the result file holds. Sends nothing
+    without the operator's consent, to another deployment than the run's, or with a
+    credential the operator did not name."""
     record = read_result(args.result)
     if record is None:
         say(f"cleanup: refused: {args.result} is not a result file")
@@ -1888,7 +2189,11 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     # `cleanup` acts with the two tokens that hold `admin` on the run's namespaces.
     for command, text, roles in (
         ("run", "run the stages and write the result", ROLES),
-        ("cleanup", "erase the namespaces a run registered", (REVIEWER, REPORTER)),
+        (
+            "cleanup",
+            "delete the collections a run created and erase the namespaces it registered",
+            (REVIEWER, REPORTER),
+        ),
     ):
         sub = commands.add_parser(command, help=text, **strict)
         sub.add_argument("--result", default="", help="the result file of the run; required")
@@ -1899,6 +2204,19 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
             note = f"the {role}'s token; prefer {variable}, an argument shows in the process list"
             sub.add_argument(f"--{role}-api-key", default=os.environ.get(variable, ""), help=note)
     runner = commands.choices["run"]
+    runner.formatter_class = argparse.RawDescriptionHelpFormatter
+    runner.epilog = "cases:\n" + "\n".join(
+        f"  {name}: {case.line}\n    stages: {', '.join(case.stages)}"
+        + "".join(f"\n    {flag} NAME: {text}" for flag, text in case.flags)
+        for name, case in CASES.items()
+    )
+    # No environment variable: a selection left in a shell would change a later run.
+    chosen = f"the case to run, {DEFAULT_CASE} unless given; the cases are listed below"
+    runner.add_argument("--case", default=DEFAULT_CASE, help=chosen)
+    for name, case in CASES.items():
+        for flag, text in case.flags:
+            note = f"with --case {name}: {text}"
+            runner.add_argument(flag, default="", metavar="NAME", help=note)
     runner.add_argument("--org", default=os.environ.get("LOOM_ORG", ""), help="a disposable org")
     for name in ("team", "reporter"):
         variable = f"LOOM_{name.upper()}_NAMESPACE"
@@ -1918,6 +2236,13 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("unrecognized arguments: " + unrecognized(rest))
     if not (args.command and args.result):
         parser.error("a command, run or cleanup, and its --result are required")
+    if args.command == "run" and args.case not in CASES:
+        # The names are the registry's: the word typed may be a token.
+        parser.error("argument --case: not a case; valid: " + ", ".join(CASES))
+    for name, case in CASES.items() if args.command == "run" else ():
+        for flag, _ in case.flags:
+            if getattr(args, flag_name(flag)) and args.case != name:
+                parser.error(f"argument {flag}: taken only with --case {name}")
     return args
 
 

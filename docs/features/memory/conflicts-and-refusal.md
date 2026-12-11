@@ -325,6 +325,19 @@ one call to `LOOM_CONFLICT_RESOLVER_MODEL` (`gpt-6.1-sol`). Per pair:
 
 The judge sees when each note's statement holds and which session it comes from.
 
+A write made with a captured credential (a service-account token issued with
+`capture_origin` `claude-code` or `codex`) is stamped with that origin and the content hash
+it holds for; no request field sets it, a deferred `memory.set_from_messages` keeps the
+origin of the token that queued it, and a later revision by another writer, a restore, an
+import or a copy into another namespace reads as caller-written. The namespace's `captured_conflict_policy` adds to
+the policy above and never holds back what it does. Under `manual_review` (the default) it
+adds nothing. Under `resolver_update` the resolver also retires the older of two captured
+rows of the same agent and user when it judged an update of the same entity and attribute
+at `captured_conflict_confidence` (0.98 by default) or more, where the general policy would
+flag the pair or leave it; the order and [standing](#standing) checks above still apply,
+and an update between two sessions of the anonymous user still changes nothing. Its record
+carries `applied_policy` and both rows' origins.
+
 It also re-checks pairs flagged before it judged them, so a false flag is cleared once (a
 definition's flags excepted: it is never judged, only its dead flags released).
 A pinned row is never touched, a row that changed since it was judged is left to its
@@ -340,6 +353,23 @@ The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists confli
 applies `conflicts.resolve`. Three more tabs appear when they have content: **Learnings**
 ([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved**
 (below) and **Exceptions** (the allowlist). See [the dashboard](../dashboard.md).
+
+The queue summary and `mentor.brief` report **conflicted rows**, grouped by whether a resolver
+judgement is owed, the resolver judged but left the conflict open, or only cosine similarity
+flagged the row. A row count is not a count of distinct pairs: a conflict can be linked in both
+directions or belong to a larger cluster. The summary separates authenticated plugin captures,
+caller-written rows, and rows with unknown provenance. The plugin's SessionStart notice uses the
+scoped `conflicts.list` count and links to that namespace's queue.
+
+**Show resolver suggestions** on the Conflicts tab reads the resolver's recent judgements and
+lists the flagged pairs it judged an update of one entity and attribute whose rows still hold
+the judged values. An admin accepts a page of them with `conflicts.bulk_accept` (up to 100
+pairs). Each pair is settled on its own, as `conflicts.resolve decision=revise` settles it,
+and only while both rows hold the revisions the person reviewed and are still flagged against
+each other. A pair the resolver would not retire itself (the peer's statement is the newer,
+both are dated to one day, the peer's [standing](#standing) is higher, or a person undid a
+retirement between them) answers `failed`, as a pinned, high-sensitivity or locked pair does;
+a pair that changed or was settled meanwhile answers `stale`.
 
 ### Automatic retirements
 

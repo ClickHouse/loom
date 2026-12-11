@@ -629,7 +629,7 @@ function ReachSection() {
           <div className="font-medium text-xs text-text-muted mb-1">Claude Code · Codex — with the Loom plugin</div>
           <div className="mb-2">Delivered when a session starts, with your relevant memories. Nothing to type.</div>
           <details className="text-xs text-text-muted">
-            <Summary className="hover:text-text">Not installed yet? Two commands.</Summary>
+            <Summary className="hover:text-text">Not installed yet? Run these.</Summary>
             <pre className="mt-1.5 text-xs font-mono whitespace-pre-wrap break-words p-2 rounded bg-surface-2">
               {plugin}
             </pre>

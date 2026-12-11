@@ -41,6 +41,8 @@
     "mode": "deterministic",
     "status": "passed",
     "qualified": false,
+    "case": "correction",
+    "stages_selected": [],
     "run": {
       "id": "<id>",
       "marker": "<marker>",
@@ -430,6 +432,54 @@
         "exercised": false,
         "gates_qualified": false,
         "needs": "mcp_client"
+      },
+      "two_source_report": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case two-source"
+      },
+      "skills": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "skill_stage"
+      },
+      "stewardship": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "stewardship_stage"
+      },
+      "source_schema_check": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "registered_database_source"
+      },
+      "required_suite": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "required_suite_stage"
+      },
+      "audience": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "--case two-source"
+      },
+      "disputes": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "dispute_case"
+      },
+      "use_guidance": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "use_guidance_stage"
       }
     },
     "checks": [

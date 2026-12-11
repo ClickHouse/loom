@@ -296,6 +296,28 @@ flowchart LR
    entry's new commits; a round the budget ends resumes next pass at the entry (org and namespace) it missed.
 3. **Walks** with the share `LOOM_CODE_INGEST_WALK_BUDGET_SHARE` leaves: reconciliation
    heals and extractor re-chunks (below).
+4. **Brings the Markdown files over as documents** for a repository whose maintainer
+   turned them on (`code/app/index/repo_documents.py`), after the walk and inside the
+   same budget; an entry that never set the option is not in the step, so a pass the
+   budget cut before it names only the entries that hold one. The option is the `repo_documents` row
+   of the trunk namespace's `code_index_state`; `repo_documents_head` holds the commit
+   the documents were brought to, and the digest of the option and of the entry's deny
+   rules that pass ran under. At that commit, option and rules nothing is read.
+   Otherwise the pass lists the tree once, drops the paths the entry's deny rules refuse
+   (`denylist.Denylist.reason`: its `exclude` globs, its ignore file, the
+   `.gitattributes` patterns; not its path prefixes),
+   reads the documents stored under `repo-doc:<repo id>:` in keyset pages of the
+   documents table's sort key, writes only the files whose blob id or link differs
+   through `knowledge.upsert`'s handler, and retires the documents of files that left.
+   It writes as `worker:code-repo-documents` with the class `imported`, whatever token
+   started the pass, and touches no document another actor holds under the prefix. The
+   head row is written once the tree is brought over, and under the Postgres memory
+   authority only once none of its commits waits on its publication, so a pass the
+   budget cut repeats the comparison. The mirror is a cache: a replica that cloned it
+   again compares with the same stored documents and writes nothing twice. A file has
+   one document, in the trunk namespace only; its section chunks in `code_chunks` stay
+   for `code.search`, and no search op reads both stores. A build one release behind
+   that leads the pass runs no such step and leaves the documents as they are.
 
 | Bound                                   | Effect                                                                                        |
 | --------------------------------------- | --------------------------------------------------------------------------------------------- |
@@ -662,24 +684,27 @@ is embedded. Queued dependents drain first from the same budget. While paths are
 missing or gone, the heal keeps what it owes, up to `LOOM_CODE_RECONCILE_HEAL_RESERVE_SHARE`
 (half by default) of the budget, and the drain takes the rest, since the heal's own
 dependents refill that queue. By hand: `loom code reconcile --heal`, which re-resolves the dependents of what it
-healed the same way. The `loom.code.stale_files` gauge reports the count.
+healed the same way. The `loom.code.entries_with_stale_files` gauge counts the entries whose
+stale paths outnumber one pass's heal.
 
 ## Watermarks and coverage
 
 `code_index_state` (`ReplacingMergeTree(version)`, keyed `(org, namespace, state_key)`)
 holds `git_head`, the per-producer SCIP watermarks, the extractor stamps, cursors,
-`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR
-ledger's clock ([the bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)).
-A read that names a change stays inside `git_head`: a ledger read compares `merged_at`
-with `history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the
-mirror asks whether the head contains the commit (`history_bound.contains`). The issue
-and PR mirror leaves out a PR merged after `history_until`, and the head of an unmerged
-change (a PR's `refs/pull/N/head`, or a `head_sha` a caller names) is read only while it
-is not of a change merged after the head (`history_bound.placed`).
-The `as_of` block on every answer and
-`loom.code.tier_lag_seconds{tier}` are computed from these rows and the mirror, not from
-a producer's log. Per-commit coverage (`code/app/index/commit_coverage.py`) is one
-`git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
+`dependents_pending` and `history_until`, where `git_head` sits in the merged-PR ledger's
+clock ([the
+bound](../features/code-index/history-and-prs.md#history-stays-inside-the-indexed-head)). A
+read that names a change stays inside `git_head`: a ledger read compares `merged_at` with
+`history_until` (`_head_bound` in `code/store/index/sql.py`), and a read of the mirror asks
+whether the head contains the commit (`history_bound.contains`). The issue and PR mirror
+leaves out a PR merged after `history_until`, and the head of an unmerged change (a PR's
+`refs/pull/N/head`, or a `head_sha` a caller names) is read only while it is not of a change
+merged after the head (`history_bound.placed`). The `as_of` block on every answer is
+computed from these rows and the mirror, not from a producer's log. Right after each fetch
+the ingest pass counts every watermark's distance to the tip it fetched into the entry's
+`tier_lags` row; the fleet tier gauges (`loom.code.tiers_behind` and the counts beside it)
+read those rows, with no git call. Per-commit coverage (`code/app/index/commit_coverage.py`)
+is one `git merge-base --is-ancestor` per tier on the mirror, never a watermark comparison.
 What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links
@@ -1282,7 +1307,7 @@ ancestry checks, and a namespace whose head moved meanwhile reads as unknown.
 
 | Path                                                                                                                               | What                                                                                          |
 | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `server/code/app/index/ingest_pass.py`                                                                                             | The fast-tier pass.                                                                           |
+| `server/code/app/index/ingest_pass.py`, `repo_documents.py`                                                                        | The fast-tier pass and its documents step.                                                    |
 | `server/code/app/index/ingest.py`                                                                                                  | `ingest_file`, the per-file stages.                                                           |
 | `server/code/app/index/ingest_parse.py`, `ingest_chunks.py`, `ingest_edges.py`, `ingest_resolve.py`, `ingest_reconcile.py`         | `parse_for_ingest` and `_PARSERS`, chunks, edges, edge-resolution reads, the key-diff writes. |
 | `server/code/domain/extract/treesitter.py`, `lang_detect.py`, `lang_*.py`, `lane_units.py`                                         | Languages.                                                                                    |

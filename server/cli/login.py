@@ -18,8 +18,8 @@ SDK_COMMANDS = {
     "token": "Make, list and revoke your own tokens for CI and agents (`loom token --help`).",
     "connect": "Print the dashboard link to connect your own Google, Notion or Linear account.",
     "pointers": "Print the code pointer block for the task prompt on standard input.",
-    "curator": "Report what in a namespace needs a person, set its curator mode and name its "
-    "reminders inbox (`loom curator --help`).",
+    "curator": "Report what in a namespace needs a person, ask a model about chosen proposals, "
+    "set its curator mode and name its reminders inbox (`loom curator --help`).",
     "skill": "List and read the server's skills, check a skill folder, save one as a draft, "
     "publish, reject, archive or delete it, write a published skill to a folder, report "
     "which revisions were fetched, and fork another namespace's skill (`loom skill --help`).",

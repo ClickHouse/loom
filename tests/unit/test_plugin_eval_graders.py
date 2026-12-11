@@ -37,7 +37,7 @@ from server.transport import mcp_op
 
 EVALS = Path(__file__).resolve().parents[2] / "integrations" / "claude-code-plugin" / "evals"
 # How a session names a tool of the plugin's `loom` MCP server.
-_MCP_PREFIX = "mcp__plugin_loom_loom__"
+_MCP_PREFIX = "mcp__plugin_clickhouse-loom_loom__"
 _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 _GRADERS = sorted(EVALS.rglob("graders/*.md"))
 _MEMORY_CASES = EVALS / "loom-memory"

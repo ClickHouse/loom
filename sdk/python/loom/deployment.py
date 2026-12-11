@@ -47,7 +47,8 @@ class DeploymentClient:
 
     async def set_setting(self, name: str, value: Any, *, expected: Any = ...) -> dict[str, Any]:
         """Override a live setting for the whole deployment; outlives a restart.
-        `expected`: change nothing (409) unless that is the value in force."""
+        `expected`: change nothing (409) unless that is the value in force. The answer's
+        `warnings` say what the stored value means for sources already there."""
         body: dict[str, Any] = {"name": name, "value": value}
         if expected is not ...:
             body["expected"] = expected
@@ -55,7 +56,8 @@ class DeploymentClient:
 
     async def reset_setting(self, name: str, *, expected: Any = ...) -> dict[str, Any]:
         """Remove the override: back to the environment's value or the default.
-        `expected`: change nothing (409) unless that is the value in force."""
+        `expected`: change nothing (409) unless that is the value in force. The answer's
+        `warnings` say what the value now in force means for sources already there."""
         body: dict[str, Any] = {"name": name, "clear": True}
         if expected is not ...:
             body["expected"] = expected
@@ -87,6 +89,10 @@ class DeploymentClient:
 
     async def retry_models(self, config_id: str) -> dict[str, Any]:
         return await self._call("POST", "/v1/admin/models/retry", {"config_id": config_id})
+
+    async def discard_models(self, config_id: str) -> dict[str, Any]:
+        """Give up a failed model change that never replaced a live table."""
+        return await self._call("POST", "/v1/admin/models/discard", {"config_id": config_id})
 
     async def release_claim(self, org: str, namespace: str, reason: str) -> dict[str, Any]:
         """Release a self-signup claim: revoke its grants, clear the owner, deactivate it."""

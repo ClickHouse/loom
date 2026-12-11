@@ -782,7 +782,7 @@ def _file_row(
     error: str,
 ) -> dict[str, Any]:
     """The `code_files` row — `index_error` is what `code.index_errors`,
-    `code.coverage.files_errored` and `loom.code.files_errored` read.
+    and `code.coverage.files_errored` read.
     `pf` is None for a file that was never parsed (size cap)."""
     from server.code.app.index.gitrepo import blob_sha
 

@@ -777,7 +777,7 @@ def test_code_ingest_names_each_repos_org_in_its_commits_bootstrap_and_walk(
 
     async def run_repo(cfg: Any, result: Any, budget: Any) -> Any:
         await _model_call(seen)
-        return SimpleNamespace(cfg=cfg, bootstrap=True, walk=True)
+        return SimpleNamespace(cfg=cfg, bootstrap=True, walk=True, documents=False)
 
     async def leg(plan: Any, result: Any, budget: Any) -> None:
         await _model_call(seen)

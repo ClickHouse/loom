@@ -58,7 +58,7 @@ a bare ClickHouse service is a complete deployment). They fall into three groups
 - Skills alone, no hooks: the `loom-memory`, `loom-code` and `loom-status` skills in a skills folder or as
   an uploaded zip ([skills without the plugin](standalone-skills.md), which also says which of these
   routes fits which client), `npx skills add ClickHouse/loom --skill loom loom-memory loom-code loom-status`,
-  or `claude plugin install loom-code-skill@loom`. Install either the `loom` plugin or
+  or `claude plugin install loom-code-skill@loom`. Install either the `clickhouse-loom` plugin or
   `loom-code-skill`, not both: the plugin already ships those three skills, and its other skills cover
   what `loom` says.
 
@@ -124,7 +124,8 @@ loom memory-search --namespace <ns> --query "retry policy for the ingest queue" 
 
 `--json-agent` prints one JSON envelope (`command`, `query`, `namespace`, `results`; each
 result has `memory_key`, `content`, `similarity`, `source`, `temporal_anchor`,
-`namespace`). Without it the output is a readable list.
+`namespace`, and `use_guidance` when the server serves it). Without it the output is a
+readable list.
 
 | Flag            | Default                                                                   |
 | --------------- | ------------------------------------------------------------------------- |

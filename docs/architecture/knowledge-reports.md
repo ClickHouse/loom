@@ -141,7 +141,9 @@ did not file it or whose person cannot be folded, true for every caller with aut
 `target_agent`, `target_user_id` and `target_session_id` are the identity tuple of the
 memory row the report is about, as this read found it, so a client can open that row
 with `memory.get`. They are empty for a document, for a report with no target and for a
-target the caller cannot read now, the reporter included.
+target the caller cannot read now, the reporter included. While an `incorrect` or
+`outdated` report is open, `curator.status` lists the accepted fact at that identity to
+the namespace's admins ([the `flagged` section](curator.md#flagged)).
 
 A resolved report with no target carries its reference: `resolution_kind` (`memory`,
 `shared` or `document`), `resolution_key`, for kind `memory` `resolution_agent`, and in
@@ -404,11 +406,22 @@ of its own. Erasure is the one other reader and writer of the table (below).
 `open_report_counts` answers a namespace's open reports by kind and when the oldest was
 filed, in one statement. `reported_targets` answers the memory rows and documents with an
 open `incorrect` or `outdated` report, most reported first, up to a cap, and says when
-more exist. Open is `open`, `taken` or `needs_evidence` (`OPEN_STATES` in
+more exist. A memory row is the agent, user, session and key the report stored. A
+document says whether the namespace itself holds one at the reported address, a deleted
+one included (`held`): the function reads that from the document store a slice of
+addresses at a time, after leaving out a copy of an assigned source nobody verified
+within the bound
+([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)).
+Open is `open`, `taken` or `needs_evidence` (`OPEN_STATES` in
 `server/knowledge/domain/reports.py`). Both read with `FINAL` and sequential consistency,
 answer no word of a report and no address of a mirrored copy, and raise when the read
 fails. Each reads the namespace's range of the sort key, closed reports included, so its
 cost follows the reports the namespace holds, not the reports that are open.
+
+[`curator.status`](curator.md#flagged) is one such reader: its `flagged` section lists
+the accepted fact at each reported memory row as a `problem_reported` finding, the
+reported documents the namespace holds, and the counts by kind. It shows an address only
+where `held` is true.
 
 The namespace worklist is one such reader
 ([reports in the worklist](../features/namespaces-and-sharing.md#reports-in-the-worklist)):
