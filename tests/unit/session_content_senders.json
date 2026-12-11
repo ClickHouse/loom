@@ -281,6 +281,10 @@
       "category": "delivery",
       "reason": "Forwards only the separately scanned coalescer memory.set and memory.bulk_set payloads; queued value and identity builders are pinned in this module."
     },
+    "sdk/python/loom/run.py:run.compare_revisions:09033e8a5ff5407df22b:1": {
+      "category": "explicit",
+      "reason": "Implements an explicit comparison of two revisions of one item: a kind, a key, two versions, the task set values and run namespaces the caller names and a window, no session content."
+    },
     "sdk/python/loom/run.py:run.get:82577ccc639b723c872d:1": {
       "category": "explicit",
       "reason": "Implements an explicit run read, list or grading request; ambient begin and complete sends are classified separately."
@@ -461,7 +465,7 @@
     "sdk/python/loom/integrations/llamaindex.py": "06eaa071115cad752d27bdc9bf7c4d5b6f5d7d39d9896267fcd459a4e06bf661",
     "sdk/python/loom/integrations/openai_agents.py": "143fe1df060b96550a33f77fa44416e291c2154552e433f8309275f61c8fca2a",
     "sdk/python/loom/memory.py": "89cc88381faf8a1e7f9173d181976b159ec23efe0e2132986e7d012b7addfceb",
-    "sdk/python/loom/run.py": "1bff222dcd0661c4226539c37fb93587fd2913452a52ba6f2e3c0c5b41d55dd5",
+    "sdk/python/loom/run.py": "ff851e9dcc0717e6061f5c0a4e2500c5dc92882fe0dc3fcf5bad24cee5dfb7d4",
     "sdk/python/loom/session.py": "bc5015ce35efcccc0a7b6f7aea28327f1d45e865aabfbfd6d26beb68cf3c81a3",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
     "sdk/typescript/src/integrations/google-adk.ts": "26035863d6a81630e1a10c2045128b4483151ad9e4d13e9202d9c90054cf62d6",

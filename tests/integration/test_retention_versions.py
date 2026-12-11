@@ -23,7 +23,6 @@ from typing import Any
 
 import httpx
 import pytest
-from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.storage import retention_overrides
 from tests.integration._resources import minted_identity
@@ -50,12 +49,6 @@ AGED = timedelta(days=60)
 TIMED_KEYS = 250_000
 TIMED_VERSIONS = 10
 ALTER_BUDGET_S = 5.0
-# The merges `_expire` tries: each one after the first follows a background merge that
-# emptied a part between the drop and the `OPTIMIZE`.
-EXPIRE_ROUNDS = 10
-# ClickHouse's refusal to merge a part that has a projection with one that has none.
-_UNEQUAL_PROJECTIONS = "Parts have different projection sets"
-_PART_NOT_DROPPED = ("NO_SUCH_DATA_PART", "PART_IS_TEMPORARILY_LOCKED")
 
 Apply = Callable[..., Awaitable[str | None]]
 
@@ -156,35 +149,22 @@ async def apply_windows(ch: Any) -> AsyncIterator[Apply]:
 def _expire(ch_client: Any) -> None:
     """What a merge does in its own time: the rows past the table's TTL leave now.
 
-    A merge that removed every row of its parts leaves an empty part without the
-    table's projection. ClickHouse merges it with no part that has one, and drops it
-    minutes later, so `OPTIMIZE` would stop at its partition and leave that partition
-    and the ones after it as they are. The empty parts are dropped first, again after a
-    background merge left one meanwhile, and any other merge that cannot be made fails
-    here with its reason."""
-    ch_client.command(f"ALTER TABLE {TABLE} MATERIALIZE TTL SETTINGS mutations_sync = 2")
-    refused: DatabaseError | None = None
-    for _ in range(EXPIRE_ROUNDS):
-        empty = ch_client.query(
-            "SELECT name FROM system.parts WHERE database = 'loom' AND table = 'memory_versions'"
-            " AND active AND rows = 0"
-        ).result_rows
-        for (name,) in empty:
-            try:
-                ch_client.command(f"ALTER TABLE {TABLE} DROP PART '{name}'")
-            except DatabaseError as e:
-                # ClickHouse dropped it first, or a merge holds it until the next round.
-                if not any(code in str(e) for code in _PART_NOT_DROPPED):
-                    raise
-        try:
-            ch_client.command(f"OPTIMIZE TABLE {TABLE} FINAL SETTINGS optimize_throw_if_noop = 1")
-        except DatabaseError as e:
-            if _UNEQUAL_PROJECTIONS not in str(e):
-                raise
-            refused = e
-        else:
-            return
-    raise AssertionError(f"{TABLE} was not merged in {EXPIRE_ROUNDS} tries") from refused
+    ClickHouse applies the TTL to each part on its own: with the table's
+    `materialize_ttl_recalculate_only` off, `MATERIALIZE TTL` rewrites every part
+    without its expired rows and returns when all are written. The table's own value,
+    which leaves the rows to a merge, is set again afterwards.
+
+    A forced merge does not serve: `OPTIMIZE ... FINAL` merges all the parts of a
+    partition, and ClickHouse refuses that while one of them lacks the table's
+    projection (a part a merge emptied, or one whose every row an erasure deleted) or a
+    replaced part still sits between two of them. Other tests leave both, and neither
+    goes at a time a test can wait for."""
+    setting = f"ALTER TABLE {TABLE} MODIFY SETTING materialize_ttl_recalculate_only"
+    ch_client.command(f"{setting} = 0")
+    try:
+        ch_client.command(f"ALTER TABLE {TABLE} MATERIALIZE TTL SETTINGS mutations_sync = 2")
+    finally:
+        ch_client.command(f"{setting} = 1")
 
 
 def _versions(ch_client: Any, me: dict[str, str]) -> dict[str, list[int]]:
