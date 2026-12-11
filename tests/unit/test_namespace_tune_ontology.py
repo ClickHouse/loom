@@ -23,6 +23,7 @@ import pytest
 from server.identity.api.models_namespace_tune import NamespaceTuneInput, NamespaceTuneOutput
 from server.identity.app import namespace_tune as tune
 from server.identity.app import namespace_tune_ontology as onto
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.observability.budget_shape import current_budget_shape
 from server.observability.genai import current_stage
 from server.settings import settings
@@ -84,11 +85,13 @@ class World:
                 raise RuntimeError("writers")
             return [{"agent": "bot", "rows": 3, "total": 1, "total_rows": 3}]
 
-        async def untyped(org: str, ns: str, types: Any, *, limit: int) -> Any:
+        async def untyped(org: str, ns: str, types: Any, *, scope: ReadFilters, limit: int) -> Any:
             self.typed_with = list(types)
             return self.sample
 
-        async def profiles(org: str, ns: str, entities: Any, *, name_pattern: str) -> Any:
+        async def profiles(
+            org: str, ns: str, entities: Any, *, scope: ReadFilters, name_pattern: str
+        ) -> Any:
             assert name_pattern == tune.PLAIN_NAME.pattern
             # A relation that is not a plain name, should the SQL filter let one through.
             return [
@@ -451,18 +454,18 @@ async def test_a_definition_with_a_control_character_is_left_for_the_admin(world
 @pytest.mark.asyncio
 async def test_a_definition_outside_ascii_is_left_for_the_admin(world: World) -> None:
     people = ["alice", "bob", "carol", "dave", "erin"]
-    world.sample = [*SAMPLE, "北京", "أمازون", "גוגל", "café nero", "Ｂｉｌｌｉｎｇ"]
+    world.sample = [*SAMPLE, "北京", "فيلورا", "זילברון", "café luna", "Ｂｉｌｌｉｎｇ"]
     world.reply = {
         "types": [
             # A name in a script without spaces, a prefix joined to a name, a soft hyphen
             # inside one, and text that names nothing: none is ASCII.
             {"name": "client", "definition": "总部位于北京的客户", "members": people},
-            {"name": "buyer", "definition": "عملاء بأمازون", "members": people},
-            {"name": "office", "definition": "שירותים בגוגל", "members": people},
+            {"name": "buyer", "definition": "عملاء بفيلورا", "members": people},
+            {"name": "office", "definition": "שירותים בזילברון", "members": people},
             {"name": "crew", "definition": "Al\u00adice's crew.", "members": people},
             {"name": "group", "definition": "Une équipe.", "members": people},
             # Names compared as stored names are folded, and without their marks.
-            {"name": "shop", "definition": "Like Cafe Nero.", "members": people},
+            {"name": "shop", "definition": "Like Cafe Luna.", "members": people},
             {"name": "unit", "definition": "Runs billing jobs.", "members": people},
             {"name": "store", "definition": "Keeps ledgers.", "members": people},
         ]
@@ -553,8 +556,6 @@ def _triple(
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_a_verb_counts_stated_triples_of_live_revisions_only() -> None:
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-
     rows = [_memory(n) for n in range(1, 7)] + [_memory(7, gone=True)]
     rows += [_memory(15, status="superseded"), _memory(16, high=True)]
     rows += [_memory(n, ns="other") for n in range(9, 15)]
@@ -634,17 +635,24 @@ async def test_the_sample_ranks_the_entities_counted_rows_state_facts_about() ->
         *rows,
     )
     # Rows: src/app.py 3, alice 2, carol 2, bob 1, zed 1; billing-api and erin are typed.
-    assert await onto.store.untyped_entities("o", "ns", ["service", "person"], limit=10, ch=ch) == [
+    assert await onto.store.untyped_entities(
+        "o", "ns", ["service", "person"], scope=WHOLE_NAMESPACE, limit=10, ch=ch
+    ) == [
         "src/app.py",
         "alice",
         "carol",
         "bob",
         "zed",
     ]
-    assert await onto.store.untyped_entities("o", "ns", [], limit=2, ch=ch) == [
+    assert await onto.store.untyped_entities(
+        "o", "ns", [], scope=WHOLE_NAMESPACE, limit=2, ch=ch
+    ) == [
         "src/app.py",
         "alice",
     ]
+    # Another user's read scope holds none of these rows.
+    other = ReadFilters(scope="own_user", user_id="someone-else", session_id=None)
+    assert await onto.store.untyped_entities("o", "ns", [], scope=other, limit=2, ch=ch) == []
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -667,9 +675,13 @@ async def test_a_profile_is_an_entitys_three_most_used_stated_relations() -> Non
         _triple(9, "alice", "admire", "y", inferred=True),
     ]
     ch = LocalCH("SET enable_quantized_codec = 1", ddl("memory"), ddl("entity_triple_rows"), *rows)
-    found = await onto.store.relation_profiles(
-        "o", "ns", ["alice", "bob"], name_pattern=tune.PLAIN_NAME.pattern, ch=ch
-    )
+
+    async def profiles(scope: ReadFilters) -> list[dict[str, Any]]:
+        return await onto.store.relation_profiles(
+            "o", "ns", ["alice", "bob"], scope=scope, name_pattern=tune.PLAIN_NAME.pattern, ch=ch
+        )
+
+    found = await profiles(WHOLE_NAMESPACE)
     assert [(r["entity"], r["relation"], r["role"], int(r["n"])) for r in found] == [
         ("alice", "own", "subject", 3),
         ("alice", "use", "subject", 2),
@@ -677,6 +689,10 @@ async def test_a_profile_is_an_entitys_three_most_used_stated_relations() -> Non
         ("bob", "know", "object", 1),
         ("bob", "report_to", "subject", 1),
     ]
+    # Another user's read scope holds none of these rows.
+    assert (
+        await profiles(ReadFilters(scope="own_user", user_id="someone-else", session_id=None)) == []
+    )
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -685,8 +701,6 @@ async def test_each_graph_read_stops_at_its_row_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Past the row cap a graph read throws, so its section is named in `skipped`."""
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
-
     rows = [_memory(n) for n in range(1, 6)]
     rows += [_triple(n, f"svc{n}", "depend_on", "db") for n in range(1, 6)]
     ch = KeptCH(
@@ -701,8 +715,12 @@ async def test_each_graph_read_stops_at_its_row_cap(
         lambda: onto.store.relation_verbs(
             "o", "ns", scope=WHOLE_NAMESPACE, min_rows=1, name_pattern=".*", per=1, limit=5, ch=ch
         ),
-        lambda: onto.store.untyped_entities("o", "ns", ["service"], limit=5, ch=ch),
-        lambda: onto.store.relation_profiles("o", "ns", ["db"], name_pattern=".*", ch=ch),
+        lambda: onto.store.untyped_entities(
+            "o", "ns", ["service"], scope=WHOLE_NAMESPACE, limit=5, ch=ch
+        ),
+        lambda: onto.store.relation_profiles(
+            "o", "ns", ["db"], scope=WHOLE_NAMESPACE, name_pattern=".*", ch=ch
+        ),
     )
     assert all([await read() for read in reads])
     monkeypatch.setattr(onto.store, "_CAPPED", {**onto.store._CAPPED, "max_rows_to_read": 5})

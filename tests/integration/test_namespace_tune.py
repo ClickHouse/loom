@@ -164,10 +164,12 @@ async def test_a_stated_relation_drafts_its_verb_and_the_reject_stops_the_next_d
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
 
         async def post(op: str, body: dict[str, Any]) -> dict[str, Any]:
-            r = await c.post(
-                f"/v1/{op}",
-                json={"org": ORG, "namespace": ns, **body},
-                headers={"Authorization": f"Bearer {admin}"},
+            r = await past_rate_limit(
+                lambda: c.post(
+                    f"/v1/{op}",
+                    json={"org": ORG, "namespace": ns, **body},
+                    headers={"Authorization": f"Bearer {admin}"},
+                )
             )
             assert r.status_code == 200, (op, r.text[:400])
             return r.json()

@@ -296,7 +296,9 @@ async def _type_drafts(
         return []
     # ponytail: an identifier-heavy namespace can leave fewer than SAMPLE_ENTITIES after the
     # filter; read further pages if that ever starves the drafts.
-    read = await store.untyped_entities(i.org, i.namespace, accepted, limit=2 * SAMPLE_ENTITIES)
+    read = await store.untyped_entities(
+        i.org, i.namespace, accepted, scope=run.scope, limit=2 * SAMPLE_ENTITIES
+    )
     entities = [e for e in read if not identifier_kind(e)][:SAMPLE_ENTITIES]
     if len(entities) < i.min_rows:
         run.skipped.append(f"ontology.entity_types: {len(entities)} untyped entities")
@@ -304,7 +306,9 @@ async def _type_drafts(
     profiles: dict[str, list[str]] = {}
     # A relation the model may echo into a definition is one a verb draft could store.
     plain = PLAIN_NAME.pattern
-    for p in await store.relation_profiles(i.org, i.namespace, entities, name_pattern=plain):
+    for p in await store.relation_profiles(
+        i.org, i.namespace, entities, scope=run.scope, name_pattern=plain
+    ):
         if PLAIN_NAME.fullmatch(str(p["relation"])):
             profiles.setdefault(str(p["entity"]), []).append(f"{p['relation']}:{p['role']}")
     data = {

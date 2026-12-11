@@ -4,10 +4,9 @@ uses and their spellings, the entities the most rows state facts about, and the 
 draft cites.
 
 Every statement filters on (org, namespace), the prefix of each table's sort key, and
-reads no value. A read that returns or counts `loom.memory` rows takes the caller's read
-`scope`; the entity graph's tables have none, nor has the test of whether a link row's
-memory row is live, and `namespace.tune` runs only on a token for the whole namespace. A
-tag, key or entity the caller names is bound, never formatted into SQL.
+reads no value. A read of `loom.memory` rows, the test of whether a link row's memory row
+is live included, takes the caller's read `scope`; the entity graph's tables have no scope
+of their own. A tag, key or entity the caller names is bound, never formatted into SQL.
 """
 
 from __future__ import annotations
@@ -26,16 +25,16 @@ _LIVE = (
 _IDENTITY = "agent, user_id, session_id, memory_key"
 
 
-def _held_value(rows: str, holder: str = GRAPH_HOLDER_SQL, scope: str = "") -> str:
+def _held_value(rows: str, holder: str, scope_sql: str) -> str:
     """A link row whose `(memory_id, content_sha256)` a row passing `holder` holds now: a
     graph holder (`GRAPH_HOLDER_SQL`, the test the facts reads count a row's triples by),
     or for a type row `TYPE_HOLDER_SQL`, the test the type read counts by. The read of
-    `loom.memory` is narrowed to the rows `rows` selects (`memory_id`s) and `scope`, a
-    `scope_and` clause."""
+    `loom.memory` is narrowed to the rows `rows` selects (`memory_id`s) and `scope_sql`,
+    a `scope_and` clause."""
     return (
         "(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory "
         f"FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}} AND {holder} "
-        f"AND memory_id IN ({rows}){scope})"
+        f"AND memory_id IN ({rows}){scope_sql})"
     )
 
 
@@ -304,7 +303,7 @@ async def relation_verbs(
                groupUniqArray({{per:UInt32}})(memory_id) AS sample_ids
         FROM loom.entity_triple_rows
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
-          AND {_held_value(_STATED, scope=scope_and(scope, params))}
+          AND {_held_value(_STATED, GRAPH_HOLDER_SQL, scope_and(scope, params))}
         GROUP BY relation
         HAVING memories >= {{min:UInt32}} AND triples >= {{min:UInt32}}
            AND match(relation, {{pattern:String}})
@@ -351,28 +350,36 @@ async def row_identities(
 
 
 async def untyped_entities(
-    org: str, namespace: str, types: Sequence[str], *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    types: Sequence[str],
+    *,
+    scope: ReadFilters,
+    limit: int,
+    ch: _CHClient | None = None,
 ) -> list[str]:
     """The entities the most rows state a fact about (the subject or object of a stated
     triple, of a row the facts reads count) that no row the type read counts labels with
     one of `types`, most rows first, up to `limit`. Not the co-occurrence edges: a delete
     ends none of its row's edges, and they also join a fact's topics and files, which
     extraction never types."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "types": list(types), "lim": int(limit)}
+    held = scope_and(scope, params)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT entity, uniqExact(memory_id) AS d FROM (
             SELECT arrayJoin([subject, object]) AS entity, memory_id
             FROM loom.entity_triple_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
-              AND {_held_value(_STATED)})
+              AND {_held_value(_STATED, GRAPH_HOLDER_SQL, held)})
         WHERE entity NOT IN (
             SELECT entity FROM loom.entity_type_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND entity_type IN {{types:Array(String)}}
-              AND {_held_value(_TYPED, TYPE_HOLDER_SQL)})
+              AND {_held_value(_TYPED, TYPE_HOLDER_SQL, held)})
         GROUP BY entity ORDER BY d DESC, entity LIMIT {{lim:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "types": list(types), "lim": int(limit)},
+        params=params,
         settings=_CAPPED,
     )
     return [str(r["entity"]) for r in rows]
@@ -383,6 +390,7 @@ async def relation_profiles(
     namespace: str,
     entities: Sequence[str],
     *,
+    scope: ReadFilters,
     name_pattern: str,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
@@ -390,6 +398,12 @@ async def relation_profiles(
     `entities` takes part in most often in the triples the rows the facts reads count
     state, `role` being `subject` or `object`. The filter runs before the limit. A triple
     counts once however many unmerged copies of its link there are."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "ents": list(entities),
+        "pattern": name_pattern,
+    }
     return await (ch or _default_client()).query_all(
         f"""
         SELECT side.1 AS entity, relation, side.2 AS role, uniqExact(memory_id, side.3) AS n
@@ -400,11 +414,11 @@ async def relation_profiles(
             WHERE org = {{org:String}} AND namespace = {{ns:String}} AND NOT inferred
               AND (subject IN {{ents:Array(String)}} OR object IN {{ents:Array(String)}})
               AND match(relation, {{pattern:String}})
-              AND {_held_value(_STATING)})
+              AND {_held_value(_STATING, GRAPH_HOLDER_SQL, scope_and(scope, params))})
         WHERE entity IN {{ents:Array(String)}}
         GROUP BY entity, relation, role
         ORDER BY entity, n DESC, relation, role LIMIT 3 BY entity
         """,
-        params={"org": org, "ns": namespace, "ents": list(entities), "pattern": name_pattern},
+        params=params,
         settings=_CAPPED,
     )
