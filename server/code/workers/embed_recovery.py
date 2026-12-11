@@ -93,6 +93,10 @@ class CodeEmbedRecoveryResult:
     poisoned: int = 0
     # Stubs left as they are: their org was switched off during the pass.
     switched_off: int = 0
+    # Stubs left as they are: the provider refused the credentials of their org's call.
+    credentials_refused: int = 0
+    # The orgs whose calls the provider refused this pass: not asked again until the next.
+    refused_orgs: set[str] = field(default_factory=set)
     # Vectors copied from the namespace's `embed_reuse_from` instead of embedded.
     reused: int = 0
     rows_written: int = 0
@@ -127,6 +131,7 @@ async def run_pass() -> CodeEmbedRecoveryResult:
             "failed": result.failed,
             "poisoned": result.poisoned,
             "switched_off": result.switched_off,
+            "credentials_refused": result.credentials_refused,
             "rows_written": result.rows_written,
             "scans": result.scans,
             "keys_seen": result.keys_seen,
@@ -332,6 +337,13 @@ async def _recover_table(
 EMPTY_TEXT = "empty text: nothing to embed"
 
 
+class CredentialsRefused(Exception):
+    """The provider refused the credentials of an embed call (`refused_credentials`),
+    for the deployment's key or, behind a metering gateway, for one org: its stubs wait
+    with no attempt spent. Carries the status and error code, never the provider's
+    message, which can quote part of the key."""
+
+
 async def _vectors_for(
     embedder: Any, texts: list[str]
 ) -> tuple[dict[int, list[float]], dict[int, str]]:
@@ -339,9 +351,9 @@ async def _vectors_for(
     so one poison text cannot fail its neighbours; `(vectors, failures)` by
     index. An empty text is never sent: one would fail the whole batch. A
     refused call or an unread switch (`customer.HOLDS`) is not a text's failure
-    and propagates, nor is a provider's refusal of the deployment's credentials
-    (`refused_credentials`): charging every row an attempt for it would mark them
-    all failed before an operator fixes the key."""
+    and propagates, nor is a provider's refusal of the credentials
+    (`CredentialsRefused`): charging every row an attempt for it would mark them all
+    failed before an operator fixes the key."""
     from server.clients._http_errors import refused_credentials
 
     failures: dict[int, str] = {i: EMPTY_TEXT for i, t in enumerate(texts) if not t.strip()}
@@ -356,9 +368,9 @@ async def _vectors_for(
                 return dict(zip(todo, got, strict=True)), failures
         except customer.HOLDS:
             raise
-        except Exception as e:  # a text's failure: fall back per-text
-            if refused_credentials(e):
-                raise
+        except Exception as e:  # noqa: BLE001 — a text's failure: fall back per-text
+            if refused := refused_credentials(e):
+                raise CredentialsRefused(refused) from None
             logger.warning("code_embed_recovery: batch failed (%s), per-text", e)
     from server.code.app.index.embed_text import embed_shrinking
 
@@ -368,9 +380,9 @@ async def _vectors_for(
             vectors[i] = await embed_shrinking(embedder, texts[i])
         except customer.HOLDS:
             raise
-        except Exception as e:  # one failing chunk must not fail its group
-            if refused_credentials(e):
-                raise
+        except Exception as e:  # noqa: BLE001 — one failing chunk must not fail its group
+            if refused := refused_credentials(e):
+                raise CredentialsRefused(refused) from None
             failures[i] = str(e)[:300]
     return vectors, failures
 
@@ -486,7 +498,8 @@ async def _group_vectors(
 ) -> tuple[list[dict[str, Any]], dict[int, list[float]], dict[int, str]] | None:
     """The rows of one embed call to write, with their vectors and failures: vectors
     copied from `source` first, the rest embedded. None when the org is switched off
-    and nothing was copied, so its stubs stay as they are."""
+    or the provider refused its credentials and nothing was copied, so its stubs stay
+    as they are."""
     reused = await _reused_vectors(repo, org, source, group) if source else {}
     result.reused += len(reused)
     todo = [i for i in range(len(group)) if i not in reused]
@@ -494,6 +507,9 @@ async def _group_vectors(
     failures: dict[int, str] = {}
     if not todo:
         return group, vectors, failures
+    if org in result.refused_orgs:  # refused earlier this pass: asked again on the next
+        result.credentials_refused += len(todo)
+        return _only_reused(group, reused)
     try:
         with customer.for_org(org, namespace=ns):
             if not customer.names_one():
@@ -506,11 +522,24 @@ async def _group_vectors(
         # Switched off since the pass began, or the identity refused, asked to wait or
         # unread: the stubs it would embed stay as they are, no attempt spent.
         result.switched_off += len(todo)
-        if not reused:
-            return None
-        kept = sorted(reused)
-        return [group[i] for i in kept], {j: reused[i] for j, i in enumerate(kept)}, {}
+        return _only_reused(group, reused)
+    except CredentialsRefused as e:
+        # The other orgs' groups go on; the failed leg marks the pass degraded.
+        result.credentials_refused += len(todo)
+        result.refused_orgs.add(org)
+        pass_context.note_failure(e, f"embed:{org}")
+        return _only_reused(group, reused)
     return group, vectors, failures
+
+
+def _only_reused(
+    group: list[dict[str, Any]], reused: dict[int, list[float]]
+) -> tuple[list[dict[str, Any]], dict[int, list[float]], dict[int, str]] | None:
+    """The group's rows with a copied vector, the rest left as they are; None for none."""
+    if not reused:
+        return None
+    kept = sorted(reused)
+    return [group[i] for i in kept], {j: reused[i] for j, i in enumerate(kept)}, {}
 
 
 def _stage_replacements(
