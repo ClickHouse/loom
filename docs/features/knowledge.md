@@ -1851,7 +1851,9 @@ With `contains`, a search [ordered by date](#ordering-by-date) needs no word in 
 query: the string says which documents to list. A server that predates the fields names
 them in `ignored_args` and answers without the filter
 ([rolling upgrades](../architecture/rolling-upgrades.md)); the Python client's `search`
-and `search_page` raise `LoomError` on such an answer.
+and `search_page` raise `LoomError` on such an answer. One that orders by date refuses
+such a search whose query holds no word with 422 `ORDER_RECENT_NEEDS_A_WORD`, since it
+does not read `contains`.
 
 Each word of `match: "all"` is one term of every leg's statement,
 `(hasAnyTokens(content_lc, [word]) OR hasAnyTokens(context_lc, [word]))`. `contains` is

@@ -88,7 +88,8 @@ async def ranked(
     one's key, its score and the score's bits, which say whether two keys tie. The
     table is a plain MergeTree, so one key can hold several rows; the statement keeps
     the best-scored row of each, so a key takes one place of the window. It names
-    neither the vector nor `content`, and no text-index function."""
+    neither the vector nor `content`, and a text-index function only in a `match` or
+    `contains` term of `where`."""
     return await ch.query_all(
         f"""
         WITH {WORDS} AS words
