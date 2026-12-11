@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import importlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,17 +17,35 @@ pytestmark = pytest.mark.asyncio
 
 
 class _Repo:
-    def __init__(self, state: dict[str, Any]) -> None:
-        self.state = state
+    """The state rows of each namespace; a flat `state` answers for every namespace."""
 
-    async def all_state(self, org: str, ns: str) -> dict[str, Any]:
-        return self.state
+    def __init__(self, state: dict[str, Any], by_ns: dict[str, dict[str, Any]] | None) -> None:
+        self.state, self.by_ns = state, by_ns
+        self.reads: list[str] = []
+
+    def _of(self, ns: str) -> dict[str, Any]:
+        return self.state if self.by_ns is None else self.by_ns.get(ns, {})
+
+    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+        self.reads.append("get_states")
+        return {k: str(self._of(ns)[k].get("value") or "") for k in keys if k in self._of(ns)}
+
+    async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[Any, dict[str, Any]]:
+        self.reads.append("all_state_many")
+        return {(o, n): self._of(n) for o, n in pairs}
 
 
-def _world(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any]) -> None:
+def _world(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any] | None = None,
+    *,
+    by_ns: dict[str, dict[str, Any]] | None = None,
+) -> _Repo:
     store = __import__("server.code.store.index", fromlist=["CodeRepo"])
-    monkeypatch.setattr(store, "CodeRepo", lambda: _Repo(state))
+    repo = _Repo(state or {}, by_ns)
+    monkeypatch.setattr(store, "CodeRepo", lambda: repo)
     common._AS_OF_CACHE.pop(("o", "code-feat"))
+    return repo
 
 
 def _op(name: str = "code.grep", *, read_only: bool = True) -> Any:
@@ -66,10 +85,14 @@ async def test_a_read_of_a_seeding_namespace_is_refused(monkeypatch: pytest.Monk
 
 
 async def test_every_namespace_of_a_fan_out_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
-    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    repo = _world(
+        monkeypatch,
+        by_ns={"code-feat": {"seed_cursor": {"value": "copy"}}, "code-main": {}},
+    )
     inp = SimpleNamespace(org="o", namespace="", namespaces=["code-main", "code-feat"])
-    with pytest.raises(BackendUnavailableError):
+    with pytest.raises(BackendUnavailableError, match="code-feat"):
         await gates.refuse_unpublished(_op("code.search"), inp)
+    assert repo.reads == ["all_state_many"]  # one statement for the whole fan-out
 
 
 async def test_the_status_ops_and_writes_still_answer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,3 +105,30 @@ async def test_the_status_ops_and_writes_still_answer(monkeypatch: pytest.Monkey
 async def test_a_published_namespace_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
     _world(monkeypatch, {"seed_cursor": {"value": ""}, "git_head": {"value": "a" * 40}})
     await gates.refuse_unpublished(_op(), _input())
+
+
+async def test_a_call_that_names_no_namespace_is_gated_on_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The handler resolves a blank namespace to the deployment's default, so the gate
+    does: a seed of the default is refused to a call that omits the name."""
+    repos = importlib.import_module("server.code.domain.index.repos")
+    monkeypatch.setattr(repos, "default_code_namespace", lambda org: "code-main")
+    _world(monkeypatch, by_ns={"code-main": {"seed_cursor": {"value": "heal"}}})
+    for name in ("code.grep", "code.search"):
+        with pytest.raises(BackendUnavailableError, match="code-main"):
+            await gates.refuse_unpublished(
+                _op(name), SimpleNamespace(org="o", namespace="", namespaces=[])
+            )
+
+
+async def test_a_removed_and_added_namespace_is_not_read_as_published_from_the_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The as-of cache is per process and keyed by name: a name published, removed and
+    added again within its TTL holds copied rows its entry still calls published."""
+    _world(monkeypatch, {"seed_cursor": {"value": "copy"}})
+    common._AS_OF_CACHE.put(("o", "code-feat"), ({"git_head": "a" * 40}, ""))
+    assert await common.seeding("o", "code-feat")
+    with pytest.raises(BackendUnavailableError):
+        await gates.refuse_unpublished(_op(), _input())

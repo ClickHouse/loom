@@ -237,19 +237,35 @@ def invalidate_index_as_of(org: str, ns: str) -> None:
 
 async def seeding(org: str, ns: str) -> bool:
     """Whether `ns` holds rows a build from a base has copied and not yet published:
-    its seed cursor is past `choose` and it has no `git_head`. A published namespace
-    is the as-of cache's (`index_as_of` fills it only for one with a head), so a
-    trunk read pays nothing here; any other pays one state read, and a namespace
-    that turns published is seen at once, as the cache keeps no unpublished answer."""
-    if _AS_OF_CACHE.get((org, ns)) is not None:
-        return False
+    its seed cursor is past `choose` and it has no `git_head`."""
+    return await seeding_among([(org, ns)]) is not None
+
+
+async def seeding_among(pairs: list[tuple[str, str]]) -> tuple[str, str] | None:
+    """The first of `pairs` (org, namespace) that is `seeding`, read from the store on
+    every call: one point read for one namespace, one statement (`all_state_many`) for
+    several. The as-of cache is no answer here: it is per process and keyed by name, so a
+    name removed and added again within its TTL would read as published while it holds
+    copied rows."""
     from server.code.app.index.seed import CHOOSE, CURSOR_KEY
     from server.code.store.index import CodeRepo
 
-    state = await CodeRepo().all_state(org, ns)
-    cursor = str((state.get(CURSOR_KEY) or {}).get("value") or "")
-    head = str((state.get("git_head") or {}).get("value") or "")
-    return bool(cursor) and cursor != CHOOSE and not head
+    repo = CodeRepo()
+    held: dict[tuple[str, str], dict[str, str]]
+    if len(pairs) == 1:
+        org, ns = pairs[0]
+        held = {pairs[0]: await repo.get_states(org, ns, [CURSOR_KEY, "git_head"])}
+    else:
+        held = {
+            pair: {k: str((e or {}).get("value") or "") for k, e in state.items()}
+            for pair, state in (await repo.all_state_many(pairs)).items()
+        }
+    for pair in pairs:
+        values = held.get(pair, {})
+        cursor = values.get(CURSOR_KEY, "")
+        if cursor and cursor != CHOOSE and not values.get("git_head", ""):
+            return pair
+    return None
 
 
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count

@@ -481,20 +481,25 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
     default. Raises BackendUnavailableError, which names the retry."""
     if not op.name.startswith("code.") or op.name in SEED_VISIBLE_OPS or not op.read_only:
         return
-    from server.code.app.common import resolve_code_identity, seeding
+    from server.code.app.common import resolve_code_identity, seeding_among
     from server.core.errors import BackendUnavailableError, LoomServerError
 
-    names = [*(getattr(input_obj, "namespaces", None) or []), getattr(input_obj, "namespace", "")]
-    for name in dict.fromkeys(n for n in names if n):
-        try:
-            org, ns = resolve_code_identity(getattr(input_obj, "org", ""), name)
-        except LoomServerError:
-            return  # the handler refuses a call that names no usable namespace
-        if await seeding(org, ns):
-            raise BackendUnavailableError(
-                f"{ns} is being built from another branch and is not readable until it is "
-                "published; retry once its first index is done (code.index_status)"
-            )
+    listed = list(getattr(input_obj, "namespaces", None) or [])
+    named = getattr(input_obj, "namespace", "")
+    # A call that lists none reads `namespace`, and a blank one lands on the deployment's
+    # default: every name the handler reads is resolved as it resolves it.
+    names = [*listed, *([named] if named or not listed else [])]
+    try:
+        pairs = list(
+            dict.fromkeys(resolve_code_identity(getattr(input_obj, "org", ""), n) for n in names)
+        )
+    except LoomServerError:
+        return  # the handler refuses a call that names no usable namespace
+    if (held := await seeding_among(pairs)) is not None:
+        raise BackendUnavailableError(
+            f"{held[1]} is being built from another branch and is not readable until it is "
+            "published; retry once its first index is done (code.index_status)"
+        )
 
 
 async def _readable_code_namespaces(auth: AuthInfo | None, org: str) -> list[str] | None:

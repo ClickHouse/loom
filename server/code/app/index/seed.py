@@ -210,17 +210,17 @@ async def build_step(
         await _give_up(repo, cfg, "a full build is under way")
         return None
     detail = _detail(state, CURSOR_KEY)
-    if phase not in (CHOOSE, FINISH):
-        # The readers of either namespace may have changed since the copy was taken.
-        if why := await _access_refusal(cfg, str(detail.get("base") or _value(state, FROM_KEY))):
-            await _give_up(repo, cfg, why)
-            return None
     if phase == CHOOSE:
         base = await _choose(repo, cfg, head, detail)
         if base is None:
             return None
         phase, detail = COPY, {"base": base}
     base_ns = str(detail.get("base") or _value(state, FROM_KEY))
+    # Before the copy and before every step a resume can start at, finish included: the
+    # readers of either namespace may have changed since the choice or the copy.
+    if why := await _access_refusal(cfg, base_ns):
+        await _give_up(repo, cfg, why)
+        return None
     if phase in (EDGES, DEPENDENTS) and str(detail.get("head") or "") != head:
         # The branch moved after its heal: it is healed again at the head it is published at.
         phase, detail = HEAL, {"base": base_ns}

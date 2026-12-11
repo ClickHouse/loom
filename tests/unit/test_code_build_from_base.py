@@ -910,3 +910,79 @@ async def test_a_policy_change_between_two_calls_gives_the_build_up(
     assert out is None
     assert repo.discarded == ["code-feat"]
     assert ("code-feat", "seed_cursor", "") == repo.written[-1][:3]
+
+
+async def _wider(base: Any, cfg: Any) -> str:
+    return "the branch is readable by its org and it is not"
+
+
+async def test_a_resume_at_finish_after_a_reader_was_added_gives_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cursor can resume at `finish`, the step that writes `git_head`: a branch that
+    gained a reader the base lacks since the copy is not published; the copied rows go
+    and the full build takes over."""
+    repos = importlib.import_module("server.code.domain.index.repos")
+    finished: list[str] = []
+
+    async def finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any]:
+        finished.append(base_ns)
+        return {}
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    monkeypatch.setattr(seed, "access_refusal", _wider)
+    monkeypatch.setattr(seed, "_finish", finish)
+    repo = _Repo(
+        {
+            "code-feat": {
+                "seed_cursor": {"value": seed.FINISH, "detail": json.dumps({"base": "code-main"})},
+            }
+        }
+    )
+    out = await seed.build_step(_cfg(), repo, "b" * 40, result=None)
+    assert out is None
+    assert finished == []
+    assert repo.discarded == ["code-feat"]
+    assert not [w for w in repo.written if w[1] == "git_head"]
+    assert ("code-feat", "seed_cursor", "") == repo.written[-1][:3]
+
+
+async def test_readers_that_change_between_the_choice_and_the_copy_give_up_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A `choose` call picks its base and copies in the same call; the readers are read
+    after the choice, so a change since the base was judged stops the copy."""
+    repos = importlib.import_module("server.code.domain.index.repos")
+    copied: list[str] = []
+
+    async def choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str:
+        await repo.set_state(
+            cfg.org,
+            cfg.namespace,
+            "seed_cursor",
+            seed.COPY,
+            detail=json.dumps({"base": "code-main"}),
+        )
+        return "code-main"
+
+    async def copy_phase(repo: Any, cfg: Any, base_ns: str) -> None:
+        copied.append(base_ns)
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    monkeypatch.setattr(seed, "access_refusal", _wider)
+    monkeypatch.setattr(seed, "_choose", choose)
+    monkeypatch.setattr(seed, "_copy_phase", copy_phase)
+    repo = _Repo(
+        {
+            "code-feat": {
+                "seed_cursor": {
+                    "value": seed.CHOOSE,
+                    "detail": json.dumps({"candidates": ["code-main"]}),
+                },
+            }
+        }
+    )
+    out = await seed.build_step(_cfg(), repo, "b" * 40, result=None)
+    assert out is None
+    assert copied == []
+    assert ("code-feat", "seed_cursor", "") == repo.written[-1][:3]
