@@ -58,8 +58,10 @@ def listing_cursor(value: str) -> str:
     so with no control character and no Unicode line or paragraph separator. The CLI
     prints it for a person to copy, and a cursor that broke its line would be copied in
     part."""
-    breaks = any(unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in value)
-    if not 1 <= len(value.encode("utf-8")) <= MAX_LISTING_CURSOR_BYTES or breaks:
+    # The bound first: the characters of a value within it are the only ones scanned.
+    if not 1 <= len(value.encode("utf-8")) <= MAX_LISTING_CURSOR_BYTES or any(
+        unicodedata.category(char) in ("Cc", "Zl", "Zp") for char in value
+    ):
         raise ValueError("a cursor is 1 to 2048 bytes on one line with no control character")
     return value
 

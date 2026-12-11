@@ -260,9 +260,7 @@ async def test_an_empty_query_lists_and_a_query_searches(setup) -> None:
     ]
 
 
-def test_a_query_over_1000_characters_a_cursor_over_2048_bytes_or_a_control_character_is_invalid() -> (
-    None
-):
+def test_a_query_or_a_cursor_over_its_bound_or_with_a_refused_character_is_invalid() -> None:
     secret = "tidewater-marker"
     WorkerResourcesInput(**_body(query="q" * 1000, cursor="é" * 1024))
     cases = (

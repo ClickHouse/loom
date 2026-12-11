@@ -486,8 +486,9 @@ of 24,576 bytes is not sent and answers `unsupported`.
 `next_cursor` and `complete`, at most 1,000 items, bound to the grant by its request id
 (`denied` otherwise). A reply with any other field, an id a selection cannot name, a
 title over 4,096 characters, a `next_cursor` Loom would not accept as a cursor, or
-`complete` beside a `next_cursor` is `unsupported` as a whole: a page with a row dropped would hide that it was dropped. `complete` describes
-one page; the pages read together are no proof of everything the account holds.
+`complete` beside a `next_cursor` is `unsupported` as a whole: a page with a row dropped
+would hide that it was dropped. `complete` describes one page; the pages read together
+are no proof of everything the account holds.
 
 **What the grant binds.** A listing grant is signed by the issuer key of a read grant,
 for the same worker audience, and lives at most 30 seconds. It binds the request, the
