@@ -3595,9 +3595,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      rule 180; a part of `loom.memory_versions` that does not hold the projection yet
      is read through the key's skip index, with the same answer. The change adds no
      column and no stored shape; the graph write marks N records for memory writes are
-     rows N-1 already reads. After a rollback N-1 follows every open pair again.
-     `tests/integration/test_graph_walk_support.py` checks N's side; the mixed-version
-     gate does not check this rule.
+     rows N-1 already reads. N-1 records no mark for a memory write, so a walk N
+     remembered can serve the pairs of a row N-1 retired with no graph insert until the
+     walk's lifetime ends (`LOOM_MEMORY_FACTS_TRAVERSE_TTL_S`). After a rollback N-1
+     follows every open pair again. `tests/integration/test_graph_walk_support.py`
+     checks N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

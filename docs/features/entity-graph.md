@@ -174,7 +174,7 @@ Each node reports `hop`, `cumulative_weight`, `via_co_occur`, `path` (the chain 
 **What a walk over pairs follows.** A walk without `labeled` or `relations` follows a pair only while a live row
 names both of its entities in its current value: a row that is not deleted, has a live status, has not expired and
 whose validity has not ended, linked to the pair at the value it holds now (`loom.entity_edge_rows`). The read
-decides it, and a retirement writes nothing to the graph:
+decides it, whatever a retirement wrote to the graph:
 
 - A delete, an expiry (from the second it passes, before any sweep), a rejection, a supersession and an ended
   validity stop the pairs only that row named. A pair another live row names stays.
@@ -189,19 +189,22 @@ memory authority the test reads ClickHouse's copy of the row, so a delete shows 
 With `as_of`, a pair's recorded interval is tested at `as_of` and its rows are tested now. An observation with no
 recorded end counts while a live row names the pair now. An observation with a recorded end counts while a row that
 named the pair, at any of its values, is neither deleted nor rejected nor a proposal nobody accepted. A deleted row's
-pairs are served at no time.
+pairs are served at no time. A pair that only a value written before rows were linked to pairs named is not served
+at a past time when that value was replaced before the `graph_relink` worker linked its row.
 
 A namespace that holds values written before rows were linked to pairs follows every open pair until the first sweep
-of the `graph_relink` worker has gone past it ([workers](../reference/workers.md)). A walk over typed triples
-(`labeled`, `relations`) follows every open triple.
+of the `graph_relink` worker has gone past it ([workers](../reference/workers.md)). The switch is read from the
+worker's newest status row, which is kept for 30 days: a deployment whose workers have not run for that long reads a
+namespace as before the sweep until the worker's next sweep has gone past it. A walk or a path that cannot read that
+row fails. A walk over typed triples (`labeled`, `relations`) follows every open triple.
 
 **Remembered walks.** A walk is remembered for `LOOM_MEMORY_FACTS_TRAVERSE_TTL_S` (60 seconds) per seed and
 arguments, and dropped when the namespace's graph is written. An insert into a graph table records a write. So does
 a memory write that changes what a row holds: a delete or any other retirement, a rejection, a proposal, a revision
 of the value or of a row that held no pair (an expired one made live again), a restore, a rollback, a demotion by
 the expiry sweep and an accepted proposal. A memory write that retires nothing and changes no value records none, so
-the remembered walks stay. A row that expires by time is no write: a remembered walk can serve its pairs until the
-walk's own lifetime ends.
+the remembered walks stay. A row that expires, whose validity ends or that passes the retention window does so
+with no write: a remembered walk can serve its pairs until the walk's own lifetime ends.
 
 **Hubs.** Generic entities ("user", "pr") co-occur with everything. A hub is reported (`hub: true`, listed in `hubs`)
 but not expanded. The seed always expands, so seed from a hub to see its neighbourhood. `hub_share` is the default
@@ -212,8 +215,8 @@ tail before setting it.
 
 A bounded bidirectional breadth-first search over the same edges, meeting in the middle. `max_hops` (1–4, default 3)
 bounds the total length. The answer is `found`, `path` and `edges` with each pair's `co_occur` and validity. A path
-over pairs crosses a pair under the test a walk follows it by, now and with `as_of`, and reads with sequential
-consistency inside the replication window after the namespace's last graph write, as a walk does.
+over pairs crosses a pair under the test a walk follows it by, now and with `as_of`. Every path reads with
+sequential consistency inside the replication window after the namespace's last graph write, as a walk does.
 `truncated=true` means the answer may be incomplete. `found=false` with `truncated=false` means no connection within
 `max_hops`.
 

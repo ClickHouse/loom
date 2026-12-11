@@ -59,10 +59,12 @@ def _heads_sql(pairs: str, columns: str, test: str, *, windowed: bool) -> str:
     identity, so the identities are narrowed to the users of the pairs' links. A
     link names its row's user and no agent or session: the read visits every
     identity of those users under those key names, across agents and sessions, with
-    each stored version of it, and does not grow with the holders of a key name
-    under other users. A write links a pair to its row's key whenever it links it to
-    the row, so these are the rows the links name, and the other rows of the same
-    users under the same key names, which the caller's test on the link drops.
+    each stored version of it. The row read does not grow with other users' holders
+    of a key name. The identity read skips them only inside one agent's run of a key
+    name: holders under other agents are read and dropped. A write links a pair to
+    its row's key whenever it links it to the row, so these are the rows the links
+    name, and the other rows of the same users under the same key names, which the
+    caller's test on the link drops.
     Every writer of a link stamps it with the `user_id` of the row it names: a write
     and its replay with the identity the row is written under, and a revision, the
     write-back after a drop and the relink worker with the row's own column. So the
@@ -113,12 +115,17 @@ def supported_pairs_sql(pairs: str, *, windowed: bool) -> str:
 
 
 def named_pairs_sql(pairs: str, *, windowed: bool) -> str:
-    """The pairs of `pairs` a row that was not withdrawn named, at any of its values."""
+    """The pairs of `pairs` a row that was not withdrawn named, at any of its values.
+
+    A link at no value (`graph_relink.NO_VALUE`) is no value of the row: the relink
+    pass writes one for a pair the row's key names and the row does not hold, so
+    another row of the key name would stand behind a pair it never named."""
     return f"""
             SELECT entity_a, entity_b
             FROM loom.entity_edge_rows
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND (entity_a, entity_b) IN ({pairs})
+              AND content_sha256 != ''
               AND memory_id IN ({
         _heads_sql(pairs, "memory_id", NOT_WITHDRAWN_SQL, windowed=windowed)
     })

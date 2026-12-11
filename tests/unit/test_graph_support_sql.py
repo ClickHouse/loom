@@ -65,14 +65,16 @@ def test_the_supported_pairs_are_those_a_holder_links_at_its_current_value() -> 
 
 
 def test_the_named_pairs_are_those_of_a_row_that_was_not_withdrawn_at_any_value() -> None:
-    # Fails when a past-time read asks for the row's current value or for a live row, or
-    # takes the link of a deleted, rejected or proposed row.
+    # Fails when a past-time read asks for the row's current value or for a live row,
+    # takes the link of a deleted, rejected or proposed row, or counts a link at no
+    # value, which the relink pass writes for a pair the row does not hold.
     assert _flat(named_pairs_sql(PAIRS, windowed=False)) == _flat(
         f"""
         SELECT entity_a, entity_b
         FROM loom.entity_edge_rows
         WHERE {SCOPE}
           AND (entity_a, entity_b) IN ({PAIRS})
+          AND content_sha256 != ''
           AND memory_id IN ({_heads("memory_id", NOT_WITHDRAWN_SQL)})
         GROUP BY entity_a, entity_b
         """
@@ -164,9 +166,11 @@ def test_the_pairs_a_read_reached_are_read_once() -> None:
     )
 
 
-def _hop(**kw: object) -> str:
+def _hop(*, windowed: bool = False, **kw: object) -> str:
     return _flat(
-        _traverse_hop_sql(typed=False, relation_predicate="", validity_predicate=NOW, **kw)
+        _traverse_hop_sql(
+            typed=False, relation_predicate="", validity_predicate=NOW, windowed=windowed, **kw
+        )
     )
 
 
@@ -216,7 +220,7 @@ def _frontier(*, supported: bool = False, past: bool = False) -> str:
         validity_predicate=NOW,
         open_ended=supported and past,
     )
-    return _flat(_path_frontier_sql(edges, supported=supported, past=past))
+    return _flat(_path_frontier_sql(edges, supported=supported, past=past, windowed=False))
 
 
 PATH_COLUMNS = "src, dst, relation, direction, pair_co_occur, valid_from, valid_to"

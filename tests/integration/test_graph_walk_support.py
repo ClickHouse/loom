@@ -56,7 +56,7 @@ def swept(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
         assert worker == "graph_relink"
         return stored["cursor"]
 
-    monkeypatch.setattr(status_store, "resume_cursor", cursor_row)
+    monkeypatch.setattr(status_store, "read_resume_cursor", cursor_row)
     monkeypatch.setattr(graph_support, "_REFRESH_SECONDS", 0.0)
     graph_support.forget()
     yield stored
@@ -345,6 +345,34 @@ async def test_a_past_time_walk_never_follows_a_deleted_rows_pair(org) -> None:
     assert await _reached(org, as_of=during) == {"bob", "dev"}
     # After the recorded end of the rota's pair, no time serves it.
     assert await _reached(org, as_of=now + timedelta(days=2)) == {"bob"}
+
+
+async def test_a_past_time_walk_counts_no_link_at_no_value_for_a_deleted_rows_pair(org, ch) -> None:
+    # Fails when a link at no value counts as a row naming the pair. The relink pass
+    # writes one for each pair a key name links and a row of that key does not hold, so
+    # another session's live row under `desk` would serve the deleted row's pair.
+    from server.memory.app.graph_relink import relink_namespace
+
+    now = naive_utc_now()
+    began, during, ends = (now + timedelta(days=d) for d in (-30, -20, 1))
+    # The desk's pair has a recorded end; the same key name in another session names
+    # another pair.
+    desk = {"memory_key": "desk", "value": "Alice sits beside Erin", "entities": DESK}
+    await _bulk(org, desk | {"valid_at": began, "valid_to": ends})
+    other = await _set(org, "desk", "Alice plans with Finn", ["alice", "finn"], session_id="s2")
+    await relink_namespace(ch, Cursor(0, org, NS))
+    at_no_value = await ch.query_all(
+        "SELECT entity_a, entity_b FROM loom.entity_edge_rows FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND memory_id = {id:UUID}"
+        " AND content_sha256 = '' SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": NS, "id": str(other.memory_id)},
+    )
+    assert [(r["entity_a"], r["entity_b"]) for r in at_no_value] == [("alice", "erin")]
+    assert await _reached(org, as_of=during) == {"erin", "finn"}
+
+    await _delete(org, "desk")
+    assert await _reached(org, as_of=during) == {"finn"}
+    assert not (await _path(org, "alice", "erin", as_of=during)).found
 
 
 async def _remembered(org: str, monkeypatch: pytest.MonkeyPatch) -> list[int]:

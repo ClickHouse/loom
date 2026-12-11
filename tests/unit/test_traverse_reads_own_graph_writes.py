@@ -186,6 +186,39 @@ async def test_inside_the_window_a_walk_reads_sequentially_and_is_not_remembered
 
 
 @pytest.mark.asyncio
+async def test_inside_the_window_a_path_reads_sequentially_over_pairs_and_typed(
+    monkeypatch: pytest.MonkeyPatch, server: _Server
+) -> None:
+    # Fails when a path inside the replication window after its namespace's last graph
+    # write reads a replica that may not hold the write, or when only a path over pairs
+    # reads with sequential consistency there.
+    from server.memory.api.models_facts import FactsPathInput, FactsPathOutput
+
+    monkeypatch.setattr(settings, "ch_read_your_writes_window_s", 20.0)
+    monkeypatch.setattr(settings, "ch_read_your_writes", True)
+    sequential: list[bool] = []
+
+    async def search(inp: FactsPathInput, a: str, b: str) -> FactsPathOutput:
+        sequential.append(ch_mod.sequential_reads_active())
+        return FactsPathOutput(
+            entity_a=a, entity_b=b, found=False, path=[], edges=[], hops=0, truncated=False
+        )
+
+    monkeypatch.setattr(facts_handler, "_path_search", search)
+    over_pairs = FactsPathInput(org="o", namespace="n", entity_a="alice", entity_b="bob")
+    typed = over_pairs.model_copy(update={"labeled": True})
+    server.another_process_writes()
+    await facts_handler.handle_facts_path(over_pairs)
+    await facts_handler.handle_facts_path(typed)
+    assert sequential == [True, True]
+
+    server.written = server.now() - timedelta(seconds=60)  # outside the window
+    await facts_handler.handle_facts_path(over_pairs)
+    await facts_handler.handle_facts_path(typed)
+    assert sequential[2:] == [False, False]
+
+
+@pytest.mark.asyncio
 async def test_a_walk_waits_for_its_namespaces_projection_in_this_process(
     monkeypatch: pytest.MonkeyPatch, server: _Server
 ) -> None:
@@ -414,6 +447,40 @@ async def test_unreadable_marks_walk_uncached_and_never_fail(
     assert state["walks"] == 2 and facts_handler._memo.cache == {}
 
 
+@pytest.mark.asyncio
+@pytest.mark.relink_cursor
+async def test_an_unread_relink_cursor_fails_the_walk_and_the_path_and_remembers_nothing(
+    monkeypatch: pytest.MonkeyPatch, server: _Server
+) -> None:
+    # Fails when a cursor read that failed answers as before the relink sweep: a swept
+    # namespace would follow every open pair, deleted rows' pairs included, and the
+    # walk would be remembered.
+    from server.memory.api.models_facts import FactsPathInput
+    from server.memory.app import graph_support
+    from server.workers import status_store
+
+    reads: list[str] = []
+
+    async def unread(worker: str, **_: Any) -> str:
+        reads.append(worker)
+        raise ConnectionError("cursor unread")
+
+    class _NoStatement:
+        async def query_all(self, *_: Any, **__: Any) -> list[Any]:
+            raise AssertionError("the graph was read")
+
+    monkeypatch.setattr(status_store, "read_resume_cursor", unread)
+    monkeypatch.setattr(facts_handler, "get_client", _NoStatement)
+    path = FactsPathInput(org="o", namespace="n", entity_a="alice", entity_b="bob")
+    for _ in range(2):  # the second call reads the cursor again
+        with pytest.raises(ConnectionError, match="cursor unread"):
+            await facts_handler.handle_facts_traverse(_walk())
+        with pytest.raises(ConnectionError, match="cursor unread"):
+            await facts_handler.handle_facts_path(path)
+    assert len(reads) == 4 and facts_handler._memo.cache == {}
+    assert not graph_support._seen.passed("o", "n")
+
+
 # ---- recording the writes ------------------------------------------------------------
 
 
@@ -473,7 +540,7 @@ async def test_settle_is_bounded() -> None:
         task.cancel()
 
 
-def test_graph_table_inserts_mark_the_namespace_and_memory_tables_do_not() -> None:
+def test_namespaces_of_rows_reads_graph_tables_only() -> None:
     rows = [{"org": "o", "namespace": "n", "src": "a", "dst": "b"}]
     assert gwm.namespaces_of_rows("loom.entity_edges", rows) == {("o", "n")}
     assert gwm.namespaces_of_rows("loom.entity_triples", rows) == {("o", "n")}

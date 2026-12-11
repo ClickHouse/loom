@@ -35,7 +35,7 @@ def _traverse_hop_sql(
     rank_by: str = "co_occur",
     supported: bool = False,
     past: bool = False,
-    windowed: bool = False,
+    windowed: bool,
 ) -> str:
     """One hop of facts.traverse: the aggregated bidirectional edge set out
     of `frontier`, minus `visited`, top-K pairs per parent. The forward
@@ -239,7 +239,7 @@ _INTERVAL_COUNTS = """,
 
 
 def _path_frontier_sql(
-    edge_union: str, *, supported: bool = False, past: bool = False, windowed: bool = False
+    edge_union: str, *, supported: bool = False, past: bool = False, windowed: bool
 ) -> str:
     """One frontier of facts.path: the neighbours of every entity in `frontier`, one row
     per (src, dst[, relation, direction]) pair with the pair's observation total and its

@@ -369,7 +369,8 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
 async def _pairs_need_support(org: str, namespace: str) -> bool:
     """Whether a read over co-occurrence pairs follows a pair only while a row stands
     behind it (`store.graph_support`): once the relink pass has linked the namespace's
-    older values. Before that the namespace reads every open pair."""
+    older values. Before that the namespace reads every open pair. Raises when the
+    pass's cursor cannot be read: the read fails, as on any failed statement."""
     from server.memory.app import graph_support
 
     return await graph_support.applies(org, namespace)
@@ -825,8 +826,9 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
     so "Alice's" finds "alice" and "error:Timeouts" finds "error:timeouts".
 
     A path over co-occurrence pairs crosses a pair only while a row stands behind it,
-    as a walk follows it (`store.graph_support`), and reads with sequential consistency
-    inside the replication window after the namespace's last graph write.
+    as a walk follows it (`store.graph_support`), now and with `as_of`. Every path,
+    typed or not, reads with sequential consistency inside the replication window after
+    the namespace's last graph write, as a walk does.
     """
     from server.core.ch import sequential_reads, sequential_reads_active
     from server.memory.domain.graph_quality import canonical_entity_text

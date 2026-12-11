@@ -561,14 +561,21 @@ async def last_pass_finished(
         return None
 
 
+async def read_resume_cursor(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> str:
+    """The cursor the last pass of `worker` left, '' when none. Raises what the read
+    raises, and `TimeoutError` after `timeout_s`: for a caller that must tell no cursor
+    from a store that cannot answer."""
+    client = ch if ch is not None else _client()
+    async with asyncio.timeout(timeout_s):
+        row = await client.query_one(RESUME_CURSOR_SQL, {"worker": worker})
+    return str((row or {}).get("cursor") or "")[:_CURSOR_LIMIT]
+
+
 async def resume_cursor(worker: str, *, ch: Any = None, timeout_s: float = 5.0) -> str:
     """The cursor the last pass of `worker` left ('' when none, or when the
     store cannot answer — a restarted pass then starts from the beginning)."""
     try:
-        client = ch if ch is not None else _client()
-        async with asyncio.timeout(timeout_s):
-            row = await client.query_one(RESUME_CURSOR_SQL, {"worker": worker})
-        return str((row or {}).get("cursor") or "")[:_CURSOR_LIMIT]
+        return await read_resume_cursor(worker, ch=ch, timeout_s=timeout_s)
     except Exception as e:  # noqa: BLE001 — a missing cursor is a fresh start
         log.debug("%s: resume cursor not read (%s: %s)", worker, type(e).__name__, e)
         return ""
@@ -922,6 +929,7 @@ __all__ = [
     "latest_rows",
     "merge_status",
     "queued",
+    "read_resume_cursor",
     "record_manual_pass",
     "record_pass",
     "reset_for_tests",

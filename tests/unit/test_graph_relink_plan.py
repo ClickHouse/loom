@@ -182,26 +182,62 @@ def test_a_namespace_is_passed_once_the_sweep_is_in_a_later_one() -> None:
     assert Cursor(1).passed("zeta", "a")
 
 
+@pytest.mark.relink_cursor
 async def test_the_gate_never_moves_back(monkeypatch: pytest.MonkeyPatch) -> None:
     # Fails when a lost or older cursor row closes a namespace's gate again.
-    from server.workers import status_store
-
     stored = [Cursor(0, "acme", "team").text(), "", Cursor(0, "acme", "a").text()]
 
     async def cursor_row(worker: str, **_: object) -> str:
         assert worker == plan.WORKER
         return stored.pop(0)
 
-    monkeypatch.setattr(status_store, "resume_cursor", cursor_row)
+    monkeypatch.setattr(status_store, "read_resume_cursor", cursor_row)
     monkeypatch.setattr(graph_support, "_REFRESH_SECONDS", 0.0)
-    graph_support.forget()
-    try:
-        assert await graph_support.applies("acme", "b")
-        assert not await graph_support.applies("acme", "zoo")  # reads the lost row
-        assert not await graph_support.applies("acme", "zoo")  # reads the older row
-        assert await graph_support.applies("acme", "b") and not stored
-    finally:
-        graph_support.forget()
+    assert await graph_support.applies("acme", "b")
+    assert not await graph_support.applies("acme", "zoo")  # reads the lost row
+    assert not await graph_support.applies("acme", "zoo")  # reads the older row
+    assert await graph_support.applies("acme", "b") and not stored
+
+
+@pytest.mark.relink_cursor
+async def test_a_cursor_that_cannot_be_read_raises_and_is_read_again_by_the_next_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a failed read answers as before the sweep, or is trusted for the
+    # refresh period: a swept namespace would follow every open pair meanwhile.
+    reads: list[str] = []
+
+    async def cursor_row(worker: str, **_: object) -> str:
+        reads.append(worker)
+        if len(reads) == 1:
+            raise ConnectionError("cursor unread")
+        return Cursor(1).text()
+
+    monkeypatch.setattr(status_store, "read_resume_cursor", cursor_row)
+    with pytest.raises(ConnectionError, match="cursor unread"):
+        await graph_support.applies("acme", "team")
+    # The refresh period has not passed: only a read that answered starts it.
+    assert await graph_support.applies("acme", "team")
+    assert reads == [plan.WORKER, plan.WORKER]
+
+
+async def test_the_cursor_read_raises_where_the_workers_read_starts_afresh() -> None:
+    # Fails when the read a graph read's switch uses swallows a store that cannot
+    # answer, or when a worker's loop stops starting afresh on one.
+    class _Down:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            raise ConnectionError("store down")
+
+    class _Stored:
+        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+            assert sql == status_store.RESUME_CURSOR_SQL and params == {"worker": plan.WORKER}
+            return {"cursor": Cursor(2).text()}
+
+    with pytest.raises(ConnectionError, match="store down"):
+        await status_store.read_resume_cursor(plan.WORKER, ch=_Down())
+    assert await status_store.resume_cursor(plan.WORKER, ch=_Down()) == ""
+    for read in (status_store.read_resume_cursor, status_store.resume_cursor):
+        assert await read(plan.WORKER, ch=_Stored()) == Cursor(2).text()
 
 
 def test_the_worker_is_always_on_at_its_interval(monkeypatch: pytest.MonkeyPatch) -> None:

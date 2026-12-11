@@ -917,14 +917,11 @@ def test_hop_sql_rank_by_co_occur_is_the_plain_statement_and_specificity_joins_d
     return `degree` so the hub policy needs no second read."""
     from server.memory.store.fact_graph import _traverse_hop_sql
 
-    base = _traverse_hop_sql(typed=False, relation_predicate="", validity_predicate="")
-    same = _traverse_hop_sql(
-        typed=False, relation_predicate="", validity_predicate="", rank_by="co_occur"
-    )
+    plain = {"relation_predicate": "", "validity_predicate": "", "windowed": False}
+    base = _traverse_hop_sql(typed=False, **plain)
+    same = _traverse_hop_sql(typed=False, **plain, rank_by="co_occur")
     assert base == same and "JOIN" not in base and "ORDER BY src, pair_co_occur DESC, dst" in base
-    spec = _traverse_hop_sql(
-        typed=False, relation_predicate="", validity_predicate="", rank_by="specificity"
-    )
+    spec = _traverse_hop_sql(typed=False, **plain, rank_by="specificity")
     assert "LEFT JOIN" in spec and "FROM loom.entity_degree" in spec
     assert "toFloat64(p.pair_co_occur) / greatest(degree, pair_co_occur) AS rank_score" in spec
     assert "ORDER BY src, rank_score DESC, pair_co_occur DESC, dst" in spec
@@ -932,9 +929,7 @@ def test_hop_sql_rank_by_co_occur_is_the_plain_statement_and_specificity_joins_d
         "SELECT src, dst, relation, direction, pair_co_occur, provenance, degree"
     )
     assert "LIMIT {top_k_per_hop:UInt32} BY src" in spec
-    cos = _traverse_hop_sql(
-        typed=True, relation_predicate="", validity_predicate="", rank_by="cosine"
-    )
+    cos = _traverse_hop_sql(typed=True, **plain, rank_by="cosine")
     assert "/ sqrt(greatest(degree, pair_co_occur)) AS rank_score" in cos
     assert "FROM loom.entity_triples" in cos, "the typed edge set gets the same join"
 
