@@ -218,8 +218,34 @@ and with it off no write is changed or refused by it.
   nothing of its batch: "This namespace requires independent review: a service account
   or a pipeline cannot change shared memory here. Prepare a correction for an admin to
   accept, or have a person make the change."
+- **What is refused before any write.** An op that decides what the shared scope serves
+  answers the same 403 to a writer who is not a person and writes nothing:
+  `memory.promote`, `learnings.review` with `decision: "promote"`, `conflicts.resolve`
+  when the row or a peer it settles is shared, `namespace.guide_set`,
+  `namespace.rollback`, `namespace.restore` into a namespace that exists, and
+  `memory.consolidate` over a shared scope. A dry run of `namespace.rollback` and of
+  `memory.consolidate` is refused too.
 - **What is not.** A rewrite that keeps the text its key serves: a pin, a usage count, an
-  expiry, a lock, a `conflicted` mark, a supersession, a delete.
+  expiry, a lock, a `conflicted` mark, a supersession, a delete. A demotion and a
+  delete stay allowed: they remove shared content and add none. Documents, skills and
+  rows under a `user_id` or a `session_id` are outside the rule.
+
+Every route that can add content to the shared scope, and what it answers a writer who
+is not a person where the rule is on:
+
+| Route                                                                                                                                                                                                                                                              | Answer                                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.set`, `memory.pin` with a value, `memory.import_curated`, `decision.record`, `procedure.add`, `procedure.evolve`, `procedure.revise`, `procedure.fork`, `profile.set`, `profile.append`, `profile.replace`, `run.complete`                                 | Stored as a proposal; 409 `KEY_HOLDS_FACT` over a key that holds an accepted fact.                                                     |
+| `memory.bulk_set`, `memory.import`, `memory.set_from_messages`, `memory.extraction_retry_mine`                                                                                                                                                                     | Each entry on its own: a proposal, or skipped over a key that holds an accepted fact.                                                  |
+| `memory.update`, `memory.update_by_id`, `memory.amend`, `memory.append_batch`, `memory.move`, `memory.restore`, `memory.copy_to`, `memory.cross_promote`, `memory.consolidate_apply`, `memory.dedup_resolve`, `memory.resolve_orphan_duplicates`, `observe.record` | 403 `review_required` when the write would serve new shared text; nothing of its batch is stored.                                      |
+| `memory.promote`, `learnings.review` with `decision: "promote"`                                                                                                                                                                                                    | 403 `review_required`; the shared tier is unchanged and the candidate stays pending.                                                   |
+| `conflicts.resolve`, `conflicts.bulk_accept`                                                                                                                                                                                                                       | 403 `review_required` when the row or a peer it settles is shared; `conflicts.bulk_accept` answers the pair `failed` with the message. |
+| `namespace.guide_set`, `namespace.tune_apply` for a guide draft                                                                                                                                                                                                    | 403 `review_required` with "This namespace requires independent review: a person saves the guide."; the draft answers `failed`.        |
+| `namespace.rollback`, `namespace.restore` into a namespace that exists, `memory.consolidate` over a shared scope                                                                                                                                                   | 403 `review_required`; a dry run is refused too.                                                                                       |
+
+A background pass that the rule refuses counts the refusal as `review_required` in its
+result and goes on to its next row: the code-link pass that follows a rename, and the
+extraction of recorded observations.
 
 The rule is read at every write by a writer who is not a person and is never cached, so
 a write that begins after the rule was turned on is not served through any replica. When

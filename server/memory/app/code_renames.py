@@ -40,7 +40,7 @@ from server.llm import customer
 from server.memory.app import code_link_pass as link_pass
 from server.memory.app import code_link_reads, code_links
 from server.memory.app.code_unlinked import SCANNED
-from server.memory.domain import code_change, code_rename
+from server.memory.domain import code_change, code_rename, review_policy
 from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.trust import attests, subject_of
 from server.memory.store import code_links as store
@@ -101,7 +101,11 @@ async def planned(
 
 
 async def revise(
-    org: str, head: dict[str, Any], links: Sequence[LinkRow], files: link_pass.RepoReads
+    org: str,
+    head: dict[str, Any],
+    links: Sequence[LinkRow],
+    files: link_pass.RepoReads,
+    result: link_pass.PassResult | None = None,
 ) -> bool:
     """Bring the text of memory `head` up to the renames its `links` followed, with
     their code as it was (`moved`) or changed, when its plan offers edits and it is
@@ -116,8 +120,9 @@ async def revise(
     read and the insert of the link rows can fail and leave the links to the queue.
     The write is the reviser's own in the audit log (`ACTOR`), and the model calls it
     makes (the embedding) are for the memory's writer. A revision the write refuses
-    (`_REFUSED`) keeps the text. Any other failure that leaves the text as it was
-    raises, so its memory stays due: a file the memory names that does not parse
+    (`_REFUSED`) keeps the text, and so does one the namespace's review rule refuses,
+    counted once under `review_required` in `result`. Any other failure that leaves the
+    text as it was raises, so its memory stays due: a file the memory names that does not parse
     (`code.ParseFailed`), a model call held for the writer (`customer.HOLDS`), a key
     whose lock another write kept (`KeyBusy`)."""
     from server.memory.app import update
@@ -162,6 +167,8 @@ async def revise(
         written = True  # committed: the delivery worker publishes its rows
     except Exception as e:  # a text committed before the failure is linked all the same
         if _refused(e):
+            if result is not None and review_policy.refused(e):
+                result.review_required += 1
             return False
         if not await _committed(org, as_revised, current[0]["code_namespace"]):
             raise
@@ -177,11 +184,11 @@ async def revise(
 
 
 def _refused(e: Exception) -> bool:
-    """The write refused the revision (`_REFUSED`), and not for a key another write
-    holds."""
+    """The write refused the revision (`_REFUSED`, or the namespace's review rule), and
+    not for a key another write holds."""
     if isinstance(e, KeyBusy) or not isinstance(e, (HTTPException, LoomServerError)):
         return False
-    return e.status_code in _REFUSED
+    return e.status_code in _REFUSED or review_policy.refused(e)
 
 
 async def _committed(org: str, revised: dict[str, Any], cns: str) -> bool:

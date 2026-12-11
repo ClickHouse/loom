@@ -162,6 +162,15 @@ exception holds while the owner grant is live. It reaches no namespace the agent
 lent or granted, no restricted namespace and no other admin operation
 ([bots and CI](../../operations/sso.md#bots-and-ci)).
 
+Where the namespace requires independent review
+([the review rule](./writing.md#the-review-rule)), a person settles a conflict between
+shared rows. A service account's or a pipeline's `conflicts.resolve` answers 403
+`AUTH_INSUFFICIENT` with `reason: "review_required"` for every decision, `confirm` and
+a decision over two definitions included, when the row or a peer it settles has no
+`user_id` and no `session_id`; no row, exception or dispute changes.
+`conflicts.bulk_accept` answers such a pair `failed` with the same message. A conflict
+between one user's own rows is settled as before.
+
 `conflicts.resolve(memory_id, decision)`:
 
 | Decision   | Effect                                                                                                                                                                    |

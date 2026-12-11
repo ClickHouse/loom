@@ -20,6 +20,7 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_conflicts import ConflictsResolveInput, ConflictsResolveOutput
 from server.memory.app.definition_disputes import head_claim
 from server.memory.app.provenance import writer_actor
+from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain.definition_disputes import Claim, Decision, pair_of, separated
 from server.operations.base import Role
 
@@ -69,6 +70,8 @@ async def decide_definitions(
             "definition: a row of type definition under a definition/ key, saved with "
             "agent, user and session '-', active, with a term and not labelled high"
         )
+    # Both rows are namespace-wide definitions: the record changes how they are served.
+    await refuse_non_person(input.org, input.namespace)
     _require_dispute(first, second, decision)
     reason = input.reason.strip()[:512]
     if not reason:

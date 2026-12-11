@@ -40,6 +40,7 @@ from server.memory.app import blacklist_guard, suite_holds
 from server.memory.app.drops import record_drop
 from server.memory.app.for_file import value_text
 from server.memory.app.provenance import writer_actor
+from server.memory.app.review_routes import refuse_non_person
 from server.memory.app.triple_projections import link_carried_facts
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
@@ -1109,6 +1110,10 @@ async def handle_memory_consolidate(
     from server.embedding import get_embedder
     from server.llm.client import get_llm_client
 
+    if (input.user_id, input.session_id) == ("-", "-"):
+        # Before the candidates are read: a merge the commit check would refuse still
+        # costs a model call a cluster, so the dry run is refused too.
+        await refuse_non_person(input.org, input.namespace)
     ch = get_client()
     embedder = get_embedder()
     llm = get_llm_client()

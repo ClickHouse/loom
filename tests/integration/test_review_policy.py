@@ -1625,3 +1625,684 @@ async def test_an_extraction_over_a_thousand_candidates_under_the_policy_finishe
         "proposed",
         "duplicate",
     }
+
+
+# ----------------------------------------------------------- every route, under the rule
+
+MARK = "supplied by the service account"
+PERSONS = "written by a person"
+ELSEWHERE = "elsewhere"  # a namespace of the org with no rule
+OWNED = {"agent": AGENT, "memory_key": "facts/owned"}
+NEW = {"agent": AGENT, "memory_key": "facts/new"}
+
+
+def _bot(space: _Space, op: str, body: dict[str, Any], who: str = "bot") -> httpx.Response:
+    """The call past a rate limit. A 500 fails here: it would hide a call that is not
+    the route's."""
+    r = past_rate_limit_sync(lambda: space.post(op, body, who))
+    assert r.status_code != 500, f"{op}: {r.status_code} {r.text[:400]}"
+    return r
+
+
+def _staged(space: _Space) -> dict[str, Any]:
+    """A fact a person wrote, served, in a namespace whose rule is then turned on."""
+    assert space.set("facts/owned", PERSONS, "alice").status_code == 200
+    owned = space.serves("facts/owned", PERSONS)
+    space.turn("independent")
+    return owned
+
+
+def _shared_rows(ch_client: Any, org: str) -> dict[str, str]:
+    """key -> value of the live rows of the organization's shared tier."""
+    rows = ch_client.query(
+        "SELECT memory_key, value FROM loom.shared FINAL "
+        "WHERE org = {org:String} AND tombstoned_at IS NULL",
+        parameters={"org": org},
+    ).result_rows
+    return {str(key): str(value) for key, value in rows}
+
+
+def _guide(space: _Space) -> dict[str, Any]:
+    return space.call("namespace.guide_get", {}, "alice")
+
+
+def _marks_served(space: _Space, ch_client: Any) -> list[str]:
+    """Where the namespace serves `MARK`, read once a write made after the calls is
+    served and the listing has every earlier commit: a served row of the shared scope,
+    a live row of the shared tier, the guide."""
+    space.landed()
+    wait_until(
+        lambda: space.post("memory.list", {"agent": AGENT}, "alice").status_code == 200,
+        max_wait=15,
+        description="the listing of the namespace",
+    )
+    served = ch_client.query(
+        "SELECT memory_key FROM loom.memory FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND user_id = '-' AND session_id = '-' AND tombstoned_at IS NULL "
+        "AND status IN {served:Array(String)} AND position(value, {mark:String}) > 0",
+        parameters={"org": space.org, "ns": NS, "served": ["active", "conflicted"], "mark": MARK},
+    ).result_rows
+    found = [f"loom.memory {row[0]}" for row in served]
+    found += [
+        f"loom.shared {k}" for k, v in _shared_rows(ch_client, space.org).items() if MARK in v
+    ]
+    if MARK in str(_guide(space).get("content") or ""):
+        found.append("the guide")
+    return found
+
+
+async def _candidate(ch: Any, space: _Space, value: str = MARK) -> str:
+    """A pending candidate of the review queue. Returns its id."""
+    from server.memory.store import learnings as learnings_repo
+    from server.memory.store.rows import next_version
+
+    candidate_id = str(uuid.uuid4())
+    await learnings_repo.insert_row(
+        {
+            "org": space.org,
+            "namespace": NS,
+            "candidate_id": candidate_id,
+            "memory_key": "facts/learned",
+            "memory_type": "semantic",
+            "proposed_value": json.dumps(value),
+            "supporter_count": 0,
+            "confidence_avg": 1.0,
+            "supporters": [],
+            "rationale": "seen in three sessions",
+            "source_kind": "seeder",
+            "agent": AGENT,
+            "status": "pending",
+            "version": next_version(),
+        },
+        ch=ch,
+    )
+    return candidate_id
+
+
+async def _candidate_status(space: _Space, candidate_id: str) -> str:
+    from server.memory.store import learnings as learnings_repo
+
+    row = await learnings_repo.find_candidate(space.org, NS, candidate_id)
+    assert row is not None
+    return str(row["status"])
+
+
+def _conflict(space: _Space, **scope: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Two rows a person wrote that the write check flagged against each other, read
+    back as `conflicts.list` serves them."""
+    # 0.60 admits the fake embedder's distance between the two texts.
+    assert space.register(conflict_threshold=0.60).status_code == 200
+    first = "Always use 2-space indentation"
+    ident = {"agent": AGENT, **scope}
+    assert space.set("style", first, "alice", **scope).status_code == 200
+    wait_until(
+        lambda: "style" in space.post("memory.search", {**ident, "query": first}, "alice").text,
+        max_wait=15,
+        description="the first write's embedding",
+    )
+    assert (
+        space.set("style_v2", first + " throughout the project", "alice", **scope).status_code
+        == 200
+    )
+    rows = wait_until(
+        lambda: len(rows := space.call("conflicts.list", ident, "alice")["rows"]) == 2 and rows,
+        max_wait=15,
+        description="both rows flagged against each other",
+    )
+    by_key = {row["memory_key"]: row for row in rows}
+    return by_key["style"], by_key["style_v2"]
+
+
+def _conflicted(space: _Space, **scope: str) -> set[str]:
+    rows = space.call("conflicts.list", {"agent": AGENT, **scope}, "alice")["rows"]
+    return {str(row["memory_key"]) for row in rows}
+
+
+# What a service account sends each route to bring `MARK` into the shared scope, after
+# `_staged`: the bodies of the op's calls, or a function that makes them.
+Recipe = Callable[[_Space, Any, dict[str, Any]], Any]
+
+
+async def _by_id(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    _bot(space, "memory.update_by_id", {"memory_id": owned["memory_id"], "value": MARK})
+
+
+async def _replace_in_profile(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    section = {"agent": AGENT, "label": "persona"}
+    wrote = _bot(space, "profile.set", {**section, "value": "a careful reviewer"}, "alice")
+    assert wrote.status_code == 200, wrote.text[:400]
+    _bot(space, "profile.replace", {**section, "old": "a careful reviewer", "new": MARK})
+
+
+async def _amend(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    now = time.time()
+    span = {
+        "valid_from": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 7200)),
+        "valid_to": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 3600)),
+    }
+    _bot(space, "memory.amend", {**OWNED, "value": MARK, **span})
+
+
+async def _restore(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    assert space.set("facts/retired", MARK, "alice").status_code == 200
+    space.serves("facts/retired", MARK)
+    await _retire(space.org, "facts/retired")
+    wait_until(lambda: not space.get("facts/retired")["found"], description="the retirement")
+    _bot(space, "memory.restore", {"agent": AGENT, "memory_key": "facts/retired"})
+
+
+def _elsewhere(space: _Space) -> dict[str, Any]:
+    """A row the service account wrote and is served in a namespace with no rule."""
+    there = {"namespace": ELSEWHERE, "agent": AGENT, "memory_key": "notes/elsewhere"}
+    assert _bot(space, "memory.set", {**there, "value": MARK}).status_code == 200
+    return wait_until(
+        lambda: (got := space.call("memory.get", there, "bot"))["found"] and got,
+        max_wait=15,
+        description="the row written elsewhere",
+    )
+
+
+async def _copy(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    _elsewhere(space)
+    source = {"from_org": space.org, "from_namespace": ELSEWHERE, "to_namespace": NS}
+    _bot(space, "memory.copy_to", {**source, "memory_key": "notes/elsewhere"})
+
+
+async def _cross_promote(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    row = _elsewhere(space)
+    source = {"from_org": space.org, "from_namespace": ELSEWHERE, "to_namespace": NS}
+    _bot(space, "memory.cross_promote", {**source, "from_memory_id": row["memory_id"]})
+
+
+async def _dedup(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    pair = {"canonical_id": owned["memory_id"], "duplicate_id": str(uuid.uuid4())}
+    for decision in ("keep_duplicate", "keep_both"):
+        _bot(
+            space,
+            "memory.dedup_resolve",
+            {**pair, "decision": decision, "confirm_canonical_key": "facts/owned"},
+        )
+
+
+def _procedure(space: _Space, who: str, namespace: str, situation: str) -> str:
+    steps = ["build the image", "ship it"]
+    body = {"namespace": namespace, "name": "deploy", "situation": situation, "steps": steps}
+    made = _bot(space, "procedure.add", body, who)
+    assert made.status_code == 200, made.text[:400]
+    return str(made.json()["memory_key"])
+
+
+async def _evolve(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    key = _procedure(space, "alice", NS, "a release is due")
+    _bot(space, "procedure.record_run", {"memory_key": key, "path": [MARK], "success": True})
+    _bot(space, "procedure.evolve", {"memory_key": key})
+
+
+async def _revise(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    key = _procedure(space, "alice", NS, "a release is due")
+    graph = {"nodes": [{"id": "n1", "label": MARK}], "edges": []}
+    _bot(space, "procedure.revise", {"memory_key": key, "graph": graph, "reason": MARK})
+
+
+async def _fork(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    key = _procedure(space, "bot", ELSEWHERE, MARK)
+    _bot(space, "procedure.fork", {"from_namespace": ELSEWHERE, "memory_key": key})
+
+
+async def _run(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    begun = _bot(space, "run.begin", {"agent": AGENT, "goal": "ship the release"})
+    assert begun.status_code == 200, begun.text[:400]
+    done = {"run_id": begun.json()["run_id"], "status": "completed", "final_response": MARK}
+    _bot(space, "run.complete", {**done, "reflection": {"what_worked": [MARK]}})
+
+
+async def _promote(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    mine = {"agent": AGENT, "user_id": "u1", "memory_key": "notes/mine"}
+    assert _bot(space, "memory.set", {**mine, "value": MARK}).status_code == 200
+    space.serves("notes/mine", MARK, user_id="u1")
+    for body in (mine, {**mine, "target_key": "facts/promoted"}, OWNED):
+        _review_required(_bot(space, "memory.promote", body))
+
+
+async def _review_candidate(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    candidate_id = await _candidate(ch, space)
+    for destination in (None, "memory", "knowledge"):
+        body = {"candidate_id": candidate_id, "decision": "promote", "destination": destination}
+        _review_required(_bot(space, "learnings.review", body))
+    assert await _candidate_status(space, candidate_id) == "pending"
+
+
+async def _settle(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    first, second = _conflict(space)
+    for decision in ("revise", "contract", "allow"):
+        body = {"memory_id": first["memory_id"], "decision": decision}
+        _review_required(_bot(space, "conflicts.resolve", body))
+    assert _conflicted(space) == {"style", "style_v2"}
+
+
+async def _bulk_accept(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    first, second = _conflict(space)
+    item = {
+        "memory_id": first["memory_id"],
+        "peer_id": second["memory_id"],
+        "memory_sha256": first["content_sha256"],
+        "peer_sha256": second["content_sha256"],
+    }
+    answered = _bot(space, "conflicts.bulk_accept", {"items": [item]})
+    assert answered.status_code == 200, answered.text[:400]
+    assert answered.json()["resolved"] == 0, answered.text[:400]
+    assert _conflicted(space) == {"style", "style_v2"}
+
+
+async def _rollback(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    as_of = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1))
+    for dry_run in (True, False):
+        _review_required(_bot(space, "namespace.rollback", {"as_of": as_of, "dry_run": dry_run}))
+
+
+def _snapshot(space: _Space, who: str, namespace: str) -> dict[str, Any]:
+    r = _bot(space, "namespace.snapshot", {"namespace": namespace}, who)
+    assert r.status_code == 200, r.text[:400]
+    payload: dict[str, Any] = r.json()
+    return payload
+
+
+async def _snapshot_restore(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
+    _elsewhere(space)
+    body = {"target_namespace": NS, "payload": _snapshot(space, "bot", ELSEWHERE)}
+    _review_required(_bot(space, "namespace.restore", body))
+
+
+CALLS: dict[str, list[dict[str, Any]] | Recipe] = {
+    # ---- through memory.set
+    "memory.set": [{**OWNED, "value": MARK}, {**NEW, "value": MARK}],
+    "memory.pin": [{**OWNED, "value": MARK}, {**NEW, "value": MARK}],
+    "memory.import_curated": [{"content": f"# Runbook\n\n## Deploys\n\n{MARK}\n"}],
+    "decision.record": [
+        {
+            "agent": AGENT,
+            "category": "deploys",
+            "scenario": MARK,
+            "reasoning": MARK,
+            "outcome": MARK,
+        }
+    ],
+    "procedure.add": [{"name": "deploy", "situation": MARK, "steps": [MARK, "ship it"]}],
+    "procedure.evolve": _evolve,
+    "procedure.revise": _revise,
+    "procedure.fork": _fork,
+    "profile.set": [{"agent": AGENT, "label": "persona", "value": MARK}],
+    "profile.append": [{"agent": AGENT, "label": "persona", "addition": MARK}],
+    "profile.replace": _replace_in_profile,
+    "run.complete": _run,
+    # ---- through the bulk write
+    "memory.bulk_set": [
+        {
+            "agent": AGENT,
+            "entries": [
+                {"memory_key": "facts/owned", "value": MARK},
+                {"memory_key": "facts/new", "value": MARK},
+            ],
+        }
+    ],
+    "memory.import": [{"agent": AGENT, "entries": [{"value": MARK}]}],
+    "memory.set_from_messages": [
+        {"agent": AGENT, "messages": [{"role": "user", "content": f"Note marker reads {MARK}."}]}
+    ],
+    "memory.extraction_retry_mine": [{"queue_ids": [str(uuid.UUID(int=1))]}],
+    # ---- at the commit boundary
+    "memory.update": [{**OWNED, "value": MARK}],
+    "memory.update_by_id": _by_id,
+    "memory.amend": _amend,
+    "memory.append_batch": [
+        {"agent": AGENT, "entries": [{"memory_key": "events/1", "value": MARK}]}
+    ],
+    "memory.move": [{"agent": AGENT, "from_key": "facts/owned", "to_key": "facts/renamed"}],
+    "memory.restore": _restore,
+    "memory.copy_to": _copy,
+    "memory.cross_promote": _cross_promote,
+    "memory.consolidate_apply": [
+        {
+            "agent": AGENT,
+            "clusters": [
+                {
+                    "cluster_hash": "0" * 64,
+                    "canonical_key": "facts/merged",
+                    "canonical_value": MARK,
+                    "members": [
+                        {
+                            "memory_key": key,
+                            "memory_id": str(uuid.UUID(int=n)),
+                            "content_sha256": "0" * 64,
+                        }
+                        for n, key in enumerate(("facts/owned", "facts/new"), 1)
+                    ],
+                }
+            ],
+        }
+    ],
+    "memory.dedup_resolve": _dedup,
+    "memory.resolve_orphan_duplicates": [{}],
+    "observe.record": [
+        {"agent": AGENT, "tool_name": "bash", "tool_input": {"command": MARK}, "tool_output": MARK}
+    ],
+    # ---- refused at the op
+    "memory.promote": _promote,
+    "learnings.review": _review_candidate,
+    "conflicts.resolve": _settle,
+    "conflicts.bulk_accept": _bulk_accept,
+    "namespace.guide_set": [{"content": MARK, "expected_revision": 0}],
+    "namespace.tune_apply": [
+        {"proposals": [{"target": "namespace.guide", "id": "0" * 16, "current_revision": 0}]}
+    ],
+    "memory.consolidate": [
+        {"agent": AGENT, "min_age_seconds": 0, "dry_run": dry_run} for dry_run in (False, True)
+    ],
+    "namespace.rollback": _rollback,
+    "namespace.restore": _snapshot_restore,
+}
+
+
+def test_every_route_that_can_add_content_has_a_call() -> None:
+    """Fails for an op of a route that can bring new content with no call in `CALLS`,
+    and for a call that names no such op."""
+    assert sorted(CALLS) == list(review_policy.route_ops(*review_policy.ADDS_CONTENT))
+
+
+@pytest.mark.parametrize("op", sorted(CALLS))
+async def test_no_route_serves_a_non_persons_new_shared_content(
+    op: str, space: _Space, ch_client: Any, connected: Any
+) -> None:
+    """A service account sends the op what would bring its content into the shared
+    scope of a namespace whose rule is on. Fails when a served row of `loom.memory`, a
+    live row of the shared tier or the guide then holds that content, or when the fact
+    a person wrote no longer reads as written."""
+    owned = _staged(space)
+    call = CALLS[op]
+    if isinstance(call, list):
+        for body in call:
+            _bot(space, op, body)
+    else:
+        await call(space, connected, owned)
+    assert _marks_served(space, ch_client) == []
+    assert space.get("facts/owned")["value"] == PERSONS
+
+
+# ------------------------------------------------------------------ the shared tier
+
+
+DEFINITION = {"term": "Active user", "body": "Signed in within thirty days."}
+
+
+def test_each_write_of_the_shared_tier_is_refused(space: _Space, ch_client: Any) -> None:
+    """A fact, a fact under another `target_key` and a definition with its approved
+    hash. Fails when a shared row exists afterwards, or when the same service account
+    can no longer demote a shared row."""
+    fact = {"agent": AGENT, "memory_key": "facts/owned"}
+    assert space.set("facts/owned", PERSONS, "alice").status_code == 200
+    space.serves("facts/owned", PERSONS)
+    assert space.set("facts/agreed", "agreed by the team", "alice").status_code == 200
+    space.serves("facts/agreed", "agreed by the team")
+    term = {"agent": "-", "memory_key": "definition/active-user"}
+    defined = space.post(
+        "memory.set", {**term, "value": DEFINITION, "memory_type": "definition"}, "alice"
+    )
+    assert defined.status_code == 200, defined.text[:400]
+    sha = wait_until(
+        lambda: (got := space.call("memory.get", term, "alice"))["found"] and got["content_sha256"],
+        max_wait=15,
+        description="the definition",
+    )
+    space.call("memory.promote", {"agent": AGENT, "memory_key": "facts/agreed"}, "alice")
+    assert set(_shared_rows(ch_client, space.org)) == {"facts/agreed"}
+
+    space.turn("independent")
+    for body in (fact, {**fact, "target_key": "facts/renamed"}, {**term, "approved_sha256": sha}):
+        _review_required(_bot(space, "memory.promote", body))
+    assert set(_shared_rows(ch_client, space.org)) == {"facts/agreed"}
+
+    # A demotion removes content and adds none: it stays the service account's to make.
+    demoted = _bot(space, "memory.demote", {"memory_key": "facts/agreed"})
+    assert demoted.status_code == 200, demoted.text[:400]
+    assert _shared_rows(ch_client, space.org) == {}
+    # A person promotes as before.
+    space.call("memory.promote", {**term, "approved_sha256": sha}, "alice")
+    assert set(_shared_rows(ch_client, space.org)) == {"definition/active-user"}
+
+
+# ------------------------------------------------------------------- a settlement
+
+
+@pytest.mark.parametrize("decision", ["revise", "contract", "allow"])
+def test_a_service_account_cannot_settle_a_shared_conflict_and_a_person_can(
+    decision: str, space: _Space
+) -> None:
+    """Fails when a service account's decision changes a row or records an allowed
+    pair under the rule, or when a person's no longer settles the conflict."""
+    first, _second = _conflict(space)
+    space.turn("independent")
+    body = {"memory_id": first["memory_id"], "decision": decision}
+    _review_required(_bot(space, "conflicts.resolve", body))
+    space.landed()
+    assert _conflicted(space) == {"style", "style_v2"}
+    assert space.call("conflicts.allowlist_list", {}, "alice")["rows"] == []
+
+    settled = space.call("conflicts.resolve", body, "alice")
+    assert settled["resolved"] is True, settled
+    assert _conflicted(space) == set()
+
+
+def test_a_service_account_settles_a_conflict_between_one_users_rows(space: _Space) -> None:
+    """Fails when the rule refuses the settlement of a conflict whose rows all name one
+    user: the rule judges the shared scope."""
+    first, _second = _conflict(space, user_id="u1")
+    space.turn("independent")
+    body = {"memory_id": first["memory_id"], "decision": "allow"}
+    settled = _bot(space, "conflicts.resolve", body)
+    assert settled.status_code == 200 and settled.json()["resolved"] is True, settled.text[:400]
+    assert _conflicted(space, user_id="u1") == set()
+
+
+# ------------------------------------------------------------------------ the guide
+
+
+def test_a_service_accounts_guide_save_is_refused_and_a_persons_is_written(space: _Space) -> None:
+    """Fails when a service account's save writes a revision under the rule, when its
+    refusal is not the guide's text, or when a person's save is refused."""
+    space.turn("independent")
+    save = {"content": "Keys are `facts/<topic>`.", "expected_revision": 0}
+    refused = _bot(space, "namespace.guide_set", {**save, "content": MARK})
+    assert refused.status_code == 403, refused.text[:400]
+    detail = refused.json()["detail"]
+    assert (detail["code"], detail["reason"]) == ("AUTH_INSUFFICIENT", "review_required"), detail
+    assert detail["message"] == review_policy.GUIDE_REVIEW_REQUIRED, detail
+    assert _guide(space)["revision"] == 0
+    assert space.call("namespace.guide_history", {}, "alice")["revisions"] == []
+
+    written = space.call("namespace.guide_set", save, "alice")
+    assert (written["written"], written["revision"]) == (True, 1), written
+    assert _guide(space)["content"] == save["content"]
+    again = _bot(space, "namespace.guide_set", {"content": MARK, "expected_revision": 1})
+    assert again.status_code == 403, again.text[:400]
+    assert _guide(space)["revision"] == 1
+
+
+# ------------------------------------------------------------- a review promotion
+
+
+async def test_a_service_accounts_review_promotion_is_refused_and_the_candidate_stays_pending(
+    space: _Space, connected: Any, ch_client: Any
+) -> None:
+    """Fails when a service account's promotion of a candidate writes a memory, a
+    shared row or a decided candidate under the rule, or when its rejection, or a
+    person's promotion, is refused."""
+    promoted, rejected = await _candidate(connected, space), await _candidate(connected, space)
+    space.turn("independent")
+    promote = {"candidate_id": promoted, "decision": "promote"}
+    _review_required(_bot(space, "learnings.review", promote))
+    assert await _candidate_status(space, promoted) == "pending"
+    space.landed()
+    assert _stored_keys(ch_client, space.org) == {"notes/private"}
+    assert _shared_rows(ch_client, space.org) == {}
+
+    reject = _bot(space, "learnings.review", {"candidate_id": rejected, "decision": "reject"})
+    assert reject.status_code == 200 and reject.json()["new_status"] == "rejected", reject.text
+    person = space.call("learnings.review", promote, "alice")
+    assert person["new_status"] == "promoted", person
+
+
+# --------------------------------------------------- whole-namespace restores, merges
+
+
+def test_a_rollback_by_a_service_account_is_refused_before_any_write(
+    space: _Space, ch_client: Any
+) -> None:
+    """Fails when a service account's rollback plans or restores anything under the
+    rule, as a dry run too, or when a person's dry run is refused."""
+    assert space.set("facts/owned", PERSONS, "alice").status_code == 200
+    space.serves("facts/owned", PERSONS)
+    before = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1))
+    space.turn("independent")
+    assert space.set("facts/owned", "revised by a person", "alice").status_code == 200
+    owned = space.serves("facts/owned", "revised by a person")
+    for dry_run in (True, False):
+        body = {"as_of": before, "dry_run": dry_run}
+        _review_required(_bot(space, "namespace.rollback", body))
+    space.landed()
+    assert space.get("facts/owned") == owned
+    person = space.post("namespace.rollback", {"as_of": before, "dry_run": True}, "alice")
+    assert person.status_code != 403, person.text[:400]
+
+
+def test_a_snapshot_restore_by_a_service_account_into_a_namespace_with_the_rule_is_refused(
+    space: _Space, ch_client: Any
+) -> None:
+    """Fails when a service account's restore writes a row into an existing namespace
+    whose rule is on, or when its restore into a fresh namespace is refused."""
+    _elsewhere(space)
+    payload = _snapshot(space, "bot", ELSEWHERE)
+    space.turn("independent")
+    _review_required(_bot(space, "namespace.restore", {"target_namespace": NS, "payload": payload}))
+    space.landed()
+    assert _stored_keys(ch_client, space.org) == {"notes/elsewhere", "notes/private"}
+    assert space.get("notes/elsewhere")["found"] is False
+
+    fresh = _bot(space, "namespace.restore", {"target_namespace": "fresh", "payload": payload})
+    assert fresh.status_code == 200 and fresh.json()["restored"] is True, fresh.text[:400]
+
+
+def test_a_persons_snapshot_restore_keeps_the_rule_on(space: _Space) -> None:
+    """Fails when the namespace row a person's restore writes reads off: an active
+    namespace's row, and the row a restore reactivates after a delete."""
+    _elsewhere(space)
+    payload = _snapshot(space, "alice", ELSEWHERE)
+    space.turn("independent")
+    restore = {"target_namespace": NS, "payload": payload}
+    assert space.call("namespace.restore", restore, "alice", base=space.strict)["restored"] is True
+    assert space.rule() == "independent"
+    _proposed(space.set("facts/new", "from a bot", "bot"))
+
+    assert space.call("namespace.delete", {}, "alice", base=space.strict)["deleted"] is True
+    again = _snapshot(space, "alice", ELSEWHERE)
+    assert again["snapshot_id"] != payload["snapshot_id"]
+    restore = {"target_namespace": NS, "payload": again}
+    assert space.call("namespace.restore", restore, "alice", base=space.strict)["restored"] is True
+    assert space.rule() == "independent"
+    _proposed(space.set("facts/later", "from a bot", "bot"))
+
+
+async def test_a_consolidation_by_a_service_account_is_refused_before_any_model_call(
+    space: _Space, connected: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a service account's merge of the shared scope reaches the merge model
+    or writes a summary under the rule, as a dry run too, or when its merge of one
+    user's rows is refused."""
+    from server.llm import client as llm_client
+    from server.memory.api.models_admin import MemoryConsolidateInput
+    from server.memory.app.consolidate import handle_memory_consolidate
+
+    for n in range(2):
+        text = f"Deploys freeze on Friday afternoons, note {n}"
+        assert space.set(f"facts/freeze-{n}", text, "alice").status_code == 200
+        space.serves(f"facts/freeze-{n}", text)
+    space.turn("independent")
+    merge = {"agent": AGENT, "min_age_seconds": 0, "similarity_threshold": 0.5}
+    for dry_run in (False, True):
+        _review_required(_bot(space, "memory.consolidate", {**merge, "dry_run": dry_run}))
+
+    # In this process, as a writer with no identity: the handler takes its model
+    # client before it reads a candidate, so a refusal after that point is seen here.
+    reached: list[str] = []
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: reached.append("model"))
+    for dry_run in (False, True):
+        with pytest.raises(AuthInsufficientError) as refused:
+            await handle_memory_consolidate(
+                MemoryConsolidateInput(org=space.org, namespace=NS, **merge, dry_run=dry_run)
+            )
+        assert review_policy.refused(refused.value)
+    assert reached == []
+
+    space.landed()
+    kept = {"facts/freeze-0", "facts/freeze-1", "notes/private"}
+    assert _stored_keys(ch_client, space.org) == kept
+    runs = ch_client.query(
+        "SELECT count() FROM loom.consolidation_runs WHERE org = {org:String}",
+        parameters={"org": space.org},
+    ).result_rows
+    assert runs[0][0] == 0, runs
+    mine = _bot(space, "memory.consolidate", {**merge, "user_id": "u1", "dry_run": True})
+    assert mine.status_code == 200, mine.text[:400]
+
+
+# ------------------------------------------------------------ what a refusal says
+
+
+def test_each_refusal_names_the_way_that_works(space: _Space) -> None:
+    """Fails when the 403 of a route refused at the op lacks its `reason` or its text:
+    the rule's own, which names a correction and a person, and the guide's."""
+    space.turn("independent")
+    as_of = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1))
+    refused = {
+        "memory.promote": {"agent": AGENT, "memory_key": "facts/none"},
+        "namespace.rollback": {"as_of": as_of},
+        "memory.consolidate": {"agent": AGENT},
+    }
+    for op, body in refused.items():
+        _review_required(_bot(space, op, body))
+    assert "correction" in review_policy.REVIEW_REQUIRED
+    assert "person" in review_policy.REVIEW_REQUIRED
+    guide = _bot(space, "namespace.guide_set", {"content": MARK, "expected_revision": 0})
+    detail = guide.json()["detail"]
+    assert (guide.status_code, detail["reason"]) == (403, "review_required"), guide.text[:400]
+    assert (
+        detail["message"] == "This namespace requires independent review: a person saves the guide."
+    )
+
+
+async def test_with_the_rule_off_every_refused_route_answers_as_before(
+    space: _Space, connected: Any, ch_client: Any
+) -> None:
+    """Fails when a route refused under the rule refuses a service account in a
+    namespace whose rule is off."""
+    assert space.register().json()["review_policy"] == "off"
+    assert space.set("facts/owned", PERSONS, "bot").status_code == 200
+    space.serves("facts/owned", PERSONS)
+    promoted = _bot(space, "memory.promote", {"agent": AGENT, "memory_key": "facts/owned"})
+    assert promoted.status_code == 200, promoted.text[:400]
+    assert set(_shared_rows(ch_client, space.org)) == {"facts/owned"}
+    saved = _bot(space, "namespace.guide_set", {"content": "Keys.", "expected_revision": 0})
+    assert saved.status_code == 200 and saved.json()["written"] is True, saved.text[:400]
+    candidate_id = await _candidate(connected, space, "learned by a bot")
+    reviewed = _bot(
+        space, "learnings.review", {"candidate_id": candidate_id, "decision": "promote"}
+    )
+    assert reviewed.status_code == 200, reviewed.text[:400]
+    as_of = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1))
+    planned = _bot(space, "namespace.rollback", {"as_of": as_of, "dry_run": True})
+    assert planned.status_code != 403, planned.text[:400]
+    merged = _bot(space, "memory.consolidate", {"agent": AGENT, "dry_run": True})
+    assert merged.status_code == 200, merged.text[:400]
+    payload = _snapshot(space, "bot", NS)
+    restored = _bot(space, "namespace.restore", {"target_namespace": NS, "payload": payload})
+    assert restored.status_code == 200, restored.text[:400]

@@ -37,7 +37,9 @@ from server.memory.api.models_conflicts import (
     _ConflictRow,
 )
 from server.memory.app import definition_allow, webhooks
+from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import conflict_resolution as cr
+from server.memory.domain import review_policy
 from server.memory.domain.definitions import DEFINITION_KEY_PREFIX
 from server.memory.domain.sensitivity import HIGH
 from server.memory.store.rows import stored_value_text
@@ -401,6 +403,21 @@ async def _sides(
     return target, peers, flagged
 
 
+async def _sides_a_writer_settles(
+    input: ConflictsResolveInput, target: Any
+) -> tuple[Any, dict[str, Any], list[str]] | None:
+    """`_sides`, refused where the namespace requires independent review, the writer is
+    not a person and the target or a peer the resolve writes is shared. The refusal
+    comes after the answer for an unknown target and before the write: a settlement
+    changes what the shared scope serves and passes the commit check."""
+    sides = await _sides(input, target)
+    if sides is not None:
+        head, peers, flagged = sides
+        if any(review_policy.shared_scope(row) for row in (head, *(peers[p] for p in flagged))):
+            await refuse_non_person(input.org, input.namespace)
+    return sides
+
+
 async def handle_conflicts_resolve(input: ConflictsResolveInput) -> ConflictsResolveOutput:
     """Three decision paths settle a marked conflict:
 
@@ -464,7 +481,7 @@ async def _resolve_conflict(
         return decided or unresolved
     if confirm:
         return unresolved  # no live target: as for an unknown memory
-    sides = await _sides(input, target)
+    sides = await _sides_a_writer_settles(input, target)
     if sides is None:
         return unresolved
     target, peers, flagged = sides
@@ -559,6 +576,10 @@ async def handle_conflicts_bulk_accept(
         except Exception as e:  # noqa: BLE001 — one item's failure must not stop the others
             from server.memory.store.pg_memory import AdmissionContendedError
 
+            if review_policy.refused(e):
+                # The rule's answer for this item, in its words: no failure of the call.
+                results.append(_bulk_accept_result(item, "failed", review_policy.REVIEW_REQUIRED))
+                continue
             degradations.partial("conflicts.bulk_accept", "item_unresolved", e)
             if isinstance(e, AdmissionContendedError):
                 result = _bulk_accept_result(item, "stale", "A memory changed during acceptance")

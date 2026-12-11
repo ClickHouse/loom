@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 from server.core.errors import AuthInsufficientError, OverloadedError
@@ -37,6 +38,8 @@ REVIEW_REQUIRED = (
     "change shared memory here. Prepare a correction for an admin to accept, or have a "
     "person make the change."
 )
+# The refusal of a guide save by a writer who is not a person.
+GUIDE_REVIEW_REQUIRED = "This namespace requires independent review: a person saves the guide."
 
 # What `memory.set` answers a covered write it stores as a proposal: a line of
 # `advisories` that begins with its code and a colon, so a client can match it.
@@ -85,13 +88,17 @@ def _served(row: Any) -> bool:
     )
 
 
-def candidate(row: Any) -> bool:
-    """Whether the rule judges the row: one the whole namespace is served."""
+def shared_scope(row: Any) -> bool:
+    """Whether the row is in the scope the whole namespace reads: no user, no session."""
     return (
         str(row_field(row, "user_id") or "-") == "-"
         and str(row_field(row, "session_id") or "-") == "-"
-        and _served(row)
     )
+
+
+def candidate(row: Any) -> bool:
+    """Whether the rule judges the row: one the whole namespace is served."""
+    return shared_scope(row) and _served(row)
 
 
 def applies(writer: str, user_id: str, session_id: str) -> bool:
@@ -213,3 +220,403 @@ def enforce_policy(
         if permitted(head, row):
             continue
         raise AuthInsufficientError(REVIEW_REQUIRED, reason="review_required")
+
+
+def refused(e: BaseException) -> bool:
+    """Whether `e` is the rule's refusal, and no other 403."""
+    return isinstance(e, AuthInsufficientError) and e.extra.get("reason") == "review_required"
+
+
+# ---------------------------------------------------------------- every writing op
+#
+# An op is a route when its handler can change which content a reader of the shared
+# scope (`user_id` and `session_id` both '-') is served from `loom.memory`, from the
+# shared tier or from the guide. The mechanism of its write decides the outcome.
+# `tests/unit/test_review_policy_routes.py` fails for an op that is not read-only and
+# is in neither table.
+
+PROPOSAL = "proposal"
+PER_ENTRY = "per_entry"
+COMMIT_CHECK = "commit_check"
+OP_REFUSAL = "op_refusal"
+ADDS_NOTHING = "adds_nothing"
+PERSON_ONLY = "person_only"
+# The outcomes of a route that can bring new content.
+ADDS_CONTENT = (PROPOSAL, PER_ENTRY, COMMIT_CHECK, OP_REFUSAL)
+
+
+@dataclass(frozen=True)
+class Route:
+    """What the rule answers a writer who is not a person on `ops`."""
+
+    outcome: str
+    ops: tuple[str, ...]
+    says: str
+
+
+ROUTES: tuple[Route, ...] = (
+    Route(
+        PROPOSAL,
+        (
+            "decision.record",
+            "memory.import_curated",
+            "memory.pin",
+            "memory.set",
+            "procedure.add",
+            "procedure.evolve",
+            "procedure.fork",
+            "procedure.revise",
+            "profile.append",
+            "profile.replace",
+            "profile.set",
+            "run.complete",
+        ),
+        "writes through memory.set: a new key is stored as a proposal, and a key that "
+        "holds a fact answers 409 KEY_HOLDS_FACT",
+    ),
+    Route(
+        PER_ENTRY,
+        (
+            "memory.bulk_set",
+            "memory.extraction_retry_mine",
+            "memory.import",
+            "memory.set_from_messages",
+        ),
+        "writes through the bulk write, or queues an extraction that does: each new key is "
+        "stored as a proposal and each key that holds a fact is left and named",
+    ),
+    Route(
+        COMMIT_CHECK,
+        (
+            "memory.amend",
+            "memory.append_batch",
+            "memory.consolidate_apply",
+            "memory.copy_to",
+            "memory.cross_promote",
+            "memory.dedup_resolve",
+            "memory.move",
+            "memory.resolve_orphan_duplicates",
+            "memory.restore",
+            "memory.update",
+            "memory.update_by_id",
+            "observe.record",
+        ),
+        "inserts a memory row at the commit boundary, which refuses new served content of "
+        "the shared scope with 403 review_required",
+    ),
+    Route(
+        OP_REFUSAL,
+        ("learnings.review", "memory.promote"),
+        "adds a row to the shared tier, or promotes a candidate: refused before the first "
+        "write, and a candidate stays pending",
+    ),
+    Route(
+        OP_REFUSAL,
+        ("conflicts.bulk_accept", "conflicts.resolve"),
+        "settles a conflict that names a shared row: refused before the write; a bulk "
+        "accept answers the item `failed` with the rule's text",
+    ),
+    Route(
+        OP_REFUSAL,
+        ("namespace.guide_set", "namespace.tune_apply"),
+        "saves the guide: refused before the revision is written; a tune proposal for "
+        "the guide answers `failed` with the refusal",
+    ),
+    Route(
+        OP_REFUSAL,
+        ("memory.consolidate", "namespace.restore", "namespace.rollback"),
+        "rewrites many shared rows at once (a merge, a snapshot restore into an existing "
+        "namespace, a rollback): refused before any read, model call or write, dry run "
+        "included",
+    ),
+    Route(
+        ADDS_NOTHING,
+        (
+            "blacklist.add",
+            "blacklist.sweep",
+            "facts.expire_by_adapter",
+            "memory.apply",
+            "memory.clear",
+            "memory.dedup_collapse",
+            "memory.delete",
+            "memory.demote",
+            "memory.link",
+            "memory.lock",
+            "memory.outcome",
+            "memory.outcome_run",
+            "memory.redact",
+            "memory.reindex",
+            "memory.reject",
+            "memory.sweep_expired",
+            "memory.touch",
+            "memory.unlock",
+            "memory.unpin",
+            "memory.verify",
+            "observe.crystallize",
+            "run.grade",
+            "run.retract_credit",
+            "stewardship.review",
+        ),
+        "removes content or rewrites a row with the content its key serves (a delete, a "
+        "demotion, a lock, a usage label, an attestation, an expiry, a rejection, a "
+        "redaction): allowed",
+    ),
+    Route(
+        ADDS_NOTHING,
+        ("memory.delete_version",),
+        "tombstones the head version it names and serves no earlier version in its place: allowed",
+    ),
+    Route(
+        PERSON_ONLY,
+        ("knowledge.corrections.apply", "memory.proposal_decide"),
+        "accepts a proposal or a correction plan: taken only from a signed-in person",
+    ),
+)
+
+OTHER_RECORD = (
+    "writes a record this rule does not cover: a document, a run, a report, a correction, "
+    "a task, code, identity or configuration"
+)
+OWN_REVIEW = "a record with its own review path"
+NOT_SERVED = "stores a candidate or a draft that no recall serves"
+READS = "reads only: its role, its audit row or its model call keeps it off the read-only list"
+
+
+def _named_once(*groups: tuple[str, tuple[str, ...]]) -> dict[str, str]:
+    """The groups as one table; an op named in two is a mistake, refused here."""
+    table: dict[str, str] = {}
+    for reason, names in groups:
+        for name in names:
+            if name in table:
+                raise ValueError(f"{name} is named twice in NO_SHARED_CONTENT")
+            table[name] = reason
+    return table
+
+
+# Every other op that is not read-only, with why the rule does not judge it.
+NO_SHARED_CONTENT: dict[str, str] = _named_once(
+    (
+        READS,
+        (
+            "admin.users",
+            "curator.status",
+            "grants.list_invites",
+            "inbox.principals",
+            "instance.transfer.get",
+            "instance.transfer.list",
+            "knowledge.corrections.get",
+            "knowledge.corrections.list",
+            "knowledge.dedup_list",
+            "knowledge.gaps.list",
+            "knowledge.query_history.list",
+            "knowledge.reports.list",
+            "knowledge.source.push_status",
+            "knowledge.source.worker_preview",
+            "knowledge.source.worker_profiles",
+            "knowledge.source.worker_resources",
+            "knowledge.suites.get",
+            "knowledge.suites.list",
+            "knowledge.suites.results",
+            "memory.dedup_list",
+            "memory.definitions.list",
+            "memory.exposure_summary",
+            "namespace.list",
+            "ops.health",
+            "ops.projection_failures.list",
+            "org.get",
+            "org.list",
+            "org.model_calls",
+            "org.retention",
+            "webhook.deliveries",
+            "webhook.list",
+        ),
+    ),
+    (
+        OWN_REVIEW,
+        (
+            "memory_schema.approve",
+            "memory_schema.propose",
+            "memory_schema.register",
+            "skill.decide",
+            "skill.delete",
+            "skill.fork",
+            "skill.save",
+        ),
+    ),
+    (
+        NOT_SERVED,
+        (
+            "knowledge.gaps.draft",
+            "knowledge.suites.add_draft",
+            "knowledge.suites.dismiss_drafts",
+            "memory.copy_rule.run",
+        ),
+    ),
+    (
+        OTHER_RECORD,
+        (
+            "assistant.ask",
+            "blacklist.remove",
+            "code.calibrate",
+            "code.coverage.unwatch",
+            "code.coverage.watch",
+            "code.outcome",
+            "code.refresh",
+            "code.reindex",
+            "code.repo.add",
+            "code.repo.add_branch",
+            "code.repo.remove",
+            "code.repo.set_access",
+            "code.repo.set_documents",
+            "code.repo.set_source",
+            "code.scip_ingest",
+            "collection.budget_set",
+            "collection.create",
+            "collection.delete",
+            "collection.move",
+            "conflicts.allowlist_remove",
+            "connection.disconnect",
+            "context.offload",
+            "conversation.append",
+            "conversation.compact",
+            "conversation.create",
+            "conversation.delete",
+            "conversation.import",
+            "conversation.save_message",
+            "conversation.set_logging",
+            "conversation.unsave_message",
+            "conversation.update",
+            "cost.record_turns",
+            "curator.opinions_request",
+            "decision.outcome",
+            "erasure.export",
+            "erasure.request",
+            "extraction_policy.clear",
+            "extraction_policy.set",
+            "grants.accept_invite",
+            "grants.approve",
+            "grants.cancel_invite",
+            "grants.create",
+            "grants.invite",
+            "grants.revoke",
+            "grants.share_agent",
+            "grants.unshare_agent",
+            "inbox.policy_set",
+            "inbox.register",
+            "instance.bundle.get_part",
+            "instance.bundle.put_part",
+            "instance.export",
+            "instance.import",
+            "instance.transfer.delete",
+            "knowledge.add",
+            "knowledge.bulk_add",
+            "knowledge.bulk_delete",
+            "knowledge.corrections.cancel",
+            "knowledge.corrections.checkpoint",
+            "knowledge.corrections.close",
+            "knowledge.corrections.open",
+            "knowledge.dataset_approve",
+            "knowledge.dedup_resolve",
+            "knowledge.delete",
+            "knowledge.ingest",
+            "knowledge.ingest_cancel",
+            "knowledge.move",
+            "knowledge.query_history.add",
+            "knowledge.query_history.remove",
+            "knowledge.reports.evidence",
+            "knowledge.reports.submit",
+            "knowledge.reports.update",
+            "knowledge.restore",
+            "knowledge.schema_checks.run",
+            "knowledge.schema_checks.set",
+            "knowledge.source.add",
+            "knowledge.source.check",
+            "knowledge.source.exclude",
+            "knowledge.source.push_configure",
+            "knowledge.source.push_confirm",
+            "knowledge.source.remove",
+            "knowledge.source.rotate",
+            "knowledge.source.sync_now",
+            "knowledge.source.update",
+            "knowledge.source.worker.claim",
+            "knowledge.source.worker.commit",
+            "knowledge.source.worker.put",
+            "knowledge.source.worker.stored",
+            "knowledge.source.worker_approve",
+            "knowledge.source.worker_assign",
+            "knowledge.source.worker_disconnect",
+            "knowledge.source.worker_enroll",
+            "knowledge.source.worker_link",
+            "knowledge.source.worker_register",
+            "knowledge.source.worker_unlink",
+            "knowledge.suites.publish",
+            "knowledge.suites.submit_results",
+            "knowledge.synthesize",
+            "knowledge.update_metadata",
+            "knowledge.upsert",
+            "knowledge.vector_search_set",
+            "memory.assign_category",
+            "memory.copy_rule.delete",
+            "memory.copy_rule.set",
+            "memory.import_evidence",
+            "memory.record.write",
+            "namespace.cancel_request",
+            "namespace.delete",
+            "namespace.join",
+            "namespace.leave",
+            "namespace.mark_seen",
+            "namespace.register",
+            "namespace.register_category",
+            "namespace.register_ontology",
+            "namespace.snapshot",
+            "ops.projection_failures.resolve",
+            "ops.projection_failures.retry",
+            "org.create",
+            "org.set_model_calls",
+            "org.set_retention",
+            "org.update",
+            "policy.delete",
+            "policy.set",
+            "procedure.record_run",
+            "profile_schema.clear",
+            "profile_schema.set",
+            "run.begin",
+            "session.brief_delete",
+            "session.brief_save",
+            "stewardship.assign",
+            "task.accept",
+            "task.block",
+            "task.cancel",
+            "task.claim",
+            "task.complete",
+            "task.create",
+            "task.defer",
+            "task.fail",
+            "task.heartbeat",
+            "task.progress",
+            "task.pull",
+            "task.reassign",
+            "task.reopen",
+            "task.resume",
+            "task.unblock",
+            "task.update",
+            "task.wont_do",
+            "tracker.source.add",
+            "tracker.source.remove",
+            "tracker.source.rotate",
+            "tracker.source.set_mapping",
+            "ui.vitals",
+            "webhook.register",
+            "webhook.remove",
+            "working_memory.append",
+            "working_memory.delete",
+            "working_memory.replace",
+            "working_memory.set",
+        ),
+    ),
+)
+
+
+def route_ops(*outcomes: str) -> tuple[str, ...]:
+    """The ops of every route with one of `outcomes`, sorted."""
+    return tuple(sorted(op for r in ROUTES if r.outcome in outcomes for op in r.ops))
