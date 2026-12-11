@@ -328,8 +328,8 @@ def _store_state_on_the_shared_loop(
     event loop of its own (`asyncio.run`, a private loop), and forget that state, so the
     tests after it do not fail on it instead (`tests/_loop_state.py`)."""
     yield
-    if left := _loop_state.left_on_other_loops(_shared_loop, _ch_connected_on):
-        pytest.fail(_loop_state.failure(left), pytrace=False)
+    if forgotten := _loop_state.forget_state_off(_shared_loop, _ch_connected_on):
+        pytest.fail(forgotten, pytrace=False)
 
 
 @pytest.fixture(autouse=True)

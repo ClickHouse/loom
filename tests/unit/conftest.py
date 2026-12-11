@@ -1450,8 +1450,8 @@ def _pg_state_on_the_shared_loop(_shared_loop: asyncio.AbstractEventLoop) -> Ite
     function loop, closed by now), and forget it: `pg.close_pool()` on another loop
     refuses while it is held (`tests/_loop_state.py`)."""
     yield
-    if left := _loop_state.left_on_other_loops(_shared_loop):
-        pytest.fail(_loop_state.failure(left), pytrace=False)
+    if forgotten := _loop_state.forget_state_off(_shared_loop):
+        pytest.fail(forgotten, pytrace=False)
 
 
 @pytest.fixture(autouse=True)

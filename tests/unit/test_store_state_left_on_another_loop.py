@@ -71,6 +71,18 @@ def clickhouse(monkeypatch):
     monkeypatch.setattr(ch, "_probe_vector_state", nothing)
 
 
+async def test_leaves_a_pool_and_the_client_on_the_shared_loop(postgres, clickhouse):
+    await pg._pool_for_loop()
+    await ch.get_client().connect()
+
+
+async def test_finds_both_still_open_on_the_shared_loop():
+    assert asyncio.get_running_loop() in pg._pools
+    assert ch.get_client().connected
+    await ch.get_client().disconnect()
+    await pg.close_pool()
+
+
 def test_leaves_a_pool_on_its_own_loop(postgres):
     asyncio.run(pg._pool_for_loop())
 
@@ -116,8 +128,9 @@ async def test_connects_the_clickhouse_client_on_the_shared_loop(clickhouse):
     await ch.get_client().disconnect()
 """
     result = _run(pytester, monkeypatch, guard, tests)
-    # Each leaving test passes its call and errors at teardown; the next one passes.
-    result.assert_outcomes(passed=4, errors=2)
+    # State left on the shared loop stays. Each test that leaves it on another loop
+    # passes its call and errors at teardown, and the next one passes.
+    result.assert_outcomes(passed=6, errors=2)
     result.stdout.fnmatch_lines(
         [
             *_LEFT_POOL,
@@ -144,7 +157,7 @@ async def test_closes_the_pool_of_the_shared_loop_again(postgres):
     assert not pg._pools
 """
     result = _run(pytester, monkeypatch, guard, tests)
-    result.assert_outcomes(passed=4, errors=2)
+    result.assert_outcomes(passed=6, errors=2)
     result.stdout.fnmatch_lines(
         [
             *_LEFT_POOL,
