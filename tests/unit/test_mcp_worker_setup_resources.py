@@ -165,8 +165,9 @@ def setup(monkeypatch) -> _Setup:
 def test_the_op_is_a_writer_op_that_retains_no_payload_and_is_never_replayed() -> None:
     op = OPERATIONS_BY_NAME["knowledge.source.worker_resources"]
     assert op.required_role == Role.WRITER and op.maturity == "experimental"
-    # An idempotent op above the viewer floor has its answer kept for a retry.
-    assert op.retains_no_payload and not op.idempotent and not op.audit and not op.read_only
+    # A retry is safe, and `replays=False` keeps the answer out of the replay store.
+    assert op.idempotent and not op.replays
+    assert op.retains_no_payload and not op.audit and not op.read_only
     assert op.name in NARROW_REFUSED_OPS
     assert op_class_for(op.name) == "knowledge.read"
     status = WorkerResourcesOutput.model_fields["status"].annotation

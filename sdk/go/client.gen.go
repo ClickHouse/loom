@@ -11383,7 +11383,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker_preview":    {idempotent: false, readOnly: false},
 	"knowledge.source.worker_profiles":   {idempotent: true, readOnly: false},
 	"knowledge.source.worker_register":   {idempotent: false, readOnly: false},
-	"knowledge.source.worker_resources":  {idempotent: false, readOnly: false},
+	"knowledge.source.worker_resources":  {idempotent: true, readOnly: false},
 	"knowledge.source.worker_unlink":     {idempotent: true, readOnly: false},
 	"knowledge.suites.add_draft":         {idempotent: true, readOnly: false},
 	"knowledge.suites.dismiss_drafts":    {idempotent: true, readOnly: false},

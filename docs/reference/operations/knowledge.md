@@ -1651,7 +1651,7 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 
 List or search the resources of the caller's own worker account; nothing is stored.
 
-`POST /v1/knowledge.source.worker_resources` · MCP `loom_knowledge_source_worker_resources` · role `writer` · write · not listed under the MCP `all` toolset
+`POST /v1/knowledge.source.worker_resources` · MCP `loom_knowledge_source_worker_resources` · role `writer` · idempotent · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

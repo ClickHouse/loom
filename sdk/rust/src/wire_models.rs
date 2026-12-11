@@ -854,7 +854,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     (
         "knowledge.source.worker_resources",
-        false,
+        true,
         false,
         &["namespace", "org"],
         &[],

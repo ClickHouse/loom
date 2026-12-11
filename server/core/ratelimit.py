@@ -107,9 +107,9 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # the tight bucket bounds it. Every op named here is `read_only` except six that change
 # nothing and read above the viewer floor: the three knowledge.suites reads (admin),
 # knowledge.corrections.get and knowledge.corrections.list (writer), and
-# knowledge.source.worker_resources, which reads at the writer floor and is not
-# idempotent so that no answer of it is cached; a person pages and searches an account
-# several times in a row, and the worker channel's four slots bound each call.
+# knowledge.source.worker_resources, which reads at the writer floor; a person pages and
+# searches an account several times in a row, and the worker channel's four slots bound
+# each call.
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
         "knowledge.corrections.get",

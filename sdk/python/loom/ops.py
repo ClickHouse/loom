@@ -3585,7 +3585,7 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeSourceWorkerResourcesInput",
         "KnowledgeSourceWorkerResourcesBody",
         "KnowledgeSourceWorkerResourcesOutput",
-        False,
+        True,
         "writer",
         "experimental",
         8000,

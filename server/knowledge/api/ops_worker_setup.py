@@ -132,20 +132,19 @@ knowledge_source_worker_disconnect = Operation(
 )
 
 # A writer, as the registration the listing serves: it reads the caller's own account
-# through the worker and stores nothing. Not idempotent on purpose: an idempotent
-# operation above the viewer floor has its answer kept by the replay store when the
-# caller sends an idempotency key, and this answer, ids and titles of a private source,
-# is kept nowhere. A caller that lost an answer asks again.
+# through the worker and stores nothing, so a retry is safe. `replays=False`: the
+# answer, ids and titles of a private source, is kept nowhere, the replay store included.
 knowledge_source_worker_resources = Operation(
     name="knowledge.source.worker_resources",
     input_model=WorkerResourcesInput,
     output_model=WorkerResourcesOutput,
     handler=handle_worker_resources,
-    idempotent=False,
+    idempotent=True,
     required_role=Role.WRITER,
     audit=False,
     maturity="experimental",
     retains_no_payload=True,
+    replays=False,
 )
 
 # A writer, as `knowledge.source.add` needs for a source on the caller's own account:

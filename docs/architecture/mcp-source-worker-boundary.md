@@ -467,7 +467,7 @@ worker's reply and must find the same account, generation and approval generatio
 is marked before the worker is asked, so the answer carries `mirrored: true`, and it is
 served only to a declared session. The operation retains no payload, so its ledger row
 holds the closed status and no argument or result, MCP refuses it inside a multi-entry
-batch, and no response is cached. It is not idempotent, so the replay store never holds
+batch, and no response is cached. It keeps no replay, so the replay store never holds
 an answer either; a caller that lost one asks again. No document, source, selection or
 copy is written, and no Postgres connection is held while the worker answers.
 
