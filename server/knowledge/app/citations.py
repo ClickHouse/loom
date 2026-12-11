@@ -24,7 +24,6 @@ from server.auth import authz
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import request_work
-from server.core.ch import own_write_reads
 from server.core.errors import ValidationError
 from server.core.naming import is_reserved_name
 from server.identity.app.restricted_access import note_restricted_access
@@ -261,10 +260,8 @@ async def _identified(
             _unchecked(answers, "unreadable", (p.index for p in pending))
             continue
         listed = _keys_that_fit(pending)
-        with own_write_reads():
-            heads = await documents_repo.revision_heads(
-                org, ns, await copy_freshness.served(org, ns, listed)
-            )
+        served = await copy_freshness.served(org, ns, listed)
+        heads = await documents_repo.revision_heads(org, ns, served, own_write=True)
         for p in pending:
             head = heads.get(p.ref.key)
             if p.ref.key not in listed:
@@ -312,8 +309,7 @@ async def _compared(
     for ns, documents in chosen.items():
         # Asked again: a source may pass the bound between the two reads.
         served = await copy_freshness.served(org, ns, [d.key for d in documents])
-        with own_write_reads():
-            read = await documents_repo.get_many_by_uris(org, ns, served)
+        read = await documents_repo.get_many_by_uris(org, ns, served, own_write=True)
         rows = {row.source_uri: row for row in read}
         for document in documents:
             row = rows.pop(document.key, None)

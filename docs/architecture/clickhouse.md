@@ -2016,7 +2016,10 @@ ClickHouse Cloud replicas may lag and the HTTP pool spreads requests over replic
 adds `select_sequential_consistency = 1` where it matters:
 
 - **Point reads after the caller's own write** (working memory, a document, a memory by
-  key, a profile section) run inside `own_write_reads()`.
+  key, a profile section) run inside `own_write_reads()`. A document read that takes
+  `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
+  under the Postgres authority the head answers for the write
+  ([storage authority](storage-authority.md#knowledge-documents)).
 - **Searches of a namespace written recently** (within
   `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`. An empty pool,
   or a hit ingested within the window, re-runs the search that way while the wall budget
