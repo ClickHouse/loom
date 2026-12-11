@@ -3487,6 +3487,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_sdk_knowledge_date_filters.py` check N's side; the mixed-version
      gate does not check this rule.
 
+187. **A walk over pairs reads row links** (`loom.entity_edge_rows`, `loom.memory`; no
+     migration): N's `facts.traverse` without `labeled` or `relations`, and its
+     `facts.path` over pairs, follow a pair only while a live row links it at the value
+     the row holds now, in a namespace the `graph_relink` worker's first sweep has gone
+     past (rule 126). N-1 follows every open pair, so the two builds can answer one walk
+     differently until N-1 stops serving. A pair an N-1 revision leaves linked at the
+     replaced value (rule 126) is not followed by N until the worker's next sweep links
+     it at the current value. The change adds no column and no stored shape; the graph
+     write marks N records for memory writes are rows N-1 already reads. After a
+     rollback N-1 follows every open pair again.
+     `tests/integration/test_graph_walk_support.py` checks N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

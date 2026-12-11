@@ -25,24 +25,35 @@ def _flat(sql: str) -> str:
     return re.sub(r"\s+", " ", sql).strip()
 
 
+LINK_COLUMNS = "entity_a, entity_b, memory_id, content_sha256"
+# The links of the pairs asked for, gathered by one read.
+LINKS_ONCE = f"""
+    WITH (
+        SELECT groupArray(({LINK_COLUMNS})) FROM (
+            SELECT {LINK_COLUMNS}
+            FROM loom.entity_edge_rows
+            WHERE {SCOPE}
+              AND (entity_a, entity_b) IN ({PAIRS})
+        )
+    ) AS links_rows,
+    links AS (
+        SELECT r.1 AS entity_a, r.2 AS entity_b, r.3 AS memory_id, r.4 AS content_sha256
+        FROM (SELECT arrayJoin(links_rows) AS r)
+    )"""
+
+
 def test_the_supported_pairs_are_those_a_holder_links_at_its_current_value() -> None:
     # Fails when the link of a value the row no longer holds counts, when the row's
     # state is not the edge holder's, or when a read is not scoped to the namespace.
     assert _flat(supported_pairs_sql(PAIRS)) == _flat(
-        f"""
+        f"""{LINKS_ONCE}
         SELECT entity_a, entity_b
-        FROM loom.entity_edge_rows
-        WHERE {SCOPE}
-          AND (entity_a, entity_b) IN ({PAIRS})
-          AND (memory_id, content_sha256) IN (
+        FROM links
+        WHERE (memory_id, content_sha256) IN (
               SELECT memory_id, content_sha256
               FROM loom.memory FINAL
               WHERE {SCOPE}
-                AND memory_id IN (
-                    SELECT memory_id
-                    FROM loom.entity_edge_rows
-                    WHERE {SCOPE}
-                      AND (entity_a, entity_b) IN ({PAIRS}))
+                AND memory_id IN (SELECT memory_id FROM links)
                 AND {EDGE_HOLDER_SQL})
         GROUP BY entity_a, entity_b
         """
@@ -53,25 +64,29 @@ def test_the_named_pairs_are_those_of_a_row_that_was_not_withdrawn_at_any_value(
     # Fails when a past-time read asks for the row's current value or for a live row, or
     # takes the link of a deleted, rejected or proposed row.
     assert _flat(named_pairs_sql(PAIRS)) == _flat(
-        f"""
+        f"""{LINKS_ONCE}
         SELECT entity_a, entity_b
-        FROM loom.entity_edge_rows
-        WHERE {SCOPE}
-          AND (entity_a, entity_b) IN ({PAIRS})
-          AND memory_id IN (
+        FROM links
+        WHERE memory_id IN (
               SELECT memory_id
               FROM loom.memory FINAL
               WHERE {SCOPE}
-                AND memory_id IN (
-                    SELECT memory_id
-                    FROM loom.entity_edge_rows
-                    WHERE {SCOPE}
-                      AND (entity_a, entity_b) IN ({PAIRS}))
+                AND memory_id IN (SELECT memory_id FROM links)
                 AND {NOT_WITHDRAWN_SQL})
         GROUP BY entity_a, entity_b
         """
     )
     assert NOT_WITHDRAWN_SQL == ("tombstoned_at IS NULL AND status NOT IN ('rejected', 'proposed')")
+
+
+def test_the_links_of_the_pairs_asked_for_are_read_once() -> None:
+    # Fails when a test reads the link table once for the rows to read and again for the
+    # pairs those rows keep.
+    for test in (supported_pairs_sql(PAIRS), named_pairs_sql(PAIRS)):
+        assert test.count("loom.entity_edge_rows") == 1
+        assert test.count("loom.memory FINAL") == 1
+    assert followed_sql("reached", past=False).count("loom.entity_edge_rows") == 1
+    assert followed_sql("reached", past=True).count("loom.entity_edge_rows") == 2
 
 
 def test_a_read_now_keeps_a_pair_only_while_it_is_supported() -> None:
@@ -149,14 +164,9 @@ def test_a_past_time_hop_counts_the_observations_with_and_without_a_recorded_end
 
 
 def test_a_hop_with_no_support_test_reads_no_link_and_no_row() -> None:
-    # Fails when a labeled walk, or a walk of a namespace the relink pass has not gone
-    # past, joins the rows: both read the graph tables alone.
-    labeled = _flat(
-        _traverse_hop_sql(
-            typed=True, relation_predicate="", validity_predicate=NOW, supported=True, past=True
-        )
-    )
-    for hop in (_hop(), _hop(past=True), _hop(rank_by="specificity"), labeled):
+    # Fails when a walk of a namespace the relink pass has not gone past joins the rows:
+    # it reads the graph tables alone.
+    for hop in (_hop(), _hop(past=True), _hop(rank_by="specificity")):
         assert "entity_edge_rows" not in hop and "loom.memory" not in hop
         assert "reached" not in hop and "open_ended" not in hop
 

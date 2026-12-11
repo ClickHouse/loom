@@ -54,10 +54,8 @@ def _traverse_hop_sql(
     then name as the tie-break, and return the joined `degree` so the
     hub policy needs no second read. A neighbour the degree table does
     not know ranks as fully specific (degree taken as the pair itself)."""
-    supported = supported and not typed
-    counts, open_ended = _interval_counts(supported and past), ""
-    if counts:
-        open_ended = _OPEN_ENDED
+    counts = _INTERVAL_COUNTS if supported and past else ""
+    open_ended = _OPEN_ENDED if counts else ""
     if typed:
         edge_union = f"""
                 SELECT subject AS src, object AS dst, co_occur,
@@ -231,14 +229,9 @@ _COUNT_COLUMNS = ("open_rows", "ended_rows")
 # Whether an observation has no recorded end, read beside the columns of an edge.
 _OPEN_ENDED = """,
                        valid_to IS NULL AS open_ended"""
-
-
-def _interval_counts(wanted: bool) -> str:
-    """The columns the support test of a past-time read asks of each pair: how many of
-    its observations have no recorded end, and how many have one."""
-    if not wanted:
-        return ""
-    return """,
+# What the support test of a past-time read asks of each pair: how many of its
+# observations have no recorded end, and how many have one.
+_INTERVAL_COUNTS = """,
                countIf(open_ended) AS open_rows,
                countIf(NOT open_ended) AS ended_rows"""
 
@@ -253,7 +246,7 @@ def _path_frontier_sql(edge_union: str, *, supported: bool = False, past: bool =
     `_edge_set_sql(typed=False, ...)`, with `open_ended` for a `past` path): a pair is
     crossed only while a row stands behind it, as a walk follows it
     (`graph_support.followed_sql`), tested before the trim."""
-    counts = _interval_counts(supported and past)
+    counts = _INTERVAL_COUNTS if supported and past else ""
     pairs = f"""
             SELECT src, dst, relation, direction,
                    toUInt32(sum(co_occur)) AS pair_co_occur,

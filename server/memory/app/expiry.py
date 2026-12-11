@@ -367,7 +367,7 @@ async def _over_unmoved_heads(
     reads = [row for _, row, _ in mirrors]
 
     def committed() -> None:
-        # A demoted row holds another value: its old pairs lost their row.
+        # A demoted row is live again and holds its pairs; an anonymized one holds another value.
         graph_write_marks.note_rows(version_rows)
         if on_commit is not None:
             on_commit(version_rows, mirrors)

@@ -278,9 +278,10 @@ walked in the last `LOOM_ENTITY_COMMUNITIES_WALKED_DAYS` (14). It drops the high
 - **Walks are bounded.** Read `truncated` before concluding two entities are not connected.
 - **Triples can lag a superseded row.** `facts.list(include_source_status=true)` shows triples still open. A walk
   or a path over pairs does not lag: it follows a pair only while a live row names it.
-- **Degree counts every open pair.** The `cosine` and `specificity` rankings weigh a neighbour by its degree,
-  which still counts a pair no live row names any more. Such a pair is not followed, but it can lower the rank
-  of a neighbour that live rows name.
+- **Degree counts every open pair.** The `cosine` and `specificity` rankings, the hub rule (`hub_share`,
+  `hub_degree`) and a node's reported `degree` read a neighbour's degree, which still counts a pair no live row
+  names any more. Such a pair is not followed, but it can lower the rank of a neighbour that live rows name, or
+  hold it as a hub.
 - **Validity is valid time.** `as_of` reads when a fact held, not when Loom learned it.
 - **The graph keeps no history.** `as_of` filters the graph as it is projected today: the interval is read at
   `as_of`, and which rows stand behind a pair is read now. An answer to a

@@ -385,6 +385,7 @@ async def test_a_write_that_retires_nothing_keeps_the_remembered_walk(
 
     await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
     await _set(org, "mentoring", "Alice mentors Cara every Friday", ["alice", "cara"])
+    await _set(org, "coaching", "Alice coaches Dana on Mondays", ["alice", "dana"])
     read = await _remembered(org, monkeypatch)
     before = read[0]
 
@@ -395,16 +396,23 @@ async def test_a_write_that_retires_nothing_keeps_the_remembered_walk(
     )
     await graph_write_marks.flush_now()
     walk = await _walk(org, remembered=True)
-    assert ({n.entity for n in walk.nodes}, read[0]) == ({"bob", "cara"}, before)
+    assert ({n.entity for n in walk.nodes}, read[0]) == ({"bob", "cara", "dana"}, before)
 
-    # A revision to a value that names no pair writes no graph row either.
+    # A revision to a value that names no pair writes no graph row either: in a batch,
+    # then alone.
+    await _bulk(
+        org, {"memory_key": "coaching", "value": "Mondays are for planning", "entities": []}
+    )
+    walk = await _walk(org, remembered=True)
+    assert ({n.entity for n in walk.nodes}, read[0]) == ({"bob", "cara"}, before + 1)
+
     await _set(org, "mentoring", "Fridays are for reading", [])
     walk = await _walk(org, remembered=True)
-    assert ({n.entity for n in walk.nodes}, read[0]) == ({"bob"}, before + 1)
+    assert ({n.entity for n in walk.nodes}, read[0]) == ({"bob"}, before + 2)
 
     await _delete(org, "pairing")
     walk = await _walk(org, remembered=True)
-    assert (walk.nodes, read[0]) == ([], before + 2)
+    assert (walk.nodes, read[0]) == ([], before + 3)
 
 
 async def test_a_delete_drops_the_remembered_walk_on_another_process(
