@@ -599,9 +599,10 @@ async def pass_summaries(prefix: str, days: int, *, ch: Any = None) -> list[dict
     return list(await client.query_all(PASS_SUMMARY_SQL, {"prefix": prefix, "days": int(days)}))
 
 
-# The newest supervisor pass of {worker} per instance within {days} days. A manual pass
-# (`loom code backfill`, `loom code scip-delta`) carries the label of the pod it runs in,
-# so it is dropped before the fold, where it would hide the supervisor's pass there.
+# The newest supervisor pass of {worker} per instance within 7 days, past the longest
+# window `forget-tier` waits on (about 28.5 h for clang_full). A manual pass (`loom code
+# backfill`, `loom code scip-delta`) carries the label of the pod it runs in, so it is
+# dropped before the fold, where it would hide the supervisor's pass there.
 SUPERVISOR_PASSES_SQL = f"""
 SELECT instance_label,
        max(pass_finished) AS finished,
@@ -609,17 +610,17 @@ SELECT instance_label,
        argMax(deadline_s, pass_finished) AS deadline_s
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND trigger != 'manual'
-  AND pass_started > now() - toIntervalDay({{days:UInt32}})
+  AND pass_started > now() - toIntervalDay(7)
 GROUP BY instance_label
 ORDER BY instance_label
 """
 
 
-async def supervisor_passes(worker: str, *, days: int = 7, ch: Any = None) -> list[dict[str, Any]]:
+async def supervisor_passes(worker: str, *, ch: Any = None) -> list[dict[str, Any]]:
     """`SUPERVISOR_PASSES_SQL` rows for `worker`, `finished` as ISO UTC. Raises what the
     read raises."""
     client = ch if ch is not None else _client()
-    rows = await client.query_all(SUPERVISOR_PASSES_SQL, {"worker": worker, "days": int(days)})
+    rows = await client.query_all(SUPERVISOR_PASSES_SQL, {"worker": worker})
     return [{**r, "finished": _iso(r.get("finished"))} for r in rows or []]
 
 

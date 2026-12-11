@@ -415,8 +415,6 @@ async def _worker_still_runs(tier: str) -> str:
             return f"{worker} is enabled, so the server's next start records {tier} again"
         return ""
     for row in await status_store.supervisor_passes(worker):
-        if not row["finished"]:
-            continue
         finished = datetime.fromisoformat(row["finished"])
         window = 2 * (float(row["interval_s"] or 0) + float(row["deadline_s"] or 0))
         if utc_now() < finished + timedelta(seconds=window):
