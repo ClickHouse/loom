@@ -762,7 +762,9 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
             )
           : `${rangeStart.toLocaleString()}–${rangeEnd.toLocaleString()} of ${listTotal.toLocaleString()}`;
   const lastCount = useRef("");
-  if (countText && !(searching || refreshing)) lastCount.current = countText;
+  // A filtered list that shows no answer keeps no earlier count for its next search.
+  if (reviewedUnanswered || reviewFilter != null) lastCount.current = "";
+  else if (countText && !(searching || refreshing)) lastCount.current = countText;
   const countShown = (searching || refreshing) && !reviewedUnanswered ? lastCount.current : countText;
   const busyList = refreshing || searching || ranking;
 

@@ -1733,13 +1733,42 @@ describe("Recent search under Verified by another person", () => {
       timeout: 3000,
     });
     expect(screen.queryByText("coffee_pref")).toBeNull();
+    let release: (value: never) => void = () => {};
+    vi.mocked(searchMemory).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
     const calls = vi.mocked(searchMemory).mock.calls.length;
     await userEvent.click(within(must(said.parentElement, "notice")).getByRole("button", { name: "Retry" }));
-    // Retry runs the search again; its answer is filtered, so its row shows.
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(calls + 1), { timeout: 3000 });
+    expect(lastSearch()).toMatchObject({ reviewed_only: true });
+    // The retry is held: the browse range from before the choice does not stand over a
+    // list that shows no row.
+    expect(toolbar()).not.toHaveTextContent(/match| of \d/);
+    // Its answer is filtered, so its row shows.
+    release(answer());
+    expect(await screen.findByText("coffee_pref")).toBeInTheDocument();
+    expect(screen.queryByText("Reviews could not be checked, so no memory is shown.")).toBeNull();
+  });
+
+  it("a failed filtered search says so and offers retry", async () => {
+    vi.mocked(searchMemory).mockRejectedValueOnce(new Error("search down"));
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    await pickStatus("reviewed");
+    await userEvent.type(screen.getByLabelText("Search memories"), "pref");
+
+    const said = await screen.findByText(/^Search failed/, undefined, { timeout: 3000 });
+    expect(screen.queryByText("coffee_pref")).toBeNull();
+    const calls = vi.mocked(searchMemory).mock.calls.length;
+    await userEvent.click(within(said).getByRole("button", { name: "Retry" }));
+    // Retry runs the filtered search again; its answer's row shows.
     await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(calls + 1), { timeout: 3000 });
     expect(lastSearch()).toMatchObject({ reviewed_only: true });
     expect(await screen.findByText("coffee_pref")).toBeInTheDocument();
-    expect(screen.queryByText("Reviews could not be checked, so no memory is shown.")).toBeNull();
+    expect(screen.queryByText(/^Search failed/)).toBeNull();
   });
 
   it("the empty state names the filter", async () => {
