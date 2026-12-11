@@ -2104,7 +2104,7 @@ CREATE TABLE IF NOT EXISTS loom.entity_type_rows
 )
 ENGINE = ReplacingMergeTree
 ORDER BY (org, namespace, entity, entity_type, memory_id, user_id, content_sha256, agent, session_id, memory_key)
-SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 128;
 
 -- loom.entity_vectors
 CREATE TABLE IF NOT EXISTS loom.entity_vectors

@@ -123,9 +123,9 @@ the list, and its pairs are linked to the new value.
 `namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its
 description. While a namespace has accepted types, `memory.set_from_messages` offers the first 20 by name, each with
 the first 160 characters of its description, in its extraction prompt (not in a coding session's), beside the first 20
-of the namespace's accepted verbs as preferred relation words. A fact may then give some of its entities a listed type. A type outside the accepted set is not stored
-and yields an `ontology_warnings` entry. Each typed entity of a row the write stores becomes a `loom.entity_type_rows`
-row, under the entity's name as the row stores it.
+of the namespace's accepted verbs as preferred relation words. A fact may then give some of its entities a listed
+type. A type outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a
+row the write stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
 
 - An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie. `facts.list`
   returns it as `subject_type` and `object_type`, and `facts.related` as `entity_type`; "" when it has none. While
@@ -138,10 +138,11 @@ row, under the entity's name as the row stores it.
 - Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
   row stored before its namespace accepted a type gets one only when a write changes it.
 - The read takes the type rows of the page's entities and checks each against its `loom.memory` row under `FINAL`,
-  found by the row's identity, which the type row carries and which is that table's sort key. Its cost follows the
-  rows that type those entities, about one `loom.memory` granule each, not the namespace's size. The most connected
-  entities, which an unfiltered `facts.list` returns first, are the ones most rows type. The read stops at 2,000,000
-  rows scanned: past it the page is answered without types and the reply's degradations name `entity_types_unread`.
+  found by the row's identity, which the type row carries and which is that table's sort key. Both tables keep
+  128-row granules, so its cost follows the page's entities and the rows that type them, about one `loom.memory`
+  granule each, not the namespace's size. The most connected entities, which an unfiltered `facts.list` returns
+  first, are the ones most rows type. The read stops at 2,000,000 rows scanned: past it the page is answered without
+  types and the reply's degradations name `entity_types_unread`.
 - `memory.set` and the `entity_extractor` worker type no entity.
 
 ## Operations

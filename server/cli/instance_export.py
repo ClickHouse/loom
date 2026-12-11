@@ -562,12 +562,15 @@ async def _deletion_refusals(w: BundleWriter, ch: Any, content: dict[str, list[s
 
 
 # A type row whose row holds the value that gave it (`TYPE_HOLDER_SQL`), whatever its
-# type; the reads count only the types the namespace accepts now.
+# type; the reads count only the types the namespace accepts now. The memory rows are
+# found by the identity the counted scope's type rows carry, `loom.memory`'s sort key,
+# as the type read finds them. `_SCOPE` stands for that scope.
+_SCOPE = "<scope>"
 _TYPED_LIVE_VALUE = (
     "(memory_id, content_sha256) IN (SELECT memory_id, content_sha256 FROM loom.memory FINAL "
-    f"WHERE org IN {{orgs:Array(String)}} AND {TYPE_HOLDER_SQL} "
-    "AND memory_id IN (SELECT memory_id FROM loom.entity_type_rows "
-    "WHERE org IN {orgs:Array(String)}))"
+    "WHERE (org, namespace, agent, user_id, session_id, memory_key) IN ("
+    "SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.entity_type_rows "
+    f"WHERE {_SCOPE}) AND {TYPE_HOLDER_SQL})"
 )
 # What the import does not write, counted per namespace: (kind, table, its live rows).
 _LEFT_BEHIND = (
@@ -628,7 +631,7 @@ async def _left_behind(
     )
     legs = " UNION ALL ".join(
         f"SELECT '{kind}' AS kind, org, namespace, count() AS n FROM {table} "
-        f"WHERE {scope} AND {live} GROUP BY org, namespace"
+        f"WHERE {scope} AND {live.replace(_SCOPE, scope)} GROUP BY org, namespace"
         for kind, table, live in _LEFT_BEHIND
     )
     rows = await ch.query_all(f"SELECT * FROM ({legs}) ORDER BY kind, org, namespace", params=p)

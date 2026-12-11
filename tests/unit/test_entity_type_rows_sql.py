@@ -159,6 +159,40 @@ async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
 
 
 @pytest.mark.asyncio
+async def test_the_type_read_finds_each_memory_row_by_its_sort_key(tmp_path: Path) -> None:
+    """The check reads `loom.memory` by all six columns of its sort key; a tuple missing
+    one would fall back to reading the namespace."""
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("entity_type_rows"),
+        _memory(A, SHA[A]),
+    )
+    await ch.insert("loom.entity_type_rows", [_row("maria", "person", A)])
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    class Spy:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            sent.append((sql, params))
+            return []
+
+    await entity_type_rows.entity_types(
+        Spy(), org="o", namespace="n", entities=["maria"], accepted=["person"]
+    )
+    ((sql, params),) = sent
+    # EXPLAIN does not expand an IN subquery's plan: explain the `loom.memory` one itself.
+    start = sql.index("SELECT memory_id, content_sha256 FROM loom.memory")
+    check = sql[start : sql.rindex(")", start, sql.index("GROUP BY"))]
+    plan = "\n".join(
+        r["explain"] for r in await ch.query_all(f"EXPLAIN indexes = 1 {check}", params=params)
+    )
+    pk = plan[plan.index("PrimaryKey") :]
+    keys = pk[pk.index("Keys:") : pk.index("Condition:")].split()[1:]
+    assert keys == ["org", "namespace", "agent", "user_id", "session_id", "memory_key"], plan
+
+
+@pytest.mark.asyncio
 async def test_the_ontology_read_cuts_a_types_description_on_a_character(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

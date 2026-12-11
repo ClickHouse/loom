@@ -28,5 +28,7 @@ ORDER BY (
     org, namespace, entity, entity_type, memory_id, user_id, content_sha256, agent,
     session_id, memory_key
 )
--- As 032 sets on every MergeTree table: a retried insert keeps its dedup token.
-SETTINGS non_replicated_deduplication_window = 1000;
+-- As 032 sets on every MergeTree table: a retried insert keeps its dedup token. The
+-- type read takes one short key range per entity, so granules are small, as in
+-- loom.memory: 8192-row granules made a page of 100 entities read 1.5M rows.
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 128;

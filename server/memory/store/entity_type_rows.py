@@ -29,9 +29,10 @@ async def entity_types(
     most distinct rows gave it, the first by name on a tie. A row counts while it holds
     the value that gave the type (`TYPE_HOLDER_SQL`): a delete, a revision, a retirement,
     an expiry or a 'high' relabel stops its vote, and a restore of that value brings it
-    back; the end of the row's validity window does not. Each type row's memory row is
-    read by its identity, `loom.memory`'s sort key, so the read covers about one granule
-    per type row whatever the namespace's size. Raises past `MAX_ROWS_READ`."""
+    back; the end of the row's validity window does not. The type rows are read by key
+    range from 128-row granules, and each one's memory row by its identity, `loom.memory`'s
+    sort key: about two type granules per entity and one `loom.memory` granule per type
+    row, whatever the namespace's size. Raises past `MAX_ROWS_READ`."""
     if not entities or not accepted:
         return {}
     best: dict[str, tuple[int, str]] = {}
