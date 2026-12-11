@@ -678,6 +678,18 @@ async def test_the_result_names_the_run_each_read_was_filed_under(
     assert code == 1 and entry["detail"] == f"run.get: the run of {STAGE} was not found"
 
 
+async def test_a_check_that_was_not_made_is_named_when_a_later_read_stops_the_stage(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    server.wrong.add("an MCP search writes no receipt")
+    server.script[(STAGE, RUN_GET, 2)] = answered(found=False)
+    code, result = await run_mcp(kf, tmp_path / "result.json")
+    entry = stage(result, STAGE)
+    assert code == 1 and entry["detail"] == f"run.get: the run of {STAGE} was not found"
+    # The check was decided before the read that stopped the stage: the entry names it.
+    assert entry["not_made"] == [ONE_REVISION] and ONE_REVISION not in checks(result)
+
+
 # ---- every check has a fault -----------------------------------------------------------
 
 
@@ -719,6 +731,12 @@ FAULTS: list[tuple[str, tuple[str, str, int], Any, set[str]]] = [
         "another personal request",
         (STAGE, GET, 2),
         answered(found=True, value={"percent_decimals": 3}),
+        {"mcp_report_equals_the_fresh_runs"},
+    ),
+    (
+        "another procedure name",
+        (STAGE, GET, 1),
+        answered(found=True, value={"name": "another report"}),
         {"mcp_report_equals_the_fresh_runs"},
     ),
     (

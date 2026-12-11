@@ -304,6 +304,7 @@ async def one_revision(run: Any, session: Session, run_id: str) -> None:
     else:
         not_made.append(ONE_REVISION)
         run.say(f"{ONE_REVISION}: not made, a run holds no revision of the definition")
+    run.entry()["not_made"] = not_made
     fresh = run.result["runs"][FRESH]["run_id"]
     records = {
         "http": (FRESH, fresh, await run.call(READER, "run.get", run_id=fresh)),
@@ -316,7 +317,7 @@ async def one_revision(run: Any, session: Session, run_id: str) -> None:
         metadata = (record.get("run") or {}).get("metadata") or {}
         under = str(metadata.get("session_run") or own)
         held[transport] = {"run": name, "revision": revisions[transport], "filed_under": under}
-    run.entry().update(revisions=held, not_made=not_made)
+    run.entry()["revisions"] = held
 
 
 async def repeated_report(run: Any, session: Session) -> None:

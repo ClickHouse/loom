@@ -12,6 +12,7 @@
           "text_equals_approved": true,
           "waited_ms": "<waited_ms>"
         },
+        "not_made": [],
         "revisions": {
           "http": {
             "run": "run_2",
@@ -36,7 +37,6 @@
             "filed_under": "<filed_under>"
           }
         },
-        "not_made": [],
         "report_id": "<report_id>"
       }
     ],
