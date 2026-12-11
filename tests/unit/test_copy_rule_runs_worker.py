@@ -20,8 +20,9 @@ from server.settings import settings
 from server.workers import pass_context
 
 ORG, TEAM = "acme", "team"
-# The pass's bound of runs in these tests, set by the `world` fixture.
+# The pass's bounds of runs and seconds in these tests, set by the `world` fixture.
 MAX_RUNS = 10
+MAX_SECONDS = 60
 RAN = UnattendedRun("recorded", outcome="ran")
 WAITING = UnattendedRun("recorded", outcome="waiting", reason="deferred")
 FAILED = UnattendedRun("recorded", outcome="failed", reason="error")
@@ -90,6 +91,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(worker, "time", SimpleNamespace(monotonic=lambda: w.clock))
     monkeypatch.setattr(settings, "copy_rule_runs_enabled", True)
     monkeypatch.setattr(settings, "copy_rule_runs_max_runs_per_pass", MAX_RUNS)
+    monkeypatch.setattr(settings, "copy_rule_runs_pass_seconds", MAX_SECONDS)
     return w
 
 
@@ -182,8 +184,9 @@ async def test_a_pass_stops_at_its_bound_of_runs_and_says_work_was_left(world: _
 
 
 async def test_a_pass_starts_no_run_after_its_seconds(world: _World) -> None:
-    """Each run takes 25 seconds of the pass's clock: the third starts at 50 and the
-    fourth, at 75, is not started. The run in flight at the bound ends."""
+    """Each run takes 25 seconds of the pass's clock and the bound is MAX_SECONDS (60):
+    the third starts at 50 and the fourth, at 75, is not started. The run in flight at
+    the bound ends."""
     world.due = ["a", "b", "c", "d", "e"]
     world.run_seconds = 25.0
     done = await worker.run_pass()
