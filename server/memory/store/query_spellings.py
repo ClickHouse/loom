@@ -121,9 +121,9 @@ async def _word_counts(
     plain_bound: int,
     key_bound: int,
 ) -> dict[str, int]:
-    """The counts of one word whose best identifier spelling in `rows`,
-    `best` with its count, reaches MIN_ROWS: its plain uses, then its
-    identifier spellings checked as far as the decision needs."""
+    """The counts of one word: its plain uses, then its identifier spellings
+    checked as far as the decision needs. `best` is its leading identifier
+    spelling in `rows` and that spelling's count, at least MIN_ROWS."""
     spelling, n = best
     cap = plain_cap(n)
     out = await _plain_counts(ch, q, tok, cap, plain_bound)
