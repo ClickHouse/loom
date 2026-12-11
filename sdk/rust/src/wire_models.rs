@@ -63117,6 +63117,8 @@ pub struct WorklistItem {
     pub verified_by: String,
     #[serde(default = "default_worklist_item_verified_at")]
     pub verified_at: Option<String>,
+    #[serde(default = "default_worklist_item_state")]
+    pub state: String,
     #[serde(default = "default_worklist_item_steward")]
     pub steward: Option<String>,
     #[serde(default = "default_worklist_item_responsible")]
@@ -87179,6 +87181,9 @@ fn default_worklist_item_verified_by() -> String {
 }
 fn default_worklist_item_verified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_item_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_worklist_item_steward() -> Option<String> {
     serde_json::from_str("\"\"").expect("schema default")

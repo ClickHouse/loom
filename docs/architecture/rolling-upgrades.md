@@ -3646,6 +3646,46 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      gate does not check this rule
      ([document sources](document-sources.md#rolling-upgrades)).
 
+194. **A name taken back registers again** (no migration): N's `code.repo.add`,
+     `code.repo.add_branch` and `tracker.source.add` write a soft-deleted namespace of
+     their own kind they take back as a first directory row, before the entry or source,
+     and write the soft-deleted row back when the add fails after it. The first row is
+     live, built from the add, with the retention, review rule, cost caps and capture
+     choice it had, and never versioned behind the soft-deleted row. A restricted name
+     stays restricted with a `closed` rule it had: N writes the repository's entry
+     restricted and refuses a tracker source a standard namespace there, where N-1 writes
+     both as asked. N refuses a soft-deleted namespace of another kind as in use
+     (`REPO_EXISTS`, `NAMESPACE_TAKEN`), which N-1 takes back, so during the rollout such
+     an add succeeds on an N-1 replica and is refused on an N one. N-1 leaves the row
+     soft-deleted, so a name taken back on an N-1 replica stays out of `namespace.browse`
+     and `namespace.list`, and a restricted one out of every sign-in's claim, and no pass
+     of either build brings it back later. After the rollout or a rollback its admin
+     registers it with `namespace.register` and `active: true`. A restricted name an N-1
+     replica took back as standard then keeps a standard entry or source under its
+     restricted row: the gate still treats it as restricted, and the tracker source
+     reads public rows only. `tests/unit/test_take_back_registers_again.py` checks N's
+     side, and the mixed-version gate does not check this rule.
+
+195. **A walk over pairs reads row links** (`loom.entity_edge_rows`,
+     `loom.entity_edge_memories`, `loom.memory_versions`, `loom.memory`; no migration):
+     N's `facts.traverse` without `labeled` or `relations`, and its `facts.path` over
+     pairs, follow a pair only while a live row links it at the value the row holds now,
+     in a namespace the `graph_relink` worker's first sweep has gone past (rule 126).
+     N-1 follows every open pair, so the two builds can answer one walk differently
+     until N-1 stops serving. A pair an N-1 revision leaves linked at the replaced value
+     (rule 126) is not followed by N until the worker's next sweep links it at the
+     current value. N finds the rows of the links through the key links, which N-1
+     writes with every pair as N does, and the `by_key` projection of rule 180; a part
+     of `loom.memory_versions` that does not hold the projection yet is read through the
+     key's skip index, with the same answer. The change adds no column and no stored
+     shape; the graph write marks N records for memory writes are rows N-1 already
+     reads. N-1 records no mark for a memory write, so a walk N remembered can serve the
+     pairs of a row N-1 retired with no graph insert, or leave out the pairs of an
+     expired row N-1 made live again, until the walk's lifetime ends
+     (`LOOM_MEMORY_FACTS_TRAVERSE_TTL_S`). After a rollback N-1 follows every open pair
+     again. `tests/integration/test_graph_walk_support.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

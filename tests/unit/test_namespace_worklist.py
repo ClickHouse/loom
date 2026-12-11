@@ -1,10 +1,12 @@
 """namespace.worklist: kinds in the fixed order with each kind's whole count, a kind
 above the caller's role named and never counted, a kind whose lister fails named as
 unavailable, `kinds` choosing what is listed, the reviews that need a person as entries
-in the stewardship list's order, the served sum on every call, each item's steward from
-the one stewardship read, the runs a key was served to with nulls where they were not
-read, the authority's head check after the limit, every read inside the published
-barrier, and no partial answer from the statements."""
+in the stewardship list's order, the facts whose cited document changed or is gone as the
+citing rule names them, the curator's drafted answers listed to an admin without their
+text, the served sum on every call, each item's steward from the one stewardship read,
+the runs a key was served to with nulls where they were not read, the authority's head
+check after the limit, every read inside the published barrier, and no partial answer
+from the statements."""
 
 from __future__ import annotations
 
@@ -13,13 +15,16 @@ import dataclasses
 import inspect
 import logging
 import re
+import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, cast, get_args
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 from pydantic import ValidationError
 
 from server.auth import agents
+from server.core import ch_params
 from server.core.ch import sequential_reads, sequential_reads_var, statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.naming import SENTINEL
@@ -42,15 +47,20 @@ from server.memory.api.models_lifecycle import (
     MemoryDefinitionsDisputesOutput,
 )
 from server.memory.api.models_stewardship import StewardshipItem, StewardshipReview
+from server.memory.app import curator_citing
 from server.memory.app import definition_disputes as disputes_app
 from server.memory.app import stewardship as stewardship_app
 from server.memory.app import worklist as worklist_app
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
+from server.memory.domain import curator as curator_codes
 from server.memory.domain import stewardship as stewardship_rules
 from server.memory.domain import trust
+from server.memory.domain import worklist as worklist_rules
 from server.memory.domain.definition_disputes import ALLOWED, ALTERNATIVES, BOTH_STAND, State
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.worklist import (
+    EVIDENCE_CHANGED,
     GRADED_COVERS,
     KINDS,
     LISTING_ROLES,
@@ -61,6 +71,8 @@ from server.memory.domain.worklist import (
     Kind,
     run_numbers,
 )
+from server.memory.store import curator as curator_store
+from server.memory.store import learnings as learnings_store
 from server.memory.store import lifecycle, receipt_reads
 from server.memory.store import worklist as worklist_store
 from server.observability import degradations
@@ -76,6 +88,12 @@ RANKING = "LIMIT {lim:UInt32} BY kind"
 USAGE = "FROM loom.memory_usage_totals"
 SERVED_SUM = "SELECT sum(served) AS served"
 RUNS = "FROM loom.read_receipts"
+DRAFTS = "FROM loom.learnings_queue FINAL"
+# The citing rule and the two draft reads as the worklist imports them: every test runs
+# with stand-ins in their place.
+STALE_CITING = worklist_app.stale_citing
+DRAFT_COUNT = learnings_store.open_curator_drafts
+DRAFT_ROWS = learnings_store.open_curator_draft_rows
 
 
 def _id(n: int) -> str:
@@ -273,6 +291,87 @@ def disputed(monkeypatch: pytest.MonkeyPatch) -> _DisputeRead:
     return read
 
 
+class _CitingRead:
+    """The citing rule's answer as `stale_citing` gives it: the findings a test sets
+    and whether its scan was cut, or `error` raised. `asked` holds each call."""
+
+    def __init__(self) -> None:
+        self.findings: list[curator_citing.CitingFinding] = []
+        self.cut = False
+        self.error: Exception | None = None
+        self.asked: list[tuple[str, str, int]] = []
+        self.inside: list[bool] = []
+
+    async def __call__(
+        self, org: str, namespace: str, cap: int
+    ) -> tuple[list[curator_citing.CitingFinding], bool]:
+        self.asked.append((org, namespace, cap))
+        self.inside.append(pg_validation._published.get())
+        if self.error is not None:
+            raise self.error
+        return list(self.findings), self.cut
+
+    def finds(self, n: int, code: str = curator_codes.SOURCE_CHANGED) -> None:
+        """Row `n` cites a document that reads `code`."""
+        self.findings.append(curator_citing.CitingFinding(_id(n), code, f"document:kb://{n}.md"))
+
+
+@pytest.fixture(autouse=True)
+def citing(monkeypatch: pytest.MonkeyPatch) -> _CitingRead:
+    """The facts whose cited document changed or is gone: none until a test adds one."""
+    read = _CitingRead()
+    monkeypatch.setattr(worklist_app, "stale_citing", read)
+    return read
+
+
+def _draft(n: int, **over: Any) -> dict[str, Any]:
+    """One open drafted answer as the queue holds it, proposed `n` seconds after `AT`."""
+    row = {
+        "candidate_id": _id(n),
+        "memory_key": f"curator/gap/question-{n}",
+        "agent": "curator",
+        "proposed_at": AT + timedelta(seconds=n),
+        # What a draft holds that no worklist answer may carry.
+        "proposed_value": f"Drafted answer text {n}.",
+        "rationale": f"Drafted rationale {n}.",
+        "evidence": f"Drafted evidence pointer {n}.",
+        "source_resource_id": f"gap-of-question-{n}",
+    }
+    return {**row, **over}
+
+
+class _DraftReads:
+    """The namespace's open drafted answers as the two store reads answer them, the
+    oldest proposed first: the rows a test sets. `counts` and `lists` hold the limit of
+    each read."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+        self.counts: list[int] = []
+        self.lists: list[int] = []
+
+    async def count(self, org: str, namespace: str, *, limit: int) -> int:
+        assert (org, namespace) == ("o", "n")
+        self.counts.append(limit)
+        return min(len(self.rows), limit)
+
+    async def listed(self, org: str, namespace: str, *, limit: int) -> list[dict[str, Any]]:
+        assert (org, namespace) == ("o", "n")
+        self.lists.append(limit)
+        # The statement selects these four columns and no text.
+        names = ("candidate_id", "memory_key", "agent", "proposed_at")
+        return [{name: row[name] for name in names} for row in self.rows[:limit]]
+
+
+@pytest.fixture(autouse=True)
+def drafts(monkeypatch: pytest.MonkeyPatch) -> _DraftReads:
+    """The curator's drafted answers that wait for review: none until a test adds one."""
+    reads = _DraftReads()
+    monkeypatch.setattr(learnings_store, "open_curator_drafts", reads.count)
+    monkeypatch.setattr(learnings_store, "open_curator_draft_rows", reads.listed)
+    return reads
+
+
 @pytest.fixture(autouse=True)
 def skill_acts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The acts on the namespace's skills as the store answers them: none until a test
@@ -442,9 +541,11 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
     assert [k.kind for k in out.kinds] == [
         "conflict",
         "definition_dispute",
+        "evidence_changed",
         "report",
         "stale_verification",
         "proposal",
+        "curator_draft",
         "skill_draft",
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -531,9 +632,11 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 4),
         ("definition_dispute", 0),
+        ("evidence_changed", 0),
         ("report", 0),
         ("stale_verification", 0),
         ("proposal", 1),
+        ("curator_draft", 0),
         ("skill_draft", 0),
     ]
     assert [i.kind for i in out.items] == ["conflict", "proposal"]
@@ -692,10 +795,12 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         noted = degradations.current()
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 4),
+        ("evidence_changed", 0),
         ("report", 0),
         ("stale_verification", 0),
         ("review", 0),
         ("proposal", 0),
+        ("curator_draft", 0),
         ("skill_draft", 0),
     ]
     assert [n.model_dump() for n in out.not_listed] == [
@@ -860,12 +965,14 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         assert all(k.kind != "skill_draft" for k in out.kinds)
         assert [n.model_dump() for n in out.not_listed] == [
             {"kind": "report", "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": "curator_draft", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "skill_draft", "cause": "role", "listing_role": "writer", "code": ""},
         ]
         assert out.entries == []
     assert reads == []
-    # A writer is listed the drafts and not the reports, which an admin lists.
-    for role, withheld in (("writer", ["report"]), ("admin", [])):
+    # A writer is listed the skill drafts and not the reports or the curator's drafted
+    # answers, which an admin lists.
+    for role, withheld in (("writer", ["report", "curator_draft"]), ("admin", [])):
         _as(monkeypatch, role)
         out = _run()
         assert [e.target_key for e in out.entries] == ["deploy-notes"]
@@ -890,7 +997,10 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         assert k.listing_role in LISTING_ROLES == ("viewer", "writer", "admin")
         assert k.rule_version >= 1
     # The kinds of memory rows are listed to every reader of the namespace.
-    assert [(k.row, k.listing_role, k.rule_version) for k in ROW_KINDS] == [(True, "viewer", 1)] * 3
+    assert [(k.row, k.listing_role, k.rule_version) for k in ROW_KINDS] == [(True, "viewer", 1)] * 4
+    # A writer saves the text of a fact whose evidence changed.
+    changed = next(k for k in KINDS if k.kind == EVIDENCE_CHANGED)
+    assert (changed.settle_op, changed.settle_role) == ("memory.update_by_id", "writer")
     # A kind that is not a memory row has its lister.
     listed = {
         k.kind: (k.listing_role, k.settle_op, k.settle_role, k.rule_version)
@@ -899,6 +1009,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     }
     assert set(listed) == set(worklist_app.LISTERS)
     assert listed == {
+        # A drafted answer is its admins' to read and to decide.
+        "curator_draft": ("admin", "learnings.review", "admin", 1),
         # A writer revises a disputed definition; an admin's record that both apply is in
         # the reason's words.
         "definition_dispute": ("viewer", "memory.update_by_id", "writer", 1),
@@ -910,6 +1022,7 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     }
     assert worklist_app.LISTERS["skill_draft"] is skill_worklist.waiting_drafts
     assert worklist_app.LISTERS["report"] is knowledge_worklist.open_reports
+    assert worklist_app.LISTERS["curator_draft"] is worklist_app._curator_drafts
 
 
 def test_a_reason_names_the_owning_agent_exactly_while_the_owner_rule_lists_its_settling_op() -> (
@@ -993,6 +1106,7 @@ def test_a_lister_that_raises_makes_its_kind_unavailable_and_the_rest_answer(
     ]
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 4),
+        ("evidence_changed", 0),
         ("stale_verification", 0),
         ("proposal", 0),
         ("review", 2),
@@ -1245,10 +1359,12 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
     disputed: _DisputeRead,
     skill_acts: list[dict[str, Any]],
     open_reports: list[dict[str, Any]],
+    drafts: _DraftReads,
 ) -> None:
     """Fails when a kind is named in `ANY_CALLER` and its lister reads the caller: the
     answer made for one caller would be served to another."""
     assert set(worklist_app.LISTERS) >= worklist_app.ANY_CALLER
+    drafts.rows.append(_draft(1))
     under_stewardship.append(_steward_item("policy/refunds", "overdue"))
     disputed.disputes = [_dispute("refund")]
     skill_acts.append(_act("triage", 1, "save", 1))
@@ -1271,6 +1387,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         }
 
     assert asyncio.run(scenario()) == {
+        "curator_draft": 1,
         "definition_dispute": 1,
         "report": 1,
         "review": 1,
@@ -1510,6 +1627,7 @@ def test_kinds_lists_only_the_named_kinds_and_counts_every_kind(
     out = _run(kinds=["proposal", "report", "proposal"], limit=2)
     assert [(k.kind, k.total, k.truncated) for k in out.kinds] == [
         ("conflict", 5, True),
+        ("evidence_changed", 0, False),
         ("stale_verification", 0, False),
         ("proposal", 3, True),
         ("report", 7, True),
@@ -1542,6 +1660,7 @@ def test_an_empty_kinds_lists_nothing_and_counts_every_kind(
     out = _run(kinds=[], limit=50)
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 5),
+        ("evidence_changed", 0),
         ("stale_verification", 0),
         ("proposal", 3),
         ("report", 7),
@@ -1569,10 +1688,12 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
     assert [(k.kind, k.total) for k in out.kinds] == [
         ("conflict", 1),
         ("definition_dispute", 0),
+        ("evidence_changed", 0),
         ("report", 0),
         ("stale_verification", 0),
         ("review", 0),
         ("proposal", 1),
+        ("curator_draft", 0),
         ("skill_draft", 0),
     ]
     assert ch.statements(RANKING)[1].params["lim"] == 1
@@ -1601,6 +1722,7 @@ def test_a_row_item_keeps_every_field_it_had_and_none_is_null() -> None:
     optional = {
         "verified_by": (str, ""),
         "verified_at": (datetime | None, None),
+        "state": (str, ""),
         "steward": (str | None, ""),
         "responsible": (str | None, ""),
         "steward_problem": (str | None, ""),
@@ -1707,10 +1829,12 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
     assert table == [
         "conflict",
         "definition_dispute",
+        "evidence_changed",
         "report",
         "stale_verification",
         "review",
         "proposal",
+        "curator_draft",
         "skill_draft",
     ]
     assert [(i.kind, i.memory_id) for i in out.items] == [
@@ -1749,13 +1873,23 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
 
 
 def test_the_kind_table_and_its_predicates_name_the_same_kinds() -> None:
-    # A predicate for each kind of memory rows and for no other, in the table's order.
-    assert [k.kind for k in KINDS if k.row] == list(worklist_store.KIND_SQL)
+    # A predicate for each kind of memory rows but the changed-evidence kind, and for no
+    # other, in the table's order.
+    static = [k.kind for k in KINDS if k.row and k.kind != EVIDENCE_CHANGED]
+    assert static == list(worklist_store.KIND_SQL)
+    assert EVIDENCE_CHANGED in ROWS
     sql = worklist_store._statement("")
     for kind, predicate in worklist_store.KIND_SQL.items():
         assert f"if({predicate}, '{kind}', '')" in sql
         # A predicate that holds an OR of its own is one operand of the filter.
         assert f"({predicate})" in sql.split("tombstoned_at IS NULL", 1)[1]
+    assert EVIDENCE_CHANGED not in sql
+    # The changed-evidence kind's predicate is rendered from the lists of ids a call
+    # binds: one operand of the filter, whatever the number of lists.
+    sql = worklist_store._statement("", ["evidence_ids_0", "evidence_ids_1"])
+    named = "memory_id IN {evidence_ids_0:Array(UUID)} OR memory_id IN {evidence_ids_1:Array(UUID)}"
+    assert f"if({named}, '{EVIDENCE_CHANGED}', '')" in sql
+    assert f"({named})" in sql.split("tombstoned_at IS NULL", 1)[1]
 
 
 def test_validate_and_the_worklist_share_one_stale_predicate() -> None:
@@ -2443,3 +2577,386 @@ def test_the_graded_sentence_names_the_examined_bound() -> None:
         "caused the failure. Grades are read for the newest 50 runs of a key, and only for "
         "runs stored in this namespace."
     )
+
+
+# ---------------------------------------------------------------- changed evidence
+
+
+def _changed(out: NamespaceWorklistOutput) -> Any:
+    return next(k for k in out.kinds if k.kind == EVIDENCE_CHANGED)
+
+
+def _evidence_ids(statement: Any) -> list[str]:
+    """Every id the ranking statement bound for the changed-evidence kind, in order."""
+    names = sorted(
+        (name for name in statement.params if name.startswith("evidence_ids_")),
+        key=lambda name: int(name.rsplit("_", 1)[1]),
+    )
+    return [i for name in names for i in statement.params[name]]
+
+
+def test_the_kind_calls_the_curators_citing_function_and_defines_no_rule(
+    monkeypatch: pytest.MonkeyPatch, citing: _CitingRead
+) -> None:
+    """Fails when the kind's ids come from anything but `stale_citing`, or when a
+    worklist module names a document hash column or compares one."""
+    # The function the worklist imports is the curator's, asked at the curator's cap.
+    assert STALE_CITING is curator_citing.stale_citing
+    citing.finds(3)
+    citing.finds(1, curator_codes.SOURCE_GONE)
+    ch = _ch([_row(EVIDENCE_CHANGED, 3, total=2), _row(EVIDENCE_CHANGED, 1, total=2)])
+    ch.install(monkeypatch)
+    out = _run()
+    assert citing.asked == [("o", "n", curator_store.SCAN_CAP)]
+    # The statement lists the ids the rule named and no other row under the kind.
+    (ranking,) = ch.statements(RANKING)
+    assert _evidence_ids(ranking) == [_id(3), _id(1)]
+    assert "memory_id IN {evidence_ids_0:Array(UUID)}" in ranking.sql
+    assert (_changed(out).total, _changed(out).capped) == (2, False)
+    # No module of the worklist restates the rule: none names a hash, a document's head
+    # or the function that compares the two.
+    for module in (worklist_rules, worklist_app, worklist_store):
+        source = inspect.getsource(module)
+        for word in ("sha256", "citation_state", "head_states", "loom.documents"):
+            assert word not in source, (module.__name__, word)
+
+
+def test_a_failed_citing_read_makes_the_kind_unavailable_and_the_other_row_kinds_answer(
+    monkeypatch: pytest.MonkeyPatch, citing: _CitingRead, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the call fails, when the kind has a row in `kinds`, or when a conflict
+    seeded beside it is not listed."""
+    citing.error = BackendUnavailableError("the document store is away")
+    ch = _ch([_row("conflict", 1, total=4)]).install(monkeypatch)
+    with caplog.at_level(logging.WARNING, logger=worklist_app.log.name), degradations.scoped():
+        out = _run(kinds=["conflict", EVIDENCE_CHANGED])
+        noted = degradations.current()
+    assert all(k.kind != EVIDENCE_CHANGED for k in out.kinds)
+    assert [n.model_dump() for n in out.not_listed if n.kind == EVIDENCE_CHANGED] == [
+        {
+            "kind": EVIDENCE_CHANGED,
+            "cause": "unavailable",
+            "listing_role": "viewer",
+            "code": "BACKEND_UNAVAILABLE",
+        }
+    ]
+    assert [(i.kind, i.memory_id) for i in out.items] == [("conflict", _id(1))]
+    by_kind = {k.kind: k.total for k in out.kinds}
+    assert (by_kind["conflict"], by_kind["stale_verification"], by_kind["proposal"]) == (4, 0, 0)
+    # The statement ran without the kind.
+    (ranking,) = ch.statements(RANKING)
+    assert _evidence_ids(ranking) == [] and EVIDENCE_CHANGED not in ranking.sql
+    assert f"namespace.worklist: kind_unavailable ({EVIDENCE_CHANGED})" in noted
+    # The log line holds the error's class and not its text.
+    assert [r.getMessage() for r in caplog.records] == [
+        f"worklist kind {EVIDENCE_CHANGED} could not be read: BackendUnavailableError"
+    ]
+
+
+def test_a_failed_ranking_statement_still_fails_the_call_after_the_citing_read(
+    monkeypatch: pytest.MonkeyPatch, citing: _CitingRead
+) -> None:
+    """Fails when the guard on the citing read also answers a failed ranking statement."""
+    citing.finds(1)
+
+    def boom(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise RuntimeError("statement failed")
+
+    RecordingCH().on(RANKING, boom).install(monkeypatch)
+    with pytest.raises(RuntimeError, match="statement failed"):
+        _run()
+    assert len(citing.asked) == 1
+
+
+def test_a_cut_citing_scan_marks_the_kind_capped(
+    monkeypatch: pytest.MonkeyPatch, citing: _CitingRead
+) -> None:
+    """Fails when a scan that stopped at its cap answers a total that reads as whole, or
+    when another row kind is marked capped with it."""
+    citing.finds(1)
+    citing.cut = True
+    _ch([_row(EVIDENCE_CHANGED, 1), _row("conflict", 2)]).install(monkeypatch)
+    out = _run()
+    assert {k.kind: k.capped for k in out.kinds if k.kind in ROWS} == {
+        "conflict": False,
+        EVIDENCE_CHANGED: True,
+        "stale_verification": False,
+        "proposal": False,
+    }
+    assert _changed(out).total == 1
+    # A whole scan is not capped.
+    citing.cut = False
+    assert _changed(_run()).capped is False
+
+
+def test_the_evidence_ids_are_bound_in_parameters_that_each_fit_one_field() -> None:
+    """Fails when any bound list is longer than one form field carries, or an id is
+    bound twice or not at all."""
+    ids = [str(uuid.UUID(int=n)) for n in range(1, curator_store.SCAN_CAP + 1)]
+    ch = RecordingCH().on(RANKING, [])
+    asyncio.run(worklist_store.ranked("o", "n", date(2026, 1, 1), 10, scope=WHOLE_NAMESPACE, ch=ch))
+    asyncio.run(
+        worklist_store.ranked(
+            "o", "n", date(2026, 1, 1), 10, scope=WHOLE_NAMESPACE, evidence_ids=ids, ch=ch
+        )
+    )
+    without, bound = ch.statements(RANKING)
+    assert _evidence_ids(without) == [] and "evidence_ids" not in without.sql
+    names = [name for name in bound.params if name.startswith("evidence_ids_")]
+    # The cap's ids do not fit one field: they travel in more than one list.
+    assert len(names) > 1
+    for name in names:
+        assert len(format_bind_value(bound.params[name]).encode()) <= ch_params.FIELD_BYTES
+        # Each list is a bound array of ids, named where a row is tagged with the kind
+        # and where the rows are filtered.
+        assert bound.sql.count(f"memory_id IN {{{name}:Array(UUID)}}") == 2
+    assert _evidence_ids(bound) == ids
+    # No id is formatted into the statement.
+    assert ids[0] not in bound.sql and ids[-1] not in bound.sql
+
+
+def test_an_item_carries_its_citing_code_as_state_and_other_kinds_carry_none(
+    monkeypatch: pytest.MonkeyPatch, citing: _CitingRead
+) -> None:
+    """Fails when a row that is conflicted and cites a changed document is not an item
+    under each kind, or when the state is on an item of another kind."""
+    citing.finds(1)
+    citing.finds(2, curator_codes.SOURCE_GONE)
+    ranked = [
+        _row("conflict", 1, total=1, served=3),
+        _row(EVIDENCE_CHANGED, 1, total=2, served=3),
+        _row(EVIDENCE_CHANGED, 2, total=2),
+        _row("proposal", 4, total=1),
+    ]
+    _ch(ranked).install(monkeypatch)
+    out = _run()
+    assert [(i.kind, i.memory_id, i.state) for i in out.items] == [
+        ("conflict", _id(1), ""),
+        (EVIDENCE_CHANGED, _id(1), "source_changed"),
+        (EVIDENCE_CHANGED, _id(2), "source_gone"),
+        ("proposal", _id(4), ""),
+    ]
+    # The item is a memory row's, with every field one carries, and names no document.
+    changed = out.items[1].model_dump()
+    conflict = out.items[0].model_dump()
+    assert set(changed) == set(conflict)
+    assert {k: v for k, v in changed.items() if k not in ("kind", "state")} == {
+        k: v for k, v in conflict.items() if k not in ("kind", "state")
+    }
+    assert "kb://" not in out.model_dump_json()
+    kind = _changed(out)
+    assert (kind.total, kind.settle_op, kind.settle_role, kind.listing_role) == (
+        2,
+        "memory.update_by_id",
+        "writer",
+        "viewer",
+    )
+    assert kind.reason == (
+        "The fact cites a document whose title or text has changed since it was cited, or "
+        "that was deleted. Read the document and save the fact's text, changed or not: the "
+        "save stands behind the text as it is now."
+    )
+
+
+def test_no_citing_fact_leaves_the_kind_out_of_the_statement_with_a_total_of_zero(
+    monkeypatch: pytest.MonkeyPatch, citing: _CitingRead
+) -> None:
+    """Fails when a namespace with no stale citing fact binds an empty list, or when the
+    kind is missing from the answer. The citing read runs whatever `kinds` names."""
+    ch = _ch([_row("conflict", 1)]).install(monkeypatch)
+    for asked in (None, ["conflict"], [], [EVIDENCE_CHANGED]):
+        out = _run(kinds=asked)
+        assert (_changed(out).total, _changed(out).capped, _changed(out).truncated) == (
+            0,
+            False,
+            False,
+        )
+        assert all(i.kind != EVIDENCE_CHANGED for i in out.items)
+    assert len(citing.asked) == 4
+    for ranking in ch.statements(RANKING):
+        assert EVIDENCE_CHANGED not in ranking.sql
+        assert not [name for name in ranking.params if name.startswith("evidence_ids")]
+
+
+def test_the_citing_read_runs_inside_the_read_barrier_before_the_ranking_statement(
+    monkeypatch: pytest.MonkeyPatch, citing: _CitingRead
+) -> None:
+    """Fails when the citing read is answered from a projection behind the authority, or
+    runs after the statement that needs its ids."""
+    order: list[str] = []
+
+    async def admit(org: str, namespaces: Any) -> bool:
+        return False
+
+    def ranking(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        order.append(f"ranking after {len(citing.asked)} citing read")
+        return []
+
+    monkeypatch.setattr(pg_validation, "admit", admit)
+    ch = RecordingCH().on(RANKING, ranking).on(SERVED_SUM, [{"served": 0}])
+    ch.install(monkeypatch)
+    _run()
+    assert citing.inside == [True]
+    assert order == ["ranking after 1 citing read"]
+
+
+# ---------------------------------------------------------------- the curator's drafts
+
+
+def _draft_kind(out: NamespaceWorklistOutput) -> Any:
+    return next(k for k in out.kinds if k.kind == "curator_draft")
+
+
+def _where(sql: str) -> str:
+    """A statement's filter over the queue, with its whitespace folded."""
+    after = " ".join(sql.split()).split("FROM loom.learnings_queue FINAL WHERE ", 1)[1]
+    return re.split(r" (?:ORDER BY|LIMIT) ", after, maxsplit=1)[0]
+
+
+def _draft_statements() -> tuple[Any, Any]:
+    """The count and the list as the store issues them, read sequentially."""
+    ch = RecordingCH().on("count() AS n", [{"n": 0}]).on(DRAFTS, [])
+    sequential: list[bool] = []
+
+    class _Reads(RecordingCH):
+        def _read(self, kind: str, sql: str, params: dict[str, Any] | None) -> Any:
+            sequential.append(sequential_reads_var.get())
+            return ch._read(kind, sql, params)
+
+    reads = _Reads()
+    asyncio.run(DRAFT_COUNT("o", "n", limit=1001, ch=reads))
+    asyncio.run(DRAFT_ROWS("o", "n", limit=10, ch=reads))
+    # Both read what every landed write left: a draft just written or decided is seen.
+    assert sequential == [True, True]
+    count, rows = ch.calls
+    return count, rows
+
+
+def test_the_draft_rows_statement_selects_no_text() -> None:
+    """Fails when the statement's select list names the proposed value, the rationale,
+    the evidence, the supporters or the decision reason."""
+    _, rows = _draft_statements()
+    sql = " ".join(rows.sql.split())
+    select = sql.split(" FROM loom.learnings_queue", 1)[0]
+    assert select == (
+        "SELECT toString(candidate_id) AS candidate_id, memory_key, agent, proposed_at"
+    )
+    for column in (
+        "proposed_value",
+        "rationale",
+        "evidence",
+        "supporters",
+        "decision_reason",
+        "source_resource_id",
+    ):
+        assert column not in select
+    # The oldest proposed first, under the call's limit, of the one kind.
+    assert sql.endswith("ORDER BY proposed_at ASC, candidate_id ASC LIMIT {lim:UInt32}")
+    assert rows.params == {"org": "o", "ns": "n", "kind": CURATOR_DRAFT_KIND, "lim": 10}
+
+
+def test_the_draft_list_and_the_count_share_one_predicate() -> None:
+    """Fails when the two statements' `WHERE` clauses differ: the total and the list
+    would disagree on a decided draft or on one an erasure blanked."""
+    count, rows = _draft_statements()
+    assert _where(count.sql) == _where(rows.sql)
+    assert _where(rows.sql) == (
+        "org = {org:String} AND namespace = {ns:String} AND source_kind = {kind:String} "
+        "AND status = 'pending' AND proposed_value != ''"
+    )
+    assert count.params == {"org": "o", "ns": "n", "kind": CURATOR_DRAFT_KIND, "lim": 1001}
+
+
+def test_the_draft_count_past_its_cap_marks_the_kind_capped(
+    monkeypatch: pytest.MonkeyPatch, drafts: _DraftReads
+) -> None:
+    """Fails when 1,001 counted drafts answer a total that reads as whole."""
+    _as(monkeypatch, "admin")
+    assert worklist_app.DRAFT_COUNT_CAP == 1000
+    drafts.rows = [_draft(n) for n in range(1001)]
+    _ch([]).install(monkeypatch)
+    out = _run(limit=5)
+    kind = _draft_kind(out)
+    assert (kind.total, kind.capped, kind.truncated) == (1000, True, True)
+    # The count stops one past the cap, and the list reads the call's limit.
+    assert (drafts.counts, drafts.lists) == ([1001], [5])
+    # At the cap the total is exact.
+    drafts.rows = drafts.rows[:1000]
+    kind = _draft_kind(_run(kinds=[]))
+    assert (kind.total, kind.capped) == (1000, False)
+    # Counted only: no row is read.
+    assert drafts.lists == [5]
+
+
+def test_a_curator_draft_entry_names_the_candidate_and_key_and_no_text(
+    monkeypatch: pytest.MonkeyPatch, drafts: _DraftReads
+) -> None:
+    """Fails when an entry carries a word of the draft, its question, its rationale or
+    its evidence, or does not name what the review takes."""
+    _as(monkeypatch, "admin")
+    drafts.rows = [_draft(1), _draft(2, agent="")]
+    _ch([]).install(monkeypatch)
+    out = _run()
+    unnamed = {"steward": "", "responsible": "", "steward_problem": ""}
+    assert [e.model_dump() for e in out.entries] == [
+        {
+            "kind": "curator_draft",
+            "target_kind": "memory",
+            "target_key": "curator/gap/question-1",
+            "agent": "curator",
+            "ref": _id(1),
+            "revision": None,
+            "state": "pending",
+            "label": "curator/gap/question-1",
+            "waiting_since": AT + timedelta(seconds=1),
+            **unnamed,
+        },
+        {
+            "kind": "curator_draft",
+            "target_kind": "memory",
+            "target_key": "curator/gap/question-2",
+            # A candidate stored with no agent names none.
+            "agent": "-",
+            "ref": _id(2),
+            "revision": None,
+            "state": "pending",
+            "label": "curator/gap/question-2",
+            "waiting_since": AT + timedelta(seconds=2),
+            **unnamed,
+        },
+    ]
+    served = out.model_dump_json()
+    for word in ("Drafted answer text", "Drafted rationale", "Drafted evidence", "gap-of-question"):
+        assert word not in served
+    kind = _draft_kind(out)
+    assert (kind.total, kind.capped, kind.listing_role) == (2, False, "admin")
+    assert (kind.settle_op, kind.settle_role) == ("learnings.review", "admin")
+    assert kind.reason == (
+        "The curator drafted an answer to a repeated question from a shared document. It is "
+        "a candidate, not a fact, and no reader is served it until an admin accepts or "
+        "rejects it."
+    )
+
+
+def test_a_caller_below_admin_never_reaches_the_draft_lister(
+    monkeypatch: pytest.MonkeyPatch, drafts: _DraftReads
+) -> None:
+    """Fails when either draft statement runs for a writer or a viewer, or when one of
+    them learns a candidate, a key or a count."""
+    drafts.rows = [_draft(1)]
+    _ch([]).install(monkeypatch)
+    for role in ("writer", "viewer"):
+        _as(monkeypatch, role)
+        for asked in (None, ["curator_draft"], []):
+            out = _run(kinds=asked)
+            assert all(k.kind != "curator_draft" for k in out.kinds)
+            assert [n.model_dump() for n in out.not_listed if n.kind == "curator_draft"] == [
+                {"kind": "curator_draft", "cause": "role", "listing_role": "admin", "code": ""}
+            ]
+            assert all(e.kind != "curator_draft" for e in out.entries)
+            assert "curator/gap" not in out.model_dump_json()
+    assert (drafts.counts, drafts.lists) == ([], [])
+    # An admin is listed the draft.
+    _as(monkeypatch, "admin")
+    assert [e.ref for e in _run().entries if e.kind == "curator_draft"] == [_id(1)]
+    assert (drafts.counts, drafts.lists) == ([1001], [10])

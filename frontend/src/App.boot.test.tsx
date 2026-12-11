@@ -1644,7 +1644,7 @@ describe("login link", () => {
     try {
       window.history.replaceState(null, "", "/me?sign_in=sso");
       render(<App />);
-      await screen.findByRole("link", { name: "Sign in with SSO" }, { timeout: 10_000 });
+      await screen.findByRole("link", { name: "Sign in with SSO" });
       await settle();
       expect(goToSso).not.toHaveBeenCalled();
       expect(sessionStorage.getItem("loom_sign_in_pending_v1")).toBeNull();
@@ -1755,7 +1755,7 @@ describe("login link", () => {
     window.history.replaceState(null, "", `/me#token=${link}`);
     render(<App />);
     // Nothing is held now, so the account the server named is asked about, not refused.
-    await screen.findByRole("button", { name: "Sign in as alice" }, { timeout: 10_000 });
+    await screen.findByRole("button", { name: "Sign in as alice" });
     expect(asked).toBe(2);
     expect(useStore.getState().gateReason).toBeNull();
     expect(stored).toEqual([]);
