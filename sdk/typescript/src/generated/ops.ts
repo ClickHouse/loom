@@ -12769,6 +12769,84 @@ export interface RunBeginOutput {
   next?: string;
 }
 
+export interface RunCompareRevisionsTaskSet {
+  agent?: string[];
+  environment?: string[];
+  model?: string[];
+  consumer?: string[];
+}
+
+export interface RunCompareRevisionsInput {
+  org: string;
+  namespace: string;
+  kind?: "memory" | "document" | "skill";
+  key: string;
+  baseline: string;
+  compared: string;
+  task_set?: RunCompareRevisionsTaskSet;
+  run_namespaces?: string[];
+  since?: string | null;
+  until?: string | null;
+}
+
+export interface RunCompareRevisionsSide {
+  versions: string[];
+  runs: number;
+  grades: Record<string, number>;
+  pass_share?: number | null;
+  pass_share_interval?: RunCompareRevisionsInterval | null;
+  reported?: number | null;
+  retrieved_only?: number | null;
+  reliance_unknown?: number | null;
+  duration_ms_p50?: number | null;
+  duration_ms_p90?: number | null;
+  runs_without_duration?: number;
+  values: RunCompareRevisionsSideValues;
+  runs_examined: number;
+  runs_elsewhere?: number;
+  runs_ambiguous?: number;
+  session_runs?: number;
+}
+
+export interface RunCompareRevisionsInterval {
+  low: number;
+  high: number;
+}
+
+export interface RunCompareRevisionsSideValues {
+  agent: RunCompareRevisionsValues;
+  environment: RunCompareRevisionsValues;
+  model: RunCompareRevisionsValues;
+  consumer: RunCompareRevisionsValues;
+}
+
+export interface RunCompareRevisionsValues {
+  top?: RunCompareRevisionsValue[];
+  other?: number;
+}
+
+export interface RunCompareRevisionsValue {
+  value: string;
+  runs: number;
+}
+
+export interface RunCompareRevisionsOutput {
+  found: boolean;
+  kind: string;
+  key: string;
+  since: string;
+  until: string;
+  baseline?: RunCompareRevisionsSide | null;
+  compared?: RunCompareRevisionsSide | null;
+  missing?: string[];
+  truncated?: boolean;
+  served_both?: number;
+  outside_task_set?: number;
+  differs?: string[];
+  statement: string;
+  note?: string;
+}
+
 export interface RunReflection {
   what_worked?: string[];
   what_failed?: string[];
@@ -15056,6 +15134,7 @@ export type OpName =
   | "profile_schema.get"
   | "profile_schema.set"
   | "run.begin"
+  | "run.compare_revisions"
   | "run.complete"
   | "run.get"
   | "run.grade"
@@ -15527,6 +15606,7 @@ export interface OpMap {
   "profile_schema.get": { input: ProfileSchemaInput; output: ProfileSchemaOutput };
   "profile_schema.set": { input: ProfileSchemaSetInput; output: ProfileSchemaOutput };
   "run.begin": { input: RunBeginInput; output: RunBeginOutput };
+  "run.compare_revisions": { input: RunCompareRevisionsInput; output: RunCompareRevisionsOutput };
   "run.complete": { input: RunCompleteInput; output: RunCompleteOutput };
   "run.get": { input: RunGetInput; output: RunGetOutput };
   "run.grade": { input: RunGradeInput; output: RunGradeOutput };
@@ -15998,6 +16078,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.get", group: "profile_schema", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false },
+  { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
@@ -16079,4 +16160,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 468;
+export const GENERATED_OP_COUNT = 469;

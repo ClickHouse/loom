@@ -1997,6 +1997,10 @@
               "body",
               "options"
             ],
+            "compare_revisions": [
+              "body",
+              "options"
+            ],
             "complete": [
               "body",
               "options"
@@ -4044,6 +4048,16 @@
           "metadata",
           "budget_usd",
           "budget_seconds"
+        ],
+        "compare_revisions": [
+          "key",
+          "baseline",
+          "compared",
+          "kind",
+          "task_set",
+          "run_namespaces",
+          "since",
+          "until"
         ],
         "complete": [
           "run_id",

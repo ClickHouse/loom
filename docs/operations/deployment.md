@@ -158,7 +158,7 @@ The bundled ClickHouse starts with the files in `deploy/clickhouse-config/`:
 
 - **Read-only user.** Loom runs the reads a caller shapes (`code.grep`, a patterned
   `code.search`, `memory.aggregate`, `memory.record.query`, `run.reliance`,
-  `run.revision_runs`) as
+  `run.revision_runs`, `run.compare_revisions`) as
   `LOOM_CH_READER_USER`, which `compose.yaml` and the local stack set to `loom_reader`
   (set it in `.env` for `dev/docker-compose.cloud.yml`), so none of them can write,
   change schema or grant. It has SELECT on `loom.*` only (it cannot read

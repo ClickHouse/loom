@@ -910,8 +910,8 @@ class ClickHouseSettings(BaseModel):
     ch_replica_bound_retries: int = Field(default=2, ge=1, le=5)
     # Ceilings for the reads a caller shapes (code.grep, code.search with a
     # pattern or globs, memory.aggregate, memory.record.query, run.reliance,
-    # run.revision_runs). A ceiling only lowers the statement's own value, so no
-    # request can widen it; 0 = none.
+    # run.revision_runs, run.compare_revisions). A ceiling only lowers the statement's
+    # own value, so no request can widen it; 0 = none.
     # The shipped loom_reader profile (nlp_user_settings.xml) caps these three at
     # their defaults, with a floor no statement can go under (time: 0.05 s,
     # code.grep's statement floor), so none can be set to 0 even in the SQL.
@@ -7582,6 +7582,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One synchronous insert.
     "profile_schema.set": 100,
     "run.begin": 150,
+    # Two grouped reads of one item's range of the receipts, pruned by the window, then
+    # one join of the two revisions' run labels to the run rows of the namespaces read.
+    "run.compare_revisions": 800,
     "run.complete": 800,
     "run.get": 300,
     "run.grade": 800,
