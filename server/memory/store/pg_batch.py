@@ -493,6 +493,43 @@ async def _onto_moved_heads(
     return again
 
 
+def _acknowledged_only(
+    group: list[_Entry],
+    served: dict[int, dict[tuple[Any, ...], dict[str, Any]]],
+    acknowledged: set[tuple[Any, ...]],
+    unsent: Mapping[tuple[Any, ...], BaseException],
+) -> list[tuple[_Entry, BaseException]]:
+    """Narrow `served` to the documents a send acknowledged; the deliveries of the others
+    go to their entry's `stale`. Returns the entries with a document in `unsent`, the
+    ones a second send that raised carried and did not land, each with what it raised."""
+    held: list[tuple[_Entry, BaseException]] = []
+    for e in group:
+        attempted = served.get(id(e), {})
+        served[id(e)] = {
+            key: row for key, row in attempted.items() if _doc_key(row) in acknowledged
+        }
+        withheld = attempted.keys() - served[id(e)].keys()
+        raised = [unsent[k] for key in withheld if (k := _doc_key(attempted[key])) in unsent]
+        if raised:
+            held.append((e, raised[0]))
+        e.stale.extend(
+            seq
+            for seq, row in zip(e.committed.seqs, e.committed.rows, strict=True)
+            if _doc_key(row) in withheld
+        )
+    return held
+
+
+def _hold_back(held: list[tuple[_Entry, BaseException]], others: list[BaseException]) -> None:
+    """Fail the entries a second send of documents that raised carried
+    (`_acknowledged_only`), so `_not_sent` goes by the error and not by `stale`: with
+    what nobody answered, of that send or of the flush's other sends (`others`), since an
+    insert of it may still be running; else with what that send raised."""
+    for e, error in held:
+        cause = next((x for x in (*others, error) if _unanswered(x)), error)
+        _fail(e, cause, "unanswered" if _unanswered(cause) else "refused")
+
+
 def _landed(
     group: list[_Entry],
     served: Mapping[int, Mapping[tuple[Any, ...], dict[str, Any]]],
@@ -519,10 +556,13 @@ def _landed(
 
 async def _publish(group: list[_Entry]) -> None:
     """The group's memory rows, audit rows and search documents not yet sent, one insert
-    per table (per block of partitions) under the earliest lease among them, then every
+    per table (per block of partitions) under the earliest lease among them, and one more
+    of the documents refused over a head that moved (`_onto_moved_heads`), then every
     delivered target cleared in one transaction, then the old vectors' retirements and
     deleted decisions' records the group owes. Raises what refused a memory row or a
-    document, once what landed is cleared; what ClickHouse did not answer first."""
+    document, once what landed is cleared; what ClickHouse did not answer first. An error
+    of the second send of documents is not raised: it fails the entries whose document
+    that send carried, and no other."""
     ch = group[0].ch
     served = await _served_documents(group)
     # Leases checked again after that read: a commit whose lease ended during it is the
@@ -541,6 +581,8 @@ async def _publish(group: list[_Entry]) -> None:
         if any(d.get("embedding_dim") == 0 for d in served.get(id(e), {}).values())
     }
     acknowledged: set[tuple[Any, ...]] = set()
+    # The documents of a second send that raised, each with what it raised.
+    unsent: dict[tuple[Any, ...], BaseException] = {}
     rows_finished = asyncio.Event()
     rows_landed = False
 
@@ -565,7 +607,11 @@ async def _publish(group: list[_Entry]) -> None:
             served.update((i, {}) for i in stubbed)
         await send([d for e in group for d in served.get(id(e), {}).values()])
         # Once more, never a loop, for the documents refused over a head that moved.
-        await send(await _onto_moved_heads(group, served, acknowledged))
+        again = await _onto_moved_heads(group, served, acknowledged)
+        try:
+            await send(again)
+        except Exception as e:  # noqa: BLE001 — what the first send landed is still cleared
+            unsent.update((_doc_key(d), e) for d in again)
 
     with pg_lease.leased(deadline):
         rows_error, audit_error, docs_error = await asyncio.gather(
@@ -585,18 +631,7 @@ async def _publish(group: list[_Entry]) -> None:
         )
     rows_in = not isinstance(rows_error, BaseException)
     documents_in = not isinstance(docs_error, BaseException)
-    if documents_in:
-        for e in group:
-            attempted = served.get(id(e), {})
-            served[id(e)] = {
-                key: row for key, row in attempted.items() if _doc_key(row) in acknowledged
-            }
-            withheld = attempted.keys() - served[id(e)].keys()
-            e.stale.extend(
-                seq
-                for seq, row in zip(e.committed.seqs, e.committed.rows, strict=True)
-                if _doc_key(row) in withheld
-            )
+    held = _acknowledged_only(group, served, acknowledged, unsent) if documents_in else []
     await pg_memory.complete_each(
         _landed(
             group,
@@ -610,9 +645,10 @@ async def _publish(group: list[_Entry]) -> None:
         e.rows_sent = e.rows_sent or rows_in
         e.documents_sent = e.documents_sent or (documents_in and (rows_in or id(e) not in stubbed))
     failed = [x for x in (rows_error, docs_error) if isinstance(x, BaseException)]
+    _hold_back(held, failed)
     if failed:
         raise next((x for x in failed if _unanswered(x)), failed[0])
-    await _publish_owed(group, ch=ch)
+    await _publish_owed([e for e in group if e.error is None], ch=ch)
 
 
 async def _publish_owed(group: list[_Entry], *, ch: _CHClient) -> None:

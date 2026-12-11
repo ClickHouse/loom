@@ -575,7 +575,9 @@ def _embedded_row() -> tuple[dict[str, Any], dict[str, Any]]:
 class _MovingHead:
     """The flush's read of key `k`'s head and its send of the documents, as seams: the
     head is `moves`' next row by the time each send is admitted, and a send lands only a
-    document of the head's version, as the publication's admission does."""
+    document of the head's version: a stand-in for the publication's admission, which
+    refuses a document whose status or content hash is not the head's. Another key's head
+    stands, and its document lands."""
 
     def __init__(
         self, monkeypatch: pytest.MonkeyPatch, batch: _Batching, moves: list[dict[str, Any]]
@@ -587,18 +589,25 @@ class _MovingHead:
         self.sends: list[list[int]] = []  # each send's document versions
         self.batch = batch
         self.durable_read_fails = False
+        self.second_send_raises: BaseException | None = None
 
         async def heads(keys: Any, *, durable: bool = False) -> dict[Any, Any]:
             self.reads.append(durable)
             if durable and self.durable_read_fails:
                 raise pg.PostgresUnavailableError("the standby wait was cancelled")
-            return {k: (self.head, 0) for k in keys}
+            return {k: (self.head if k[-1] == "k" else {"version": 1}, 0) for k in keys}
 
         async def send(rows: Any, *, ch: Any) -> list[dict[str, Any]]:
             if self.moves:
                 self.head = self.moves.pop(0)
             self.sends.append([int(r["version"]) for r in rows])
-            admitted = [r for r in rows if int(r["version"]) == int(self.head["version"])]
+            if self.second_send_raises is not None and len(self.sends) == 2:
+                raise self.second_send_raises
+            admitted = [
+                r
+                for r in rows
+                if r["memory_key"] != "k" or int(r["version"]) == int(self.head["version"])
+            ]
             batch.document_rows += admitted
             return admitted
 
@@ -678,6 +687,55 @@ async def test_a_second_read_that_fails_hands_over_and_clears_what_landed(
     assert (moved.reads, moved.sends) == ([False, True], [[1]])
     assert batch.landed == [(("o", "n", 1), MEMORY_ROW | AUDIT_ROW)]
     assert batch.handed_over == [("o", "n", 1)]
+
+
+@pytest.mark.parametrize(
+    ("error", "handed_over"),
+    [
+        (TimeoutError("the class deadline"), []),
+        (ValueError("a vector of the wrong width"), [("o", "n", 1)]),
+    ],
+)
+async def test_a_second_send_that_fails_leaves_what_the_first_send_landed_cleared(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException, handed_over: list[Any]
+) -> None:
+    """The second send's error holds back only the commits whose document it carried: the
+    document the first send landed is cleared and its writer answered. A second send
+    ClickHouse did not answer may still be running, so its commit keeps its lease; one it
+    refused is handed over."""
+    batch = _Batching(monkeypatch)
+    row, _ = _embedded_row()
+    moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "status": "conflicted"}])
+    moved.second_send_raises = error
+    copied, standing = await asyncio.gather(
+        moved.flush(), batch.submit("k2", 2), return_exceptions=True
+    )
+    assert isinstance(copied, pg_lease.PublicationPending) and standing is None
+    assert (moved.reads, moved.sends) == ([False, True], [[1, 1], [2]])
+    assert sorted(batch.landed) == [
+        (("o", "n", 1), MEMORY_ROW | AUDIT_ROW),
+        (("o", "n", 2), _FULL),
+    ]
+    assert batch.handed_over == handed_over
+
+
+async def test_a_refused_second_send_ends_no_lease_while_the_rows_are_unanswered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An insert of the rows that got no answer may still be running: the commit whose
+    document the second send refused keeps its lease, as the rest of the flush does."""
+    batch = _Batching(monkeypatch)
+    batch.refuse_rows = TimeoutError("the class deadline")
+    row, _ = _embedded_row()
+    moved = _MovingHead(monkeypatch, batch, [row | {"version": 2, "status": "conflicted"}])
+    moved.second_send_raises = ValueError("a vector of the wrong width")
+    done = await asyncio.gather(moved.flush(), batch.submit("k2", 2), return_exceptions=True)
+    assert all(isinstance(d, pg_lease.PublicationPending) for d in done)
+    assert sorted(batch.landed) == [
+        (("o", "n", 1), AUDIT_ROW),
+        (("o", "n", 2), AUDIT_ROW | SEARCH_DOC),
+    ]
+    assert batch.handed_over == []
 
 
 async def test_a_flush_whose_head_stands_reads_it_once(monkeypatch: pytest.MonkeyPatch) -> None:
