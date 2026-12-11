@@ -671,8 +671,8 @@ class SymbolsMixin(CodeRepoBase):
             SELECT path
             FROM loom.code_files FINAL
             WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
-              -- `lower` folds ASCII only: of the other characters Python folds only the
-              -- Kelvin sign to an ASCII letter, `k`, and no suffix holds one
+              -- `lower` folds ASCII only; `owns_path`'s `str.lower` folds more, but no
+              -- fold of another character makes a path end in one of the suffixes
               AND arrayExists(s -> endsWith(lower(path), s), {suffixes:Array(String)})
               -- max() over no row is 1970, as the stale read takes a missing key
               AND created_at > (

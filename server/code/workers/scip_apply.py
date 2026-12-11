@@ -115,7 +115,7 @@ async def _run(result: CodeScipApplyResult) -> None:
             tier = tier_for(producer)
             stats = await apply_delta(repo, org, ns, delta, tier=tier)
             if tier == "go":
-                await _mark_unlisted(repo, org, ns, delta, tier, watermark_key_for(producer))
+                await _mark_unlisted(repo, org, ns, delta)
             await repo.upsert_scip_batch(
                 org,
                 ns,
@@ -124,7 +124,7 @@ async def _run(result: CodeScipApplyResult) -> None:
                 base_sha=_fixed_str(batch.get("base_sha")),
                 total_parts=int(batch.get("total_parts") or 0),
                 status="applied",
-                producer=str(batch.get("producer") or ""),
+                producer=producer,
                 applied_at=naive_utc_now(),
                 created_at=batch.get("created_at"),
             )
@@ -164,31 +164,32 @@ async def _run(result: CodeScipApplyResult) -> None:
                 logger.warning("code_scip_apply: marking %s failed: %s", batch_id, mark_err)
 
 
-async def _mark_unlisted(
-    repo: CodeRepo, org: str, ns: str, delta: ScipDelta, tier: str, watermark_key: str
-) -> None:
+async def _mark_unlisted(repo: CodeRepo, org: str, ns: str, delta: ScipDelta) -> None:
     """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
     so the watermark a batch moves vouches only for the files it lists. Before it moves,
-    mark stale (`SCIP_STALE_PREFIX`, at the batch's commit) each of the tier's files that
-    reads stale against it by age (`paths_written_after`), holds compiler rows and is not
-    in the batch: a file of a module the producer could not build, or of one whose batch
-    has not applied yet. A batch then never makes a file it did not apply read current.
-    A delta that applies the file ends the mark (`apply_delta`), and a mark in force
-    stands. The reads see the watermark and marks the batches before this one have just
-    written: an older watermark would mark the files they applied."""
+    mark stale (`SCIP_STALE_PREFIX`, at the batch's commit) each Go file that reads stale
+    against it by age (`paths_written_after`), holds compiler rows and is not in the
+    batch: a file of a module the producer could not build, or of one whose batch has not
+    applied yet. A batch then never makes a file it did not apply read current. A file
+    the fast tier wrote again after an earlier batch applied it (a heal, or the fast
+    tier's first index of the batch's commit) reads stale by age as well and is marked
+    too, so it reads stale, not current, until its module's next batch. A delta that
+    applies the file ends the mark (`apply_delta`), and a mark in force stands. The reads
+    see the watermark and marks the batches before this one have just written: an older
+    watermark would mark the files they applied."""
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.domain.index.state import SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
 
     listed = {f.path for f in delta.files} | {*delta.deleted_files, *delta.skipped_files}
     with own_write_reads():
-        written = await repo.paths_written_after(org, ns, watermark_key, SUFFIXES[tier])
+        written = await repo.paths_written_after(org, ns, watermark_key_for("go"), SUFFIXES["go"])
         unlisted = [p for p in written if p not in listed]
         to_mark = await repo.scip_covered_paths(org, ns, unlisted)
         if to_mark:
-            to_mark -= await repo.scip_stale_marks(org, ns, tier)
+            to_mark -= await repo.scip_stale_marks(org, ns, "go")
     if to_mark:
-        marks = {f"{SCIP_STALE_PREFIX}{tier}:{p}": delta.commit for p in sorted(to_mark)}
+        marks = {f"{SCIP_STALE_PREFIX}go:{p}": delta.commit for p in sorted(to_mark)}
         await repo.set_states(org, ns, marks)
 
 
