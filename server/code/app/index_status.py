@@ -506,6 +506,7 @@ async def _index_quality(
     from server.code.app.index.producer_inference import tree_producers, worker_owns
     from server.code.domain.index.compiler_tiers import TIERS
     from server.code.domain.index.repos import externally_indexed
+    from server.workers.registry import enabled_worker_names
 
     try:
         candidates = await tree_producers(repo, cfg.org, cfg.namespace)
@@ -528,14 +529,16 @@ async def _index_quality(
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:
         warnings.append("The repository mirror is overdue for a fetch.")
-    switched_off = _switched_off_notes()
+    # Each upload code_scip_apply applies moves the watermark of the tier it names.
+    uploads = "code_scip_apply" in enabled_worker_names()
+    switched_off = _switched_off_notes(uploads=uploads)
     for producer in candidates:
         spec = next((tier for tier in TIERS if tier.producer == producer), None)
         if spec is None:
             continue
         if value(spec.watermark_key):
-            # its rows stop advancing and go stale as files change
-            if producer in switched_off:
+            # its rows stop advancing and go stale as files change, unless uploads feed it
+            if producer in switched_off and not uploads:
                 warnings.append(switched_off[producer])
             continue
         if cfg.scip_producer and not await worker_owns(repo, cfg, producer):
@@ -548,16 +551,15 @@ async def _index_quality(
     return candidates, warnings
 
 
-def _switched_off_notes() -> dict[str, str]:
+def _switched_off_notes(*, uploads: bool) -> dict[str, str]:
     """A note per compiler tier none of whose workers runs anywhere (`switched_off_tiers`).
-    None while code_scip_apply runs: each upload moves the watermark of the tier it names,
-    so a tier with no local job may still be fed."""
+    With `uploads` (code_scip_apply runs) the note names the upload path that can feed the
+    tier: the missing watermark says only that no upload has been applied yet."""
     from server.code.app.index.tier_health import RECORDED_BY, switched_off_tiers
     from server.code.domain.index.compiler_tiers import TIERS
-    from server.workers.registry import enabled_worker_names
 
     off = switched_off_tiers()
-    if not off or "code_scip_apply" in enabled_worker_names():
+    if not off:
         return {}
     notes = {}
     for spec in TIERS:
@@ -565,10 +567,18 @@ def _switched_off_notes() -> dict[str, str]:
         if off.issuperset(tiers):
             names = " and ".join(f"LOOM_{RECORDED_BY[tier].upper()}_ENABLED" for tier in tiers)
             them = "them" if len(tiers) > 1 else "it"
-            notes[spec.producer] = (
-                f"{spec.tool} is switched off here ({names}); "
-                f"set {them} to true where {spec.tool} is installed."
-            )
+            if uploads:
+                notes[spec.producer] = (
+                    f"{spec.tool} does not run here ({names}) and no {spec.tool} index "
+                    "uploaded through code.scip_ingest has been applied yet; upload one, "
+                    "check a batch already sent with code.scip_status, "
+                    f"or set {them} to true where {spec.tool} is installed."
+                )
+            else:
+                notes[spec.producer] = (
+                    f"{spec.tool} is switched off here ({names}); "
+                    f"set {them} to true where {spec.tool} is installed."
+                )
     return notes
 
 

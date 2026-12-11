@@ -549,9 +549,10 @@ note says that selecting the tiers means removing the repository, which purges i
 and adding it again with no producer. Each tier works in its own tree: the named producer
 (C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
 `<scip_checkout_dir>.<producer>`. On Loom Lite a tier that is switched off is noted with
-the variable that turns it on, with or without a watermark, unless `code_scip_apply` runs:
-each upload through `code.scip_ingest` moves the watermark of the tier it names, so a tier
-with no local job may still be fed.
+the variable that turns it on, with or without a watermark. While `code_scip_apply` runs,
+each upload through `code.scip_ingest` moves the watermark of the tier it names: a tier
+with a watermark gets no note, and one without is noted as having no applied upload, with
+`code.scip_status` named for a batch already sent.
 
 All the workers are enabled by default (Loom Lite starts with them off: its
 [defaults](../architecture/loom-lite.md#defaults)), and the Docker image carries every

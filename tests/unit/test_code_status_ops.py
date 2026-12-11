@@ -281,6 +281,18 @@ async def test_index_status_reports_whether_a_detected_tier_is_selected(
         ),
         # Uploads through code.scip_ingest move the tier's watermark: it is current.
         ("chdb", True, True, []),
+        # With no watermark, no upload has been applied: the note names the upload path.
+        (
+            "chdb",
+            False,
+            True,
+            [
+                "scip-go does not run here (LOOM_CODE_SCIP_GO_DELTA_ENABLED) and no scip-go "
+                "index uploaded through code.scip_ingest has been applied yet; upload one, "
+                "check a batch already sent with code.scip_status, or set it to true where "
+                "scip-go is installed."
+            ],
+        ),
         # A web pod with the tier off cannot tell whether a workers pod runs it.
         (
             "clickhouse",
@@ -288,8 +300,21 @@ async def test_index_status_reports_whether_a_detected_tier_is_selected(
             False,
             ["scip-go is available for this tree but has not run (code_scip_go_delta)."],
         ),
+        (
+            "clickhouse",
+            False,
+            True,
+            ["scip-go is available for this tree but has not run (code_scip_go_delta)."],
+        ),
     ],
-    ids=["lite", "lite-upgraded", "lite-uploads", "server"],
+    ids=[
+        "lite",
+        "lite-upgraded",
+        "lite-uploads",
+        "lite-uploads-pending",
+        "server",
+        "server-uploads",
+    ],
 )
 async def test_lite_names_the_switch_of_a_go_tier_it_does_not_run(
     monkeypatch: pytest.MonkeyPatch,
@@ -325,12 +350,17 @@ async def test_lite_names_the_switch_of_a_go_tier_it_does_not_run(
 
 def test_lite_names_both_switches_of_the_cpp_tier(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "storage", "chdb")
-    monkeypatch.setattr(settings, "code_scip_apply_enabled", False)
     monkeypatch.setattr(settings, "code_scip_delta_enabled", False)
     monkeypatch.setattr(settings, "code_scip_full_enabled", False)
-    assert index_status._switched_off_notes()["clang"] == (
+    assert index_status._switched_off_notes(uploads=False)["clang"] == (
         "scip-clang is switched off here (LOOM_CODE_SCIP_DELTA_ENABLED and "
         "LOOM_CODE_SCIP_FULL_ENABLED); set them to true where scip-clang is installed."
+    )
+    assert index_status._switched_off_notes(uploads=True)["clang"] == (
+        "scip-clang does not run here (LOOM_CODE_SCIP_DELTA_ENABLED and "
+        "LOOM_CODE_SCIP_FULL_ENABLED) and no scip-clang index uploaded through "
+        "code.scip_ingest has been applied yet; upload one, check a batch already sent with "
+        "code.scip_status, or set them to true where scip-clang is installed."
     )
 
 
