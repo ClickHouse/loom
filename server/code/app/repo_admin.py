@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 from server.auth import authz
@@ -158,7 +157,7 @@ async def _namespace_taken(org: str, namespace: str) -> bool:
 
     if repo_for_namespace(org, namespace) is not None:
         return True
-    return not await namespace_claimable(org, namespace)
+    return not await namespace_claimable(org, namespace, kinds=("code",))
 
 
 def _indexed(org: str, repo: str, git_remote: str, branch: str) -> bool:
@@ -218,11 +217,15 @@ async def _register(
 
             await grant_self_admin(org, namespace, subject)
         if soft_deleted(row):  # before the entry, so a failed write leaves an add to retry
-            from server.code.app.index.registry import register_taken_back
+            from server.code.app.index.registry import describe, register_taken_back
 
-            named = SimpleNamespace(org=org, namespace=namespace, repo=repo, git_branch=branch)
             await register_taken_back(
-                named, row, restricted=classification == "restricted", join_policy=join_policy
+                org,
+                namespace,
+                describe(repo, branch),
+                row,
+                restricted=classification == "restricted",
+                join_policy=join_policy,
             )
         await reg.insert_entry(
             org=org,
@@ -902,9 +905,16 @@ async def handle_code_repo_set_access(input: Any) -> Any:
         if row is None and cfg.source == "registry":
             # Not registered yet: a copy onto it reads the directory row, so the
             # decision is written there now rather than waiting for the ingest pass.
-            from server.code.app.index.registry import insert_first_row
+            from server.code.app.index.registry import describe, insert_first_row
 
-            await insert_first_row(cfg, ch, restricted=cls == "restricted", join_policy=pol)
+            await insert_first_row(
+                ch,
+                org=cfg.org,
+                namespace=cfg.namespace,
+                description=describe(cfg.repo, cfg.git_branch),
+                restricted=cls == "restricted",
+                join_policy=pol,
+            )
             directory_updated = True
         elif row is not None:
             new_row = dict(row)

@@ -527,7 +527,7 @@ async def _namespace_taken(org: str, namespace: str) -> bool:
 
     if namespace in sources.namespace_entries():
         return True
-    return not await namespace_claimable(org, namespace)
+    return not await namespace_claimable(org, namespace, kinds=("tracker", "qa"))
 
 
 async def _probe_or_refuse(
@@ -642,32 +642,20 @@ async def _make_admin(org: str, namespace: str, subject: str) -> None:
 
 async def _register_namespaces(
     org: str, specs: list[dict[str, Any]], taken_back: dict[str, dict[str, Any] | None]
-) -> list[dict[str, Any]]:
-    """`taken_back`: each namespace's soft-deleted row the add takes back
-    (`_admit_namespace`)."""
+) -> None:
+    """Write the directory rows `_planned_namespaces` answers. `taken_back`: each
+    namespace's soft-deleted row the add takes back (`_admit_namespace`)."""
     from server.tracker.app.registry import ensure_tracker_registered
 
-    out: list[dict[str, Any]] = []
     for spec in specs:
         replaces = taken_back.get(spec["namespace"])
-        classification = "restricted" if spec["restricted"] else "standard"
-        join_policy = _join_policy(spec, replaces)
         await ensure_tracker_registered(
             org,
             spec["namespace"],
-            classification=classification,
-            join_policy=join_policy,
+            classification="restricted" if spec["restricted"] else "standard",
+            join_policy=_join_policy(spec, replaces),
             taken_back=replaces is not None,
         )
-        out.append(
-            {
-                "namespace": spec["namespace"],
-                "repos": spec["repos"],
-                "classification": classification,
-                "join_policy": join_policy,
-            }
-        )
-    return out
 
 
 async def _admissible(
@@ -718,7 +706,7 @@ async def _admissible(
 def _planned_namespaces(
     specs: list[dict[str, Any]], taken_back: dict[str, dict[str, Any] | None]
 ) -> list[dict[str, Any]]:
-    """What `_register_namespaces` would write, said without writing it."""
+    """What `_register_namespaces` writes: the answer of an add and of its dry run."""
     out: list[dict[str, Any]] = []
     for spec in specs:
         restricted = bool(spec["restricted"])
@@ -802,12 +790,13 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         await registry_sources.insert_source(src)
         await registry_sources.refresh_db_sources(force=True)
         contract_reports.remember(name, report)
-        registered = await _register_namespaces(input.org, specs, taken_back)
+        fresh = [spec for spec in specs if taken_back[spec["namespace"]] is None]
+        await _register_namespaces(input.org, fresh, taken_back)
     return TrackerSourceAddOutput(
         name=name,
         host=host,
         database=str(input.database),
-        namespaces=registered,
+        namespaces=_planned_namespaces(specs, taken_back),
         contract=report.to_dict(),
         roles=list(probe.grants.roles),
         my_role="admin" if subject else "",

@@ -295,10 +295,12 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   namespace, active or soft-deleted, needs an admin of it. A collection name (`col-…`, or
   `@me`) is refused, as `namespace.register` refuses one.
 - **Taking back a soft-deleted name needs its admin.** `code.repo.add`,
-  `code.repo.add_branch` and `tracker.source.add` register a soft-deleted namespace again
-  only for a caller the gate admits there at admin, as `namespace.register` does. On a
-  restricted name that is a token that names it, its own role at admin and a direct admin
-  grant; a sign-in names only active restricted namespaces, so it never takes one back.
+  `code.repo.add_branch` and `tracker.source.add` register a soft-deleted namespace of
+  their own kind again only for a caller the gate admits there at admin, as
+  `namespace.register` does; a soft-deleted namespace of another kind is in use to them,
+  as its data keeps that kind's rules. On a restricted name that is a token that names it,
+  its own role at admin and a direct admin grant; a sign-in names only active restricted
+  namespaces, so it never takes one back.
   The name comes back live, registered as the add asks, with the retention, review rule,
   cost caps and capture choice it had. A restricted name stays restricted, with a `closed`
   join rule it had: a repository is widened with `code.repo.set_access` and its `confirm`;

@@ -503,6 +503,7 @@ async def test_a_name_taken_back_is_written_again_before_the_source(
         {
             "org": ORG,
             "namespace": "tracker-clickstack",
+            "kind": "tracker",
             "active": False,
             "classification": "standard",
             "join_policy": "open",
@@ -532,8 +533,7 @@ async def test_a_name_taken_back_is_written_again_before_the_source(
         assert "loom.qa_sources" not in _cfg.inserted
         return
     await handle_tracker_source_add(_add_input())
-    assert order[:2] == [("tracker-clickstack", True), "source"]
-    assert ("tracker-stack-private", False) in order[2:]
+    assert order == [("tracker-clickstack", True), "source", ("tracker-stack-private", False)]
 
 
 @pytest.mark.asyncio

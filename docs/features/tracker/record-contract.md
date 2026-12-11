@@ -97,9 +97,10 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    configuration (`SOURCE_FROM_CONFIG`).
 
    A removed source leaves its namespaces soft-deleted. A later add that names one, by an
-   admin of it, registers it again, live, before it stores the source. A restricted one is taken back only with
-   `restricted: true` (`BAD_NAMESPACE` otherwise), keeping a `closed` join rule it had:
-   its restriction decides what the source reads, and an add never widens a name's
+   admin of it, registers it again, live, before it stores the source; a soft-deleted
+   namespace of another kind is in use (`NAMESPACE_TAKEN`). A restricted one is taken back
+   only with `restricted: true` (`BAD_NAMESPACE` otherwise), keeping a `closed` join rule
+   it had: its restriction decides what the source reads, and an add never widens a name's
    restriction.
 
 4. **Loom creates the namespaces' directory rows**: `kind = tracker`, private,

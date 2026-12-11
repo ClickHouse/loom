@@ -35,8 +35,8 @@ _DONE: set[tuple[str, str]] = set()
 _SYNCED: set[tuple[str, str]] = set()
 
 
-def describe(cfg: Any) -> str:
-    return f"Code index of {cfg.repo} @ {cfg.git_branch} (read-only reference data)"
+def describe(repo: str, branch: str) -> str:
+    return f"Code index of {repo} @ {branch} (read-only reference data)"
 
 
 async def sync_maintainers(cfg: Any, client: Any) -> None:
@@ -89,9 +89,11 @@ async def ensure_registered(
 
 
 async def insert_first_row(
-    cfg: Any,
     client: Any,
     *,
+    org: str,
+    namespace: str,
+    description: str,
     restricted: bool,
     join_policy: str,
     replaces: dict[str, Any] | None = None,
@@ -105,10 +107,10 @@ async def insert_first_row(
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     row = {
         **kept_policy(replaces),
-        "org": cfg.org,
-        "namespace": cfg.namespace,
+        "org": org,
+        "namespace": namespace,
         "owner_email": "",
-        "description": describe(cfg),
+        "description": description,
         "tags": ["code"],
         "active": True,
         "kind": "code",
@@ -123,12 +125,18 @@ async def insert_first_row(
         # Never behind the row it replaces: on a tie the row inserted last wins.
         "updated_at": max(now, replaces["updated_at"]) if replaces else now,
     }
-    with identity_write(cfg.org):
+    with identity_write(org):
         await client.insert("loom.namespaces", [row])
 
 
 async def register_taken_back(
-    cfg: Any, replaces: dict[str, Any], *, restricted: bool, join_policy: str
+    org: str,
+    namespace: str,
+    description: str,
+    replaces: dict[str, Any],
+    *,
+    restricted: bool,
+    join_policy: str,
 ) -> None:
     """Write again the soft-deleted row `replaces` of a name an add took back, before the
     add stores its entry: no pass writes a soft-deleted row again, so a failed write refuses
@@ -137,12 +145,18 @@ async def register_taken_back(
     from server.core.ch import get_client
     from server.identity.app.namespace_classification import note_restricted
 
-    async with admins_change(cfg.org, cfg.namespace):
+    async with admins_change(org, namespace):
         await insert_first_row(
-            cfg, get_client(), restricted=restricted, join_policy=join_policy, replaces=replaces
+            get_client(),
+            org=org,
+            namespace=namespace,
+            description=description,
+            restricted=restricted,
+            join_policy=join_policy,
+            replaces=replaces,
         )
     if restricted:
-        note_restricted(cfg.org, cfg.namespace)
+        note_restricted(org, namespace)
 
 
 async def _access_row(cfg: Any, client: Any) -> dict[str, Any] | None:
@@ -166,7 +180,14 @@ async def _register_first_row(cfg: Any, client: Any, *, restricted: bool, public
         join_policy = str(access.get("join_policy") or "approval")
         if restricted and join_policy == "open":
             join_policy = "approval"  # registered restricted, never open
-    await insert_first_row(cfg, client, restricted=restricted, join_policy=join_policy)
+    await insert_first_row(
+        client,
+        org=cfg.org,
+        namespace=cfg.namespace,
+        description=describe(cfg.repo, cfg.git_branch),
+        restricted=restricted,
+        join_policy=join_policy,
+    )
     if restricted:
         note_restricted(cfg.org, cfg.namespace)
     logger.info(

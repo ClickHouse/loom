@@ -42,9 +42,9 @@ def _deleted(**over: Any) -> dict[str, Any]:
         "password_hash": "h",
         "contact_email": "ops@x",
         "description": "an earlier registration",
-        "tags": ["memory"],
+        "tags": ["code"],
         "active": False,
-        "kind": "memory",
+        "kind": "code",
         "visibility": "private",
         "classification": "standard",
         "join_policy": "inherit",
@@ -210,7 +210,7 @@ async def test_a_repository_taken_back_is_written_again_keeping_its_restriction(
     assert _first_row(written) == _written(
         org="acme",
         namespace="code-p",
-        description=registry.describe(_cfg()),
+        description=registry.describe("acme/p", "master"),
         tags=["code"],
         kind="code",
         classification=classification,
@@ -293,6 +293,8 @@ async def test_a_tracker_name_taken_back_keeps_its_restriction(
     again keeping a closed rule, and the answer and a dry run say the same."""
     from server.tracker.app import sources
 
+    if row is not None:
+        row = {**row, "namespace": "tracker-ops", "kind": "tracker", "tags": ["tracker"]}
     client = _stub_rows(monkeypatch, row)
     monkeypatch.setattr(sources, "_namespace_taken", AsyncMock(return_value=False))
     deleted = row if row is not None and row["active"] is False else None
@@ -305,8 +307,8 @@ async def test_a_tracker_name_taken_back_keeps_its_restriction(
     restricted = {**standard, "restricted": True}
     taken_back = {"tracker-ops": await sources._admit_namespace("acme", restricted)}
     assert taken_back["tracker-ops"] is deleted
-    (answer,) = await sources._register_namespaces("acme", [restricted], taken_back)
-    assert [answer] == sources._planned_namespaces([restricted], taken_back)
+    await sources._register_namespaces("acme", [restricted], taken_back)
+    (answer,) = sources._planned_namespaces([restricted], taken_back)
     join_policy = "closed" if kept == "closed" else "approval"
     assert (answer["classification"], answer["join_policy"]) == ("restricted", join_policy)
     if deleted is None:

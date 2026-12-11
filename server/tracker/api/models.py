@@ -624,7 +624,9 @@ class TrackerSourceNamespaceSpec(BaseModel):
         "not listed is never read.",
     )
     restricted: bool = Field(
-        False, description="Private record: a token claim and a direct grant; join by approval."
+        False,
+        description="Private record: a token claim and a direct grant; join by approval, "
+        "or closed when a soft-deleted name taken back was.",
     )
     join_policy: Literal["open", "approval"] | None = Field(
         None, description="For a standard namespace: open (default) or approval."
