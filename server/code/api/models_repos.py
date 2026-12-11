@@ -459,8 +459,8 @@ class CodeRepoAddOutput(BaseModel):
     provider: str = "git"
     # The branch the new index follows.
     branch: str
-    # The join policy as registered (`approval` for a restricted repository, or the
-    # `closed` rule of a name taken back).
+    # The join policy as registered (`approval` for a restricted repository, `closed` for
+    # a branch of a closed one or a name taken back from a closed one).
     join_policy: str
     # The classification as registered: `standard` or `restricted`.
     classification: str

@@ -20,7 +20,7 @@ import server.tracker.app.registry as tracker_registry
 from server.core.errors import BackendUnavailableError, ValidationError
 from tests.unit.code_fixtures import repo_config
 
-LATER = datetime.now(UTC).replace(microsecond=0, tzinfo=None) + timedelta(hours=1)
+LATER = datetime.now(UTC).replace(microsecond=0, tzinfo=None) + timedelta(days=30)
 KEPT = {
     "retention_days": 30,
     "warm_days": 7,
@@ -252,6 +252,33 @@ async def test_a_failed_entry_puts_the_soft_deleted_row_back(
     assert put_back == {**_deleted(), "updated_at": put_back["updated_at"]}
     assert put_back["updated_at"] >= written["updated_at"]
     stubs["stage"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_put_back_cut_short_writes_every_name_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancellation that reaches the put-back during its first write is raised once every
+    name is soft-deleted again: no name of the add stays live."""
+    from server.identity.app.registration import put_back
+
+    client = _stub_rows(monkeypatch, None)
+    writing, release = asyncio.Event(), asyncio.Event()
+    insert = client.insert
+
+    async def _slow(table: str, rows: list[dict[str, Any]]) -> None:
+        writing.set()
+        await release.wait()
+        await insert(table, rows)
+
+    client.insert = _slow  # type: ignore[method-assign]
+    task = asyncio.create_task(put_back([_deleted(), None, _deleted(namespace="code-q")]))
+    await writing.wait()
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert [row["namespace"] for row in client.inserted] == ["code-p", "code-q"]
 
 
 @pytest.mark.asyncio

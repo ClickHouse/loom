@@ -202,12 +202,8 @@ async def _register(
                 f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)",
                 code="REPO_EXISTS",
             )
-        from server.identity.app.registration import (
-            kept_restriction,
-            namespace_row,
-            put_back,
-            soft_deleted,
-        )
+        from server.identity.app.registration import namespace_row, put_back
+        from server.identity.domain.take_back import kept_restriction, soft_deleted
 
         row = await namespace_row(org, namespace)
         if kept := kept_restriction(row):  # widening is code.repo.set_access's, confirmed

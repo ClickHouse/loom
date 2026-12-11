@@ -111,9 +111,13 @@ async def test_a_tracker_name_taken_back_reads_back_live(client: Any, org: str, 
         taken_back=True,
     )
     got = await namespace_row(org, "tracker-x", ch=client)
+    assert got is not None
     _taken_back(
         row,
         got,
         description="tracker record, read live (issues, PRs, triage, risk; read-only reference data)",
         tags=["tracker"],
     )
+    await put_back([row])
+    again = await namespace_row(org, "tracker-x", ch=client)
+    assert again is not None and {**again, "updated_at": row["updated_at"]} == row

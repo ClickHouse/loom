@@ -101,7 +101,9 @@ mapping is `server/tracker/domain/mapping.py`, and the columns read per table ar
    namespace of another kind is in use (`NAMESPACE_TAKEN`). A restricted one is taken back
    only with `restricted: true` (`BAD_NAMESPACE` otherwise), keeping a `closed` join rule
    it had: its restriction decides what the source reads, and an add never widens a name's
-   restriction.
+   restriction. Its grants come back with it, those of readers who joined it while it was
+   standard included: an add that takes a standard name back restricted is followed by
+   `grants.list` and a revoke of the readers it no longer wants.
 
 4. **Loom creates the namespaces' directory rows**: `kind = tracker`, private,
    `classification = restricted` for a restricted namespace, `join_policy` `open` (or

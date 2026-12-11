@@ -102,7 +102,7 @@ async def insert_first_row(
     account and admins claims, under which it found no row, or the soft-deleted row it
     `replaces`."""
     from server.auth.authz import identity_write
-    from server.identity.app.registration import kept_policy
+    from server.identity.domain.take_back import kept_policy
 
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     row = {

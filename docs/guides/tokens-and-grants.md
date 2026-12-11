@@ -305,7 +305,10 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   cost caps and capture choice it had. A restricted name stays restricted, with a `closed`
   join rule it had: a repository is widened with `code.repo.set_access` and its `confirm`;
   a tracker source is refused a standard namespace there (`BAD_NAMESPACE`), since a tracker
-  namespace's restriction also decides what its source reads.
+  namespace's restriction also decides what its source reads. Its grants come back with
+  it, as they stay with a live namespace that is narrowed: an admin who takes a standard
+  name back restricted lists its members with `grants.list` and revokes those it no
+  longer wants.
 - **Service accounts inherit.** An `sa:` subject with no grant of its own on a namespace
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the

@@ -1235,7 +1235,12 @@ function DoneStep({ added, repo }: { added: TrackerSourceAddResult; repo?: strin
           <li>
             Readers join <span className="font-mono">{ns.namespace}</span> (
             {ns.classification === "restricted" ? "private" : "public"},{" "}
-            {ns.join_policy === "open" ? "joins at once" : "join by approval"}). You are its admin.
+            {ns.join_policy === "open"
+              ? "joins at once"
+              : ns.join_policy === "closed"
+                ? "closed: its admins add readers"
+                : "join by approval"}
+            ). You are its admin.
           </li>
         )}
         {repo && <li>{repo} is linked to it: agents in that repository's checkout see its issues and PRs.</li>}

@@ -45,7 +45,8 @@ async def ensure_tracker_registered(
 
     client = ch or get_client()
     restricted = classification == "restricted"
-    from server.identity.app.registration import namespace_row, soft_deleted
+    from server.identity.app.registration import namespace_row
+    from server.identity.domain.take_back import soft_deleted
 
     row = await namespace_row(org, namespace, ch=client)
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
@@ -61,7 +62,7 @@ async def ensure_tracker_registered(
             logger.warning("qa namespace %s/%s narrowed to restricted", org, namespace)
         _DONE.add(key)
         return False
-    from server.identity.app.registration import kept_policy
+    from server.identity.domain.take_back import kept_policy
 
     with identity_write(org):
         await client.insert(

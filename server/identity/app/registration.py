@@ -12,7 +12,7 @@ import logging
 import time
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from typing import Any, TypeGuard
+from typing import Any
 
 from server.core.errors import AuthInsufficientError
 from server.core.repo_base import _CHClient
@@ -30,25 +30,31 @@ async def namespace_row(
     return await namespaces_repo.fetch_row(org, namespace, ch=ch)
 
 
-def soft_deleted(row: dict[str, Any] | None) -> TypeGuard[dict[str, Any]]:
-    """Whether a directory row is soft-deleted: an add that registers its name takes it
-    back (`namespace_claimable`)."""
-    return row is not None and row.get("active") is False
-
-
 async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
     """Write each soft-deleted row of `rows` an add took a name back from again, when the
     add failed or was cut short after the take-back began: the names are soft-deleted
-    again, so the add can be retried. Each write runs to its end through a cancellation
-    (anyio repeats one at every await) and never behind the first row the add wrote, as
+    again, so the add can be retried. Every write runs to its end through a cancellation
+    (anyio repeats one at every await), each never behind the first row the add wrote, as
     on a tie the row inserted last wins. A put-back that fails leaves its name live."""
     from server.core.shielded import finish_cleanup
+    from server.identity.domain.take_back import soft_deleted
+
+    deleted = [row for row in rows if soft_deleted(row)]
+    if deleted:
+        await finish_cleanup(_write_back(deleted), name="namespace.put_back")
+
+
+async def _write_back(rows: list[dict[str, Any]]) -> None:
+    from server.auth.authz import identity_write
+    from server.core.ch import get_client
 
     for row in rows:
-        if not soft_deleted(row):
-            continue
+        now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
         try:
-            await finish_cleanup(_write_back(row), name="namespace.put_back")
+            with identity_write(str(row["org"])):
+                await get_client().insert(
+                    "loom.namespaces", [{**row, "updated_at": max(now, row["updated_at"])}]
+                )
         except Exception as e:  # noqa: BLE001 — the add's own failure is the answer
             logger.warning(
                 "%s/%s stays live after a failed add: %s",
@@ -56,48 +62,6 @@ async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
                 row["namespace"],
                 type(e).__name__,
             )
-
-
-async def _write_back(row: dict[str, Any]) -> None:
-    from server.auth.authz import identity_write
-    from server.core.ch import get_client
-
-    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    with identity_write(str(row["org"])):
-        await get_client().insert(
-            "loom.namespaces", [{**row, "updated_at": max(now, row["updated_at"])}]
-        )
-
-
-def kept_restriction(row: dict[str, Any] | None) -> str:
-    """The join rule a name taken back from its soft-deleted `row` keeps with the
-    restriction, `closed` or `approval`; '' when `row` is no soft-deleted restricted row.
-    The data and grants under the name stay with it, so a take-back never widens it."""
-    if not soft_deleted(row) or str(row.get("classification")) != "restricted":
-        return ""
-    return "closed" if str(row.get("join_policy")) == "closed" else "approval"
-
-
-# What a first row written over a soft-deleted one carries forward, so a take-back never
-# loosens what the name was held to: the retention of the data it keeps (the overrides
-# read soft-deleted rows too), its review rule (only a person turns it off,
-# `namespace.admit_review_policy_change`), its cost caps and its capture choice.
-_KEPT_COLUMNS = (
-    "retention_days",
-    "warm_days",
-    "retention_changed_at",
-    "retention_lowered_at",
-    "retention_lengthened_at",
-    "review_policy",
-    "daily_cost_cap_usd",
-    "daily_user_cost_cap_usd",
-    "capture_generation_io",
-)
-
-
-def kept_policy(replaces: dict[str, Any] | None) -> dict[str, Any]:
-    """The policy columns of the soft-deleted row a first row `replaces`."""
-    return {c: replaces[c] for c in _KEPT_COLUMNS if replaces and c in replaces}
 
 
 async def classifications(
@@ -222,13 +186,10 @@ __all__ = [
     "admin_grantee",
     "classifications",
     "grant_self_admin",
-    "kept_policy",
-    "kept_restriction",
     "namespace_claimable",
     "namespace_retention_days",
     "namespace_row",
     "not_admin_error",
     "put_back",
     "refused_as_in_use",
-    "soft_deleted",
 ]
