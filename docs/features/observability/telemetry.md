@@ -682,8 +682,8 @@ since only its passes count lags on a schedule. A failing tier run from cron or 
 | `loom.tracker.sections`, `loom.tracker.section_ms`                     | counter, histogram | `tracker.answer` sections by template and status; read time                                                                                                                       |
 
 See [code index freshness](../code-index/freshness.md) for what a lag means to a caller,
-and [monitoring](../../operations/monitoring.md#what-to-alert-on) for the alert rules over these
-counts.
+and [monitoring](../../operations/monitoring.md#what-to-alert-on) for the alert rules over
+these counts.
 
 ### Suggested alerts
 
