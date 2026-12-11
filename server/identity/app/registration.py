@@ -32,6 +32,20 @@ def soft_deleted(row: dict[str, Any] | None) -> TypeGuard[dict[str, Any]]:
     return row is not None and row.get("active") is False
 
 
+async def put_back(row: dict[str, Any]) -> None:
+    """Write a soft-deleted `row` again over the first row an add took the name back with,
+    when the add failed after that write: the name is soft-deleted again, so the add can be
+    retried. Never behind the first row: on a tie the row inserted last wins."""
+    from server.auth.authz import identity_write
+    from server.core.ch import get_client
+
+    now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
+    with identity_write(str(row["org"])):
+        await get_client().insert(
+            "loom.namespaces", [{**row, "updated_at": max(now, row["updated_at"])}]
+        )
+
+
 def kept_restriction(row: dict[str, Any] | None) -> str:
     """The join rule a name taken back from its soft-deleted `row` keeps with the
     restriction, `closed` or `approval`; '' when `row` is no soft-deleted restricted row.
@@ -191,6 +205,7 @@ __all__ = [
     "namespace_retention_days",
     "namespace_row",
     "not_admin_error",
+    "put_back",
     "refused_as_in_use",
     "soft_deleted",
 ]

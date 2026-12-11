@@ -233,6 +233,24 @@ async def test_a_failed_take_back_write_refuses_the_add_before_its_entry(
 
 
 @pytest.mark.asyncio
+async def test_a_failed_entry_puts_the_soft_deleted_row_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The name is soft-deleted again, never behind the row the take-back wrote, so the
+    add can be retried."""
+    client = _stub_rows(monkeypatch, _deleted())
+    stubs = _stub_code_add(monkeypatch)
+    stubs["entry"].side_effect = RuntimeError("insert failed")
+    with pytest.raises(RuntimeError):
+        await _code_add()
+    written, put_back = client.inserted
+    assert (written["active"], put_back["active"]) == (True, False)
+    assert put_back == {**_deleted(), "updated_at": put_back["updated_at"]}
+    assert put_back["updated_at"] >= written["updated_at"]
+    stubs["stage"].assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("taken_back", "classification", "join_policy"),
     [(True, "standard", "open"), (True, "restricted", "closed"), (False, "standard", "open")],

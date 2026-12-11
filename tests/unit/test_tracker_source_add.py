@@ -488,12 +488,13 @@ async def test_the_registrants_grants_are_written_before_the_source(_cfg, monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("fails", ["", "row", "source"])
 async def test_a_name_taken_back_is_written_again_before_the_source(
-    _cfg: Any, monkeypatch: pytest.MonkeyPatch, fails: bool
+    _cfg: Any, monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
     """No pass writes a soft-deleted row again, so a take-back's directory row comes
-    before the source: a failed write stores no source, and the add can be retried."""
+    before the source: a failed write stores no source, a failed source puts the row
+    back soft-deleted, and either way the add can be retried."""
     from datetime import datetime
     from unittest.mock import AsyncMock
 
@@ -516,21 +517,26 @@ async def test_a_name_taken_back_is_written_again_before_the_source(
 
     async def _register(org: str, namespace: str, **k: Any) -> bool:
         order.append((namespace, k["taken_back"]))
-        if fails:
+        if fails == "row":
             raise RuntimeError("insert failed")
         return await real_register(org, namespace, **k)
 
     async def _insert(*a: Any, **k: Any) -> None:
         order.append("source")
+        if fails == "source":
+            raise RuntimeError("insert failed")
         await real_insert(*a, **k)
 
     monkeypatch.setattr(reg, "ensure_tracker_registered", _register)
     monkeypatch.setattr(rs, "insert_source", _insert)
+    rows = _cfg.inserted.setdefault("loom.namespaces", [])
     if fails:
         with pytest.raises(RuntimeError):
             await handle_tracker_source_add(_add_input())
-        assert order == [("tracker-clickstack", True)]
+        assert order == [("tracker-clickstack", True), "source"][: 1 if fails == "row" else 2]
         assert "loom.qa_sources" not in _cfg.inserted
+        written = [r["active"] for r in rows if r["namespace"] == "tracker-clickstack"]
+        assert written == ([] if fails == "row" else [True, False])
         return
     await handle_tracker_source_add(_add_input())
     assert order == [("tracker-clickstack", True), "source", ("tracker-stack-private", False)]

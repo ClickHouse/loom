@@ -13,7 +13,7 @@ import pytest
 from server.auth.authz import identity_write
 from server.code.app.index.registry import describe, register_taken_back
 from server.core.repo_base import _default_client
-from server.identity.app.registration import namespace_row
+from server.identity.app.registration import namespace_row, put_back
 from server.tracker.app import registry as tracker_registry
 from tests.integration._resources import unique_org
 
@@ -86,6 +86,9 @@ async def test_a_repository_name_taken_back_reads_back_live(
     got = await namespace_row(org, "code-x", ch=client)
     assert got is not None and got["kind"] == "code"
     assert _live(got) == (True, "restricted", "closed", 30, "on")
+    await put_back(row)  # the add failed after the take-back: deleted again
+    again = await namespace_row(org, "code-x", ch=client)
+    assert again is not None and again["active"] is False
 
 
 @pytest.mark.parametrize("ahead", [0, 3600], ids=["same clock", "versioned ahead"])

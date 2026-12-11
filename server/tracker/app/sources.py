@@ -787,7 +787,15 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         # so a failed write leaves an add to retry.
         back = [spec for spec in specs if taken_back[spec["namespace"]] is not None]
         await _register_namespaces(input.org, back, taken_back)
-        await registry_sources.insert_source(src)
+        try:
+            await registry_sources.insert_source(src)
+        except Exception:
+            from server.identity.app.registration import put_back
+
+            for row in taken_back.values():  # deleted again, so the add can be retried
+                if row is not None:
+                    await put_back(row)
+            raise
         await registry_sources.refresh_db_sources(force=True)
         contract_reports.remember(name, report)
         fresh = [spec for spec in specs if taken_back[spec["namespace"]] is None]

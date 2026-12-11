@@ -202,7 +202,12 @@ async def _register(
                 f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)",
                 code="REPO_EXISTS",
             )
-        from server.identity.app.registration import kept_restriction, namespace_row, soft_deleted
+        from server.identity.app.registration import (
+            kept_restriction,
+            namespace_row,
+            put_back,
+            soft_deleted,
+        )
 
         row = await namespace_row(org, namespace)
         if kept := kept_restriction(row):  # widening is code.repo.set_access's, confirmed
@@ -227,23 +232,28 @@ async def _register(
                 restricted=classification == "restricted",
                 join_policy=join_policy,
             )
-        await reg.insert_entry(
-            org=org,
-            namespace=namespace,
-            repo=repo,
-            git_remote=git_remote,
-            branch=branch,
-            classification=classification,
-            join_policy=join_policy,
-            github_token=github_token,
-            path_prefixes=path_prefixes,
-            exclude=exclude,
-            created_by=subject,
-            exclude_generated=exclude_generated,
-            scip_producer=scip_producer,
-            git_proxy_identity=git_proxy_identity,
-            base_namespace=base_namespace,
-        )
+        try:
+            await reg.insert_entry(
+                org=org,
+                namespace=namespace,
+                repo=repo,
+                git_remote=git_remote,
+                branch=branch,
+                classification=classification,
+                join_policy=join_policy,
+                github_token=github_token,
+                path_prefixes=path_prefixes,
+                exclude=exclude,
+                created_by=subject,
+                exclude_generated=exclude_generated,
+                scip_producer=scip_producer,
+                git_proxy_identity=git_proxy_identity,
+                base_namespace=base_namespace,
+            )
+        except Exception:
+            if soft_deleted(row):  # deleted again, so the add can be retried
+                await put_back(row)
+            raise
         await reg.refresh_db_repos(force=True)
         cfg = next(
             (c for c in registry_repos() if c.org == org and c.namespace == namespace),
