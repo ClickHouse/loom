@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 470
+      OP_COUNT = 471
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -82,6 +82,7 @@ module ClickHouse
         "collection.move" => OpSpec.new("collection.move", "collection", "move", true, false, "admin", "experimental", %w[org namespace parent].freeze, %w[org namespace].freeze),
         "conflicts.allowlist_list" => OpSpec.new("conflicts.allowlist_list", "conflicts", "allowlist_list", true, true, "viewer", "experimental", %w[org namespace limit].freeze, %w[org namespace].freeze),
         "conflicts.allowlist_remove" => OpSpec.new("conflicts.allowlist_remove", "conflicts", "allowlist_remove", true, false, "admin", "experimental", %w[org namespace memory_key_a memory_key_b removed_by reason].freeze, %w[org namespace memory_key_a memory_key_b].freeze),
+        "conflicts.bulk_accept" => OpSpec.new("conflicts.bulk_accept", "conflicts", "bulk_accept", true, false, "admin", "experimental", %w[org namespace items].freeze, %w[org namespace items].freeze),
         "conflicts.list" => OpSpec.new("conflicts.list", "conflicts", "list", true, true, "viewer", "stable", %w[org namespace limit before_version count_only fresh keys_only fields].freeze, %w[org namespace].freeze),
         "conflicts.propose_revision" => OpSpec.new("conflicts.propose_revision", "conflicts", "propose_revision", true, true, "viewer", "experimental", %w[org namespace memory_id peer_id].freeze, %w[org namespace memory_id].freeze),
         "conflicts.resolve" => OpSpec.new("conflicts.resolve", "conflicts", "resolve", true, false, "admin", "stable", %w[org namespace memory_id decision peer_id reason resolved_by approved_sha256 peer_approved_sha256].freeze, %w[org namespace memory_id decision].freeze),
@@ -354,7 +355,7 @@ module ClickHouse
         "namespace.list_mine" => OpSpec.new("namespace.list_mine", "namespace", "list_mine", true, true, "viewer", "stable", %w[org subject].freeze, %w[org].freeze),
         "namespace.list_ontology" => OpSpec.new("namespace.list_ontology", "namespace", "list_ontology", true, true, "viewer", "experimental", %w[org namespace kind status].freeze, %w[org namespace].freeze),
         "namespace.mark_seen" => OpSpec.new("namespace.mark_seen", "namespace", "mark_seen", true, false, "viewer", "experimental", %w[org namespace subject].freeze, %w[org namespace].freeze),
-        "namespace.register" => OpSpec.new("namespace.register", "namespace", "register", true, false, "viewer", "stable", %w[org namespace owner_email description kind tags traffic_class active conversation_logging_enabled capture_generation_io coverage_sweep consolidation_enabled daily_cost_cap_usd daily_user_cost_cap_usd budget_alert_inbox reminder_inbox conflict_threshold retention_days warm_days visibility requires_approval join_policy retrieval_defaults rerank_endpoint rerank_prompt_template classify_endpoint classify_prompt_template tag_registry default_conflict_policy proposal_policy code_change_policy curator_mode].freeze, %w[org namespace owner_email].freeze),
+        "namespace.register" => OpSpec.new("namespace.register", "namespace", "register", true, false, "viewer", "stable", %w[org namespace owner_email description kind tags traffic_class active conversation_logging_enabled capture_generation_io coverage_sweep consolidation_enabled daily_cost_cap_usd daily_user_cost_cap_usd budget_alert_inbox reminder_inbox conflict_threshold retention_days warm_days visibility requires_approval join_policy retrieval_defaults rerank_endpoint rerank_prompt_template classify_endpoint classify_prompt_template tag_registry default_conflict_policy captured_conflict_policy captured_conflict_confidence proposal_policy code_change_policy curator_mode].freeze, %w[org namespace owner_email].freeze),
         "namespace.register_category" => OpSpec.new("namespace.register_category", "namespace", "register_category", false, false, "writer", "experimental", %w[org namespace name description summary if_match_sha256].freeze, %w[org namespace name].freeze),
         "namespace.register_ontology" => OpSpec.new("namespace.register_ontology", "namespace", "register_ontology", true, false, "admin", "stable", %w[org namespace kind name description status cardinality].freeze, %w[org namespace kind name].freeze),
         "namespace.restore" => OpSpec.new("namespace.restore", "namespace", "restore", true, false, "viewer", "experimental", %w[org target_namespace payload rebind_agent].freeze, %w[org target_namespace payload].freeze),
@@ -959,6 +960,12 @@ module ClickHouse
         # Required: org, namespace, memory_key_a, memory_key_b.
         def allowlist_remove(body = nil, request_options: nil, **fields)
           call_op("conflicts.allowlist_remove", body, fields, request_options)
+        end
+
+        # `conflicts.bulk_accept` (admin, writes, Idempotency-Key, experimental).
+        # Required: org, namespace, items.
+        def bulk_accept(body = nil, request_options: nil, **fields)
+          call_op("conflicts.bulk_accept", body, fields, request_options)
         end
 
         # `conflicts.list` (viewer, read-only).

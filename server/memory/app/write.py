@@ -636,11 +636,19 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # from the live row; the builder resets the ones about the old value.
         import server.memory.store as memory_repo
 
-        memory_row = memory_repo.build_revision_row(existing, memory_row)
+        memory_row = memory_repo.build_revision_row(
+            existing,
+            memory_row,
+            capture_origin=app_provenance.revision_capture_origin(
+                str(existing.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
+            ),
+        )
     else:
         import server.memory.store as memory_repo
 
-        memory_row = memory_repo.build_first_version_row(memory_row, now=now_naive)
+        memory_row = memory_repo.build_first_version_row(
+            memory_row, now=now_naive, capture_origin=app_provenance.capture_origin()
+        )
     w.memory_id = memory_id
     w.had_existing_row = had_existing_row
     w.writer_actor = writer_actor

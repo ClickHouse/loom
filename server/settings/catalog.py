@@ -7017,6 +7017,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "conflicts.propose_revision": 120,
     # Fans ALTER UPDATE across all peers.
     "conflicts.resolve": 500,
+    # Per-item current-revision and audit checks, bounded to 100 suggestions.
+    "conflicts.bulk_accept": 5000,
     "consolidations.list": 200,
     "context.fetch": 150,
     "context.offload": 300,

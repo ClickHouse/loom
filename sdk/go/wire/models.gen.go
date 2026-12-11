@@ -3012,6 +3012,21 @@ type CollectionMoveOutput struct {
 	Moved       bool               `json:"moved"`
 }
 
+// ConflictBacklog is a model used by Loom operations.
+type ConflictBacklog struct {
+	PendingJudgement *ConflictSourceCounts `json:"pending_judgement,omitempty"`
+	ResolverJudged   *ConflictSourceCounts `json:"resolver_judged,omitempty"`
+	CosineOnly       *ConflictSourceCounts `json:"cosine_only,omitempty"`
+}
+
+// ConflictBulkResult is a model used by Loom operations.
+type ConflictBulkResult struct {
+	MemoryID string  `json:"memory_id"`
+	PeerID   string  `json:"peer_id"`
+	Status   string  `json:"status"`
+	Reason   *string `json:"reason,omitempty"`
+}
+
 // ConflictCandidateMemory is a model used by Loom operations.
 type ConflictCandidateMemory struct {
 	LocalID   int64           `json:"local_id"`
@@ -3043,6 +3058,14 @@ type ConflictRow struct {
 	ConflictWith  *[]string       `json:"conflict_with,omitempty"`
 	ContentSHA256 *string         `json:"content_sha256,omitempty"`
 	Sensitivity   *string         `json:"sensitivity,omitempty"`
+	CaptureOrigin *string         `json:"capture_origin,omitempty"`
+}
+
+// ConflictSourceCounts is a model used by Loom operations.
+type ConflictSourceCounts struct {
+	PluginCaptured *int64 `json:"plugin_captured,omitempty"`
+	CallerWritten  *int64 `json:"caller_written,omitempty"`
+	Unknown        *int64 `json:"unknown,omitempty"`
 }
 
 // ConflictsAllowlistListInput is the request to conflicts.allowlist_list.
@@ -3080,6 +3103,26 @@ type ConflictsAllowlistRemoveOutput struct {
 	Removed     bool               `json:"removed"`
 }
 
+// ConflictsBulkAcceptInput is the request to conflicts.bulk_accept.
+type ConflictsBulkAcceptInput struct {
+	Org       string                        `json:"org"`
+	Namespace string                        `json:"namespace"`
+	Items     []ConflictsResolverAcceptItem `json:"items"`
+}
+
+// ConflictsBulkAcceptOutput is the response from conflicts.bulk_accept.
+type ConflictsBulkAcceptOutput struct {
+	IgnoredArgs *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                `json:"mirrored,omitempty"`
+	Degraded    *[]string            `json:"degraded,omitempty"`
+	Results     []ConflictBulkResult `json:"results"`
+	Requested   int64                `json:"requested"`
+	Resolved    int64                `json:"resolved"`
+	Stale       int64                `json:"stale"`
+	Failed      int64                `json:"failed"`
+}
+
 // ConflictsListInput is the request to conflicts.list.
 type ConflictsListInput struct {
 	Org           string             `json:"org"`
@@ -3094,15 +3137,16 @@ type ConflictsListInput struct {
 
 // ConflictsListOutput is the response from conflicts.list.
 type ConflictsListOutput struct {
-	IgnoredArgs       *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean        *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored          *bool              `json:"mirrored,omitempty"`
-	Degraded          *[]string          `json:"degraded,omitempty"`
-	Rows              []ConflictRow      `json:"rows"`
-	NextBeforeVersion Optional[uint64]   `json:"next_before_version,omitempty"`
-	Total             Optional[int64]    `json:"total,omitempty"`
-	Proposals         Optional[int64]    `json:"proposals,omitempty"`
-	Keys              Optional[[]string] `json:"keys,omitempty"`
+	IgnoredArgs       *[]string                 `json:"ignored_args,omitempty"`
+	DidYouMean        *map[string]string        `json:"did_you_mean,omitempty"`
+	Mirrored          *bool                     `json:"mirrored,omitempty"`
+	Degraded          *[]string                 `json:"degraded,omitempty"`
+	Rows              []ConflictRow             `json:"rows"`
+	NextBeforeVersion Optional[uint64]          `json:"next_before_version,omitempty"`
+	Total             Optional[int64]           `json:"total,omitempty"`
+	Proposals         Optional[int64]           `json:"proposals,omitempty"`
+	Backlog           Optional[ConflictBacklog] `json:"backlog,omitempty"`
+	Keys              Optional[[]string]        `json:"keys,omitempty"`
 }
 
 // ConflictsProposeRevisionInput is the request to conflicts.propose_revision.
@@ -3149,6 +3193,14 @@ type ConflictsResolveOutput struct {
 	AffectedMemoryIds []string           `json:"affected_memory_ids"`
 	ResolvedAt        Optional[string]   `json:"resolved_at,omitempty"`
 	Total             Optional[int64]    `json:"total,omitempty"`
+}
+
+// ConflictsResolverAcceptItem is a model used by Loom operations.
+type ConflictsResolverAcceptItem struct {
+	MemoryID     string `json:"memory_id"`
+	PeerID       string `json:"peer_id"`
+	MemorySHA256 string `json:"memory_sha256"`
+	PeerSHA256   string `json:"peer_sha256"`
 }
 
 // ConnectedAgent is a model used by Loom operations.
@@ -8560,21 +8612,24 @@ type MemoryAssignCategoryOutput struct {
 
 // MemoryAutoRetirement is a model used by Loom operations.
 type MemoryAutoRetirement struct {
-	Ts                 string            `json:"ts"`
-	Reason             string            `json:"reason"`
-	MemoryID           string            `json:"memory_id"`
-	MemoryKey          string            `json:"memory_key"`
-	Agent              *string           `json:"agent,omitempty"`
-	UserID             *string           `json:"user_id,omitempty"`
-	SessionID          *string           `json:"session_id,omitempty"`
-	SupersededBy       *string           `json:"superseded_by,omitempty"`
-	SupersededByKey    *string           `json:"superseded_by_key,omitempty"`
-	Label              *string           `json:"label,omitempty"`
-	Unconfirmed        *bool             `json:"unconfirmed,omitempty"`
-	JudgeVerdict       *string           `json:"judge_verdict,omitempty"`
-	JudgeConfidence    Optional[float64] `json:"judge_confidence,omitempty"`
-	JudgeModel         *string           `json:"judge_model,omitempty"`
-	JudgePromptVersion *string           `json:"judge_prompt_version,omitempty"`
+	Ts                   string            `json:"ts"`
+	Reason               string            `json:"reason"`
+	MemoryID             string            `json:"memory_id"`
+	MemoryKey            string            `json:"memory_key"`
+	Agent                *string           `json:"agent,omitempty"`
+	UserID               *string           `json:"user_id,omitempty"`
+	SessionID            *string           `json:"session_id,omitempty"`
+	SupersededBy         *string           `json:"superseded_by,omitempty"`
+	SupersededByKey      *string           `json:"superseded_by_key,omitempty"`
+	Label                *string           `json:"label,omitempty"`
+	Unconfirmed          *bool             `json:"unconfirmed,omitempty"`
+	JudgeVerdict         *string           `json:"judge_verdict,omitempty"`
+	JudgeConfidence      Optional[float64] `json:"judge_confidence,omitempty"`
+	JudgeModel           *string           `json:"judge_model,omitempty"`
+	JudgePromptVersion   *string           `json:"judge_prompt_version,omitempty"`
+	AppliedPolicy        *string           `json:"applied_policy,omitempty"`
+	WinnerCaptureOrigin  *string           `json:"winner_capture_origin,omitempty"`
+	RetiredCaptureOrigin *string           `json:"retired_capture_origin,omitempty"`
 }
 
 // MemoryAutoRetirementsInput is the request to memory.auto_retirements.
@@ -11526,27 +11581,28 @@ type MentorBriefInput struct {
 
 // MentorBriefOutput is the response from mentor.brief.
 type MentorBriefOutput struct {
-	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored            *bool              `json:"mirrored,omitempty"`
-	Degraded            *[]string          `json:"degraded,omitempty"`
-	Org                 string             `json:"org"`
-	Namespace           string             `json:"namespace"`
-	Agent               string             `json:"agent"`
-	WindowSeconds       int64              `json:"window_seconds"`
-	ComputedAt          string             `json:"computed_at"`
-	Sessions            int64              `json:"sessions"`
-	Usage               *map[string]int64  `json:"usage,omitempty"`
-	Planes              *[]MentorPlane     `json:"planes,omitempty"`
-	Hints               *[]MentorHint      `json:"hints,omitempty"`
-	Adoption            *[]MentorAdoption  `json:"adoption,omitempty"`
-	UsageEvidence       *[]UsageRung       `json:"usage_evidence,omitempty"`
-	LedgerFrom          Optional[string]   `json:"ledger_from,omitempty"`
-	LedgerRetentionDays Optional[int64]    `json:"ledger_retention_days,omitempty"`
-	Agents              *[]string          `json:"agents,omitempty"`
-	AgentDefaulted      *bool              `json:"agent_defaulted,omitempty"`
-	Skipped             *[]string          `json:"skipped,omitempty"`
-	Healthy             *bool              `json:"healthy,omitempty"`
+	IgnoredArgs         *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored            *bool                        `json:"mirrored,omitempty"`
+	Degraded            *[]string                    `json:"degraded,omitempty"`
+	Org                 string                       `json:"org"`
+	Namespace           string                       `json:"namespace"`
+	Agent               string                       `json:"agent"`
+	WindowSeconds       int64                        `json:"window_seconds"`
+	ComputedAt          string                       `json:"computed_at"`
+	Sessions            int64                        `json:"sessions"`
+	Usage               *map[string]int64            `json:"usage,omitempty"`
+	Planes              *[]MentorPlane               `json:"planes,omitempty"`
+	ConflictBacklog     *map[string]map[string]int64 `json:"conflict_backlog,omitempty"`
+	Hints               *[]MentorHint                `json:"hints,omitempty"`
+	Adoption            *[]MentorAdoption            `json:"adoption,omitempty"`
+	UsageEvidence       *[]UsageRung                 `json:"usage_evidence,omitempty"`
+	LedgerFrom          Optional[string]             `json:"ledger_from,omitempty"`
+	LedgerRetentionDays Optional[int64]              `json:"ledger_retention_days,omitempty"`
+	Agents              *[]string                    `json:"agents,omitempty"`
+	AgentDefaulted      *bool                        `json:"agent_defaulted,omitempty"`
+	Skipped             *[]string                    `json:"skipped,omitempty"`
+	Healthy             *bool                        `json:"healthy,omitempty"`
 }
 
 // MentorGuideInput is the request to mentor.guide.
@@ -11896,6 +11952,8 @@ type NamespaceGetOutput struct {
 	RerankEndpoint                      Optional[string]                       `json:"rerank_endpoint,omitempty"`
 	ClassifyEndpoint                    Optional[string]                       `json:"classify_endpoint,omitempty"`
 	DefaultConflictPolicy               Optional[string]                       `json:"default_conflict_policy,omitempty"`
+	CapturedConflictPolicy              Optional[string]                       `json:"captured_conflict_policy,omitempty"`
+	CapturedConflictConfidence          Optional[float64]                      `json:"captured_conflict_confidence,omitempty"`
 	ProposalPolicy                      Optional[ProposalPolicy]               `json:"proposal_policy,omitempty"`
 	CodeChangePolicy                    Optional[string]                       `json:"code_change_policy,omitempty"`
 	CuratorMode                         Optional[string]                       `json:"curator_mode,omitempty"`
@@ -12201,6 +12259,8 @@ type NamespaceRegisterInput struct {
 	ClassifyPromptTemplate     Optional[string]                     `json:"classify_prompt_template,omitempty"`
 	TagRegistry                *[]NamespaceTypeConfig               `json:"tag_registry,omitempty"`
 	DefaultConflictPolicy      Optional[string]                     `json:"default_conflict_policy,omitempty"`
+	CapturedConflictPolicy     *string                              `json:"captured_conflict_policy,omitempty"`
+	CapturedConflictConfidence *float64                             `json:"captured_conflict_confidence,omitempty"`
 	ProposalPolicy             Optional[ProposalPolicy]             `json:"proposal_policy,omitempty"`
 	CodeChangePolicy           Optional[string]                     `json:"code_change_policy,omitempty"`
 	CuratorMode                Optional[string]                     `json:"curator_mode,omitempty"`

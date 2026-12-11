@@ -346,6 +346,19 @@ def _literal_without(annotation: Any, word: str) -> bool:
 def _payload(model: type, seed: _Seed, user_id: str) -> dict[str, Any] | None:
     """A body for an input model aimed at V's rows. None when a required field
     cannot be synthesised."""
+    if model.__name__ == "ConflictsBulkAcceptInput":
+        return {
+            "org": seed.org,
+            "namespace": seed.ns,
+            "items": [
+                {
+                    "memory_id": seed.memory_ids_v[0],
+                    "peer_id": str(uuid.uuid4()),
+                    "memory_sha256": "a" * 64,
+                    "peer_sha256": "b" * 64,
+                }
+            ],
+        }
     hints: dict[str, Any] = {
         "org": seed.org,
         "namespace": seed.ns,

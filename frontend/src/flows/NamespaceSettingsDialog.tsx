@@ -79,12 +79,15 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   // for; null (or another namespace's draft) shows the stored cap.
   const [capEdit, setCapEdit] = useState<{ key: string; text: string } | null>(null);
   const capDraft = capEdit?.key === key ? capEdit.text : null;
+  const [captureConfidenceEdit, setCaptureConfidenceEdit] = useState<{ key: string; text: string } | null>(null);
+  const captureConfidenceDraft = captureConfidenceEdit?.key === key ? captureConfidenceEdit.text : null;
 
   useAbortableEffect(
     async (signal, live) => {
       // A draft never outlives the open session it was typed in: a close that delivers no
       // blur (overlay click, parent-driven close) must not bring it back on reopen.
       setCapEdit(null);
+      setCaptureConfidenceEdit(null);
       if (!open) return;
       const info = await getNamespace({ org, namespace }, { signal }).catch(() => null);
       if (!live()) return;
@@ -141,6 +144,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         setDescDraft(next?.description || "");
         setDescDirty(false);
       }
+      if (patch.captured_conflict_confidence !== undefined) {
+        setCaptureConfidenceEdit(null);
+      }
     } catch (e) {
       toastError("Save failed", e);
     } finally {
@@ -157,6 +163,21 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
       await save({ daily_cost_cap_usd: v });
     }
     setCapEdit(null);
+  };
+
+  const commitCaptureConfidence = async () => {
+    if (captureConfidenceDraft === null || !ns) return;
+    const value = Number(captureConfidenceDraft);
+    if (
+      captureConfidenceDraft.trim() !== "" &&
+      Number.isFinite(value) &&
+      value >= 0.5 &&
+      value <= 1 &&
+      value !== (ns.captured_conflict_confidence ?? 0.98)
+    ) {
+      await save({ captured_conflict_confidence: value });
+    }
+    setCaptureConfidenceEdit(null);
   };
 
   const onDelete = async () => {
@@ -248,6 +269,52 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
 
             {!isRepo && (
               <>
+                <div>
+                  <Select
+                    label="Captured-memory conflicts"
+                    value={ns.captured_conflict_policy ?? "manual_review"}
+                    disabled={locked}
+                    onSelect={(value) => {
+                      const next = value === "resolver_update" ? "resolver_update" : "manual_review";
+                      if (next !== (ns.captured_conflict_policy ?? "manual_review")) {
+                        save({ captured_conflict_policy: next });
+                      }
+                    }}
+                    options={[
+                      {
+                        value: "manual_review",
+                        label: "Like other memories",
+                        description:
+                          "Captured conflicts settle by the namespace conflict policy; the rest wait for review.",
+                      },
+                      {
+                        value: "resolver_update",
+                        label: "Also accept confident captured updates",
+                        description:
+                          "Also retire the older of two captured memories when the resolver judges an update at the confidence below.",
+                      },
+                    ]}
+                  />
+                  {ns.captured_conflict_policy === "resolver_update" && (
+                    <div className="mt-2 max-w-48">
+                      <NumberField
+                        id="ns-captured-conflict-confidence"
+                        label="Minimum confidence"
+                        step="0.01"
+                        min="0.5"
+                        max="1"
+                        value={captureConfidenceDraft ?? String(ns.captured_conflict_confidence ?? 0.98)}
+                        disabled={locked}
+                        onChange={(value) => setCaptureConfidenceEdit({ key, text: value })}
+                        onBlur={() => void commitCaptureConfidence()}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") event.currentTarget.blur();
+                        }}
+                      />
+                      <p className="mt-1 text-xs text-text-muted">Use a value from 0.50 to 1.00.</p>
+                    </div>
+                  )}
+                </div>
                 {/* A Select, not radios: each pick saves, and arrow keys in a radio group pick. */}
                 <Select
                   label="Visibility"
