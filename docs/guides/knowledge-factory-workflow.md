@@ -19,6 +19,8 @@ The run does not exercise the following, and its result lists each under `covera
   approval, and a guard against publishing twice
 - a run by a real agent, and the MCP transport
 - the seven extensions the [Coverage](#coverage) table names, none of which gates
+- a report from two collections, which `run --case two-source` exercises with the
+  extension `audience`
 
 Until the first is exercised the result reads `qualified: false`, also when every
 check passes.
@@ -62,6 +64,9 @@ model credential: Loom embeds on the server.
 `run --case NAME` runs another case with the same inputs and tokens, and `run --help`
 lists each case with its stages. [Knowledge factory cases](knowledge-factory-cases.md)
 describes them. Without the flag the run is the case `correction`, this guide's loop.
+A case can take flags of its own, which `run --help` lists under it:
+`--source-unavailable NAME` is a flag of the case `two-source`, and with another case
+it is a usage error.
 
 The run prints one line per stage, then the result document, which it also writes to
 `--result`. Each stage of the result lists the request ids of its calls, except the
@@ -335,7 +340,7 @@ means that it holds no count, not zero
 | `stewardship`                                                                                        | nothing yet         | `stewardship_stage`: a stage with a steward and a dated review ([stewardship](../features/memory/history-and-provenance.md#stewardship)); does not gate               |
 | `source_schema_check`                                                                                | nothing yet         | `registered_database_source`: a check of data-access guidance against a registered database source ([schema checks](../architecture/schema-checks.md)); does not gate |
 | `required_suite`                                                                                     | nothing yet         | `required_suite_stage`: a stage with a [regression suite](../features/regression-suites.md) required for the namespace; does not gate                                 |
-| `audience`                                                                                           | nothing yet         | `two_source_case`: a reply whose audience changes ([audience-scoped retrieval](audience-scoped-retrieval.md)); does not gate                                          |
+| `two_source_report`, `audience`                                                                      | `--case two-source` | does not gate                                                                                                                                                         |
 | `disputes`                                                                                           | nothing yet         | `dispute_case`: a case with [two definitions of one name](../concepts/identities-and-namespaces.md#definitions-that-differ); does not gate                            |
 | `use_guidance`                                                                                       | nothing yet         | `use_guidance_stage`: a stage that reads the [use guidance](../features/memory/history-and-provenance.md#using-retrieved-guidance) of served items; does not gate     |
 
@@ -344,6 +349,12 @@ names the flag that runs it, such as `--case correction` in a run of another cas
 the word for what is not built, the first word of the table's `Needs` cell. The example
 does not register a database source, so `source_schema_check` names one. Only the
 entries of the case `correction` gate `qualified`.
+
+`two_source_report` is a report whose two parts are cited from two collections, with a
+third collection that adds nothing. `audience` is a reply whose audience changes
+([audience-scoped retrieval](audience-scoped-retrieval.md)): the same reader gets
+another reply when the audience holds the third collection. The
+[two-source case](knowledge-factory-cases.md#two-sources) runs both.
 
 ## Clean up, and what remains
 
