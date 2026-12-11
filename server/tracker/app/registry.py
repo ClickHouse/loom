@@ -3,11 +3,11 @@
 A tracker namespace is a directory row and nothing else — its data is read live
 from the tracker source. The code registry's shape
 (code/app/index/registry.py): insert a row once per process when none
-exists — kind='qa', tags ['qa'], private, and `classification` as
+exists — kind='tracker', tags ['tracker'], private, and `classification` as
 configured (a restricted tracker namespace carries private-repository issues and
 PRs; the restricted-namespace gate covers it). An existing row is narrowed to restricted
 when the config says so and never widened; a source added over a soft-deleted name it
-claimed back (`claimed`) writes that row again as a first row. The leader runs
+took back (`taken_back`) writes that row again as a first row. The leader runs
 `ensure_configured_tracker_namespaces` at boot so the row exists before the
 first read; `boot.register_tracker_namespaces` retries a namespace it skipped.
 """
@@ -30,15 +30,16 @@ async def ensure_tracker_registered(
     classification: str = "standard",
     ch: Any | None = None,
     join_policy: str = "",
-    claimed: bool = False,
+    taken_back: bool = False,
 ) -> bool:
-    """The caller holds the namespace's account claim. `claimed`: the caller claimed the
-    name (`registration.namespace_claimable`), so a soft-deleted row is registered again as
-    a first row."""
+    """The caller holds the namespace's account claim. `taken_back`: the caller took the
+    name back from its soft-deleted row (`registration.namespace_claimable`), so that row
+    is registered again as a first row. A restricted namespace joins by `approval`, or
+    `closed` when the caller asks it."""
     from server.auth.authz import identity_write
 
     key = (org, namespace)
-    if key in _DONE and not claimed:
+    if key in _DONE and not taken_back:
         return False
     from server.core.ch import get_client
 
@@ -48,7 +49,7 @@ async def ensure_tracker_registered(
 
     row = await namespace_row(org, namespace, ch=client)
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    if row is not None and not (claimed and row.get("active") is False):
+    if row is not None and not (taken_back and row.get("active") is False):
         if restricted and str(row.get("classification") or "standard") != "restricted":
             narrowed = dict(row)
             narrowed.update(classification="restricted", visibility="private", updated_at=now)
@@ -60,14 +61,14 @@ async def ensure_tracker_registered(
             logger.warning("qa namespace %s/%s narrowed to restricted", org, namespace)
         _DONE.add(key)
         return False
-    from server.identity.app.registration import kept_retention
+    from server.identity.app.registration import kept_policy
 
     with identity_write(org):
         await client.insert(
             "loom.namespaces",
             [
                 {
-                    **kept_retention(row),
+                    **kept_policy(row),
                     "org": org,
                     "namespace": namespace,
                     "owner_email": "",
@@ -83,7 +84,11 @@ async def ensure_tracker_registered(
                     # A public tracker namespace is joined, not granted — any
                     # principal in the org joins it directly; a restricted one asks
                     # (a registrant may choose `approval` for a public one)
-                    "join_policy": "approval" if restricted else (join_policy or "open"),
+                    "join_policy": (
+                        ("closed" if join_policy == "closed" else "approval")
+                        if restricted
+                        else (join_policy or "open")
+                    ),
                     "created_at": now,
                     # Never behind the row it replaces: on a tie the row inserted last wins.
                     "updated_at": max(now, row["updated_at"]) if row is not None else now,

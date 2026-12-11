@@ -26,11 +26,10 @@ async def namespace_row(
     return await namespaces_repo.fetch_row(org, namespace, ch=ch)
 
 
-async def kept_restriction(org: str, namespace: str) -> str:
-    """The join rule a name claimed back keeps with its restriction, `closed` or
-    `approval`, when its soft-deleted row is restricted; '' when there is none to keep.
+def kept_restriction(row: dict[str, Any] | None) -> str:
+    """The join rule a name taken back from its soft-deleted `row` keeps with the
+    restriction, `closed` or `approval`; '' when `row` is no soft-deleted restricted row.
     The data and grants under the name stay with it, so a take-back never widens it."""
-    row = await namespace_row(org, namespace)
     if row is None or row.get("active") is not False:
         return ""
     if str(row.get("classification")) != "restricted":
@@ -38,20 +37,26 @@ async def kept_restriction(org: str, namespace: str) -> str:
     return "closed" if str(row.get("join_policy")) == "closed" else "approval"
 
 
-# What a first row written over a soft-deleted one carries forward: the data the name
-# keeps keeps its retention, which the overrides read from soft-deleted rows too.
-_RETENTION_COLUMNS = (
+# What a first row written over a soft-deleted one carries forward, so a take-back never
+# loosens what the name was held to: the retention of the data it keeps (the overrides
+# read soft-deleted rows too), its review rule (only a person turns it off,
+# `namespace.admit_review_policy_change`), its cost caps and its capture choice.
+_KEPT_COLUMNS = (
     "retention_days",
     "warm_days",
     "retention_changed_at",
     "retention_lowered_at",
     "retention_lengthened_at",
+    "review_policy",
+    "daily_cost_cap_usd",
+    "daily_user_cost_cap_usd",
+    "capture_generation_io",
 )
 
 
-def kept_retention(replaces: dict[str, Any] | None) -> dict[str, Any]:
-    """The retention columns of the soft-deleted row a first row `replaces`."""
-    return {c: replaces[c] for c in _RETENTION_COLUMNS if replaces and c in replaces}
+def kept_policy(replaces: dict[str, Any] | None) -> dict[str, Any]:
+    """The policy columns of the soft-deleted row a first row `replaces`."""
+    return {c: replaces[c] for c in _KEPT_COLUMNS if replaces and c in replaces}
 
 
 async def classifications(
@@ -175,7 +180,7 @@ __all__ = [
     "classifications",
     "grant_self_admin",
     "kept_restriction",
-    "kept_retention",
+    "kept_policy",
     "namespace_claimable",
     "namespace_retention_days",
     "namespace_row",

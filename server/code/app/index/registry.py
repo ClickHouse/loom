@@ -14,8 +14,8 @@ row not restricted is narrowed when the entry is restricted and no access row sa
 otherwise; an operator entry's restricted row is widened when a standard access row is
 newer than it (the maintainer's own decision; a page branch's is widened only by
 `code.repo.set_access`). A newer access row is required because
-`code.repo.set_access` writes the directory row first. An add that claimed the name
-back from a soft-deleted row (`claimed`) registers it as a first row; no other caller
+`code.repo.set_access` writes the directory row first. An add that took the name
+back from a soft-deleted row (`taken_back`) registers it as a first row; no other caller
 brings a deleted row back. The ingest pass sets the entry's mirror and checkouts to
 `repo_dir_mode`, not here.
 """
@@ -60,18 +60,19 @@ async def ensure_registered(
     ch: Any | None = None,
     sync: bool = True,
     account_held: bool = False,
-    claimed: bool = False,
+    taken_back: bool = False,
 ) -> bool:
     """Idempotent. Returns True when a row was inserted this call. `sync=False` leaves the
     maintainers' fan-out, whose claims wait, to a caller that runs `sync_maintainers` once
     its own claim is released. `account_held`: the caller holds the namespace's account
-    claim. `claimed`: the caller claimed the name (`registration.namespace_claimable`), so
-    a soft-deleted row is registered again, even for a name this process registered."""
+    claim. `taken_back`: the caller took the name back from its soft-deleted row
+    (`registration.namespace_claimable`), so that row is registered again, even for a name
+    this process registered."""
     from server.auth.grant_claims import account_change, admins_change
     from server.core.ch import get_client
 
     key = (cfg.org, cfg.namespace)
-    if key in _DONE and not claimed:
+    if key in _DONE and not taken_back:
         if sync and key not in _SYNCED:
             await sync_maintainers(cfg, ch or get_client())
         return False
@@ -82,17 +83,17 @@ async def ensure_registered(
         # narrowing or sees it.
         account = nullcontext() if account_held else account_change(cfg.org, cfg.namespace)
         async with account, admins_change(cfg.org, cfg.namespace):
-            inserted = await _write_row(cfg, client, claimed=claimed)
+            inserted = await _write_row(cfg, client, taken_back=taken_back)
         _DONE.add(key)
         if sync:
             await sync_maintainers(cfg, client)
         return inserted
-    except Exception as e:  # an ingest pass retries and must not stop; a claimed add answers
-        if claimed:  # no pass writes a soft-deleted row again
+    except Exception as e:  # an ingest pass retries and must not stop; a take-back answers
+        if taken_back:  # no pass writes a soft-deleted row again
             from server.core.errors import LoomServerError
 
             raise LoomServerError(
-                f"{cfg.namespace} is indexed, but its directory row was not written: an admin "
+                f"{cfg.namespace} is added, but its directory row was not written: an admin "
                 "of it registers it with namespace.register and active: true"
             ) from e
         logger.warning(
@@ -113,11 +114,11 @@ async def insert_first_row(
     account and admins claims, under which it found no row, or the soft-deleted row it
     `replaces`."""
     from server.auth.authz import identity_write
-    from server.identity.app.registration import kept_retention
+    from server.identity.app.registration import kept_policy
 
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     row = {
-        **kept_retention(replaces),
+        **kept_policy(replaces),
         "org": cfg.org,
         "namespace": cfg.namespace,
         "owner_email": "",
@@ -181,7 +182,7 @@ async def _register_first_row(
     )
 
 
-async def _write_row(cfg: Any, client: Any, *, claimed: bool = False) -> bool:
+async def _write_row(cfg: Any, client: Any, *, taken_back: bool = False) -> bool:
     """`ensure_registered`'s directory write; True when a row was inserted."""
     from server.auth.authz import identity_write
     from server.identity.app.namespace_classification import note_restricted
@@ -193,7 +194,7 @@ async def _write_row(cfg: Any, client: Any, *, claimed: bool = False) -> bool:
     # (ReplacingMergeTree: a partial row resets what it omits).
     row = await namespace_row(cfg.org, cfg.namespace, ch=client)
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
-    if row is None or (claimed and row.get("active") is False):
+    if row is None or (taken_back and row.get("active") is False):
         await _register_first_row(cfg, client, restricted=restricted, public=public, replaces=row)
         return True
     classification = str(row.get("classification") or "standard")

@@ -202,11 +202,13 @@ async def _register(
                 f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)",
                 code="REPO_EXISTS",
             )
-        from server.identity.app.registration import kept_restriction
+        from server.identity.app.registration import kept_restriction, namespace_row
 
-        kept = await kept_restriction(org, namespace)
-        if kept:  # widening is code.repo.set_access's, with its confirm
-            classification, join_policy = "restricted", kept
+        row = await namespace_row(org, namespace)
+        taken_back = row is not None and row.get("active") is False
+        if kept := kept_restriction(row):  # widening is code.repo.set_access's, confirmed
+            classification = "restricted"
+            join_policy = "closed" if "closed" in (kept, join_policy) else "approval"
         # Rows a removed namespace of this name left (N-1 clears none; the purge is
         # detached), emptied only once the name is this caller's.
         await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")
@@ -239,7 +241,7 @@ async def _register(
         )
         if cfg is not None:
             # synced after the claim
-            await ensure_registered(cfg, sync=False, account_held=True, claimed=True)
+            await ensure_registered(cfg, sync=False, account_held=True, taken_back=taken_back)
     if cfg is not None:  # outside the account claim, as the fan-out's own claims wait
         await sync_maintainers(cfg, get_client())
     code_repo = CodeRepo()
