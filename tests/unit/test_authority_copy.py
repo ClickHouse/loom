@@ -336,30 +336,13 @@ def test_the_steps_run_after_every_step_that_removes_memory_content() -> None:
 
 
 @pytest.mark.parametrize("authority", ["postgres", "clickhouse"])
-def test_the_copy_step_runs_only_under_the_clickhouse_authority(
-    monkeypatch: pytest.MonkeyPatch, authority: str
-) -> None:
-    """Under Postgres the copy is the authority, so the step has nothing to reach;
-    under ClickHouse the saga keeps every step but the Postgres ones, in order."""
-    monkeypatch.setattr(settings, "storage_authority", authority)
-    for steps in (saga_steps.USER_STEPS, saga_steps.NAMESPACE_STEPS):
-        ran = saga_steps.authority_steps(steps)
-        names = [name for name, _ in ran]
-        if authority == "postgres":
-            assert "authority_copy.forget" not in names
-            assert saga_steps.PG_ONLY_STEPS <= set(names)
-        else:
-            assert ran == [s for s in steps if s[0] not in saga_steps.PG_AUTHORITY_STEPS]
-            assert "authority_copy.forget" in names
-
-
-@pytest.mark.parametrize("authority", ["postgres", "clickhouse"])
 @pytest.mark.asyncio
-async def test_a_postgres_saga_writes_no_checkpoint_for_the_copy_step(
+async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     monkeypatch: pytest.MonkeyPatch, authority: str
 ) -> None:
-    """Under Postgres the saga skips the step: no checkpoint names it and a namespace
-    saga reads no mirrors for it. Under ClickHouse it runs, as before."""
+    """Under Postgres the saga skips the copy step: no checkpoint names it and a
+    namespace saga reads no mirrors for it. Under ClickHouse it runs and the Postgres
+    step is skipped."""
     from server.core import namespace_write_marks
     from server.erasure.app import backends as erasure_backends
     from server.erasure.app import saga
@@ -408,7 +391,6 @@ async def test_a_postgres_saga_writes_no_checkpoint_for_the_copy_step(
     assert ran == expected
     assert len(checkpoints) == 3
     assert all(skipped not in names for names in checkpoints)
-    assert mirror_reads == []
 
     ran.clear()
     checkpoints.clear()

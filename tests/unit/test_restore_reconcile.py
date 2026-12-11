@@ -90,9 +90,8 @@ def test_a_clickhouse_restore_runs_every_step_but_each_authoritys_own(
     scope_type: str, steps: Any
 ) -> None:
     ran = _names(replay._replayed(scope_type, "clickhouse"))
-    assert ran == _names(steps) - PG_AUTHORITY_STEPS - CH_AUTHORITY_STEPS
     # Reconcile runs only under Postgres, where no pre-copy exists to reach.
-    assert "authority_copy.forget" not in ran
+    assert ran == _names(steps) - PG_AUTHORITY_STEPS - CH_AUTHORITY_STEPS
     # No census: Postgres holds the user's later writes, which a census would count.
     assert "verify.residue" not in ran
 

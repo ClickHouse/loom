@@ -14,16 +14,16 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   what the user wrote after the erasure), `memory.refusals.delivered`, which
   rolling-upgrade rule 153 explains, `worker_credentials.revoke`, which would ask a
   worker about accounts written after the erasure, and `authority_copy.forget`, which
-  reaches a pre-copy, something only a ClickHouse-authority deployment has; its
-  ClickHouse row reads `failed` with REPLAY_PENDING_REASON while they run, a row the
-  recovery worker never resumes, and the saga's `completed` row and `erasure.completed`
-  audit row (actor REPLAY_ACTOR) once all ran. After a Postgres restore only the
-  Postgres steps run, on the restored copy, which holds nothing written after the point,
-  and the `loom.erasure_ledger` row is completed once they ran; ClickHouse's row and
-  audit trail are as they were. Either way the replay answers' step runs too: it drops
-  the org's whole cache, in both stores, as in any erasure. A step that fails is
-  reported, and the reconcile is run again; the next run selects the erasure again from
-  the other store.
+  reaches a pre-copy, something only a ClickHouse-authority deployment has. The
+  erasure's ClickHouse row reads `failed` with REPLAY_PENDING_REASON while they run, a
+  row the recovery worker never resumes, and the saga's `completed` row and
+  `erasure.completed` audit row (actor REPLAY_ACTOR) once all ran. After a Postgres
+  restore only the Postgres steps run, on the restored copy, which holds nothing written
+  after the point, and the `loom.erasure_ledger` row is completed once they ran;
+  ClickHouse's row and audit trail are as they were. Either way the replay answers' step
+  runs too: it drops the org's whole cache, in both stores, as in any erasure. A step
+  that fails is reported, and the reconcile is run again; the next run selects the
+  erasure again from the other store.
 - An erasure with no terminal state is left to the recovery worker (`requeue`): after a
   ClickHouse restore its checkpoint is written again with every step to run but the
   Postgres ones the ledger records as committed (when the restored row shows it ended,
