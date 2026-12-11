@@ -138,7 +138,8 @@ async def _until_answered(call: Any, op: str, body: dict[str, Any]) -> tuple[htt
 
 
 # The server's backends by process (participant_tag), the test's own session aside, and
-# how many of them wait for a lock that session holds.
+# how many of them wait for a lock that session holds. Read after `pg_stat_clear_snapshot`
+# inside a transaction, which reads pg_stat_activity once.
 _BACKENDS = (
     "SELECT application_name, count(*) AS n, "
     "count(*) FILTER (WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting "
@@ -182,30 +183,33 @@ async def test_a_burst_of_writes_is_answered_or_refused_and_none_waits_forever(
             org,
         )
         burst = asyncio.gather(*(_until_answered(call, "memory.set", body(i)) for i in range(50)))
-        # Held past the request wait, and released before the writes' own lock timeout,
-        # both counted from the first write that waits for it: the writes reach their
-        # commit a second or more after the burst starts, and later on a loaded runner.
+        # Held until a process's pool fills with writes waiting for it, at the runner's
+        # pace (a second or more after the burst starts), then past the request wait for
+        # 1 s or half the writes' own lock timeout. A write that waited past that timeout
+        # answers a retryable 503 and is sent again.
+        pool = int(server_pg_settings["pg_pool_max_size"])
         lock_timeout_ms = int(server_pg_settings["pg_commit_lock_timeout_ms"])
-        end, waited = time.monotonic() + 30, False
+        end, full = time.monotonic() + 30, False
         while time.monotonic() < end:
+            await pg_conn.execute("SELECT pg_stat_clear_snapshot()")
             for row in await pg_conn.fetch(_BACKENDS):
                 name = row["application_name"]
                 peak[name] = max(peak.get(name, 0), row["n"])
                 blocked[name] = max(blocked.get(name, 0), row["waiting"])
-                if row["waiting"] and not waited:
-                    end, waited = time.monotonic() + min(1.0, lock_timeout_ms / 2000), True
+                if row["waiting"] >= pool and not full:
+                    end, full = time.monotonic() + min(1.0, lock_timeout_ms / 2000), True
             await asyncio.sleep(0.05)
     answers = await burst
     assert all(r.status_code == 200 for r, _ in answers), [r.text for r, _ in answers]
+    # The burst filled a pool while the lock was held: as many of one process's backends
+    # waited for it as its pool has connections.
+    assert full, f"the most backends of each process that waited for the lock: {blocked}"
     refusals = [refused for _, refused in answers]
     # Writes past the pool were refused, and the ones holding it went through once the
     # lock was free: a full pool refuses the excess, never every request.
     assert sum(refusals) >= 1 and refusals.count(0) >= 1, refusals
-    # Every process stayed within its caps, and the burst filled a pool while the lock was
-    # held: as many of one process's backends waited for it as its pool has connections.
+    # Every process stayed within its caps.
     assert peak and max(peak.values()) <= _most_per_process(server_pg_settings), peak
-    pool = int(server_pg_settings["pg_pool_max_size"])
-    assert max(blocked.values(), default=0) >= pool, f"backends that waited: {blocked}"
 
 
 async def test_an_erasure_refused_for_a_busy_process_records_nothing(
