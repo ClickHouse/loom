@@ -6,7 +6,8 @@ from the tracker source. The code registry's shape
 exists — kind='qa', tags ['qa'], private, and `classification` as
 configured (a restricted tracker namespace carries private-repository issues and
 PRs; the restricted-namespace gate covers it). An existing row is narrowed to restricted
-when the config says so and never widened. The leader runs
+when the config says so and never widened; a source added over a soft-deleted name it
+claimed back (`claimed`) writes that row again as a first row. The leader runs
 `ensure_configured_tracker_namespaces` at boot so the row exists before the
 first read; `boot.register_tracker_namespaces` retries a namespace it skipped.
 """
@@ -59,11 +60,14 @@ async def ensure_tracker_registered(
             logger.warning("qa namespace %s/%s narrowed to restricted", org, namespace)
         _DONE.add(key)
         return False
+    from server.identity.app.registration import kept_retention
+
     with identity_write(org):
         await client.insert(
             "loom.namespaces",
             [
                 {
+                    **kept_retention(row),
                     "org": org,
                     "namespace": namespace,
                     "owner_email": "",

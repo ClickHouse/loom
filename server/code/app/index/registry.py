@@ -87,7 +87,14 @@ async def ensure_registered(
         if sync:
             await sync_maintainers(cfg, client)
         return inserted
-    except Exception as e:  # noqa: BLE001 — the next ingest pass retries; indexing must not stop
+    except Exception as e:  # an ingest pass retries and must not stop; a claimed add answers
+        if claimed:  # no pass writes a soft-deleted row again
+            from server.core.errors import LoomServerError
+
+            raise LoomServerError(
+                f"{cfg.namespace} is indexed, but its directory row was not written: an admin "
+                "of it registers it with namespace.register and active: true"
+            ) from e
         logger.warning(
             "code namespace registration skipped for %s/%s: %s", cfg.org, cfg.namespace, e
         )
@@ -106,9 +113,11 @@ async def insert_first_row(
     account and admins claims, under which it found no row, or the soft-deleted row it
     `replaces`."""
     from server.auth.authz import identity_write
+    from server.identity.app.registration import kept_retention
 
     now = datetime.now(UTC).replace(microsecond=0, tzinfo=None)
     row = {
+        **kept_retention(replaces),
         "org": cfg.org,
         "namespace": cfg.namespace,
         "owner_email": "",

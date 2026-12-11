@@ -26,16 +26,32 @@ async def namespace_row(
     return await namespaces_repo.fetch_row(org, namespace, ch=ch)
 
 
-async def kept_restriction(org: str, namespace: str) -> bool:
-    """Whether a name claimed back keeps a restriction: its soft-deleted row is restricted.
-    The data and grants under the name stay with it, so a take-back never widens it;
-    widening is `code.repo.set_access`'s confirmed step."""
+async def kept_restriction(org: str, namespace: str) -> str:
+    """The join rule a name claimed back keeps with its restriction, `closed` or
+    `approval`, when its soft-deleted row is restricted; '' when there is none to keep.
+    The data and grants under the name stay with it, so a take-back never widens it."""
     row = await namespace_row(org, namespace)
-    return (
-        row is not None
-        and row.get("active") is False
-        and str(row.get("classification")) == "restricted"
-    )
+    if row is None or row.get("active") is not False:
+        return ""
+    if str(row.get("classification")) != "restricted":
+        return ""
+    return "closed" if str(row.get("join_policy")) == "closed" else "approval"
+
+
+# What a first row written over a soft-deleted one carries forward: the data the name
+# keeps keeps its retention, which the overrides read from soft-deleted rows too.
+_RETENTION_COLUMNS = (
+    "retention_days",
+    "warm_days",
+    "retention_changed_at",
+    "retention_lowered_at",
+    "retention_lengthened_at",
+)
+
+
+def kept_retention(replaces: dict[str, Any] | None) -> dict[str, Any]:
+    """The retention columns of the soft-deleted row a first row `replaces`."""
+    return {c: replaces[c] for c in _RETENTION_COLUMNS if replaces and c in replaces}
 
 
 async def classifications(
@@ -159,6 +175,7 @@ __all__ = [
     "classifications",
     "grant_self_admin",
     "kept_restriction",
+    "kept_retention",
     "namespace_claimable",
     "namespace_retention_days",
     "namespace_row",

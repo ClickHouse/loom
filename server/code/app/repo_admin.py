@@ -204,9 +204,9 @@ async def _register(
             )
         from server.identity.app.registration import kept_restriction
 
-        if await kept_restriction(org, namespace):
-            classification = "restricted"
-            join_policy = "approval" if join_policy == "open" else join_policy
+        kept = await kept_restriction(org, namespace)
+        if kept:  # widening is code.repo.set_access's, with its confirm
+            classification, join_policy = "restricted", kept
         # Rows a removed namespace of this name left (N-1 clears none; the purge is
         # detached), emptied only once the name is this caller's.
         await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")

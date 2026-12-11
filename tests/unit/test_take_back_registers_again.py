@@ -1,7 +1,8 @@
 """A repository or tracker source that claims a name back from a soft-deleted directory
 row registers it again: the row is live, built as a first row from this add, never behind
-the soft-deleted one, and a restriction the name held stays. Every other caller of the
-directory writers leaves a soft-deleted row as it is."""
+the soft-deleted one, with the retention the name's kept data had, and a restriction the
+name held stays. Every other caller of the directory writers leaves a soft-deleted row
+as it is."""
 
 from __future__ import annotations
 
@@ -15,9 +16,17 @@ import pytest
 import server.code.app.index.registry as registry
 import server.identity.app.namespace_classification as nc
 import server.tracker.app.registry as tracker_registry
+from server.core.errors import LoomServerError, ValidationError
 from tests.unit.code_fixtures import repo_config
 
 LATER = datetime.now(UTC).replace(microsecond=0, tzinfo=None) + timedelta(hours=1)
+RETENTION = {
+    "retention_days": 30,
+    "warm_days": 7,
+    "retention_changed_at": LATER - timedelta(days=2),
+    "retention_lowered_at": LATER - timedelta(days=2),
+    "retention_lengthened_at": LATER - timedelta(days=9),
+}
 
 
 def _deleted(**over: Any) -> dict[str, Any]:
@@ -27,6 +36,7 @@ def _deleted(**over: Any) -> dict[str, Any]:
         "namespace": "code-p",
         "owner_email": "ops@x",
         "password_hash": "h",
+        "contact_email": "ops@x",
         "description": "an earlier registration",
         "tags": ["memory"],
         "active": False,
@@ -35,6 +45,7 @@ def _deleted(**over: Any) -> dict[str, Any]:
         "classification": "standard",
         "join_policy": "inherit",
         "updated_at": LATER,
+        **RETENTION,
         **over,
     }
 
@@ -43,17 +54,27 @@ class _Client:
     def __init__(self, existing: dict[str, Any] | None, access: dict[str, Any] | None) -> None:
         self.existing, self.access = existing, access
         self.inserted: list[dict[str, Any]] = []
+        self.fail = False
 
     async def query_one(self, sql: str, params: Any = None) -> dict[str, Any] | None:
         return self.access if "loom.code_repos" in sql else self.existing
 
     async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
         assert table == "loom.namespaces"
+        if self.fail:
+            raise TimeoutError("insert timed out")
         self.inserted.extend(rows)
 
 
 def _cfg() -> Any:
     return repo_config(org="acme", namespace="code-p", repo="acme/p", git_branch="master")
+
+
+def _first_row(row: dict[str, Any]) -> dict[str, Any]:
+    """The inserted row without its `created_at`, which is the write's own clock."""
+    created = row.pop("created_at")
+    assert created <= LATER
+    return row
 
 
 ACCESS = {"classification": "standard", "join_policy": "open", "active": True}
@@ -71,32 +92,76 @@ def _reset() -> Any:
 
 
 @pytest.mark.asyncio
-async def test_a_claimed_code_name_is_registered_again_as_a_first_row() -> None:
-    client = _Client(_deleted(), ACCESS)
+@pytest.mark.parametrize(
+    ("access", "classification", "join_policy"),
+    [
+        (ACCESS, "standard", "open"),
+        (
+            {**ACCESS, "classification": "restricted", "join_policy": "closed"},
+            "restricted",
+            "closed",
+        ),
+    ],
+    ids=["standard entry", "restricted entry"],
+)
+async def test_a_claimed_code_name_is_registered_again_as_a_first_row(
+    access: dict[str, Any], classification: str, join_policy: str
+) -> None:
+    client = _Client(_deleted(), access)
     assert await registry.ensure_registered(
         _cfg(), ch=client, sync=False, account_held=True, claimed=True
     )
     (row,) = client.inserted
-    assert row["active"] is True and row["kind"] == "code" and row["tags"] == ["code"]
-    assert (row["classification"], row["join_policy"]) == ("standard", "open")  # this add's
-    assert row["updated_at"] == LATER  # never behind the soft-deleted row
-    assert row["owner_email"] == "" and "password_hash" not in row  # nothing carried over
+    assert _first_row(row) == {
+        **RETENTION,
+        "org": "acme",
+        "namespace": "code-p",
+        "owner_email": "",
+        "description": registry.describe(_cfg()),
+        "tags": ["code"],
+        "active": True,
+        "kind": "code",
+        "visibility": "private",
+        "classification": classification,
+        "join_policy": join_policy,
+        "updated_at": LATER,  # never behind the soft-deleted row
+    }
 
 
 @pytest.mark.asyncio
 async def test_an_ingest_pass_leaves_a_soft_deleted_code_row_deleted() -> None:
     client = _Client(_deleted(), ACCESS)
-    assert not await registry.ensure_registered(_cfg(), ch=client, sync=False)
+    assert not await registry._write_row(_cfg(), client)
     assert client.inserted == []
 
 
 @pytest.mark.asyncio
 async def test_a_claim_registers_again_a_name_this_process_registered_before() -> None:
-    kw = {"sync": False, "account_held": True}
-    await registry.ensure_registered(_cfg(), ch=_Client(None, ACCESS), **kw)
+    assert await registry.ensure_registered(
+        _cfg(), ch=_Client(None, ACCESS), sync=False, account_held=True
+    )
+    assert ("acme", "code-p") in registry._DONE
     client = _Client(_deleted(), ACCESS)
-    assert await registry.ensure_registered(_cfg(), ch=client, **kw, claimed=True)
+    assert await registry.ensure_registered(
+        _cfg(), ch=client, sync=False, account_held=True, claimed=True
+    )
     assert [r["active"] for r in client.inserted] == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claimed", [True, False])
+async def test_a_claimed_write_that_fails_is_answered(claimed: bool) -> None:
+    """An ingest pass retries a failed write; no pass writes a claimed row again."""
+    client = _Client(_deleted(), ACCESS)
+    client.fail = True
+    call = registry.ensure_registered(
+        _cfg(), ch=client, sync=False, account_held=True, claimed=claimed
+    )
+    if claimed:
+        with pytest.raises(LoomServerError, match="namespace.register and active: true"):
+            await call
+    else:
+        assert not await call
 
 
 @pytest.mark.asyncio
@@ -107,29 +172,57 @@ async def test_a_tracker_name_is_registered_again_only_when_claimed(claimed: boo
         "acme", "tracker-ops", ch=client, join_policy="open", claimed=claimed
     )
     assert registered is claimed
-    if claimed:
-        (row,) = client.inserted
-        assert row["active"] is True and row["kind"] == "tracker"
-        assert row["join_policy"] == "open" and row["updated_at"] == LATER
-    else:
+    if not claimed:
         assert client.inserted == []
+        return
+    (row,) = client.inserted
+    assert _first_row(row) == {
+        **RETENTION,
+        "org": "acme",
+        "namespace": "tracker-ops",
+        "owner_email": "",
+        "description": "tracker record, read live (issues, PRs, triage, risk; read-only reference data)",
+        "tags": ["tracker"],
+        "active": True,
+        "kind": "tracker",
+        "visibility": "private",
+        "classification": "standard",
+        "join_policy": "open",
+        "updated_at": LATER,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_tracker_claim_registers_again_a_name_this_process_registered_before() -> None:
+    assert await tracker_registry.ensure_tracker_registered(
+        "acme", "tracker-ops", ch=_Client(None, None)
+    )
+    assert ("acme", "tracker-ops") in tracker_registry._DONE
+    client = _Client(_deleted(namespace="tracker-ops"), None)
+    assert await tracker_registry.ensure_tracker_registered(
+        "acme", "tracker-ops", ch=client, claimed=True
+    )
+    assert [r["active"] for r in client.inserted] == [True]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("row", "kept"),
     [
-        (_deleted(classification="restricted"), True),
-        (_deleted(), False),
-        (_deleted(classification="restricted", active=True), False),  # in use: refused
-        (None, False),
+        (_deleted(classification="restricted"), "approval"),
+        (_deleted(classification="restricted", join_policy="closed"), "closed"),
+        (_deleted(), ""),
+        (_deleted(classification="restricted", active=True), ""),  # in use: refused
+        (None, ""),
     ],
-    ids=["soft-deleted restricted", "soft-deleted standard", "active", "never registered"],
+    ids=["restricted", "restricted closed", "standard", "active", "never registered"],
 )
 async def test_a_name_claimed_back_keeps_its_restriction(
-    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None, kept: bool
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any] | None, kept: str
 ) -> None:
-    """Both adds read it: the tracker spec and the repository's entry turn restricted."""
+    """A repository's entry and answer turn restricted, keeping a closed rule; a tracker
+    source is refused a standard namespace there, as its restriction decides what it
+    reads, and takes a restricted one."""
     from server.code.app import repo_admin
     from server.code.app.index import bootstrap
     from server.tracker.app import sources
@@ -139,9 +232,13 @@ async def test_a_name_claimed_back_keeps_its_restriction(
 
     monkeypatch.setattr("server.identity.app.registration.namespace_row", _row)
     monkeypatch.setattr(sources, "_namespace_taken", AsyncMock(return_value=False))
-    spec = {"namespace": "tracker-ops", "restricted": False, "join_policy": "open"}
-    await sources._claim_spec("acme", spec)
-    assert spec["restricted"] is kept
+    standard = {"namespace": "tracker-ops", "restricted": False, "join_policy": "open"}
+    if kept:
+        with pytest.raises(ValidationError, match="restricted: true"):
+            await sources._refuse_taken("acme", standard)
+    else:
+        await sources._refuse_taken("acme", standard)
+    await sources._refuse_taken("acme", {**standard, "restricted": True})
 
     entry = AsyncMock()
     cfg = SimpleNamespace(org="acme", namespace="code-p")
@@ -169,7 +266,8 @@ async def test_a_name_claimed_back_keeps_its_restriction(
         exclude=[],
         remote_head="abc",
     )
-    want = ("restricted", "approval") if kept else ("standard", "open")
-    got = entry.await_args.kwargs if entry.await_args else {}
+    want = ("restricted", kept) if kept else ("standard", "open")
+    (call,) = entry.await_args_list
+    got = call.kwargs
     assert (got["classification"], got["join_policy"]) == want
     assert (out.classification, out.join_policy) == want

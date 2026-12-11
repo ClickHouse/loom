@@ -492,15 +492,20 @@ def _namespace_specs(input: Any) -> list[dict[str, Any]]:
     return specs
 
 
-async def _claim_spec(org: str, spec: dict[str, Any]) -> None:
-    """Refuse a namespace in use; a soft-deleted one claimed back keeps its restriction
-    (`registration.kept_restriction`)."""
+async def _refuse_taken(org: str, spec: dict[str, Any]) -> None:
+    """Refuse a namespace in use, and a standard one over a soft-deleted restricted name:
+    the name keeps its restriction (`registration.kept_restriction`), and a tracker
+    namespace's restriction also decides what its source reads."""
     from server.identity.app.registration import kept_restriction
 
-    if await _namespace_taken(org, spec["namespace"]):
-        raise ValidationError(f"{spec['namespace']} is already in use", code="NAMESPACE_TAKEN")
-    if await kept_restriction(org, spec["namespace"]):
-        spec["restricted"] = True
+    ns = spec["namespace"]
+    if await _namespace_taken(org, ns):
+        raise ValidationError(f"{ns} is already in use", code="NAMESPACE_TAKEN")
+    if not spec["restricted"] and await kept_restriction(org, ns):
+        raise ValidationError(
+            f"{ns} was restricted: add it with restricted: true, or name another namespace",
+            code="BAD_NAMESPACE",
+        )
 
 
 async def _namespace_taken(org: str, namespace: str) -> bool:
@@ -679,7 +684,7 @@ async def _admissible(input: Any) -> tuple[str, list[dict[str, Any]]]:
             f"a tracker source named {name!r} already exists", code="SOURCE_EXISTS"
         )
     for spec in specs:
-        await _claim_spec(input.org, spec)
+        await _refuse_taken(input.org, spec)
     cap = int(settings.tracker_self_service_max_sources)
     if await registry_sources.active_count(input.org) >= cap:
         raise ValidationError(
@@ -764,7 +769,7 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
     # Checked again under the account claims sign-up and register hold: the probe took time.
     async with accounts_change(input.org, [spec["namespace"] for spec in specs]):
         for spec in specs:
-            await _claim_spec(input.org, spec)
+            await _refuse_taken(input.org, spec)
         # The grants first: a replica that has not loaded the source yet sees them in use.
         if subject:
             for spec in specs:
