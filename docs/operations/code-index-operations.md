@@ -1650,9 +1650,11 @@ again): a file of a module the producer could not build, or of one whose batch h
 applied yet. Such a file already reads stale, and the mark keeps it so after the batch
 moves the watermark. A file an earlier batch of the upload applied, whose row the fast
 tier wrote again since (it indexed the upload's commit after that batch, or healed the
-file), is marked as well and reads stale until its module's next batch. The mark ends
-when a delta applies the file, so a module whose dependency cannot be fetched keeps
-those files marked until an upload builds it.
+file), is marked as well and reads stale until its module's next batch. So is a changed
+file that its module's batch leaves out, such as one a build constraint now excludes,
+which keeps its compiler rows: it reads stale until a delta applies it or the file is
+deleted. The mark ends when a delta applies the file, so a module whose dependency
+cannot be fetched keeps those files marked until an upload builds it.
 Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to

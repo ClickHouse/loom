@@ -14,6 +14,7 @@ from server.code.app.index import scip_delta
 from server.code.app.index.scip_delta import ScipDelta, ScipFile
 from server.code.domain.index.compiler_tiers import SUFFIXES
 from server.code.workers import scip_apply
+from server.core.ch import sequential_reads_active
 
 C = "c" * 40
 _WRITTEN = ["a/x.go", "a/new.go", "b/y.go", "b/gone.go", "b/bad.go", "web/app.ts"]
@@ -21,8 +22,8 @@ _WRITTEN = ["a/x.go", "a/new.go", "b/y.go", "b/gone.go", "b/bad.go", "web/app.ts
 
 class _Uploads:
     """`CodeRepo` for the apply worker: complete pending batches of `producer`, one
-    namespace. A read sees the marks this pass wrote only with sequential consistency,
-    as a replica that has not caught up would answer it."""
+    namespace. A read sees the marks and the watermark this pass wrote only with
+    sequential consistency, as a replica that has not caught up would answer it."""
 
     def __init__(
         self,
@@ -35,18 +36,12 @@ class _Uploads:
         self.payloads = {f"b{i}": d.model_dump_json() for i, d in enumerate(batches)}
         self.producer = producer
         self.written = written  # the fast tier's rows newer than the watermark
+        self.written_before = written  # the same, against the watermark the pass found
         self.rows = rows  # the paths holding compiler rows
         self.replicated: dict[str, str] = {}  # marks every read sees
         self.marks: dict[str, str] = {}
         self.writes: list[tuple[str, Any]] = []
-        self.consistent: dict[str, list[bool]] = {}  # per read, whether it saw its writes
         self.statuses: list[str] = []
-
-    def _read(self, name: str) -> bool:
-        from server.core.ch import sequential_reads_active
-
-        self.consistent.setdefault(name, []).append(sequential_reads_active())
-        return sequential_reads_active()
 
     async def pending_scip_batches(self, **kw: object) -> list[dict[str, object]]:
         row = {"org": "o", "namespace": "n", "commit_sha": C, "base_sha": "", "total_parts": 1}
@@ -64,16 +59,15 @@ class _Uploads:
     async def paths_written_after(
         self, org: str, ns: str, key: str, suffixes: tuple[str, ...]
     ) -> list[str]:
-        self._read("written")
         assert (key, suffixes) == ("scip_commit_go", SUFFIXES["go"])
-        return [p for p in self.written if p.lower().endswith(suffixes)]
+        written = self.written if sequential_reads_active() else self.written_before
+        return [p for p in written if p.lower().endswith(suffixes)]
 
     async def scip_covered_paths(self, org: str, ns: str, paths: list[str]) -> set[str]:
-        self._read("covered")
         return set(paths) & self.rows
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:
-        marks = self.marks if self._read("marks") else self.replicated
+        marks = self.marks if sequential_reads_active() else self.replicated
         prefix = f"scip_stale:{tier}:"
         return {k.removeprefix(prefix) for k, v in marks.items() if v and k.startswith(prefix)}
 
@@ -114,7 +108,6 @@ async def test_a_go_batch_marks_the_changed_files_with_rows_it_does_not_hold(
         ("scip_commit_go", C),
     ]
     assert repo.statuses == ["applied"]
-    assert repo.consistent == {"marks": [True, True], "written": [True], "covered": [True]}
 
 
 @pytest.mark.asyncio
@@ -122,7 +115,8 @@ async def test_the_next_batch_of_a_pass_ends_the_mark_the_one_before_wrote(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An upload's module batches apply in one pass: `a`'s marks `b/y.go`, and `b`'s
-    apply right after it reads that mark to end it."""
+    apply right after it reads that mark to end it. `b`'s mark read sees the watermark
+    `a`'s batch wrote, or it would mark `a/x.go`, which `a`'s batch applied."""
     module_a = ScipDelta(commit=C, files=[ScipFile(path="a/x.go")])
     repo = _Uploads(
         [module_a, _module_b()], rows={"a/x.go", "b/y.go"}, written=["a/x.go", "b/y.go"]

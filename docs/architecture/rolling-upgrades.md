@@ -4185,10 +4185,10 @@ full stop covers it.
      mark, also for a file whose change was reverted, which no apply names. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
-     reads the file as it reads every Go file. Neither build's worker writes such a mark
-     or ends one: a file N marked whose change was reverted while the base build ran the
-     module's retry reads stale on N until a delta applies it, and a module the base
-     build moves past is not marked. N's `code_scip_apply` also marks, at the batch's
+     reads the file as it reads every Go file. Neither base build writes such a mark,
+     nor ends one when it builds the module without applying the file: a file N marked
+     whose change was reverted while the base build ran the module's retry reads stale on
+     N until a delta applies it, and a module the base build moves past is not marked. N's `code_scip_apply` also marks, at the batch's
      commit, each changed Go file with compiler rows that an uploaded Go batch does not
      hold, before the batch moves `scip_commit_go`. N-1's apply worker writes none, so on
      N a changed file of a module the producer did not upload while N-1 applied the
