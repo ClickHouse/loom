@@ -149,6 +149,7 @@ class _World:
         self.moved_on: set[str] = set()
         self.deleted_before: set[str] = set()
         self.index_down = False
+        self.unpublished = False
         # memory_ids deleted between the run's read and its tag write.
         self.gone: set[str] = set()
         self.bulk_reads = 0
@@ -410,6 +411,13 @@ class _World:
         mp.setattr(update, "handle_memory_update_by_id", mem_update)
         mp.setattr(handlers, "handle_memory_delete_version", delete_version)
         mp.setattr(code_symbol, "handle_code_symbol", code_symbol_handler)
+
+        from server.code.app import common as code_common
+
+        async def seeding_among(pairs):
+            return pairs[0] if world.unpublished else None
+
+        mp.setattr(code_common, "seeding_among", seeding_among)
 
 
 async def _run(dry_run: bool = False, uri: str = "doc.md", **kw: Any) -> de.ExtractReport:
@@ -1480,6 +1488,22 @@ async def test_an_unreadable_code_index_keeps_the_files_a_row_has(monkeypatch, c
     world.reply = [{**c, "reasons": [changed]}]
     report = await _run(dry_run=True)
     assert report.records[0].action == "revised" and report.records[0].body["files"] == [HEADER]
+
+
+@pytest.mark.asyncio
+async def test_a_namespace_being_built_from_a_base_reads_as_an_unreadable_index(
+    monkeypatch,
+) -> None:
+    """The copied rows hold a definition the branch may not have: the lookup does not
+    read them, and the record is written as when the index is unreachable."""
+    world = _World(monkeypatch, [_candidate()])
+    world.unpublished = True
+    report = await _run(dry_run=True)
+    (rec,) = report.records
+    assert rec.signals == ["ExternalDistinctTransform: camelcase, unknown (code index unavailable)"]
+    world.unpublished = False
+    report = await _run(dry_run=True)
+    assert report.records[0].signals == [f"ExternalDistinctTransform: camelcase, exact -> {HEADER}"]
 
 
 @pytest.mark.asyncio

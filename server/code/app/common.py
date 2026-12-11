@@ -247,6 +247,18 @@ async def seeding_among(pairs: list[tuple[str, str]]) -> tuple[str, str] | None:
     return held[0] if held else None
 
 
+async def require_published(org: str, namespaces: Sequence[str]) -> None:
+    """Refuse a read of rows a build from a base has copied and not yet published: raises
+    `seeding_refusal` for the first of `namespaces` that is `seeding`, one batched read
+    for all of them. Every code read that does not pass the transport gate
+    (`gates.refuse_unpublished`) calls this before it reads: a caller outside
+    `server/code/` and `server/transport/` that reads a namespace's code rows, and a
+    handler that reads a namespace its input does not name. The source guard in
+    `tests/unit/test_code_read_guard.py` holds the list."""
+    if held := await seeding_among([(org, ns) for ns in namespaces]):
+        raise seeding_refusal(held[1])
+
+
 def seeding_refusal(ns: str) -> Exception:
     """The refusal of a read of `ns` while it is `seeding`: BackendUnavailableError, which
     names the retry. The transport gate and the fan-out choke points raise this one."""

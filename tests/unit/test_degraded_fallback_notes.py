@@ -238,9 +238,13 @@ async def _contract_table(mp: pytest.MonkeyPatch) -> Any:
 
 
 async def _related_prs_skipped(mp: pytest.MonkeyPatch) -> Any:
-    from server.code.app import pr_check
+    from server.code.app import common, pr_check
     from server.tracker.app import dupcheck
 
+    async def published(pairs: Any) -> None:
+        return None
+
+    mp.setattr(common, "seeding_among", published)
     mp.setattr(pr_check, "handle_code_pr_check", _boom)
     return await dupcheck._start_pr_check("o", "code", "title", "body")
 
@@ -777,3 +781,32 @@ async def test_a_mirror_reading_docs_leg_names_no_timeout(
     assert (await repo_docs.list_repo_docs("o", "code")).docs == []
     named = [] if isinstance(failure, TimeoutError) else ["repo_docs_dropped", "repo_docs_unlisted"]
     assert degradations.current() == [f"knowledge: {effect}" for effect in named]
+
+
+@pytest.mark.asyncio
+async def test_the_related_pr_search_does_not_read_a_namespace_being_built_from_a_base(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import common, pr_check
+    from server.tracker.app import dupcheck
+
+    searched: list[str] = []
+
+    async def search(inp: Any) -> Any:
+        searched.append(inp.namespace)
+        return "answer"
+
+    async def seeding(pairs: Any) -> Any:
+        return pairs[0]
+
+    monkeypatch.setattr(common, "seeding_among", seeding)
+    monkeypatch.setattr(pr_check, "handle_code_pr_check", search)
+    task = dupcheck._start_pr_check("o", "code", "title", "body")
+    assert await task is None and searched == []
+    monkeypatch.setattr(common, "seeding_among", lambda pairs: _none())
+    assert await dupcheck._start_pr_check("o", "code", "title", "body") == "answer"
+    assert searched == ["code"]
+
+
+async def _none() -> None:
+    return None

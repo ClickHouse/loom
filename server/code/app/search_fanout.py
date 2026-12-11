@@ -117,10 +117,9 @@ async def authorize(org: str, namespaces: list[str], *, op: str = "code.search")
             org,
             *refused,
         )
-    from server.code.app.common import seeding_among, seeding_refusal
+    from server.code.app.common import require_published
 
-    if namespaces and (held := await seeding_among([(org, ns) for ns in namespaces])) is not None:
-        raise seeding_refusal(held[1])
+    await require_published(org, namespaces)
 
 
 async def readable_subset(

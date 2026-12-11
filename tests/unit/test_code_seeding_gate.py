@@ -132,3 +132,43 @@ async def test_a_removed_and_added_namespace_is_not_read_as_published_from_the_c
     assert await common.seeding("o", "code-feat")
     with pytest.raises(BackendUnavailableError):
         await gates.refuse_unpublished(_op(), _input())
+
+
+async def test_require_published_refuses_the_first_seeding_namespace_in_one_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _world(
+        monkeypatch,
+        by_ns={
+            "code-a": {},
+            "code-b": {"seed_cursor": {"value": "heal"}},
+            "code-c": {"seed_cursor": {"value": "copy"}},
+        },
+    )
+    with pytest.raises(BackendUnavailableError, match="code-b"):
+        await common.require_published("o", ["code-a", "code-b", "code-c"])
+    assert repo.reads == ["all_state_many"]
+    await common.require_published("o", ["code-a"])
+    await common.require_published("o", [])
+
+
+async def test_the_fan_out_authorization_and_the_gate_share_the_one_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import search_fanout
+
+    asked: list[tuple[str, list[str]]] = []
+
+    async def require(org: str, namespaces: Any) -> None:
+        asked.append((org, list(namespaces)))
+
+    async def reach(org: str, ns: str, role: Any) -> bool:
+        return True
+
+    import server.auth.authz as authz
+
+    monkeypatch.setattr(common, "require_published", require)
+    monkeypatch.setattr(authz, "row_in_scope", reach)
+    await search_fanout.authorize("o", ["code-a", "code-b"])
+    await gates.refuse_unpublished(_op("code.search"), _input())
+    assert asked == [("o", ["code-a", "code-b"]), ("o", ["code-feat"])]
