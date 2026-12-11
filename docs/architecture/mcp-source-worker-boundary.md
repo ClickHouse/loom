@@ -954,7 +954,7 @@ prints the answer as JSON and exits 1 when its `status` is not `ok`. `worker-res
 --namespace <ns> --worker-id <id> --profile-digest <digest> --connection-id <account>`
 lists one page of the caller's own account, or searches it with `--query <text>`, and
 prints a line a resource instead: the id, a tab and the title, each control character
-of the title as a space. Standard error then says `more: --cursor <cursor>` when
+and Unicode line or paragraph separator of either as a space. Standard error then says `more: --cursor <cursor>` when
 another page follows, "This list may not be everything." when none follows and the page
 is not complete, and "No resource matches." for an empty page; `--json` prints the
 answer. The ids are what `--resource` takes. `worker-disconnect --namespace

@@ -824,18 +824,23 @@ def _cmd_worker_enroll(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.worker_enroll", body, has_status=True)
 
 
+def _one_line(text: str) -> str:
+    """`text` with each control character and each Unicode line or paragraph separator a
+    space, so it cannot break its line or move the cursor."""
+    return "".join(
+        " " if unicodedata.category(char) in ("Cc", "Zl", "Zp") else char for char in text
+    )
+
+
 def _show_resources(out: dict[str, Any]) -> None:
     """One page of an account's resources in words: on standard output a line a resource,
-    its id, a tab and its title, each control character of the title a space, so a title
-    cannot break the line or move the cursor; then, on standard error, how to read on."""
+    its id, a tab and its title, each kept on its line (`_one_line`); then, on standard
+    error, how to read on. `--json` prints an id exactly as sent."""
     if out.get("status") != "ok":
         return
     items = [item for item in out.get("items") or [] if isinstance(item, dict)]
     for item in items:
-        title = "".join(
-            " " if unicodedata.category(char) == "Cc" else char for char in str(item.get("title"))
-        )
-        print(f"{item.get('id')}\t{title}")
+        print(f"{_one_line(str(item.get('id')))}\t{_one_line(str(item.get('title')))}")
     if not items:
         print("No resource matches.", file=sys.stderr)
     if out.get("next_cursor"):

@@ -50,11 +50,23 @@ def test_a_control_character_in_a_title_is_printed_as_a_space(
     posted: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a title can break its line, move the cursor or start an escape
-    sequence: a newline, a carriage return, an escape, a tab or a C1 control printed raw."""
-    title = "Tide\ntables\r\x1b[2Jlamp\troom\x9bK"
+    sequence: a newline, a carriage return, an escape, a tab, a C1 control or a Unicode
+    line or paragraph separator printed raw."""
+    title = "Tide\ntables\r\x1b[2Jlamp\troom\x9bK\u2028log\u2029book"
     posted.answer = PAGE | {"items": [{"id": "doc:one", "title": title}]}
     assert _run(ARGV) == 0
-    assert capsys.readouterr().out == "doc:one\tTide tables  [2Jlamp room K\n"
+    assert capsys.readouterr().out == "doc:one\tTide tables  [2Jlamp room K log book\n"
+
+
+def test_a_line_separator_in_an_id_is_printed_as_a_space(
+    posted: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an id splits its row for a reader that breaks lines on a Unicode line
+    or paragraph separator, which the id rule lets through."""
+    posted.answer = PAGE | {"items": [{"id": "doc\u2028one\u2029a", "title": "Tide tables"}]}
+    assert _run(ARGV) == 0
+    out = capsys.readouterr().out
+    assert out == "doc one a\tTide tables\n" and out.splitlines() == [out[:-1]]
 
 
 def test_the_query_and_the_cursor_are_sent(posted: Server) -> None:
