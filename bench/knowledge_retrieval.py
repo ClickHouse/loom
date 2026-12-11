@@ -165,6 +165,8 @@ FIXED_FIELDS = (
     "namespaces",
     "namespace_scope",
     "query",
+    "match",
+    "contains",
     "tags",
     "tags_every",
     "uri_prefix",
