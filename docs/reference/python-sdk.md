@@ -350,7 +350,11 @@ system prompt of an agent with no plugin; `part="reference"` lists every plane.
   and archives it.
 - `loom.integrations.haystack.LoomDocumentStore(org, namespace, ...)` stores native
   Haystack documents in Loom knowledge; `LoomRetriever(store)` is a retrieval
-  component. Install the `[haystack]` extra.
+  component. Install with `pip install "clickhouse-loom[haystack]"`. Needs a running
+  Loom server with indexing and search providers configured; those providers may
+  cost money. The range, and the fact that `count_documents` and `filter_documents`
+  read the whole store while retrieval is capped at 100 chunk candidates, are in
+  [Haystack](../features/integrations/frameworks.md#haystack).
 - `loom.integrations.dspy.LoomKnowledgeRetriever(agent)` and
   `LoomMemoryRetriever(agent, user_id=...)` are DSPy retrievers over
   `knowledge.search` and `memory.search`: calling one returns a `dspy.Prediction`

@@ -226,7 +226,7 @@ async def test_a_transient_failure_of_the_last_read_ends_a_pass_that_deleted_key
 
 
 async def test_a_read_failing_transiently_near_the_stop_ends_a_pass_that_deleted_keys(
-    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 600)
     ch = _Client(clock, [_keys(600), DatabaseError(SESSION_EXPIRED)])
@@ -236,6 +236,9 @@ async def test_a_read_failing_transiently_near_the_stop_ends_a_pass_that_deleted
     assert done == claims.Swept(
         expired_seen=600, batches_deleted=2, batches_voided=0, reads=2, stopped_short=1
     )
+    assert [r.getMessage() for r in caplog.records if r.name == claims.log.name] == [
+        f"oauth claims: sweep pass ended short on {SESSION_EXPIRED}"
+    ]
 
 
 async def test_a_transient_failure_that_persists_raises_once_the_stop_is_near(
@@ -248,6 +251,44 @@ async def test_a_transient_failure_that_persists_raises_once_the_stop_is_near(
     # would reach the stop.
     assert len(ch.deletes) == 3 and clock.sleeps == [1.0, 1.0]
     assert clock() == 5
+
+
+@pytest.mark.parametrize("error", [SESSION_EXPIRED, CONNECTION_LOSS, NO_ZOOKEEPER])
+async def test_a_batch_failing_transiently_near_the_stop_ends_a_pass_that_deleted_keys(
+    clock: ManualClock, error: str
+) -> None:
+    ch = _Client(clock, [_keys(1200)], fail=lambda n: error if n >= 2 else None)
+    done = await claims.sweep_keys(ch, stop_at=5)
+    # DELETE 1 lands at 0 s; DELETE 2 fails at 1 and 3 s with a 1 s wait between, and at
+    # 4 s the next wait would reach the stop.
+    assert len(ch.deletes) == 3 and clock.sleeps == [1.0]
+    assert _batches(ch)[1] == _batches(ch)[2]
+    assert done == claims.Swept(
+        expired_seen=1200, batches_deleted=1, batches_voided=0, reads=1, stopped_short=1
+    )
+
+
+async def test_a_batch_an_earlier_round_landed_lets_a_failing_batch_end_the_pass_short(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(claims, "_KEYS_PER_ROUND", 600)
+    ch = _Client(
+        clock, [_keys(600), _keys(600, "b")], fail=lambda n: SESSION_EXPIRED if n >= 3 else None
+    )
+    done = await claims.sweep_keys(ch, stop_at=5)
+    assert len(ch.selects) == 2 and len(ch.deletes) == 4 and clock.sleeps == [1.0]
+    assert done == claims.Swept(
+        expired_seen=1200, batches_deleted=2, batches_voided=0, reads=2, stopped_short=1
+    )
+
+
+async def test_another_error_after_a_batch_landed_still_raises_at_once(
+    clock: ManualClock,
+) -> None:
+    ch = _Client(clock, [_keys(1200)], fail=_once(2, UNKNOWN_TABLE))
+    with pytest.raises(DatabaseError, match="UNKNOWN_TABLE"):
+        await claims.sweep_keys(ch, stop_at=450)
+    assert len(ch.deletes) == 2 and clock.sleeps == []
 
 
 async def test_another_error_raises_at_once(clock: ManualClock) -> None:
@@ -420,4 +461,34 @@ async def test_the_worker_pass_stops_at_half_its_deadline_and_records_its_counts
     assert lines == [
         "oauth claims: sweep pass expired_seen=1200 batches_deleted=2 batches_voided=1 "
         "reads=1 stopped_short=1"
+    ]
+
+
+async def test_a_worker_pass_a_failing_batch_ends_short_records_its_counts(
+    clock: ManualClock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from server.core import ch as ch_module
+    from server.workers.status import public_counts_of
+
+    clock.t = 1000
+    ch = _Client(clock, [_keys(1200)], fail=lambda n: SESSION_EXPIRED if n >= 2 else None)
+    monkeypatch.setattr(ch_module, "get_client", lambda: ch)
+    caplog.set_level("INFO", logger=claims.log.name)
+    with pass_context.ensure_pass("oauth_signin_state_sweep") as ctx:
+        await claims.sweep()
+        counts = public_counts_of(ctx)
+    # DELETE 2 is sent again every 2 s until a wait would reach the stop at 1450.
+    assert clock() == 1450 and len(ch.deletes) == 226
+    assert counts == {
+        "expired_seen": 1200,
+        "batches_deleted": 1,
+        "batches_voided": 0,
+        "reads": 1,
+        "stopped_short": 1,
+    }
+    lines = [r.getMessage() for r in caplog.records if r.name == claims.log.name]
+    assert lines == [
+        f"oauth claims: sweep pass ended short on {SESSION_EXPIRED}",
+        "oauth claims: sweep pass expired_seen=1200 batches_deleted=1 batches_voided=0 "
+        "reads=1 stopped_short=1",
     ]

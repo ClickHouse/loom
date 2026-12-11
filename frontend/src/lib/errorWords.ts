@@ -297,6 +297,27 @@ export function errorLine(err: unknown, opts: { read?: boolean } = {}): string {
   return rid && !text.includes(rid) ? withTail(text, `Request id ${rid}.`) : text;
 }
 
+/** The control of the Library's passage search a refusal is shown under, by the server's
+ *  code (`server/core/errors.py`): the order, the date range or the query. */
+export type RefusedSearchControl = "order" | "range" | "query";
+const SEARCH_REFUSALS: Record<string, RefusedSearchControl> = {
+  ORDER_RECENT_NEEDS_LEXICAL: "order",
+  ORDER_RECENT_NEEDS_A_WORD: "order",
+  DATE_RANGE_EMPTY: "range",
+  TOO_MANY_TOKENS: "query",
+};
+
+/** The control a refused passage search names, or null for any other failure. */
+export function refusedSearchControl(err: unknown): RefusedSearchControl | null {
+  return err instanceof ApiError ? (SEARCH_REFUSALS[err.code] ?? null) : null;
+}
+
+/** A refusal of a `cursor` made for another query or other filters: the list is read
+ *  again from its first page. */
+export function cursorFiltersChanged(err: unknown): boolean {
+  return err instanceof ApiError && err.code === "CURSOR_FILTERS_CHANGED";
+}
+
 // Here, not in Toast.tsx: the boot chunk is at its budget, and the pages that write load this.
 /** The line for a write that committed with only lists and search behind
  *  (`PUBLICATION_PENDING`), with its request id and an error's reading time. `msg` is a

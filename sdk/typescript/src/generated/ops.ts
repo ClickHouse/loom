@@ -1673,6 +1673,25 @@ export interface CodeRepoSetAccessOutput {
   effective_within_s: number;
 }
 
+export interface CodeRepoSetDocumentsInput {
+  org: string;
+  namespace: string;
+  enabled: boolean;
+  paths?: string[];
+  link_template?: string;
+}
+
+export interface CodeRepoSetDocumentsOutput {
+  org: string;
+  namespace: string;
+  enabled: boolean;
+  paths?: string[];
+  link_template?: string;
+  previous_enabled?: boolean;
+  previous_paths?: string[];
+  previous_link_template?: string;
+}
+
 export interface CodeRepoSetSourceInput {
   org: string;
   namespace: string;
@@ -1736,8 +1755,19 @@ export interface CodeRepoSummary {
   docs_namespace?: string;
   primary_namespace?: string;
   bound_trackers?: string[] | null;
+  documents?: CodeRepoDocuments | null;
   matched_via?: string | null;
   checkout_slug?: string | null;
+}
+
+export interface CodeRepoDocuments {
+  enabled?: boolean;
+  paths?: string[];
+  link_template?: string;
+  namespace?: string;
+  count?: number;
+  head?: string;
+  left_out?: number;
 }
 
 export interface CodeReposOutput {
@@ -13487,10 +13517,18 @@ export interface SkillFile {
   text: string;
 }
 
+export interface SkillMemoryRef {
+  namespace: string;
+  key: string;
+}
+
 export interface SkillCheckInput {
   org: string;
   namespace: string;
   files: SkillFile[];
+  from_memories?: SkillMemoryRef[];
+  name?: string;
+  description?: string;
 }
 
 export interface SkillNote {
@@ -13511,6 +13549,12 @@ export interface SkillOperation {
   line: number;
 }
 
+export interface SkillDraftEvidence {
+  kind?: "memory";
+  namespace: string;
+  id: string;
+}
+
 export interface SkillCheckOutput {
   ok: boolean;
   refusals?: SkillNote[];
@@ -13522,6 +13566,8 @@ export interface SkillCheckOutput {
   bytes?: number;
   file_count?: number;
   operations?: SkillOperation[];
+  draft?: string;
+  evidence?: SkillDraftEvidence[];
 }
 
 export interface SkillDecideInput {
@@ -14870,6 +14916,7 @@ export type OpName =
   | "code.repo.remote_branches"
   | "code.repo.remove"
   | "code.repo.set_access"
+  | "code.repo.set_documents"
   | "code.repo.set_source"
   | "code.repos"
   | "code.review_brief"
@@ -15343,6 +15390,7 @@ export interface OpMap {
   "code.repo.remote_branches": { input: CodeRepoRemoteBranchesInput; output: CodeRepoRemoteBranchesOutput };
   "code.repo.remove": { input: CodeRepoRemoveInput; output: CodeRepoRemoveOutput };
   "code.repo.set_access": { input: CodeRepoSetAccessInput; output: CodeRepoSetAccessOutput };
+  "code.repo.set_documents": { input: CodeRepoSetDocumentsInput; output: CodeRepoSetDocumentsOutput };
   "code.repo.set_source": { input: CodeRepoSetSourceInput; output: CodeRepoSetSourceOutput };
   "code.repos": { input: CodeReposInput; output: CodeReposOutput };
   "code.review_brief": { input: CodeReviewBriefInput; output: CodeReviewBriefOutput };
@@ -15816,6 +15864,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo.remote_branches", group: "code", method: "repoRemoteBranches", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: true },
   { name: "code.repo.remove", group: "code", method: "repoRemove", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.set_access", group: "code", method: "repoSetAccess", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
+  { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "code.repo.set_source", group: "code", method: "repoSetSource", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "code.repos", group: "code", method: "repos", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.review_brief", group: "code", method: "reviewBrief", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
@@ -16244,4 +16293,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 470;
+export const GENERATED_OP_COUNT = 471;

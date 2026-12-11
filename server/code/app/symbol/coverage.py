@@ -133,6 +133,17 @@ async def _coverage_and_marks(
     )
 
 
+async def _coverage_marks_and_stale(
+    repo: CodeRepo, org: str, ns: str, paths: list[str], rows: list[dict[str, Any]]
+) -> tuple[set[str], set[str], set[str]]:
+    """Compiler coverage, namespace marks and covered stale seeds, read together."""
+    (covered, marked), stale = await asyncio.gather(
+        _coverage_and_marks(repo, org, ns, paths, rows),
+        _scip_stale(repo, org, ns, [], paths),
+    )
+    return covered, marked, stale & covered
+
+
 def _graph_paths(paths: list[str], rows: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     """(paths with a symbol row, graphed-language paths without one). Test
     files are leaves of the call graph and a .md or .sql defines nothing

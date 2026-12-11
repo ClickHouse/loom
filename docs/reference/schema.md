@@ -238,7 +238,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `entity_triple_rows` | `ReplacingMergeTree` | `(org, namespace, memory_id, user_id, content_sha256, subject, relation, object, inferred)` |  |  | 1 skip index (bloom_filter); 1 projection |
 | `entity_triples` | `MergeTree` | `(org, namespace, subject, relation, object)` | `toYYYYMM(last_seen)` |  | 3 skip index (minmax) |
 | `entity_vectors` | `ReplacingMergeTree(created_at)` | `(org, namespace, agent, user_id, entity_text, memory_key)` | `toYYYYMM(created_at)` |  |  |
-| `erasure_requests` | `ReplacingMergeTree(version)` | `id` |  | `requested_at + toIntervalDay(90)` |  |
+| `erasure_requests` | `ReplacingMergeTree(version)` | `id` |  | `requested_at + toIntervalDay(90)` | 1 projection |
 | `erasure_reversals` | `ReplacingMergeTree(version)` | `(org, erasure_id, memory_id)` |  | `restored_at + toIntervalYear(5)` |  |
 | `events` | `MergeTree` | `(org, namespace, kind, ts)` | `toYYYYMM(ts)` | `toDateTime(ts) + toIntervalDay(30)` |  |
 | `extraction_policies` | `ReplacingMergeTree(version)` | `(org, namespace)` |  |  |  |
@@ -359,8 +359,8 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `shared_versions` | `ReplacingMergeTree` | `(org, namespace, memory_key, version)` | `toYYYYMM(promoted_at)` |  |  |
 | `signing_keys` | `ReplacingMergeTree(version)` | `kid` |  |  |  |
 | `skills` | `MergeTree` | `(org, namespace, name, seq)` |  |  |  |
-| `sql_access` | `ReplacingMergeTree(updated_at)` | `(user_name, org, namespace)` |  |  |  |
-| `sso_links` | `ReplacingMergeTree(version)` | `(email, org, namespace)` |  |  |  |
+| `sql_access` | `ReplacingMergeTree(updated_at)` | `(user_name, org, namespace)` |  |  | 1 projection |
+| `sso_links` | `ReplacingMergeTree(version)` | `(email, org, namespace)` |  |  | 1 projection |
 | `stewardship_events` | `MergeTree` | `(org, namespace, target_kind, target_key, agent, at)` |  |  |  |
 | `storage_authority` | `ReplacingMergeTree(epoch)` | `tuple()` |  |  |  |
 | `subject_last_seen` | `AggregatingMergeTree` | `(org, subject)` |  |  |  |

@@ -405,6 +405,7 @@ def claude_code_checks(
     *,
     post_json: PostJson | None = None,
     now: float | None = None,
+    project: Path | None = None,
 ) -> list[Check]:
     if not (home / ".claude").is_dir():
         return []
@@ -419,7 +420,8 @@ def claude_code_checks(
         for n, s in servers.items()
         if isinstance(s, dict) and _same_server(str(s.get("url") or ""), base_url)
     ]
-    plugin = claude_plugin_installed(home)
+    plugin = claude_plugin_installed(home, project)
+    recorded = _claude_plugin_ids(home)
     if hit:
         out.append(
             (
@@ -467,6 +469,17 @@ def claude_code_checks(
                 "register the server twice.",
             )
         )
+    elif "clickhouse-loom@loom" in recorded:
+        # Recorded but every id disabled (`plugin` is False): its mount is off too.
+        out.append(
+            (
+                "client:claude-code:mcp",
+                WARN,
+                f"no user-scope MCP server in ~/.claude.json points at {base_url} "
+                "and the loom plugin, which would mount it, is disabled "
+                "(see `client:claude-code:plugin`).",
+            )
+        )
     else:
         out.append(
             (
@@ -479,17 +492,28 @@ def claude_code_checks(
             )
         )
     name = "client:claude-code:plugin"
-    if "loom@loom" in _claude_plugin_ids(home) and (
-        _claude_settings(home, "enabledPlugins").get("loom@loom") is not False
-    ):
+    enabled = _claude_enabled(home, project)
+    if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
         reinstall = _claude_reinstall("loom@loom", plugin_endpoint(base_url))
         out.append(
             (
                 name,
                 WARN,
                 "`loom@loom` is installed: the marketplace lists the plugin as "
-                "clickhouse-loom, so this install gets no updates, and beside "
-                f"clickhouse-loom@loom both load. Fix: {reinstall}.",
+                "clickhouse-loom, so this install gets no updates and fails to load "
+                f"once the marketplace is refreshed. Fix: {reinstall}.",
+            )
+        )
+    elif not plugin and "clickhouse-loom@loom" in recorded:
+        # Recorded, and every enabledPlugins entry for it is false.
+        out.append(
+            (
+                name,
+                WARN,
+                "the loom plugin is installed but disabled: no hooks, no primer, no "
+                "capture. Fix: `claude plugin enable clickhouse-loom@loom`; "
+                "`claude plugin install clickhouse-loom@loom --config "
+                f'"server_url={plugin_endpoint(base_url)}"` points it here.',
             )
         )
     elif plugin:
@@ -512,11 +536,11 @@ def claude_code_checks(
 _CLAUDE_PLUGIN_IDS = ("clickhouse-loom@loom", "loom@loom")
 
 
-def claude_plugin_installed(home: Path) -> bool:
+def claude_plugin_installed(home: Path, project: Path | None = None) -> bool:
     """Whether Claude Code has the loom plugin loaded (hooks, skills and its
     own MCP mount from `.mcp.json`). An id whose `enabledPlugins` value is
     false does not load, so that record is not this signal."""
-    enabled = _claude_settings(home, "enabledPlugins")
+    enabled = _claude_enabled(home, project)
     recorded = _claude_plugin_ids(home)
     if any(enabled.get(plugin_id) is not False for plugin_id in recorded):
         return True
@@ -889,14 +913,30 @@ def hook_override_check(home: Path, env: dict[str, str]) -> list[Check]:
     return out
 
 
-def _claude_settings(home: Path, key: str) -> dict[str, Any]:
-    """One object of ~/.claude/settings.json (`env`, `enabledPlugins`); {}
-    when the file or the key is missing or not an object."""
+def _settings_object(path: Path, key: str) -> dict[str, Any]:
+    """One object of a Claude Code settings file; {} when the file or the key
+    is missing or not an object."""
     try:
-        value = json.loads(_read(home / ".claude" / "settings.json") or "{}").get(key)
+        value = json.loads(_read(path) or "{}").get(key)
     except (ValueError, AttributeError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def _claude_settings(home: Path, key: str) -> dict[str, Any]:
+    """One object of ~/.claude/settings.json (`env`, `enabledPlugins`)."""
+    return _settings_object(home / ".claude" / "settings.json", key)
+
+
+def _claude_enabled(home: Path, project: Path | None) -> dict[str, Any]:
+    """`enabledPlugins` as Claude Code applies it in `project`: the user's
+    settings, then the project's `.claude/settings.json`, then its
+    `.claude/settings.local.json`, a later file winning for an id."""
+    merged = dict(_claude_settings(home, "enabledPlugins"))
+    if project is not None:
+        for name in ("settings.json", "settings.local.json"):
+            merged.update(_settings_object(project / ".claude" / name, "enabledPlugins"))
+    return merged
 
 
 def _claude_settings_env(home: Path) -> dict[str, str]:
@@ -936,12 +976,12 @@ def _claude_plugin_ids(home: Path) -> set[str]:
     return set(_CLAUDE_PLUGIN_IDS) & set(_claude_installs(home))
 
 
-def _claude_plugin_record(home: Path) -> tuple[str, Path] | None:
+def _claude_plugin_record(home: Path, project: Path | None = None) -> tuple[str, Path] | None:
     """The enabled user-scope install and its id (`clickhouse-loom@loom` or
-    `loom@loom`). None when it is not installed there or user settings disable
-    it. A project-scope install is enabled per project and is not checked.
+    `loom@loom`). None when it is not installed there or the settings that
+    apply in `project` disable it. A project-scope install is not checked.
     `clickhouse-loom@loom` wins when both names are installed."""
-    enabled = _claude_settings(home, "enabledPlugins")
+    enabled = _claude_enabled(home, project)
     plugins = _claude_installs(home)
     for plugin_id in _CLAUDE_PLUGIN_IDS:
         if enabled.get(plugin_id) is False:
@@ -973,7 +1013,7 @@ def _claude_install(endpoint: str) -> str:
 
 def _claude_reinstall(plugin_id: str, endpoint: str = "<endpoint>") -> str:
     """The command that replaces `plugin_id`. Installing `clickhouse-loom@loom`
-    beside `loom@loom` loads both plugins, so the old id is removed first, and a
+    beside a `loom@loom` that still loads runs both, so the old id is removed first, and a
     marketplace cloned before it listed `clickhouse-loom` is refreshed. Options
     are stored per plugin id, so `server_url` is given again."""
     return (
@@ -1001,12 +1041,12 @@ _NO_NODE = 'No hook runs, and the MCP entry gets no token ("needs authentication
 _NO_SH = "no POSIX sh: the hooks and the MCP header helper run `sh`."
 
 
-def node_checks(home: Path, env: dict[str, str]) -> list[Check]:
+def node_checks(home: Path, env: dict[str, str], project: Path | None = None) -> list[Check]:
     """The Node each installed plugin's hooks and MCP header helper run
     under in that client's environment: for Claude Code the `node` on its
     PATH, for Codex what the plugin's own launcher finds."""
     out: list[Check] = []
-    found = _claude_plugin_record(home)
+    found = _claude_plugin_record(home, project)
     if found is not None:
         out.append(_claude_node_check(home, env, found[1], found[0]))
     # Like the header helper, take the newest copy with a launcher; with none,
@@ -1231,18 +1271,20 @@ def client_checks(
         checks.append(recording_check(base_url, token, claims, target, post_json, auth[1] == PASS))
         checks.append(reads_check(base_url, token, claims, rows, post_json, auth[1] == PASS))
     probe = post_json if server[1] != FAIL else None
-    checks.extend(claude_code_checks(home, base_url, post_json=probe, now=now))
+    # Claude Code applies the settings of the project the doctor runs in.
+    project = Path(env.get("PWD") or os.getcwd())
+    checks.extend(claude_code_checks(home, base_url, post_json=probe, now=now, project=project))
     if (home / ".claude").is_dir():  # A Claude Code machine
         checks.extend(
             code_access_check(
-                _checkout_slug(Path(env.get("PWD") or os.getcwd())),
+                _checkout_slug(project),
                 base_url,
                 [("plugin/hooks", token), *_user_scope_bearers(home, base_url)],
                 probe,
             )
         )
     checks.extend(codex_checks(home, base_url, env=env, post_json=probe, now=now))
-    checks.extend(node_checks(home, env))
+    checks.extend(node_checks(home, env, project))
     checks.append(flush_check(tmp, now))
     return checks
 

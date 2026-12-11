@@ -281,6 +281,10 @@
       "category": "delivery",
       "reason": "Forwards only the separately scanned coalescer memory.set and memory.bulk_set payloads; queued value and identity builders are pinned in this module."
     },
+    "sdk/python/loom/run.py:run.compare_revisions:09033e8a5ff5407df22b:1": {
+      "category": "explicit",
+      "reason": "Implements an explicit comparison of two revisions of one item: a kind, a key, two versions, the task set values and run namespaces the caller names and a window, no session content."
+    },
     "sdk/python/loom/run.py:run.get:82577ccc639b723c872d:1": {
       "category": "explicit",
       "reason": "Implements an explicit run read, list or grading request; ambient begin and complete sends are classified separately."

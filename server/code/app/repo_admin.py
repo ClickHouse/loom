@@ -30,6 +30,8 @@ from server.code.api.models_repos import (
     CodeRepoRemoveInput,
     CodeRepoRemoveOutput,
     CodeRepoSetAccessOutput,
+    CodeRepoSetDocumentsInput,
+    CodeRepoSetDocumentsOutput,
     CodeRepoSetSourceOutput,
 )
 from server.code.app.common import require_code_intel
@@ -995,6 +997,66 @@ async def handle_code_repo_set_source(input: Any) -> Any:
             ]
             + ([f"the readers of {', '.join(following)} read these links too"] if following else [])
         ),
+    )
+
+
+async def handle_code_repo_set_documents(
+    input: CodeRepoSetDocumentsInput,
+) -> CodeRepoSetDocumentsOutput:
+    """The maintainer turns the repository's Markdown files into documents, or off: the
+    `repo_documents` state row of the repository's trunk code namespace
+    (`repo_documents.Options`). The ingest pass reads it (`index.repo_documents`): it
+    brings the files over at its next pass, and retires the documents it wrote once the
+    option is off."""
+    require_code_intel()
+    from server.code.app.repo_scope import trunk_namespace_of
+    from server.code.domain.index import repo_documents as docs
+    from server.code.domain.index.repos import repo_for_namespace
+    from server.code.store.index import CodeRepo
+
+    _require_same_org(input.org)
+    await reg.refresh_db_repos(force=True)
+    cfg = repo_for_namespace(input.org, input.namespace)
+    if cfg is None:
+        raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
+    trunk = trunk_namespace_of(input.org, input.namespace)
+    if trunk != input.namespace:
+        raise ValidationError(
+            f"{input.namespace} is a branch index of {cfg.repo}: a repository's documents "
+            f"are set on its trunk code namespace, {trunk}"
+        )
+    if not docs.repo_id(cfg.git_remote, cfg.repo):
+        raise ValidationError(
+            f"{cfg.repo} has no remote that names a host, an owner and a name, so its "
+            "files have no document address"
+        )
+    paths = [p.strip() for p in input.paths] or list(docs.DEFAULT_PATHS)
+    if problem := docs.glob_problem(paths):
+        raise ValidationError(problem)
+    template = input.link_template.strip()
+    if template and not template.startswith("https://"):
+        raise ValidationError("link_template is an https URL: a document stores no other link")
+    wanted = docs.Options(enabled=input.enabled, paths=tuple(paths), link_template=template)
+    repo = CodeRepo()
+    with own_write_reads():  # the option set a moment ago on another replica is the previous one
+        state = await repo.all_state(input.org, input.namespace)
+    previous = docs.parse((state.get(docs.STATE_KEY) or {}).get("detail")) or docs.Options()
+    await repo.set_state(
+        input.org,
+        input.namespace,
+        docs.STATE_KEY,
+        "on" if wanted.enabled else "off",
+        detail=wanted.detail(),
+    )
+    return CodeRepoSetDocumentsOutput(
+        org=input.org,
+        namespace=input.namespace,
+        enabled=wanted.enabled,
+        paths=list(wanted.paths),
+        link_template=wanted.link_template,
+        previous_enabled=previous.enabled,
+        previous_paths=list(previous.paths),
+        previous_link_template=previous.link_template,
     )
 
 

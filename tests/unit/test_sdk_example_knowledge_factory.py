@@ -81,7 +81,7 @@ async def test_the_result_equals_the_expected_document(
     assert json.loads(printed.out) == result
     first, *_, last = printed.err.splitlines()
     assert "checks Loom's contract" in first and "does not measure an agent" in first
-    assert last == "10 of 23 coverage entries exercised; qualified: false"
+    assert last == "10 of 24 coverage entries exercised; qualified: false"
     assert (result["case"], result["stages_selected"]) == ("correction", [])
     assert [entry["stage"] for entry in result["stages"]] == list(kf.STAGES)
 
@@ -101,8 +101,11 @@ async def test_coverage_has_one_source_and_qualified_follows_the_gating_entries(
         if entry["kind"] == "stage":
             # Every stage runs, so its entry reads exercised and it holds checks.
             assert entry["exercised"] and name in staged and name in checked
-        # An entry that is not exercised names the word for what is not built.
-        assert entry.get("needs") == (None if entry["exercised"] else kf.COVERAGE[name]["needs"])
+        # An entry that is not exercised names the flag that runs it, or the word for
+        # what is not built.
+        declared = kf.COVERAGE[name]
+        needs = declared.get("by") or declared["needs"]
+        assert entry.get("needs") == (None if entry["exercised"] else needs)
     assert "control_unaffected_by_the_correction" in checks(result)
 
     # The example reads the revision each run was served from `run.reliance` and checks
@@ -126,7 +129,7 @@ EXTENSIONS = {
     "stewardship": "stewardship_stage",
     "source_schema_check": "registered_database_source",
     "required_suite": "required_suite_stage",
-    "audience": "two_source_case",
+    "audience": "--case two-source",
     "disputes": "dispute_case",
     "use_guidance": "use_guidance_stage",
 }
@@ -141,9 +144,11 @@ async def test_coverage_names_the_seven_extensions_and_none_gates(
     # After the entries of the loop, in the order the guide lists them.
     assert list(kf.COVERAGE)[-len(EXTENSIONS) :] == list(EXTENSIONS)
     for name, needs in EXTENSIONS.items():
-        declared = {"kind": "extension", "gates_qualified": False, "needs": needs}
-        assert kf.COVERAGE[name] == declared
-        assert result["coverage"][name] == {**declared, "exercised": False}
+        declared = {"kind": "extension", "gates_qualified": False}
+        # An extension a case runs names that case's flag, and the others a word.
+        by = "by" if needs.startswith("--case ") else "needs"
+        assert kf.COVERAGE[name] == {**declared, by: needs}
+        assert result["coverage"][name] == {**declared, "needs": needs, "exercised": False}
         assert list(result["coverage"][name]) == ["kind", "exercised", "gates_qualified", "needs"]
 
 
@@ -163,10 +168,10 @@ def test_the_guide_coverage_table_equals_the_coverage_constant(kf: ModuleType) -
             # The flag in backticks, or `nothing yet` and the word for what is not built.
             assert by == (f"`{declared['by']}`" if "by" in declared else "nothing yet"), name
             if "by" in declared:
-                assert not needs, name
+                assert needs == ("" if declared["gates_qualified"] else "does not gate"), name
             else:
                 assert needs.startswith(f"`{declared['needs']}`: "), name
-            assert needs.endswith("; does not gate") == (not declared["gates_qualified"]), name
+            assert needs.endswith("does not gate") == (not declared["gates_qualified"]), name
     # Every entry is in one row, and a row names nothing else.
     assert sorted(seen) == sorted(kf.COVERAGE) and len(seen) == len(set(seen))
 
