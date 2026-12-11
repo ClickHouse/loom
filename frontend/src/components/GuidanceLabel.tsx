@@ -14,11 +14,20 @@ export const DisputeStateBadge = memo(function DisputeStateBadge({ state }: { st
   return BADGES[state !== undefined && state in BADGES ? (state as DisputeState) : "suspected"];
 });
 
-/** The team and product a definition declares it applies to, as one line; a key this build
- *  does not know is not shown, and a definition that declares neither reads "not declared". */
-export const appliesTo = (scope: { team?: string; product?: string } | undefined) =>
-  [scope?.team && `team ${scope.team}`, scope?.product && `product ${scope.product}`].filter(Boolean).join(" · ") ||
-  "not declared";
+/** The team, the product and the period a definition declares it applies to, as one line; a
+ *  key this build does not know is not shown, and a definition that declares none of the
+ *  four reads "not declared". */
+export const appliesTo = (
+  scope: { team?: string; product?: string; effective_from?: string; effective_to?: string } | undefined,
+) =>
+  [
+    scope?.team && `team ${scope.team}`,
+    scope?.product && `product ${scope.product}`,
+    scope?.effective_from && `from ${scope.effective_from}`,
+    scope?.effective_to && `to ${scope.effective_to}`,
+  ]
+    .filter(Boolean)
+    .join(" · ") || "not declared";
 
 /** The line that closes the list of the other definitions, by the dispute's state. */
 const CLOSING: Record<DisputeState, string> = {

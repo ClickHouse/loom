@@ -28,6 +28,7 @@ from server.identity.api.models import (
 from server.identity.app.request_scope import request_narrowed
 from server.memory.app import namespace_rollback as memory_rollback
 from server.memory.app import past_time, suite_holds
+from server.memory.app.review_routes import refuse_non_person
 from server.memory.domain import rollback as svc
 
 log = logging.getLogger(__name__)
@@ -47,6 +48,8 @@ async def handle_namespace_rollback(
     from server.identity.app.namespace import resolve_subject
     from server.observability import audit as _audit
 
+    # A plan the caller could not apply is not computed: the dry run is refused too.
+    await refuse_non_person(input.org, input.namespace)
     now = datetime.now(UTC)
     as_of = input.as_of if input.as_of.tzinfo else input.as_of.replace(tzinfo=UTC)
     if as_of > now:

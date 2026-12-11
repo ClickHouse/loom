@@ -107,6 +107,69 @@ def paired_bootstrap(
     )
 
 
+def paired_ratio_bootstrap(
+    b: Sequence[tuple[float, float]],
+    a: Sequence[tuple[float, float]] | None = None,
+    clusters: Sequence[str] | None = None,
+    *,
+    resamples: int = 10_000,
+    seed: int = 7,
+    alpha: float = 0.05,
+    tie_eps: float = 1e-9,
+) -> BootResult:
+    """Bootstrap a ratio of sums over items: B's, or B's minus A's on the same items.
+
+    Each item is a (numerator, denominator) pair per arm, and each resample recomputes
+    both ratios from its sums. A micro-averaged precision, recall or F1 is such a ratio,
+    which a mean of per-item deltas is not. With `clusters`, whole clusters are resampled
+    with replacement, as `paired_bootstrap` does; without, each item is its own cluster. A
+    ratio over a zero denominator is 0. Wins, ties and losses compare each item's own two
+    ratios."""
+    n = len(b)
+    pairs_a = list(a) if a is not None else [(0.0, 0.0)] * n
+    if len(pairs_a) != n:
+        raise ValueError("a and b must pair item by item")
+    keys = list(clusters) if clusters is not None else [str(i) for i in range(n)]
+    if len(keys) != n:
+        raise ValueError("clusters must align with the items")
+    if n == 0:
+        return BootResult(0, 0, 0.0, 0.0, 0.0, 0, 0, 0, 0)
+    groups: dict[str, list[int]] = defaultdict(list)
+    for i, k in enumerate(keys):
+        groups[k].append(i)
+    members = list(groups.values())
+    m = len(members)
+    rng = random.Random(seed)
+
+    def delta(items: Sequence[int]) -> float:
+        bn = bd = an = ad = 0.0
+        for i in items:
+            bn, bd = bn + b[i][0], bd + b[i][1]
+            an, ad = an + pairs_a[i][0], ad + pairs_a[i][1]
+        return (bn / bd if bd else 0.0) - (an / ad if ad else 0.0)
+
+    def resample() -> list[int]:
+        return [i for _ in range(m) for i in members[rng.randrange(m)]]
+
+    per_item = [delta([i]) for i in range(n)]
+    wins = sum(1 for d in per_item if d > tie_eps)
+    losses = sum(1 for d in per_item if d < -tie_eps)
+    means = sorted(delta(resample()) for _ in range(max(1, resamples)))
+    lo_i = max(0, min(len(means) - 1, int(round((alpha / 2) * (len(means) - 1)))))
+    hi_i = max(0, min(len(means) - 1, int(round((1 - alpha / 2) * (len(means) - 1)))))
+    return BootResult(
+        n=n,
+        clusters=m,
+        mean=delta(range(n)),
+        lb=means[lo_i],
+        ub=means[hi_i],
+        wins=wins,
+        ties=n - wins - losses,
+        losses=losses,
+        resamples=len(means),
+    )
+
+
 def cluster_of_path(path: str, depth: int = 2) -> str:
     """Cluster key for a gold path: its first `depth` directory segments
     (`src/Storages/MergeTree/x.cpp` -> `src/Storages`). Questions about the

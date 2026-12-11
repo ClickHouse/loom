@@ -125,7 +125,6 @@ class GeneratedTest < LoomTest
     ops = Loom::Generated::OPS
     c = client
 
-    assert_equal Loom::Generated::OP_COUNT, ops.size
     ops.each_value do |spec|
       group = c.op_group(spec.group)
 

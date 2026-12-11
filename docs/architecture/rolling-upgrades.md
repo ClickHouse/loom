@@ -2252,7 +2252,9 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
 126. **Row links for what a key link holds** (`loom.entity_triple_rows`,
      `loom.entity_edge_rows`; no migration): N runs the `graph_relink` worker, which
      N-1 does not have. A pass visits the namespaces that hold key links
-     (`loom.entity_triple_memories`, `loom.entity_edge_memories`) in order and writes,
+     (`loom.entity_triple_memories`, `loom.entity_edge_memories`) or row links in
+     order. It first gives each row link written without its row's sort key that key
+     (rule 199). It then writes,
      by inserts only, a row link for each fact a row's memory key names and no link of
      the row does: at the row's current value when the row holds the fact now, by the
      judgement both builds apply to a row with no link of its own, and at the empty
@@ -2278,7 +2280,8 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      first reads, for the links that take a row's text, the rows whose head was
      written since the sweep before it began. The gauge
      `loom.integrity.graph_facts_unlinked` is the number of facts the last pass
-     found unlinked, and reads 0 once a pass finds none. The worker's place is its
+     found unlinked plus the row links it keyed, and reads 0 once a pass finds
+     neither. The worker's place is its
      cursor on its `loom.worker_status` row, so the process that holds the worker
      lease next resumes it. After a rollback the links stay and N-1 reads them as
      above. `tests/integration/test_graph_relink.py` checks each kind of link, that a
@@ -2808,11 +2811,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      raised. A mark kept too long reads stale; one ended on a partial apply would hide the
      failure the mark exists for. A marked file that N-1 deletes is never applied by N
      again, so N's next apply of the tier empties its mark when the entry's mirror holds the
-     delta's commit and the commit holds no file at that path, its names read as the keys
-     the store writes them by — so a name that is not UTF-8 matches its `replace` spelling
-     and an existing file is never read as gone; a mirror that cannot be read, or lacks the
-     commit, keeps the mark. `tests/integration/test_code_scip_stale_mark.py` applies these
-     orders.
+     delta's commit and the commit holds no file at that path. A path holding a line break,
+     which `cat-file` cannot take, is read from the tree, whose names decode with `replace`,
+     so a name there that is not UTF-8 and decodes to that path keeps its mark. A mirror
+     that cannot be read, or lacks the commit, keeps the mark.
+     `tests/integration/test_code_scip_stale_mark.py` applies these orders.
 
      A kept delta file (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's
      CLI applies a retained version-2 file as version 1, so a skipped file's partial entry
@@ -3431,10 +3434,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      that transition reopens through its own matching-commit check at its next refresh,
      with no restart, and its coordinator never runs a failed row. The route
      (`POST /v1/admin/models/discard`) is not found on an N-1 replica: discard from an N
-     replica. A failed transition still holds N's boot fence. One that failed before
-     publication is passed by applying N's migrations with `loom migrate` and then
-     discarding it, never retrying it, since its frozen view recipe predates them; one
-     that failed at publication or later is retried to the end on N-1 before the upgrade.
+     replica. A failed transition still holds N's boot fence and `loom migrate`: discard
+     it on a build that has Discard, or retry it to the end on N-1, before the upgrade.
+     One that failed before publication may instead be passed by N's
+     `loom migrate --discard-failed-model-change`, which applies N's files and then
+     discards it under one provider configuration lock, so N's code writes the row on
+     N's schema and no retry runs between the two.
      `tests/unit/test_provider_runtime.py` and `tests/unit/test_provider_discard.py`
      check N's side, and the mixed-version gate does not check this rule.
 
@@ -3554,7 +3559,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `loom.code_index_state` keyed `knowledge_source_exclusions:<source name>`): N-1
      does not read the row. An excluded document a worker uploads through an N-1
      replica is stored, and the next `knowledge.source.worker.claim` an N replica
-     answers retires that copy before the turn starts. An N-1 replica that removes a
+     answers retires that copy before the turn starts. A claim an N-1 replica answers
+     carries no `excluded`, so the worker skips nothing in that turn and each upload is
+     answered by the replica it reaches; a worker one release behind ignores the field
+     and uploads. An N-1 sync worker stores a listed document of a source it reads
+     itself, and N's turns leave that copy: `knowledge.source.exclude` with the address
+     in `add` retires it. An N-1 replica that removes a
      source leaves its row, which names the removed source's id and is read by no later
      source of the name. `knowledge.source.exclude` is not found on an N-1 replica: call
      it on an N replica. A `remove` made while a turn that a request started runs is
@@ -3580,7 +3590,238 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      The fleet gate protects the roll forward only. `tests/integration/test_review_policy.py` writes a row without the
      column and reads it as off, and the mixed-version gate does not check this rule.
 
-192. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+192. **A suite's document selection** (migration `189_knowledge_suite_documents.sql`,
+     the columns `source_uris`, `source_uri_prefixes` and `documents_stated` of
+     `loom.knowledge_suites`, and `target_kind` of `loom.knowledge_suite_results`). N
+     stores the document addresses a suite covers on a revision that states them
+     (`documents_stated = 1`) and reads the selection as
+     `argMaxIf((source_uris, source_uri_prefixes), revision, documents_stated >= 0)`.
+     N-1 neither reads nor names the columns: a revision it publishes holds their
+     defaults (`documents_stated = -1`), so every read on N keeps the selection of the
+     newest revision that states one, and a publish through N-1 drops no document. N-1
+     ignores `source_uris` and `source_uri_prefixes` in a request and names them in
+     `ignored_args`, which a client reads as its signal that the selection was not
+     taken. So `knowledge.suites.publish` with an entry in either list answers 503
+     `OVERLOADED` with `retry_after_s: 30` until every live replica of every deployment
+     on the store runs the migration (`DOCUMENTS_MIGRATION`, `machines.fleet_at`), and
+     while the fleet cannot be read. A publish that omits both fields, or sends both
+     empty, is not held by this gate. After a rollback N-1 serves no document selection
+     and reads a suite of documents only as covering nothing; the stored selection
+     applies again once N serves. N stores a result set about a document with the
+     document's address in `memory_key` and `target_kind = 'document'`, names
+     `target_kind` on every insert, and filters both reads of the table on it. N-1
+     names its own columns when it inserts a set, so every set it stores holds the
+     default `'memory'`, and it requires `memory_key`: `knowledge.suites.submit_results`
+     and `knowledge.suites.results` with `source_uri` alone answer 422 there. So
+     `knowledge.suites.submit_results` with `source_uri` answers 503 `OVERLOADED` with
+     `retry_after_s: 30` on the same gate (`DOCUMENTS_MIGRATION`) and while the fleet
+     cannot be read; a set about a memory key waits only on rule 91's gate, and
+     `knowledge.suites.results` is not held. After a rollback N-1 reads a document's
+     sets only when asked for a memory key whose text equals the address, since its
+     reads do not filter on the kind. `tests/unit/test_knowledge_suites.py` checks the
+     publish gate, the constant against the migration's file name and the read of a row
+     N-1 wrote, `tests/unit/test_suite_results.py` the gate of a document's result set
+     and the kind each read names, and the mixed-version gate does not check this rule
+     ([regression suites](regression-suites.md#rolling-upgrades)).
+
+193. **A held retirement of an assigned source** (setting
+     `knowledge_source_absent_share_max`, no migration; keys of the source's sync
+     state): the server is upgraded before the worker. N applies none of a turn's
+     `absent` observations once the turn's absent total is over the share of the
+     source's copies, answers the total as `absent_held` and keeps it in the sync state.
+     A commit an N-1 replica answers retires every copy it names: it ignores
+     `counts.absent` and answers no `absent_held`, which a worker reads as nothing held,
+     so the share holds only once every replica runs N. N-1 ignores `accept_absent` on
+     `knowledge.source.sync_now`, names it in `ignored_args` and takes the request as
+     one without the field: a full one only when `full` is sent with it, and none when
+     a request already waits. `loom knowledge source sync-now --accept-absent` sends
+     `full` too and prints that the field was not read. The acceptance is read only as
+     the stamp of the request that wrote
+     it, so one an N-1 replica leaves in the state row when it ends that request
+     accepts nothing later. The observations a turn carried are counted under the
+     turn's id, so a commit of a later turn that N-1 records leaves no count N reads
+     for that turn. A worker of N-1 declares no `counts.absent` and reads no
+     `absent_held`: N applies its `absent` observations until they pass the share and
+     none after. N-1 keeps the added state keys and never reads them, so a rollback
+     needs no data change and retires every absent copy again. No gate holds the
+     rollout. `tests/unit/test_absent_share_guard.py` and
+     `source_worker/tests/test_sync_engine.py` check N's side, and the mixed-version
+     gate does not check this rule
+     ([document sources](document-sources.md#rolling-upgrades)).
+
+194. **A name taken back registers again** (no migration): N's `code.repo.add`,
+     `code.repo.add_branch` and `tracker.source.add` write a soft-deleted namespace of
+     their own kind they take back as a first directory row, before the entry or source,
+     and write the soft-deleted row back when the add fails after it. The first row is
+     live, built from the add, with the retention, review rule, cost caps and capture
+     choice it had, and never versioned behind the soft-deleted row. A restricted name
+     stays restricted with a `closed` rule it had: N writes the repository's entry
+     restricted and refuses a tracker source a standard namespace there, where N-1 writes
+     both as asked. N refuses a soft-deleted namespace of another kind as in use
+     (`REPO_EXISTS`, `NAMESPACE_TAKEN`), which N-1 takes back, so during the rollout such
+     an add succeeds on an N-1 replica and is refused on an N one. N-1 leaves the row
+     soft-deleted, so a name taken back on an N-1 replica stays out of `namespace.browse`
+     and `namespace.list`, and a restricted one out of every sign-in's claim, and no pass
+     of either build brings it back later. After the rollout or a rollback its admin
+     registers it with `namespace.register` and `active: true`. A restricted name an N-1
+     replica took back as standard then keeps a standard entry or source under its
+     restricted row: the gate still treats it as restricted, and the tracker source
+     reads public rows only. `tests/unit/test_take_back_registers_again.py` checks N's
+     side, and the mixed-version gate does not check this rule.
+
+195. **A walk over pairs reads row links** (`loom.entity_edge_rows`, `loom.memory`; no
+     migration): N's `facts.traverse` without `labeled` or `relations`, and its
+     `facts.path` over pairs, follow a pair only while a live row links it at the value
+     the row holds now, in a namespace a sweep of the `graph_relink` worker that keys
+     links has gone past (rules 126 and 198). N-1 follows every open pair, so the two
+     builds can answer one walk differently until N-1 stops serving. A pair an N-1
+     revision leaves linked at the replaced value (rule 126) is not followed by N until
+     the worker's next sweep links it at the current value. N finds the row of a link by
+     the sort key the link carries (rule 199). The graph write marks N records for
+     memory writes are rows N-1 already reads. N-1 records no mark for a memory write,
+     so a walk N remembered can serve the
+     pairs of a row N-1 retired with no graph insert, or leave out the pairs of an
+     expired row N-1 made live again, until the walk's lifetime ends
+     (`LOOM_MEMORY_FACTS_TRAVERSE_TTL_S`). After a rollback N-1 follows every open pair
+     again. `tests/integration/test_graph_walk_support.py` checks N's side; the
+     mixed-version gate does not check this rule.
+
+196. **The revision a document review read** (migration
+     `190_stewardship_target_revision.sql`, the column `target_revision` of
+     `loom.stewardship_events`, default -1). N writes the document's revision on a
+     document's `review` row, reads the column in both statements of the table and
+     serves `rewritten_since_review` on an item and `target_revision` on a review. N-1
+     names the column in no insert and no read: a review it records holds -1, which N
+     reads as no stored revision, so that review never carries the flag and the item
+     reads as it does on N-1. N-1 serves an item without the two fields, which a client
+     reads as false and null. No write is held while the fleet is mixed, and a rollback
+     needs no step: the reviews N recorded keep their revision and carry the flag again
+     once N serves. The dashboard's Stewardship tab sends no `fields` on its list, so it
+     names no field an older replica refuses. `tests/unit/test_stewardship_state.py`
+     checks that a review without a stored revision is never flagged, and the
+     mixed-version gate checks the read of a review stored without the column
+     ([stewardship](stewardship.md#rolling-upgrades)).
+
+197. **A definition's declared period and reason** (no migration; the `effective_from`,
+     `effective_to` and `note` keys of a definition value's `applies_to`): nothing is
+     gated. N-1 accepts only `team` and `product` in `applies_to`, so it reads a
+     definition that declares a period or a note as declaring nothing, its team and
+     product included. `memory.definitions.disputes` answered by an N-1 replica serves an
+     empty `applies_to` and no `applies_to_invalid` for that claim and the dispute as
+     `suspected`, and a search it answers marks the definition as disputed.
+     `conflicts.resolve` with `decision: "confirm"` answered by an N-1 replica records a
+     confirmation for two definitions whose periods share no day, which N refuses (422);
+     N reads the pair as `alternatives` whatever was confirmed, and the record ends when
+     either definition is edited or `conflicts.allowlist_remove` withdraws it. The
+     dashboard dialog of N-1 saves `team` and `product` only, so a save made there drops
+     the period and the note. A dialog of N fed by an N-1 replica's answer shows no scope
+     for such a claim, and a save replaces the stored one. The keys are part of the
+     stored value: a rollback changes no data, and N's reading applies again once N
+     serves. `tests/unit/test_definition_disputes.py` checks N's reading, and the
+     mixed-version gate does not check this rule
+     ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
+
+198. **An empty user or session is the default one** (no migration): N reads `user_id: ""`
+     or `session_id: ""` as `'-'` on every op that writes or addresses a memory by the
+     identity its request names: the ops built on the shared identity model (`memory.set`,
+     `memory.get`, `memory.list`, `memory.delete`, `memory.restore`, `memory.touch` and
+     `memory.history` among them), `memory.promote`, `memory.copy_to` for `from_user_id`
+     and `from_session_id`, the `procedure.*` ops, `observe.record`,
+     `observe.crystallize`, `memory.record.write`, `knowledge.reports.submit`,
+     `knowledge.corrections.open` and the target of each plan item of
+     `knowledge.corrections.close`. N-1 stores and addresses the empty string as sent on
+     each of them; `decision.record`, `memory.verify` and `memory.outcome` read it as
+     `'-'` on both builds. Until the rollout ends the two answer apart for a caller that
+     sends `""`: a write through N-1 is stored under the empty string and a write through
+     N under `'-'`, and each build looks under its own spelling. A row stored under the
+     empty string stays as it is, and
+     `SELECT org, namespace, agent, memory_key FROM loom.memory FINAL WHERE tombstoned_at IS NULL AND (user_id = '' OR session_id = '')`
+     lists the live ones. For a request that names its agent and sends `""`, those ops on
+     N do not address a row under an empty user. Under `agent: "*"`, the default
+     `from_agent` of `memory.copy_to`, the ops that look a key up across the namespace
+     (`memory.get`, `memory.bulk_get`, `memory.touch`, `memory.unpin` and
+     `memory.copy_to`) reach such a row on both builds: N reads the key under any user and
+     session, and N-1 does too except in `memory.bulk_get` and a `memory.touch` of several
+     keys, which read it under the empty user as sent. `procedure.fork` reads its source
+     under `agent: "*"` whatever its request names, and `procedure.locate` does under
+     `agent: "*"`, its default over HTTP (MCP fills the client's agent into a call that
+     names none, outside the assistant toolset), so both reach such a row on both builds.
+     Under an empty session alone `memory.get`, `memory.delete` and `memory.unpin` still
+     reach the row, since they look the key up under any agent and session of the same
+     user, and so do `procedure.locate` and `procedure.record_run`, which read their
+     procedure through `memory.get`; `procedure.evolve` and `procedure.revise` read it the
+     same way and answer `INTERNAL_ERROR`, since their write looks under `'-'`, and the
+     other ops do not reach it. An observation stored under an empty user or session is not
+     marked ready by an `observe.crystallize` that sends `""`; the extraction worker
+     distills it only where a buffer threshold is set (`LOOM_OBSERVE_EXTRACT_BUFFER_CHARS`,
+     off by default), once its session holds `LOOM_OBSERVE_EXTRACT_BUFFER_MIN_OBSERVATIONS`
+     pending observations (8 by default) and their text reaches the threshold.
+     `memory.search`, `memory.update`, `memory.amend` and the ops addressed by id address
+     such a row on both builds, and `memory.changes` and `memory.clear` match a `user_id`
+     as sent on both, so an empty one there names the rows stored under the empty string. A
+     correction plan N-1 stored with `""` in a target keeps it. N serves the item with
+     `readers: user` and publishes none of it. An `add` item, and an item that changes a
+     row stored under an empty user, make an accept through N store the plan `stale`
+     (`target_changed`, or `target_not_found` for a `procedure` item), since the item was
+     checked as one user's row and N would write it under `'-'`. An item that changes a row
+     stored under an empty session alone is not published either: N finds the row, and the
+     item's write, which looks under `'-'`, fails, so a `revise` item is recorded `refused`
+     (`PRECONDITION_FAILED`) and a `procedure` item ends the accept with `INTERNAL_ERROR`.
+     The same `close` sent again through N answers 409 `state` where its request sent the
+     `""`, in an `add` or a `procedure` target; a plan whose every `""` came from a row a
+     `revise` names is answered as stored. The next attempt is checked under `'-'`, so a
+     `revise` of a row stored under the empty string is refused at its `close`
+     (`PRECONDITION_FAILED`).
+     After a rollback N-1 addresses the empty string again, and a row N stored for such a
+     request is read by a request that leaves the field out.
+     `tests/unit/test_update_identity_sentinels.py` and
+     `tests/unit/test_correction_plan.py` check N's side,
+     `tests/integration/test_identity_sentinels.py` checks the rows stored under the empty
+     string, and the mixed-version gate does not check this rule.
+199. **A row link names its row's key** (migration `191_graph_link_row_key.sql`, the
+     columns `agent`, `session_id` and `memory_key` of `loom.entity_edge_rows` and
+     `loom.entity_triple_rows`, default ''). N writes the sort key of a link's memory
+     row on every link. Its walk over pairs (rule 195) reads the links of the pairs it
+     reached through the `by_fact` projection (rule 124), then the rows those links name
+     from `loom.memory` by that key. The columns are added as metadata: no part is
+     rewritten, and the projection, which selects every column, serves them from the
+     parts written before the migration and after it. No migration materializes a
+     column or a projection on these tables, which would leave the projection of the
+     older parts without the columns. N-1 names its columns on each insert and leaves
+     the three out, so a link it writes, like a link stored before the migration, reads
+     with an empty key. A link with an empty key names no row and supports no pair. The
+     first two legs of the `graph_relink` worker read each link table a slice of 20,000
+     stored links at a time and write each link whose newest copy has no key again with
+     its row's key. Both tables are ReplacingMergeTree with no version column and the
+     key is outside their sort key, so the keyed copy replaces the stored one at a
+     merge. A link whose row is gone or is stored under another user, and a pair link
+     of a `high` row to a pair the row does not name, is left without a key, and the
+     worker logs how many a pass left. The worker's cursor carries an eighth element,
+     the sweeps finished since sweeps key links. N-1 runs the worker too: it resumes
+     from the first seven elements of N's cursor and stores a cursor without the
+     eighth, which N reads as the start of a sweep that has keyed nothing, so N sweeps
+     every namespace for its keys once it holds the worker lease. A namespace reads by
+     rule 195 once such a sweep has gone past it; until then N follows every open pair
+     there, also where rule 195 applied before the upgrade. An N-1 whose own sweep had
+     passed the namespace keeps testing support by its own reads, so the two builds can
+     answer one walk differently until N's sweep passes it. N reads the furthest of the
+     worker's eight newest status rows, so a row a cancelled pass wrote late moves no
+     namespace back. A link N-1 writes again while both builds serve is stored without a
+     key beside the keyed copy: the link supports its pair while a stored copy carries
+     the key, and supports nothing from the merge that keeps the copy without one until
+     the worker's next sweep keys it. A sweep begins `LOOM_GRAPH_RELINK_INTERVAL_S`
+     seconds (default 3600) after the one before it ended; set it to 60 while both
+     builds serve. After a rollback N-1 names no key column in a read or an insert: the
+     columns stay, the links keep their keys, and N-1 opens its gate from the first
+     seven elements of the cursor and tests support by its own reads.
+     `tests/integration/test_graph_link_projection.py` checks that the key is read
+     through the projection from a part written before the migration, with the key and
+     without it, also after a merge and after a delete;
+     `tests/integration/test_graph_relink.py` checks what the worker keys and leaves;
+     the mixed-version gate checks that a link either build writes is in the projection
+     with an empty key or its row's key.
+
+200. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
      N sets a slice cursor before the first row and clears it after `git_head` moves.
      N-1 may omit that cursor for a one-round commit and clear it before publishing the
      head. The reader repeats the definition reads to detect changes during the call.
@@ -3645,6 +3886,12 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   that does not know the reference kind serves the report without the reference and
   refuses more evidence on it with a 422, and a base build that knows the kind serves
   the reference (rule 145; skipped where the base build has no report table);
+- a review of a document stored without `target_revision`, as a build without the
+  column writes it, reads on this build, once the text is stored again under the same
+  hash, with `last_review.target_revision` null and `rewritten_since_review` false; a
+  base build without the column serves the item with neither field, and one with it
+  answers as this build does (`review_without_revision_across`, rule 196; skipped where
+  the base build has no stewardship ops);
 - a row link of a pair of entities that N-1 inserts, and then deletes by making its row
   `high` over one of the two, enters and then leaves the `by_fact` projection of
   `loom.entity_edge_rows` (rule 124);

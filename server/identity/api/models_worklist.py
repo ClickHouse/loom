@@ -5,7 +5,7 @@ served in; anything else that waits is an entry."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -76,6 +76,38 @@ class WorklistItem(BaseModel):
     verified_by: str = ""
     # When that verification was made; None when there is none.
     verified_at: datetime | None = None
+    # Under the kind `evidence_changed`, what happened to the row's source document:
+    # `source_changed`, its title or text differs from what the row cited or, for a
+    # definition, it was written after the row, or `source_gone`, it was deleted. ''
+    # under every other kind. The item names no document.
+    state: str = ""
+    # The steward named for the row's key: an account's subject or `group:<id>`. '' when
+    # nobody is named, the stewardship was ended, or the row is a user's or a session's;
+    # None when the stewards could not be read.
+    steward: str | None = ""
+    # The account that should act: the steward, or the namespace's fallback steward when
+    # the steward cannot. '' when nobody can; None when the stewards could not be read.
+    responsible: str | None = ""
+    # What keeps the steward from acting: `unassigned`, `steward_revoked`,
+    # `steward_no_grant` or `group_inactive`. '' when nothing does; None when the
+    # stewards could not be read.
+    steward_problem: str | None = ""
+    # The distinct runs a read of the key was served to over the window, by the read
+    # receipts. A read under no run, under a session's own run or by an inspecting client
+    # is no run. Exact. The copies of a key share the five run numbers; each is None
+    # unless `runs_evidence` is `recorded`.
+    runs: int | None = None
+    # The newest of those runs whose run rows were looked for: at most 50 a key.
+    runs_examined: int | None = None
+    # The examined runs stored in this namespace. A run stored in another namespace is
+    # examined, not readable, and has no grade here.
+    runs_readable: int | None = None
+    # The readable runs by grade: exactly the keys `pass`, `fail` and `ungraded`, which
+    # sum to `runs_readable`. A grade is its run's, read when the call is made.
+    grades: dict[str, int] | None = None
+    # True when `runs_examined` is less than `runs`: the grades cover the newest runs
+    # only.
+    runs_sampled: bool | None = None
 
 
 class WorklistEntry(BaseModel):
@@ -99,6 +131,18 @@ class WorklistEntry(BaseModel):
     label: str
     # Since when it waits, in UTC.
     waiting_since: datetime
+    # The steward named for the target, when the target is a memory or a document: an
+    # account's subject or `group:<id>`. '' when nobody is named, the stewardship was
+    # ended, or the target is of another kind; None when the stewards could not be read,
+    # or when a report's key has rows under different agents with different stewards.
+    steward: str | None = ""
+    # The account that should act: the steward, or the namespace's fallback steward when
+    # the steward cannot. '' when nobody can; None when the stewards could not be read.
+    responsible: str | None = ""
+    # What keeps the steward from acting: `unassigned`, `steward_revoked`,
+    # `steward_no_grant` or `group_inactive`. '' when nothing does; None when the
+    # stewards could not be read.
+    steward_problem: str | None = ""
 
 
 class WorklistNotListed(BaseModel):
@@ -135,7 +179,23 @@ class NamespaceWorklistOutput(BaseModel):
     # The names the call gave in `kinds` that the server does not know.
     unknown_kinds: list[str] = Field(default_factory=list)
     # False when the namespace recorded no served read in the window: every count is 0
-    # and the order is by last write.
+    # and the order is by last write. True exactly when `served_total` is above 0.
     served_recorded: bool
     # What the served count holds and what it leaves out.
     served_covers: str
+    # Every served read the namespace recorded in the window, of any key: what an item's
+    # `served_count` is a share of. Absent from an answer of a server that sums none.
+    served_total: int | None = None
+    # Whether the items' run numbers could be read. `recorded`: the deployment records
+    # read receipts and the read answered. `not_recorded`: it records none. `unavailable`:
+    # the read failed. Unless it is `recorded`, every run number is None, never 0. Absent
+    # from an answer of a server that reads no run number.
+    runs_evidence: Literal["recorded", "not_recorded", "unavailable"] | None = None
+    # What a grade on an item says and which runs were graded.
+    graded_covers: str = ""
+    # The namespace's fallback steward, who acts for a steward that cannot. '' when none
+    # is named; None when the stewards could not be read.
+    fallback_steward: str | None = ""
+    # What keeps the fallback steward from acting, in the words of an item's
+    # `steward_problem`. '' when nothing does; None when the stewards could not be read.
+    fallback_problem: str | None = ""

@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import signal
 import sys
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import suppress
@@ -30,6 +31,7 @@ from typing import TYPE_CHECKING, Literal
 from server.cli._proc import run_interruptible
 
 if TYPE_CHECKING:
+    from server.boot import Fenced
     from server.core.ch import CHClient, ExternalCHClient
 
 
@@ -451,6 +453,145 @@ def run_connected[T](
             return result
 
     return run_interruptible(_go())
+
+
+def run_fenced_migrations(
+    apply: Callable[[], int], *, wait_s: float, discard_failed: bool = False
+) -> int:
+    """`apply` (the migration files) on a thread, under `boot.migrations_fence` on a
+    client of its own: no model change is pending, and none can start or advance until
+    the files end. With `discard_failed`, a change that failed before publication is
+    discarded once the files applied, under the same lock. Not a participant: a run
+    killed midway leaves only the lock, which `loom provider-lock clear` frees from any
+    host. Ctrl-C waits for the files to end, with the lock held: a thread cannot be
+    stopped between two statements."""
+    from fastapi import HTTPException
+
+    from server import boot
+    from server.core.ch import get_client
+    from server.core.leases import LeaseLost
+    from server.insights.store.provider_lock import ConfigurationLockUnavailable
+
+    holders: list[str] = []
+
+    def _waiting(holder: str) -> None:
+        holders.append(holder)
+        print(
+            f"  · the provider configuration lock is held by {holder} (one whose process "
+            f"ended: `loom provider-lock clear --holder {holder}`)",
+            file=sys.stderr,
+        )
+
+    async def _go() -> int:
+        ch = get_client()
+        try:
+            await ch.connect()
+        except Exception as e:  # noqa: BLE001 — any connect failure exits with a message
+            print(f"  ✗ could not connect to ClickHouse: {e}", file=sys.stderr)
+            return 1
+        try:
+            if discard_failed:
+                # A discard commits settings and drops tables: refused, before the lock,
+                # on stores that are not this deployment's or this cell's. The files alone
+                # are not gated.
+                from server.core.pg_profile import check_configured
+
+                await check_configured(ch)
+                await check_org_free(writes("a failed model change's settings and copies"))
+            async with boot.migrations_fence(
+                ch, wait_s=wait_s, discard_failed=discard_failed, on_wait=_waiting
+            ) as fenced:
+                run = asyncio.ensure_future(asyncio.to_thread(apply))
+                if fenced is None:
+                    return await _to_the_end(run, lost=lambda: False)
+                if fenced.discard is None:
+                    return await _to_the_end(run, lost=lambda: fenced.lock.lost)
+                return await _then_discard(run, fenced)
+        finally:
+            await disconnect(ch)
+
+    try:
+        return run_interruptible(_go())
+    except ConfigurationLockUnavailable as e:
+        if e.__cause__ is not None:  # the lock store did not answer
+            print(f"  ✗ provider configuration lock unavailable: {e.__cause__}", file=sys.stderr)
+            return 1
+        if e.args[:1] == ("provider_configuration_lock_lost",):  # after the files
+            print("  ✗ the provider configuration lock was lost", file=sys.stderr)
+            return 1
+        holder = holders[-1] if holders else "<holder>"
+        print(
+            "  ✗ the provider configuration lock is held by a model change step or another "
+            "migration; run again once it is free (a holder that died: "
+            f"`loom provider-lock clear --holder {holder}`)",
+            file=sys.stderr,
+        )
+    except LeaseLost:
+        print(
+            "  ✗ the provider configuration lock was lost; check `loom migrate --status`",
+            file=sys.stderr,
+        )
+    except HTTPException as e:
+        print(f"  ✗ the failed model change was not discarded: {e.detail}", file=sys.stderr)
+    except RuntimeError as e:
+        print(f"  ✗ {e}", file=sys.stderr)
+    return 1
+
+
+async def _then_discard(run: asyncio.Future[int], fenced: Fenced) -> int:
+    """`run` (the files), then Discard's body for the failed change the fence let
+    through, under the same lock. However that ends short of the discard, the change
+    is still pending and its copies predate the files: say so."""
+    from server.insights.app.provider_discard import discard_held
+
+    assert fenced.discard is not None
+    config_id = str(fenced.discard["config_id"])
+    discarded = False
+    try:
+        rc = await _to_the_end(run, lost=lambda: fenced.lock.lost)
+        if rc == 0:
+            await discard_held(config_id, fenced.lock)
+            discarded = True
+            print(f"  ✓ discarded the failed model change {config_id}")
+        return rc
+    finally:
+        if not discarded:
+            print(
+                f"  ! the failed model change {config_id} is still pending: run "
+                "`loom migrate --discard-failed-model-change` again, or discard it in "
+                "Admin > Models on a build that has Discard; never retry it (its copies "
+                "predate the files)",
+                file=sys.stderr,
+            )
+
+
+async def _to_the_end(run: asyncio.Future[int], *, lost: Callable[[], bool]) -> int:
+    """`run`'s result, awaited through every cancellation, which is raised once it ends.
+    A cancellation is a lost lock or a Ctrl-C, maybe both at once. A lost lock is reported;
+    the key still names this command, which no takeover can prove stopped, until it
+    releases it after the files. From the first cancellation Ctrl-C is ignored, since a
+    second would stop the loop, and with it the lock's renewal, while a file runs."""
+    cancelled = told_lost = False
+    while not run.done():
+        try:
+            await asyncio.shield(run)
+        except asyncio.CancelledError:
+            if not cancelled:
+                with suppress(ValueError):  # not the main thread: no handler to replace
+                    signal.signal(signal.SIGINT, signal.SIG_IGN)
+            if lost() and not told_lost:
+                print(
+                    "  ! the provider configuration lock was lost; waiting for the running "
+                    "migration files to end",
+                    file=sys.stderr,
+                )
+                told_lost = True
+            elif not cancelled:
+                print("  … waiting for the running migration files to end", file=sys.stderr)
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+    return run.result()
 
 
 def run_control_connected[T](run: Callable[[CHClient], Awaitable[T]], *, org_free: OrgFree) -> T:

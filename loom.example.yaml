@@ -242,8 +242,8 @@ settings:
   # boot_migrate_lease_ttl_s: 300
 
   # Seconds a contender waits for the holder before boot fails (exit 1, the container
-  # restarts); also how long a booting process waits for the provider configuration lock
-  # (a sibling's rebuild step may hold it). [restart]
+  # restarts); also how long a booting process or `loom migrate` waits for the provider
+  # configuration lock (a rebuild step may hold it). [restart]
   # boot_migrate_lease_wait_s: 900.0
 
   # Seconds a migration file waits for the mutations it started (MATERIALIZE, UPDATE, a
@@ -567,7 +567,8 @@ settings:
 
   # Seconds a background job leaves the work of an identity the gateway refused (an
   # answer listed under "refused") before it calls for it again; 0 calls again at once.
-  # [restart]
+  # The memory embedding worker leaves a writer's memories as long when the embedding
+  # provider refuses the key (401), with no embedding attempt spent. [restart]
   # inference_refusal_cooldown_seconds: 600.0
 
   # Seconds between each process's reads of the orgs whose model calls are switched off
@@ -1741,7 +1742,8 @@ settings:
   # code_scip_delta_round_max_nodes: 3000000
 
   # True fails the compiler-tier pass on a document that fails to parse or convert;
-  # false skips and logs it, and its file's compiler rows stay, marked stale. [restart]
+  # false skips and logs it, and its file's compiler rows stay, marked stale. Either way
+  # a document whose path is not UTF-8 is dropped with a warning. [restart]
   # code_scip_stop_on_failed_document: false
 
   # C++ full re-index: seeds an entry the delta has no watermark for, and re-indexes
@@ -1981,7 +1983,9 @@ settings:
   # code_embed_recovery_idle_interval_seconds: 120
 
   # The pending scan reads above a version watermark; once per this many seconds it
-  # scans from version 0 to catch late rows. 0 = always from 0. [restart]
+  # scans from version 0 to catch late rows. 0 = always from 0. Also the longest an org
+  # whose key the provider refused (401) waits before it is asked again (its default
+  # when this is 0). [restart]
   # code_embed_recovery_full_scan_seconds: 1800
 
   # Embed attempts per stub before it is poisoned (`embed_failed_at` set) and skipped.
@@ -3537,6 +3541,12 @@ settings:
   # documents one commit of a worker's turn may report as removed, 500 at most. [live]
   # knowledge_source_retire_documents_per_pass: 40
 
+  # The share of the copies of a source assigned to a worker subject that one full turn
+  # may retire because its listing no longer names them. A turn that finds more absent
+  # retires none of them until `knowledge.source.sync_now` with `accept_absent` accepts
+  # the loss. A source of fewer than 20 copies is not held; 1 never holds. [live]
+  # knowledge_source_absent_share_max: 0.1
+
   # Seconds a source assigned to a worker subject keeps its copies after its last turn
   # with no error (`sync.verified_at`). Keep it above
   # `knowledge_source_sync_full_interval_seconds` plus a turn's bound and one sweep.
@@ -3977,7 +3987,8 @@ settings:
   # usage_reconcile_slice_rows: 100000
 
   # Seconds between sweeps of the graph relink worker, which links each fact a memory
-  # holds by its key's link alone to the memory's row (at least 60). [restart]
+  # holds by its key's link alone to the memory's row, and gives a row link written
+  # without its row's sort key that key (at least 60). [restart]
   # graph_relink_interval_s: 3600
 
   # Re-emit, with a tombstone, vector rows still live after their loom.memory row was
