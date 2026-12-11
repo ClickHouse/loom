@@ -62,7 +62,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(barrier, "_STALE", None)
     monkeypatch.setattr(barrier, "_last_sweep", -float("inf"))
     monkeypatch.setattr(barrier, "_sweep_after", None)
-    monkeypatch.setattr(barrier, "_sweep_stale", [])
+    monkeypatch.setattr(barrier, "_sweep_stale", {})
     monkeypatch.setattr(barrier, "_last_prune", None)
     monkeypatch.setattr(barrier, "prune_retired", AsyncMock(return_value=0))
     return identity, transition, gate, record
@@ -456,6 +456,49 @@ async def test_a_participant_healthy_before_the_cut_that_expires_before_the_resu
     monkeypatch.setattr(barrier, "running_queries", AsyncMock(return_value=0))
     await barrier.sweep_stopped(end=monotonic() + 1, now=2000.0)
     assert [p["participant_id"] for p in barrier.stale_participants()] == [str(i) for i in ids]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("now_drained", [False, True])
+async def test_a_blocker_saved_before_the_cut_is_checked_again_when_its_row_beat_and_expired_again(
+    setup, monkeypatch, now_drained
+):
+    ids, rows = _expired_rows(2)
+    monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=rows))
+    monkeypatch.setattr(barrier, "running_queries", AsyncMock(side_effect=[1, TimeoutError]))
+    with pytest.raises(TimeoutError):
+        await barrier.sweep_stopped(end=monotonic() + 1, now=1000.0)
+    # ids[0] was saved as queries_running; it beats and expires again before the resume.
+    beat = {**rows[0], "version": 2, "heartbeat_at": "2026-01-01 00:05:00"}
+    monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=[beat, rows[1]]))
+    again = AsyncMock(side_effect=lambda p, **_scope: int(not now_drained and p == str(ids[0])))
+    monkeypatch.setattr(barrier, "running_queries", again)
+    await barrier.sweep_stopped(end=monotonic() + 1, now=2000.0)
+    assert [c.args[0] for c in again.await_args_list] == [str(ids[0]), str(ids[1])]
+    assert {
+        p["participant_id"]: (p["heartbeat_at"], p["reason"]) for p in barrier.stale_participants()
+    } == {
+        str(ids[0]): (
+            "2026-01-01 00:05:00",
+            "heartbeat_expired" if now_drained else "queries_running",
+        ),
+        str(ids[1]): ("2026-01-01 00:00:00", "heartbeat_expired"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_saved_blocker_whose_row_is_unchanged_is_not_checked_again_after_a_cut(
+    setup, monkeypatch
+):
+    ids, rows = _expired_rows(3)
+    monkeypatch.setattr(barrier, "participants", AsyncMock(return_value=rows))
+    monkeypatch.setattr(barrier, "running_queries", AsyncMock(side_effect=[0, 0, TimeoutError]))
+    with pytest.raises(TimeoutError):
+        await barrier.sweep_stopped(end=monotonic() + 1, now=1000.0)
+    later = AsyncMock(return_value=0)
+    monkeypatch.setattr(barrier, "running_queries", later)
+    await barrier.sweep_stopped(end=monotonic() + 1, now=2000.0)
+    assert [c.args[0] for c in later.await_args_list] == [str(ids[2])]
 
 
 class _Running:

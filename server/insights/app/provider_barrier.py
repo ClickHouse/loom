@@ -480,9 +480,10 @@ _STALE: tuple[dict[str, str], ...] | None = None
 _last_sweep = -float("inf")
 _last_prune: float | None = None
 # A pass over all rows can take several sweeps when the deadline cuts one off:
-# the last row checked and the blockers found so far.
+# the last row checked and the blockers found so far, each with the (version,
+# heartbeat) its row held when checked.
 _sweep_after: str | None = None
-_sweep_stale: list[dict[str, str]] = []
+_sweep_stale: dict[str, tuple[tuple[str, str], dict[str, str]]] = {}
 
 
 def stale_participants() -> tuple[dict[str, str], ...] | None:
@@ -505,29 +506,34 @@ async def sweep_stopped(*, end: float, now: float | None = None) -> None:
             await prune_retired(ch=ch)
         me = str(process_identity())
         rows = sorted(await participants(ch=ch), key=lambda r: str(r["participant_id"]))
-        saved = {b["participant_id"] for b in _sweep_stale}
         for row in rows:
             participant = str(row["participant_id"])
+            seen = (str(row.get("version", "")), str(row.get("heartbeat_at", "")))
+            saved = _sweep_stale.get(participant)
             # A row before the cursor is looked at again only when it expired
-            # after the sweep that passed it.
+            # after the sweep that passed it, or beat and expired again since
+            # its blocker was saved.
             behind = _sweep_after is not None and participant <= _sweep_after
-            if behind and (participant in saved or not row.get("expired")):
+            if behind and (not row.get("expired") or (saved and saved[0] == seen)):
                 continue
             if participant != me and row.get("expired"):
-                if not await _retire_dead_row(ch, row, end=end):
+                if await _retire_dead_row(ch, row, end=end):
+                    _sweep_stale.pop(participant, None)
+                else:
                     running = await running_queries(participant, ch=ch) != 0
-                    _sweep_stale.append(
+                    _sweep_stale[participant] = (
+                        seen,
                         {
                             "participant_id": participant,
-                            "heartbeat_at": str(row.get("heartbeat_at", "")),
+                            "heartbeat_at": seen[1],
                             "reason": "queries_running" if running else "heartbeat_expired",
-                        }
+                        },
                     )
             if not behind:
                 _sweep_after = participant
         # Blockers saved by earlier sweeps of this pass count only while this
         # sweep's rows still hold them expired.
         expired = {str(r["participant_id"]) for r in rows if r.get("expired")}
-        _STALE = tuple(b for b in _sweep_stale if b["participant_id"] in expired)
+        _STALE = tuple(b for p, (_, b) in _sweep_stale.items() if p in expired)
         _sweep_stale.clear()
         _sweep_after = None
