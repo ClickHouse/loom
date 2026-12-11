@@ -4,7 +4,9 @@
 rules are `server.identity.domain.skill_format`; this module adds what only the serving
 build knows: which of the names are its operations and MCP tools, the role each needs
 and how MCP serves it, and which arguments each takes (`taken_arguments`), so an example
-call that passes another is reported (`server.identity.domain.skill_arguments`).
+call that passes another is reported (`server.identity.domain.skill_arguments`). It
+also knows the built-in skills (`_builtin_lines`), so a `SKILL.md` that takes the name
+of one or repeats its text is reported (`skill_format.builtin_findings`).
 With `from_memories` the op first builds the `SKILL.md` it checks from memories its
 caller names, and answers that text and its evidence (`skill_from_memories.py`).
 
@@ -111,6 +113,9 @@ from server.identity.domain.skill_format import (
     _load_frontmatter,
     _Notes,
     _utf8,
+    _within_package_limits,
+    body_lines,
+    builtin_findings,
     check_package,
     listing,
     listing_line,
@@ -212,12 +217,22 @@ def _check(
     groups: frozenset[str],
     namespace: str,
     taken: Mapping[str, frozenset[str] | None],
+    builtins: Mapping[str, frozenset[str]],
 ) -> tuple[PackageReport, list[Mention]]:
     report = check_package(files, namespace)
     # Only on a package the rules accept: the finding quotes two names of the text, and
     # a refusal can be about that text.
     if not report.refusals:
         report.findings.extend(argument_findings(files, taken))
+    # With or without a refusal: these quote nothing of the package. Text past a size
+    # limit is not read, as for every content rule; the report holds the package's totals.
+    skill = next((text for path, text in files if path == SKILL_FILE), None)
+    if (
+        skill is not None
+        and _within_package_limits(report.file_count, (report.bytes,))
+        and len(_utf8(skill)) <= FILE_BYTES_MAX
+    ):
+        report.findings.extend(builtin_findings(report.name, skill, builtins))
     return report, package_mentions(files, groups)
 
 
@@ -226,7 +241,9 @@ async def checked(
 ) -> tuple[PackageReport, list[SkillOperation]]:
     """The package rules' report on `files`, checked for `namespace`, and the operations
     their text names: what `skill.check` answers and `skill.save` stores by. A package
-    with no refusal also carries the findings of `skill_arguments.argument_findings`."""
+    with no refusal also carries the findings of `skill_arguments.argument_findings`,
+    and a `SKILL.md` within the limits those of `skill_format.builtin_findings`. Raises
+    when a built-in skill cannot be read: the two findings are never left out."""
     # Imported here: the registry imports the op modules, which import this one.
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -236,7 +253,8 @@ async def checked(
     # and one over them is not read, so that is the most a request costs.
     upload = settings.mcp_code_upload_tools
     taken = taken_arguments(OPERATIONS_BY_NAME, code_upload_tools=upload)
-    report, mentions = await asyncio.to_thread(_check, pairs, groups, namespace, taken)
+    builtins = _builtin_lines()
+    report, mentions = await asyncio.to_thread(_check, pairs, groups, namespace, taken, builtins)
     return report, operations_report(mentions, OPERATIONS_BY_NAME, code_upload_tools=upload)
 
 
@@ -378,6 +396,13 @@ def _builtins() -> dict[str, _Builtin]:
         tracked = (SERVED_SKILLS_DIR / name).relative_to(REPO_ROOT).as_posix()
         found.append(_builtin(tracked, "mcp", files))
     return {b.name: b for b in sorted(found, key=lambda b: b.name)}
+
+
+@functools.cache
+def _builtin_lines() -> dict[str, frozenset[str]]:
+    """The body lines of each built-in's `SKILL.md` by name, computed once per process:
+    what a checked `SKILL.md` is compared with. Raises as `_builtins()` does."""
+    return {name: body_lines(builtin.content) for name, builtin in _builtins().items()}
 
 
 def _notice(route: str) -> str:
