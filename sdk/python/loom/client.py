@@ -988,6 +988,15 @@ class CuratorOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def opinions_request(
+        self, body: _ops.CuratorOpinionsRequestBody | None = None, /, **options: Any
+    ) -> _ops.CuratorOpinionsRequestOutput:
+        """`curator.opinions_request`."""
+        return cast(
+            "_ops.CuratorOpinionsRequestOutput",
+            await self._agent.call("curator.opinions_request", body, **options),
+        )
+
     async def status(
         self, body: _ops.CuratorStatusBody | None = None, /, **options: Any
     ) -> _ops.CuratorStatusOutput:
@@ -2000,6 +2009,15 @@ class KnowledgeOps:
         return cast(
             "_ops.KnowledgeSourceWorkerAssignOutput",
             await self._agent.call("knowledge.source.worker_assign", body, **options),
+        )
+
+    async def source_worker_disconnect(
+        self, body: _ops.KnowledgeSourceWorkerDisconnectBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerDisconnectOutput:
+        """`knowledge.source.worker_disconnect`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerDisconnectOutput",
+            await self._agent.call("knowledge.source.worker_disconnect", body, **options),
         )
 
     async def source_worker_enroll(
@@ -3390,13 +3408,17 @@ class OrgOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
-    async def create(self, body: _ops.OrgCreateBody | None = None, /, **options: Any) -> _ops.Org:
+    async def create(
+        self, body: _ops.OrgCreateBody | None = None, /, **options: Any
+    ) -> _ops.OrgClaimed:
         """`org.create`."""
-        return cast("_ops.Org", await self._agent.call("org.create", body, **options))
+        return cast("_ops.OrgClaimed", await self._agent.call("org.create", body, **options))
 
-    async def get(self, body: _ops.OrgGetBody | None = None, /, **options: Any) -> _ops.Org:
+    async def get(
+        self, body: _ops.OrgGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgGetOutput:
         """`org.get`."""
-        return cast("_ops.Org", await self._agent.call("org.get", body, **options))
+        return cast("_ops.OrgGetOutput", await self._agent.call("org.get", body, **options))
 
     async def list(
         self, body: _ops.OrgListBody | None = None, /, **options: Any
@@ -3412,6 +3434,14 @@ class OrgOps:
             "_ops.OrgModelCallsOutput", await self._agent.call("org.model_calls", body, **options)
         )
 
+    async def retention(
+        self, body: _ops.OrgRetentionBody | None = None, /, **options: Any
+    ) -> _ops.OrgRetentionOutput:
+        """`org.retention`."""
+        return cast(
+            "_ops.OrgRetentionOutput", await self._agent.call("org.retention", body, **options)
+        )
+
     async def set_model_calls(
         self, body: _ops.OrgSetModelCallsBody | None = None, /, **options: Any
     ) -> _ops.OrgModelCallsOutput:
@@ -3421,9 +3451,19 @@ class OrgOps:
             await self._agent.call("org.set_model_calls", body, **options),
         )
 
-    async def update(self, body: _ops.OrgUpdateBody | None = None, /, **options: Any) -> _ops.Org:
+    async def set_retention(
+        self, body: _ops.OrgSetRetentionBody | None = None, /, **options: Any
+    ) -> _ops.OrgRetentionOutput:
+        """`org.set_retention`."""
+        return cast(
+            "_ops.OrgRetentionOutput", await self._agent.call("org.set_retention", body, **options)
+        )
+
+    async def update(
+        self, body: _ops.OrgUpdateBody | None = None, /, **options: Any
+    ) -> _ops.OrgClaimed:
         """`org.update`."""
-        return cast("_ops.Org", await self._agent.call("org.update", body, **options))
+        return cast("_ops.OrgClaimed", await self._agent.call("org.update", body, **options))
 
 
 class PolicyOps:

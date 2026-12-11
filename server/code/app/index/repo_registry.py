@@ -3,7 +3,8 @@ beside LOOM_CODE_REPOS_JSON.
 
 The environment variable is the operator's; this table is everyone's. A
 person adds a repository (or a branch of one) from the Repositories page,
-becomes its first maintainer, and the ingest worker clones and indexes it.
+becomes its first maintainer (through a delegated token, the account that created
+it does), and the ingest worker clones and indexes it.
 ``config_entries()`` (authorization) and ``configured_repos()`` (every other
 reader) stay synchronous, so this module keeps an in-process snapshot refreshed by
 ``refresh_db_repos`` (boot and every ``code_repos_refresh_seconds`` on every process,

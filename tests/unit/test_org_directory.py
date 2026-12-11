@@ -123,13 +123,16 @@ def test_the_workers_are_registry_rows() -> None:
     assert rows["org_backfill"].module == "server.identity.workers.org_backfill"
 
 
-async def test_the_org_ops_refuse_without_a_router_or_a_platform_admin(
+async def test_the_org_ops_refuse_a_postgres_deployment_with_no_router_or_a_non_platform_admin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     with acting_as(principal("admin")), pytest.raises(AuthInsufficientError):
         await handlers.handle_create(OrgCreateInput(name="acme"))
+    # A Postgres deployment with no router has no directory; with no router under the
+    # ClickHouse authority the ops serve from its own (test_org_owner_claims_ch.py).
     monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     with acting_as(principal(Role.PLATFORM_ADMIN)):
         with pytest.raises(OrgRegistryUnavailableError, match="LOOM_CELL") as refused:
             await handlers.handle_create(OrgCreateInput(name="acme"))
@@ -214,11 +217,11 @@ async def test_a_create_names_a_dns_label_before_it_calls_the_router(
 
 
 def test_the_request_hash_covers_each_field_apart() -> None:
-    one = orgs.request_hash("acme", "Acme", "admin")
-    assert one == orgs.request_hash("acme", "Acme", "admin")
+    one = org_names.request_hash("acme", "Acme", "admin")
+    assert one == org_names.request_hash("acme", "Acme", "admin")
     # Length-prefixed: moving a character between fields changes the hash.
-    assert one != orgs.request_hash("acm", "eAcme", "admin")
-    assert one != orgs.request_hash("acme", "Acme Inc", "admin")
+    assert one != org_names.request_hash("acm", "eAcme", "admin")
+    assert one != org_names.request_hash("acme", "Acme Inc", "admin")
 
 
 def test_org_not_found_names_org_create() -> None:
@@ -240,6 +243,11 @@ def _row(org: str, version: int, state: str = "active", shown: str = "") -> dict
         "created_at": at,
         "updated_at": at,
         "cell": "eu-1",
+        "request_hash": None,
+        "owner_claim_sha256": None,
+        "owner_claim_expires_at": None,
+        "owner_claim_version": 0,
+        "claimed_at": None,
     }
 
 

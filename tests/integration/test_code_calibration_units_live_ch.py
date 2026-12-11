@@ -108,16 +108,18 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
         "loom.code_chunks",
         [
             _chunk(org, ns, "a/sum.py", 1, "sum head", ["sum_rows"]),
-            # an oversized function is stored as several chunks of one symbol: only the first
-            # piece answers the doc comment
-            _chunk(org, ns, "a/sum.py", 40, "sum tail", ["sum_rows"]),
-            _chunk(org, ns, "a/sum.py", 80, "sum last", ["sum_rows"]),
+            # A header split across pieces can share its start line with a continuation.
+            _chunk(org, ns, "a/sum.py", 1, "# … continued from sum head\nsum tail", ["sum_rows"]),
+            _chunk(org, ns, "a/sum.py", 80, "# … continued from sum head\nsum last", ["sum_rows"]),
             _chunk(org, ns, "a/merge.py", 1, "merge", ["merge_parts"]),
             _chunk(org, ns, "a/bare.py", 1, "bare", ["bare"]),
             # a nested function's chunk belongs to its own symbol, not to the documented outer one
             _chunk(org, ns, "a/nested.py", 1, "nested", ["bare", "merge_parts"]),
             _chunk(org, ns, "a/klass.py", 1, "klass", ["outline"], kind="class_skeleton"),
             _chunk(org, ns, "a/stub.py", 1, "stub", ["stub"], embedded=False),
+            # A continuation is eligible as a distractor even when its opening piece
+            # has no embedding and yields no positive.
+            _chunk(org, ns, "a/stub.py", 1, "# … continued from stub\nstub tail", ["stub"]),
             _chunk(org, ns, "tests/test_sum.py", 1, "check", ["check_sums"]),
             _chunk(org, ns, "pkg/test_merge.py", 1, "check merge", ["check_merge"]),
             _chunk(
@@ -145,6 +147,7 @@ async def test_calibration_units_read_documented_functions_from_real_rows(
         "a/bare.py",
         "a/merge.py",
         "a/nested.py",
+        "a/stub.py",
         "a/sum.py",
         "a/sum.py",
         "a/sum.py",

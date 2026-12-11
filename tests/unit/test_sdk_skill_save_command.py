@@ -21,6 +21,7 @@ import httpx
 import pytest
 from loom import cli, cli_skill
 
+from server.core.paths import REPO_ROOT
 from server.identity.api.models_skills import (
     SkillCheckInput,
     SkillDeleteInput,
@@ -301,7 +302,10 @@ def test_show_of_a_draft_says_the_text_was_not_reviewed_before_it_prints_it(
         "unpublished: no revision is published.\n"
         "Revision 1 is an open draft: --revision shows it.\n"
     )
-    assert not {"revision", "history"} & set(server.calls[-1][1])
+    # The read of the skill names neither; the read of its open draft follows it.
+    (_, first), (_, second) = server.calls[-2:]
+    assert not {"revision", "history"} & set(first)
+    assert second["revision"] == 1 and "history" not in second
 
 
 def _delete(*flags: str) -> int:
@@ -555,3 +559,177 @@ def test_command_says_when_the_server_ignored_evidence(
     )
     assert streams.out.startswith("saved team/deploy-notes revision 1 as a draft")
     assert json.loads(server.store.rows[-1]["origin"]) == {}
+
+
+FOUR = [
+    "run:team:run-2f4d8f0c",
+    "run:team:batch:7",
+    "run:team:run-third",
+    "memory:team:0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11",
+]
+
+
+def _flags(values: list[str]) -> list[str]:
+    return [part for value in values for part in ("--evidence", value)]
+
+
+def _four_cited(server: _Server, folder: Path) -> None:
+    """Revision 1 of the folder's skill, a draft that cites four entries."""
+    _cited(server)
+    server.store.runs.add(("team", "run-third"))
+    assert _save(folder, *_flags(FOUR), "--apply") == 0
+    server.calls.clear()
+
+
+def test_plan_names_evidence_the_save_drops(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A folder save over a draft that cites four entries. Fails if the plan is silent,
+    its read of the revision it replaces does not ask for the evidence, the line counts
+    a repeated flag twice, or `--json` leaves the count out of `replaces`."""
+    _four_cited(server, folder)
+    capsys.readouterr()
+
+    assert _save(folder) == 0
+    out = capsys.readouterr().out
+    assert (
+        "replaces: revision 1 (draft), saved by human:alice@example.com at "
+        f"{server.store.rows[0]['at'].isoformat()}\n"
+        "Revision 1 cites 4 entries; this save cites none.\n"
+    ) in out
+    asked = [sent.get("include_evidence") for op, sent in server.calls if op == "skill.get"]
+    assert asked == [True]
+
+    # Two of the four, one of them twice.
+    assert _save(folder, *_flags([FOUR[0], FOUR[3], FOUR[0]])) == 0
+    assert "Revision 1 cites 4 entries; this save cites 2.\n" in capsys.readouterr().out
+
+    assert _save(folder, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["replaces"]["evidence_count"] == 4
+    assert len(server.store.rows) == 1
+
+
+class _Answer:
+    """An answer a handler of another build gives, as the wire carries it."""
+
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.body = body
+
+    def model_dump_json(self) -> str:
+        return json.dumps(self.body)
+
+
+def test_plan_is_silent_when_the_save_cites_the_same_entries(
+    server: _Server,
+    folder: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails if the plan prints the line for a save that cites the same set, in another
+    order or with a memory's id in another case, or against a server that ignores the
+    flag and answers no count."""
+    _four_cited(server, folder)
+    capsys.readouterr()
+    same = [FOUR[3].replace("0b0e7a52", "0B0E7A52"), FOUR[1], FOUR[0], FOUR[2]]
+    assert _save(folder, *_flags(same)) == 0
+    assert "cites" not in capsys.readouterr().out
+
+    # A server one release behind: no count, and nothing said.
+    async def behind(input: SkillGetInput) -> Any:
+        got = await handle_skill_get(input.model_copy(update={"include_evidence": False}))
+        left = got.model_dump(
+            mode="json", exclude={"evidence", "evidence_count", "evidence_withheld"}
+        )
+        return _Answer(left | {"ignored_args": ["include_evidence"]})
+
+    monkeypatch.setitem(HANDLERS, "skill.get", (SkillGetInput, behind))
+    assert _save(folder) == 0
+    assert "cites" not in capsys.readouterr().out
+    assert _save(folder, "--json") == 0
+    assert "evidence_count" not in json.loads(capsys.readouterr().out)["replaces"]
+
+
+def test_a_revision_without_evidence_adds_no_line_to_the_plan(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a save over a revision that cites nothing prints the line, whatever
+    this save cites."""
+    _cited(server)
+    assert _save(folder, "--apply") == 0
+    capsys.readouterr()
+    assert _save(folder, "--evidence", RUN) == 0
+    assert "cites" not in capsys.readouterr().out
+    assert _save(folder, "--json") == 0
+    assert json.loads(capsys.readouterr().out)["replaces"]["evidence_count"] == 0
+
+
+def test_plan_counts_a_withheld_entry_as_dropped() -> None:
+    """Fails if the plan is silent when this save cites every entry the token was
+    answered and the revision cites one more in a namespace the token cannot read."""
+    kept = {"kind": "run", "namespace": "team", "id": "run-2f4d8f0c"}
+    got = {
+        "revision": 2,
+        "evidence_count": 2,
+        "evidence": [{"position": 1, **kept, "available": True}],
+        "evidence_withheld": True,
+    }
+    assert cli_skill.evidence_drop_line(got, [kept]) == (
+        "Revision 2 cites 2 entries; this save cites 1."
+    )
+
+
+def _saved(**fields: Any) -> dict[str, Any]:
+    """A written save as `skill.save` answers it."""
+    answer = {"written": True, "namespace": "team", "name": "deploy-notes", "revision": 1}
+    return {**answer, "content_sha256": "a" * 64, **fields}
+
+
+WAITS = "Waits for an administrator other than its author, signed in as a person."
+
+
+def test_saved_line_names_cause_and_remedy(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if the command prints the fixed waiting line when the answer carries a
+    code, "Nobody can publish" for a namespace whose only fault is a missing second
+    grant, or the sentence of one code for the other."""
+    # The author is the namespace's only administrator.
+    server.store.admins = ["Alice@Example.com"]
+    assert _save(folder, "--apply") == 0
+    saved, reason = capsys.readouterr().out.splitlines()
+    assert saved.startswith("saved team/deploy-notes revision 1 as a draft")
+    assert reason == (
+        "No other administrator of team holds a grant, so this draft may have nobody to "
+        "publish it. Grant the admin role to a second person; an administrator whose token "
+        "carries the role can publish it now."
+    )
+    assert "Nobody can publish" not in reason and WAITS not in reason
+    off = cli_skill.render_saved(_saved(no_publisher="sign_in_off"), 0).splitlines()[1]
+    assert off == (
+        "Nobody can publish this draft: the server runs without sign-in, so no caller is a "
+        "person. Turn sign-in on."
+    )
+
+
+@pytest.mark.parametrize("fields", [{}, {"no_publisher": ""}, {"no_publisher": "a_later_code"}])
+def test_saved_line_is_unchanged_without_a_code_or_with_an_unknown_one(
+    fields: dict[str, str],
+) -> None:
+    """Fails if a server that answers no field, an empty one or a code this build has
+    no words for changes what a save prints, or the unknown code reaches the terminal."""
+    lines = cli_skill.render_saved(_saved(**fields), 0).splitlines()
+    assert lines[1:] == [WAITS] and "a_later_code" not in lines[0]
+    # A save that wrote nothing prints no waiting line, whatever the field holds.
+    unchanged = cli_skill.render_saved(_saved(written=False, no_publisher="sign_in_off"), 0)
+    assert unchanged.startswith("unchanged: ") and "Nobody" not in unchanged
+
+
+def test_the_command_and_the_dashboard_print_the_same_sentences() -> None:
+    """Fails if a sentence the command prints for a code is not the one the skill's
+    page prints for it, or either surface has words for a code the other lacks."""
+    page = (REPO_ROOT / "frontend/src/views/skills/revision.ts").read_text(encoding="utf-8")
+    assert sorted(cli_skill._NO_PUBLISHER) == ["no_other_admin", "sign_in_off"]
+    for code, sentence in cli_skill._NO_PUBLISHER.items():
+        # The page's template names the namespace as `${namespace}`.
+        assert f"{code}: " in page, code
+        assert sentence.replace("{namespace}", "${namespace}") in page, code

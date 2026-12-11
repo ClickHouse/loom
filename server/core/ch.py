@@ -33,6 +33,8 @@ from server.core import diagnostics, request_work
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     QUANTIZED_SETTING,
+    UNKNOWN_DATABASE_CODE,
+    UNKNOWN_TABLE_CODE,
     WIDTH_MISMATCH_CODE,
     error_code,
     error_line,
@@ -310,7 +312,7 @@ _reader_user_ok: bool | None = None
 _reader_user_error = ""
 
 # How ClickHouse answers a read of loom.memory before migrations created it.
-BEFORE_MIGRATIONS_CODES = frozenset({60, 81})  # UNKNOWN_TABLE, UNKNOWN_DATABASE
+BEFORE_MIGRATIONS_CODES = frozenset({UNKNOWN_TABLE_CODE, UNKNOWN_DATABASE_CODE})
 
 # Reads a loom table under the caller-shaped caps, so a missing grant or a cap
 # above the reader profile's fails the probe as it would fail the reads.
@@ -1903,14 +1905,18 @@ class CHClient:
         from server.core import retention_stamps, rmt_carry
 
         # Every row of a table under namespace retention leaves with its target's stamps.
-        await retention_stamps.stamp_rows(self, table, rows)
-        if not rmt_carry.carries(table):
-            await self._insert_batch(table, rows, settings, required)
-        else:
-            async with rmt_carry.writing():
-                # A version row keeps the columns a newer build's migration added.
-                for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
-                    await self._insert_batch(table, batch, settings, required)
+        send_by = await retention_stamps.stamp_rows(self, table, rows)
+        token = retention_stamps.send_by(send_by)
+        try:
+            if not rmt_carry.carries(table):
+                await self._insert_batch(table, rows, settings, required)
+            else:
+                async with rmt_carry.writing():
+                    # A version row keeps the columns a newer build's migration added.
+                    for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
+                        await self._insert_batch(table, batch, settings, required)
+        finally:
+            retention_stamps.reset_send_by(token)
         # Once per call, after the last batch; a stamp that fails fails the write.
         from server.core import write_stamps
 
@@ -2043,6 +2049,10 @@ class CHClient:
             send_clock = await rmt_carry.measure_send_clock(self)
 
         async def _q() -> None:
+            from server.core import retention_stamps
+
+            # No attempt starts with stamps older than a writer may keep them.
+            retention_stamps.refuse_late_send(table)
             # A carried batch is guarded by the lists it was built against: one
             # that arrives after an ALTER added a column it lacks lands nothing.
             stored = rmt_carry.fence_columns(table) if rmt_carry.carries(table) else None

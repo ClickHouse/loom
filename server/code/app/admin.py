@@ -109,7 +109,10 @@ async def _namespace_probes(org: str, ns: str) -> Probes:
     pool = await repo.calibration_pool(org, ns, model, limit=size * 5)
     probes = sample_probes(
         ns,
-        [Unit(r["path"], r["context_text"], r["doc"], r["name"]) for r in documented],
+        [
+            Unit(r["path"], r["context_text"], r["doc"], r["name"], r["doc_lines"])
+            for r in documented
+        ],
         [Unit(r["path"], r["context_text"]) for r in pool],
         size=size,
     )

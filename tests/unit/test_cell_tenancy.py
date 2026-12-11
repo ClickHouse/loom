@@ -468,6 +468,31 @@ def test_an_allowed_rate_limit_is_written_after_the_cells_check(
     assert [step for step, _ in order].count("put") == 1
 
 
+def test_an_in_flight_cap_for_another_cells_org_is_refused_and_not_stored(
+    cell_pg: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cell sets an org's in-flight cap only for an org it holds: for another cell's org
+    nothing is written and no process changes."""
+    from server.auth import authz
+    from server.core import runtime_overrides, tenant_slots
+    from server.insights.app import admin_routes
+
+    monkeypatch.setattr(authz, "check_acted_for", AsyncMock())
+    put = AsyncMock()
+    monkeypatch.setattr(runtime_overrides, "put", put)
+    monkeypatch.setattr(runtime_overrides, "load", AsyncMock(return_value={}))
+    monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
+    tenancy._elsewhere.put("placed-elsewhere", "us-1")
+    admin = _auth("ops", Role.PLATFORM_ADMIN)
+    held = admin_routes.TenantInflightSetInput(org="held", per_process=3)
+    assert asyncio.run(admin_routes.admin_tenant_inflight_set(held, admin)).ok
+    elsewhere = admin_routes.TenantInflightSetInput(org="placed-elsewhere", per_process=3)
+    with pytest.raises(errors.WrongCellError):
+        asyncio.run(admin_routes.admin_tenant_inflight_set(elsewhere, admin))
+    assert put.await_count == 1
+    assert tenant_slots._inflight_overrides == {"held": 3}
+
+
 @pytest.mark.parametrize("first", [False, True])
 def test_a_rate_limit_for_a_configured_org_not_placed_yet_is_refused_as_any_unheld_org(
     cell_pg: _PG, monkeypatch: pytest.MonkeyPatch, first: bool
@@ -527,6 +552,16 @@ _ADMIN_ROUTE_BODIES: dict[str, tuple[str, str, dict[str, Any]]] = {
         _INSIGHTS,
         "RatelimitSetInput",
         {"org": "beta", "op_class": "read", "capacity": 1, "rate": 1},
+    ),
+    "admin_tenant_quota_set": (
+        _INSIGHTS,
+        "TenantQuotaSetInput",
+        {"org": "beta", "unit": "memories", "limit": 10},
+    ),
+    "admin_tenant_inflight_set": (
+        _INSIGHTS,
+        "TenantInflightSetInput",
+        {"org": "beta", "per_process": 10},
     ),
 }
 
@@ -1238,6 +1273,11 @@ ROUTES: dict[str, str] = {
     "/oauth/device_authorization POST": "starts a device flow: no data",
     "/oauth/link POST": "links this cell's account by its ticket and cookie",
     "/oauth/revoke POST": "revokes this cell's own refresh token or JWT",
+    "/org/claim GET": "the claim form: no data",
+    "/org/claim POST": "named",
+    "/org/claim/redeem POST": "named",
+    "/org/signup/verify GET": "the confirmation page: no data",
+    "/org/signup/verify POST": "creates a new org at the router, which places it: no cell row",
     "/oauth/set-password GET": "the page: no data",
     "/oauth/set-password POST": "a set-password link of this cell's account",
     "/oauth/sso GET": "starts sign-in: no data",
@@ -1288,6 +1328,8 @@ ROUTES: dict[str, str] = {
     "/v1/admin/settings.history POST": "the cell's settings",
     "/v1/admin/settings.list POST": "the cell's settings",
     "/v1/admin/settings.set POST": "the cell's settings",
+    "/v1/admin/tenant_quota.set POST": "named",
+    "/v1/admin/tenant_inflight.set POST": "named",
     "/v1/admin/sso.adopt POST": "named",
     "/v1/admin/sso.link POST": "named",
     "/v1/admin/sso.password_link POST": "named",
@@ -1298,6 +1340,7 @@ ROUTES: dict[str, str] = {
     "/v1/assistant/chat/completions POST": "token",
     "/v1/auth/agent-signup POST": "named",
     "/v1/auth/login POST": "password sign-in: the account is this cell's",
+    "/v1/auth/org-signup POST": "mails a sign-up link for an org that does not exist yet",
     "/v1/auth/self-signup POST": "named",
     "/v1/connect/{kind}/start POST": "token",
     "/v1/connect/{kind}/callback GET": "named",
@@ -1329,6 +1372,8 @@ _CELL_CHECKS = {"ensure_held", "is_held"}
 _NO_PRINCIPAL = {
     "/hooks/knowledge/{namespace}/{source_id}/{generation} POST": "a push signed by the source's secret",
     "/oauth/agent-claim POST": "an agent claim proven by its one-time code",
+    "/org/claim POST": "an owner claim, checked against the org's row: writes nothing",
+    "/org/claim/redeem POST": "an owner claim: the account does not exist yet",
     "/v1/auth/agent-signup POST": "a sign-up: the account does not exist yet",
     "/v1/auth/self-signup POST": "a sign-up: the account does not exist yet",
     "/v1/connect/{kind}/callback GET": "the provider's redirect, bound by its state and cookie",
@@ -1659,6 +1704,7 @@ ORG_FIELDS = {
     "memory.cross_promote.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "procedure.fork.from_org": "the source row's scope through check_authorized (row_in_scope)",
     "instance.export.orgs": "a platform admin's; handle_export refuses an org is_held denies",
+    "org.update.remove_org_admin": "a subject, not an org: the field's name says what it removes",
 }
 
 
@@ -1801,7 +1847,7 @@ def test_the_gate_provisions_a_personal_namespace_only_in_a_held_org(
         "server.auth.personal_namespace.ensure_personal_namespace_cached", _provision
     )
     monkeypatch.setattr("server.code.app.member_writes.authorize_op", _nothing)
-    monkeypatch.setattr(gates, "_admitted", _nothing)
+    monkeypatch.setattr(gates, "admitted", _nothing)
     op = OPERATIONS_BY_NAME["memory.set"]
     target = gates.Target(org="acme", namespace="ns", named_namespace="ns", register_namespace="ns")
     asyncio.run(gates.authorize(op, _auth(*principal), target, transport="http"))

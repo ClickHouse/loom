@@ -15,8 +15,11 @@ import hashlib
 import random
 import re
 from bisect import bisect_left, bisect_right
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
+
+from server.code.domain.extract.chunker import CONTINUATION_PREFIXES
 
 # not a setting: a paragraph shorter than this names the unit, it does not describe it
 _MIN_QUERY_WORDS = 4
@@ -50,13 +53,15 @@ _TRAILING_PUNCTUATION = re.compile(r"[.,;:!?']+$")
 
 @dataclass(frozen=True)
 class Unit:
-    """A function chunk: its path, the text it was embedded from, its doc comment and
-    its name."""
+    """A function chunk: its path, the text it was embedded from, its doc comment, its
+    name, and the rows of that text that hold the doc."""
 
     path: str
     context_text: str
     doc_comment: str = ""
     name: str = ""
+    # the rows of `context_text` that hold the doc, as the chunk reports them
+    doc_lines: tuple[int, ...] = ()
 
 
 @dataclass
@@ -106,119 +111,48 @@ def probe_query(doc_comment: str, name: str = "") -> str:
 
 # the closing token of a block comment or docstring at the end of a line
 _CLOSER = re.compile(r"\s*(?:\*+/|\"{3}|'{3})$")
-_OPENING_LINES = ('"""', "'''", "/**", "/*")
-_CLOSING_LINES = ('"""', "'''", "*/")
-# not a setting: a chunk carries a unit's doc ahead of the declaration and in the source
-_MAX_DOC_COPIES = 2
-# what a declaration's header ends with, on the line that opens its body
-_BODY_OPENS = (":", "{")
-# where a line stops reading as code: a trailing comment, not the header itself
-_INLINE_COMMENT = ("#", "//")
 
 
-def _own_text(line: str) -> str:
-    """What a comment line says: its leader and a closer at its end taken off."""
-    return _CLOSER.sub("", _LEADER.sub("", line)).strip()
+def _doc_prose(doc_comment: str) -> list[str]:
+    """The doc's lines that say something, their leaders and closers off."""
+    return [
+        _CLOSER.sub("", _LEADER.sub("", line)).strip()
+        for line in doc_comment.strip().splitlines()
+        if _WORD.search(line)
+    ]
 
 
-def _opens(line: str) -> bool:
-    """Whether a line opens a comment block or a docstring, its indent aside."""
-    return line.strip().startswith(_OPENING_LINES)
+def without_doc(context_text: str, doc_comment: str, doc_lines: Iterable[int] = ()) -> str | None:
+    """`context_text` with its doc taken off, so a probe's positive does not contain its
+    own query, or None when the unit cannot be a probe.
 
+    A row comes off only where the chunk's own record puts the doc: the stored
+    `doc_comment`, verbatim, opening the text the chunker wrote, and the rows in
+    `doc_lines`, which the parser reported (a Python docstring inside the function). No
+    other row is read as a comment or rewritten, whatever it looks like.
 
-def _closes(line: str) -> bool:
-    """Whether a line closes a comment block or a docstring."""
-    return line.strip().endswith(_CLOSING_LINES)
-
-
-def _run_end(texts: list[str], doc: list[str], start: int) -> int:
-    """One past the line where `doc` ends when it opens at `start` in order, or -1.
-    A blank line, or a closer standing on a line of its own, may sit inside the run;
-    any other line that is not the next doc line means this is not the doc block."""
-    k = 0
-    i = start
-    while i < len(texts) and k < len(doc):
-        if texts[i] == doc[k]:
-            k += 1
-        elif texts[i]:
-            return -1
-        i += 1
-    return i if k == len(doc) else -1
-
-
-def _opens_body(text: str) -> bool:
-    """Whether a line is the head of a declaration that opens its body: it ends in `:`
-    or `{` once a trailing comment is off."""
-    for marker in _INLINE_COMMENT:
-        cut = text.find(marker)
-        if cut > 0:
-            text = text[:cut]
-    return text.rstrip().endswith(_BODY_OPENS)
-
-
-def _header_only(texts: list[str], start: int, first: int) -> bool:
-    """Whether nothing but the declaration's header stands between `start` and a block
-    opening at `first`: at least one line, and the last of them the one that opens the
-    body. A block behind a line of the body is not a docstring."""
-    said = [text for text in texts[start:first] if text]
-    return bool(said) and _opens_body(said[-1])
-
-
-def without_doc(context_text: str, doc_comment: str) -> str | None:
-    """`context_text` with its doc comment taken off, so a probe's positive does not
-    contain its own query; None when that cannot be done without touching code.
-
-    Delimiters alone do not identify the doc: a body can hold the same complete block
-    inside a returned template literal. So a block comes off only where it stands at a
-    position the chunk carries the unit's doc at: at the head of the chunk's text, ahead
-    of the declaration, or behind nothing but the declaration's own header, where the
-    declaration's docstring stands. A block anywhere else is a line of the body that
-    reads like the doc, and which of the two the text holds cannot be told from the
-    text, so the match is ambiguous and the unit is not a probe. A body left holding
-    any line of the doc is likewise not a probe: the caller draws another. Nothing is
-    ever rewritten inside a string."""
-    doc = [_own_text(line) for line in doc_comment.strip().splitlines() if _WORD.search(line)]
+    A continuation, an empty remainder, and a remainder that still reads any line of the
+    doc give None: a string in the body can repeat the doc word for word, and the text
+    cannot say which of the two is the doc. The caller draws another unit.
+    """
+    doc = _doc_prose(doc_comment)
     if not doc:
         return context_text
     head, sep, body = context_text.partition("\n---\n")
     if not sep:
         head, body = "", context_text
-    lines = body.splitlines()
-    texts = [_own_text(line) for line in lines]
-    kept: list[str] = []
-    copies = 0
-    # one past the last line of the copy already taken
-    taken = 0
-    i = 0
-    while i < len(lines):
-        end = _run_end(texts, doc, i) if texts[i] == doc[0] else -1
-        if end < 0:
-            kept.append(lines[i])
-            i += 1
-            continue
-        first, last = i, end - 1
-        if last + 1 < len(lines) and not texts[last + 1] and _closes(lines[last + 1]):
-            last += 1
-        if first and not texts[first - 1] and _opens(lines[first - 1]):
-            first -= 1
-            kept.pop()
-        # A doc block counts only where the chunk carries the unit's doc: at the head of
-        # its text, when only lines that say nothing precede it, or where the
-        # declaration's own docstring stands. Any other complete block repeats the doc
-        # inside the body, and which of the two the text holds cannot be told: refuse
-        # the match rather than take a line out of the body.
-        at_head = not any(texts[:first])
-        docstring = (
-            _opens(lines[first]) and _closes(lines[last]) and _header_only(texts, taken, first)
-        )
-        if not (at_head or docstring) or copies == _MAX_DOC_COPIES:
-            return None
-        copies += 1
-        taken = last + 1
-        i = last + 1
-    if any(line_text in line for line_text in doc for line in kept):
+    if body.startswith(CONTINUATION_PREFIXES):
+        return None
+    drop = set(doc_lines)
+    if body.startswith(doc_comment + "\n"):
+        drop.update(range(1, doc_comment.count("\n") + 2))
+    rows = body.removesuffix("\n").split("\n")
+    kept = [line for row, line in enumerate(rows, 1) if row not in drop]
+    if any(said in line for said in doc for line in kept):
         return None
     stripped = "\n".join(kept)
+    if not stripped.strip():
+        return None
     return f"{head}{sep}{stripped}" if sep else stripped
 
 
@@ -254,7 +188,9 @@ def sample_probes(namespace: str, units: list[Unit], pool: list[Unit], *, size: 
             # a unit whose doc cannot come out cleanly is not a probe: draw the next one
             while by_stratum[key] and len(picked) < size:
                 unit, query = by_stratum[key].pop()
-                if (positive := without_doc(unit.context_text, unit.doc_comment)) is not None:
+                if (
+                    positive := without_doc(unit.context_text, unit.doc_comment, unit.doc_lines)
+                ) is not None:
                     picked.append((unit, query, positive))
                     break
     probes = Probes(strata=len({stratum(unit.path) for unit, _, _ in picked}))

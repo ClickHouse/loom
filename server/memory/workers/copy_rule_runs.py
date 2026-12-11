@@ -21,6 +21,7 @@ import time
 from typing import Any
 
 from server.auth.machines import fleet_at
+from server.core import org_registry
 from server.core.ch import get_client, set_query_tag
 from server.core.datetimes import naive_utc_now
 from server.memory.app.copy_rule_unattended import run_unattended
@@ -67,8 +68,11 @@ async def _pass() -> dict[str, Any]:
         return {"idle": "rollout"}
     counts = dict.fromkeys(("runs", "ran", "waiting", "refused", "failed", "skipped", "errors"), 0)
     started = time.monotonic()
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return {"idle": "cell_gate"}
     # One row past the bound says only that more are due.
-    due = await repo.due(naive_utc_now(), MAX_RUNS + 1)
+    due = await repo.due(naive_utc_now(), MAX_RUNS + 1, refused=refused)
     reached, stopped_at = 0, ""
     for org, namespace, rule_id in due:
         pass_context.check_stop()
@@ -79,6 +83,9 @@ async def _pass() -> dict[str, Any]:
             stopped_at = "seconds"
             break
         reached += 1
+        if not org_registry.takes_work(org, refused):
+            counts["skipped"] += 1
+            continue
         try:
             run = await run_unattended(
                 {"org": org, "namespace": namespace, "rule_id": rule_id},

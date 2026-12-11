@@ -319,8 +319,8 @@ function useJoinActions(onChanged: () => void) {
     setBusy(null);
     onChanged();
   };
-  const joinAll = async (branches: CodeRepoSummary[]) => {
-    const targets = branches.filter((b) => branchState(b) === "open" || branchState(b) === "approval");
+  // `targets`: the card's joinable branches (`CodeFacet.joinable`).
+  const joinAll = async (targets: CodeRepoSummary[]) => {
     if (targets.length === 0) return;
     const asks = targets.filter((b) => branchState(b) === "approval").length;
     if (
@@ -443,7 +443,8 @@ function RepositoriesHome({
   // once here and joined onto the cards by repository.
   const tracker = useTrackerSources(org);
   const record = useRecordActions(org, tracker.refresh);
-  const cards = useMemo(() => buildCards(repos ?? [], tracker.sources), [repos, tracker.sources]);
+  const delegated = useStore((s) => !!s.whoami?.delegated);
+  const cards = useMemo(() => buildCards(repos ?? [], tracker.sources, delegated), [repos, tracker.sources, delegated]);
   // The cards filter by the text a render behind the box, so a keystroke paints the box
   // first; the memoised cards render again only when what they show changes.
   const listQuery = useDeferredValue(query).trim();
@@ -980,20 +981,22 @@ function BranchesDialog({
   }, [group]);
   if (!group) return null;
   const rows = group.branches;
+  // A delegated token's states: no join off a restricted branch (`joinsThroughCreator`).
+  const stateOf = (b: CodeRepoSummary) => branchState(b, group.delegated);
   // Read through a role held with no grant of one's own (an inheriting service account's
   // or a delegated token's creator's): ticked, and not one a leave could end.
-  const inherited = rows.filter((b) => branchState(b) === "member" && !leavable(b));
+  const inherited = rows.filter((b) => stateOf(b) === "member" && !leavable(b));
   const plan = {
-    join: rows.filter((b) => want.has(b.namespace) && (branchState(b) === "open" || branchState(b) === "approval")),
+    join: rows.filter((b) => want.has(b.namespace) && (stateOf(b) === "open" || stateOf(b) === "approval")),
     leave: rows.filter((b) => !want.has(b.namespace) && leavable(b)),
-    withdraw: rows.filter((b) => !want.has(b.namespace) && branchState(b) === "pending"),
+    withdraw: rows.filter((b) => !want.has(b.namespace) && stateOf(b) === "pending"),
   };
-  const requests = plan.join.filter((b) => branchState(b) === "approval").length;
+  const requests = plan.join.filter((b) => stateOf(b) === "approval").length;
   const changes = plan.join.length + plan.leave.length + plan.withdraw.length;
-  const selectable = rows.filter((b) => branchState(b) !== "closed" && !inherited.includes(b));
+  const selectable = rows.filter((b) => stateOf(b) !== "closed" && !inherited.includes(b));
   const setAll = (on: boolean) => setWant(new Set([...inherited, ...(on ? selectable : [])].map((b) => b.namespace)));
   const rowWord = (b: CodeRepoSummary) => {
-    const st = branchState(b);
+    const st = stateOf(b);
     const on = want.has(b.namespace);
     if (st === "member") return on ? "reading" : "will leave";
     if (st === "held") return on ? "joined, not readable" : "will leave";
@@ -1031,7 +1034,7 @@ function BranchesDialog({
       <div role="group" aria-label="Branches">
         <div className="rounded-xl border border-border divide-y divide-border">
           {rows.map((b) => {
-            const st = branchState(b);
+            const st = stateOf(b);
             const on = want.has(b.namespace);
             const changed =
               ((st === "member" || st === "pending" || st === "held") && !on) ||

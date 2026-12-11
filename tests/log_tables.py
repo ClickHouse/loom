@@ -1,4 +1,4 @@
-"""What the log-table tests share (`cell_scan.LOG_TABLES`, in
+"""What the log-table tests share (`cell_ch.LOG_TABLES`, in
 tests/unit/test_cell_scan_tables.py and tests/integration/test_cell_scan.py): the tables a
 request writes with the org it named, before any check, and the tables views fill from
 them."""

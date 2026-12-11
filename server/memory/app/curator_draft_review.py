@@ -18,10 +18,12 @@ from server.core.errors import (
 from server.core.hashing import served_content_sha256
 from server.identity.app.reviewers import NotAReviewer, reviewer_subjects
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.knowledge.domain import citation_pointer
 from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_learnings import LearningsReviewInput
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain.definitions import CURATOR_DRAFT_MIGRATION
+from server.memory.domain.grounding import CITED
 from server.tasks.domain.session_runs import PASS_AGENT
 
 # The `source_trace` of the fact an accepted draft becomes, before its candidate id.
@@ -106,11 +108,25 @@ async def require_acceptance(input: LearningsReviewInput, row: dict[str, Any]) -
         raise ValidationError("this draft cites no document, so there is nothing to accept")
 
 
+def reference(namespace: str, cited: dict[str, Any]) -> dict[str, Any]:
+    """The reference a fact keeps of the document its draft's pointer `cited` names: the
+    pointer's fields of a reference, with the candidate's `namespace` and nothing
+    missed where the pointer says neither. The pointer's `run_id` stays on the
+    candidate."""
+    kept = {field: cited.get(field) for field in ("kind", "key", "version", "sha256", "recheck")}
+    kept["namespace"] = cited.get("namespace") or namespace
+    kept["missed"] = cited.get("missed") or 0
+    if cited.get("doc_sha256"):
+        kept["doc_sha256"] = cited["doc_sha256"]
+    return kept
+
+
 def fact(org: str, namespace: str, row: dict[str, Any]) -> MemorySetInput:
     """The write that makes an accepted draft a fact: the curator's namespace-wide row
-    under the draft's key, written only where no row is, resting on the document the
-    draft cites. The row's `actor` is the reviewer: the review's token, else the single
-    user deciding from the HTTP op transport (`provenance.deciding_actor`)."""
+    under the draft's key, written only where no row is, graded `cited` with the
+    reference to the document the draft cites. The row's `actor` is the reviewer: the
+    review's token, else the single user deciding from the HTTP op transport
+    (`provenance.deciding_actor`)."""
     cited = pointer(row) or {}
     write = MemorySetInput(
         org=org,
@@ -124,8 +140,8 @@ def fact(org: str, namespace: str, row: dict[str, Any]) -> MemorySetInput:
         source_resource_id=str(cited.get("key") or ""),
         if_match_sha256="absent",
     )
-    write._grounding = "verbatim"
-    write._evidence = str(row.get("evidence") or "")
+    write._grounding = CITED
+    write._evidence = citation_pointer.wrap([reference(namespace, cited)])
     return write
 
 

@@ -363,6 +363,7 @@ back.
 | `LOOM_OAUTH_ENABLED`   | `false`          | You want one-click MCP connect (OAuth 2.1 browser sign-in instead of a pasted token).                                                                         |
 | `LOOM_OAUTH_ISSUER`    | empty            | OAuth is on: the public HTTPS base URL the discovery metadata advertises. Empty derives it per request.                                                       |
 | `LOOM_CORS_ORIGINS`    | empty (CORS off) | A browser application on another origin calls Loom directly. List exactly those origins; `*` refuses to start.                                                |
+| `LOOM_ORG_HOST_SUFFIX` | empty            | Each org gets the host `<org>.<suffix>`, acting in that org alone ([org hosts](../architecture/cells.md#org-hosts)).                                          |
 
 Sign-in through your identity provider (dashboard, `loom login` and OAuth) needs
 `LOOM_OAUTH_LOGIN_PROVIDER=oidc` and the `LOOM_OIDC_*` settings; [single sign-on](sso.md)
@@ -465,6 +466,10 @@ tables there and `vector_codec_rebuild.py` refuses to run.
   enabled for the service with a settings-profile override; `allow_suspicious_codecs` is
   enabled for Loom's user. Loom cannot change either itself. Run the query again
   afterwards: both should show `value = 1`.
+
+With `LOOM_VECTOR_CODEC_REQUIRED` on, `loom migrate` and the boot migration refuse while
+new vector tables would be created plain, so a deployment can require the coded layout
+([vector codes on a cell](clickhouse-cloud.md#vector-codes-on-a-cell)).
 
 If Loom was installed before the settings were on, or before the server ran 26.8, its
 vector tables are plain (or `entity_vectors` lacks its chain). Turning the settings on or
@@ -1137,15 +1142,16 @@ serves HTTPS only, which encrypts the hop from the proxy to Loom
 
 Carry the choices in `deploy/proxy/nginx.conf` over to your own front end:
 
-| Setting                                 | Why                                                                                           |
-| --------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `client_max_body_size 64m`              | Above `LOOM_MAX_REQUEST_BYTES` (32 MiB), so Loom's own JSON 413 answers an oversized request. |
-| `proxy_read_timeout 600s`               | A strong-tier `memory.ask` can run for minutes.                                               |
-| `proxy_buffering off`                   | Streams responses as Loom writes them.                                                        |
-| `proxy_next_upstream off`               | Never replays a POST on another upstream.                                                     |
-| `X-Forwarded-For $remote_addr`          | Replaces any client-sent chain, which this hop cannot tell from a forged one.                 |
-| `X-Forwarded-Proto` from the terminator | Keeps the client-facing scheme, so Loom hands clients `https://` URLs.                        |
-| `access_log off`                        | The request ledger (`loom.agent_events`) is the access log.                                   |
+| Setting                                    | Why                                                                                           |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `client_max_body_size 64m`                 | Above `LOOM_MAX_REQUEST_BYTES` (32 MiB), so Loom's own JSON 413 answers an oversized request. |
+| `proxy_read_timeout 600s`                  | A strong-tier `memory.ask` can run for minutes.                                               |
+| `proxy_request_buffering` on (the default) | A body reaches Loom whole, so a client that stalls mid-body holds none of Loom's body pools.  |
+| `proxy_buffering off`                      | Streams responses as Loom writes them.                                                        |
+| `proxy_next_upstream off`                  | Never replays a POST on another upstream.                                                     |
+| `X-Forwarded-For $remote_addr`             | Replaces any client-sent chain, which this hop cannot tell from a forged one.                 |
+| `X-Forwarded-Proto` from the terminator    | Keeps the client-facing scheme, so Loom hands clients `https://` URLs.                        |
+| `access_log off`                           | The request ledger (`loom.agent_events`) is the access log.                                   |
 
 ### TLS on the Loom port
 

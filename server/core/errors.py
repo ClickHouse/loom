@@ -247,7 +247,14 @@ class PreconditionFailedError(LoomServerError):
     account's `memory.copy_rule.run` answers it for a rule that is not due, with
     `next_due` (UTC): call again then; and where scheduled and requested runs are
     turned off (`copy_rule_runs_enabled`), which an operator changes. A category
-    register's refusal carries no hash: list the categories again.
+    register's refusal carries no hash: list the categories again. `org.set_retention`
+    answers it, with no hash, on a ClickHouse-only deployment (set each namespace's
+    `retention_days`), and until every table under namespace retention reads its
+    retention stamps and every live process runs the release that added it: retry once
+    the backfill and the rollout are done. On a ClickHouse-only deployment
+    `namespace.register` answers it, with no hash, for a `retention_days` or `warm_days`
+    that would render a table's TTL past the server's `max_query_size`: clear another
+    namespace's value, or have the operator raise the limit.
     `knowledge.corrections.open` answers it with `reason:
     "attempts_exhausted"` once one opener's input set has had 20 attempts: open a
     correction on another set of inputs. `knowledge.corrections.cancel` answers it with
@@ -264,7 +271,12 @@ class PreconditionFailedError(LoomServerError):
     is the sentence `knowledge.vector_search_status` answers as `refusal`.
     `skill.decide` answers it for a publish of a skill revision whose evidence is gone
     (`reason: "evidence_unavailable"`, with `positions` and `contributors`): a
-    contributor saves the revision again without those entries."""
+    contributor saves the revision again without those entries.
+    `curator.opinions_request` answers it for a prerequisite of the curator that does
+    not hold, with `gate`, `title` and `changed_by` as `curator.status` lists it under
+    `setup`: the role named changes it; and while the namespace's newest request is
+    open, with its `request_id` and `state` (`queued` or `running`): ask again once
+    `curator.status` reports it closed."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -456,11 +468,53 @@ class WrongCellError(LoomServerError):
         super().__init__(message, org=org, cell=cell)
 
 
+class QuotaExceededError(LoomServerError):
+    """409 — the write would take its org past its limit on what it holds: `unit`
+    (`memories` or `documents`), `limit`, and the org's `usage`, which counts from the
+    count taken at `measured_at` (UTC; null before the first). `adding` is what the write
+    adds. Nothing was written. Revisions of live memories and sources, deletes and erasure
+    stay open: delete what the org no longer needs, or ask a platform admin to raise the
+    org's limit (`/v1/admin/tenant_quota.set`)."""
+
+    code = "QUOTA_EXCEEDED"
+    status_code = 409
+
+    def __init__(
+        self, unit: str, limit: int, usage: int, adding: int, measured_at: str | None
+    ) -> None:
+        super().__init__(
+            f"this org holds {usage} live {unit}, and adding {adding} would pass its limit "
+            f"of {limit}: delete some, or ask a platform admin to raise the limit",
+            unit=unit,
+            limit=limit,
+            usage=usage,
+            adding=adding,
+            measured_at=measured_at,
+        )
+
+
+class RepoQuotaError(LoomServerError):
+    """409 — the org holds as many repository indexes as its limit (`limit`): an
+    org's own limit set through `/v1/admin/tenant_quota.set`, else
+    `code_self_service_max_repos`. Nothing was added; remove one (`code.repo.remove`) or ask
+    a platform admin to raise the limit."""
+
+    code = "REPO_QUOTA"
+    status_code = 409
+
+    def __init__(self, limit: int) -> None:
+        super().__init__(
+            f"this org already holds {limit} repository indexes; remove one or ask a "
+            "platform admin to raise the limit",
+            limit=limit,
+        )
+
+
 class OrgSuspendedError(LoomServerError):
     """403 — the org a call acts in is not active in this cell's org registry: suspended,
     or in a state this build does not know (docs/architecture/cells.md, "The org
     registry"). The call wrote nothing; a platform admin can make the org active again.
-    Background work already queued for the org runs, except a crawl source's sync."""
+    Worker passes leave the org's queued work in place until it is active again."""
 
     code = "ORG_SUSPENDED"
     status_code = 403
@@ -489,10 +543,11 @@ class OrgNotFoundError(LoomServerError):
 
 
 class OrgExistsError(LoomServerError):
-    """409 — `org.create` names an org the router's org directory holds from another create
-    request, an org placed before the directory registered it, or another spelling of a
-    placed org's name (docs/architecture/cells.md, "The org directory"). Nothing was
-    written; `org.get` reads the org, or create it under another name."""
+    """409 — `org.create` names an org the org directory holds from another create request,
+    an org placed before the directory registered it, or another spelling of a placed org's
+    name; with no router, a sign-up names an org already in use (docs/architecture/cells.md,
+    "The org directory"). Nothing was written; `org.get` reads the org, or create it under
+    another name."""
 
     code = "ORG_EXISTS"
     status_code = 409
@@ -502,15 +557,21 @@ class OrgExistsError(LoomServerError):
 
 
 class CellFullError(LoomServerError):
-    """409 — `org.create` found the cell it places new orgs on closed, not attached, or at
-    its placement limit (`loom cell limit`). Nothing was written; an operator raises the
-    limit or opens the cell."""
+    """409 — `org.create` found every cell it may place the new org on closed, not attached,
+    or at its placement limit (`loom cell limit`); the message names each cell and why.
+    Nothing was written; an operator raises a limit, opens a cell or attaches one."""
 
     code = "CELL_FULL"
     status_code = 409
 
-    def __init__(self, message: str, cell: str) -> None:
-        super().__init__(message, cell=cell)
+
+class OwnerClaimSpentError(LoomServerError):
+    """409 — an org's owner claim was redeemed, expired or reissued before this redeem spent
+    it (docs/architecture/cells.md, "Owner claims"). Nothing was written; a platform admin
+    reissues the claim with `org.update`."""
+
+    code = "OWNER_CLAIM_SPENT"
+    status_code = 409
 
 
 class DirectoryReconcilingError(LoomServerError):
@@ -527,9 +588,10 @@ class DirectoryReconcilingError(LoomServerError):
 
 
 class OrgRegistryUnavailableError(LoomServerError):
-    """503 — the org ops need the router's org directory, which only the first cell of a
-    router serves (`LOOM_CELL` set, under the Postgres authority). Here an org is the
-    claim its tokens carry. Not retried: only the deployment's configuration changes it."""
+    """503 — the org ops need the router's org directory, which the first cell of a router
+    serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its
+    `remove_org_admin`. Here an org is the claim its tokens carry. Not retried: only the
+    deployment's configuration changes it."""
 
     code = "ORG_REGISTRY_UNAVAILABLE"
     status_code = 503
@@ -677,7 +739,9 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30) or while another open of the same inputs by the same opener holds
     their claim, and a checkpoint, a close or a cancel of a correction likewise; a service
     account's `memory.copy_rule.run` while a live replica lacks the copy rule run table
-    (`retry_after_s` 30), or while another run of the rule is writing. Safe to resend on an
+    (`retry_after_s` 30), or while another run of the rule is writing; a retention
+    lengthening (`namespace.register`, `org.set_retention`) a table's full hold list cannot
+    take, until its next hold restamp. Safe to resend on an
     idempotent op, or when it came before the handler ran; `retry_after_s` is the wait."""
 
     code = "OVERLOADED"
@@ -1015,6 +1079,9 @@ CLASS_BY_CODE: dict[str, tuple[ErrorCategory, bool]] = {
     "ANALYSIS_UNAVAILABLE": ("configuration", False),
     "ORG_REGISTRY_UNAVAILABLE": ("configuration", False),
     "CELL_FULL": ("configuration", False),
+    # The org holds its limit: a delete or a raised limit ends it, not a resend.
+    "QUOTA_EXCEEDED": ("capacity", False),
+    "REPO_QUOTA": ("capacity", False),
     "ASSISTANT_UNAVAILABLE": ("configuration", False),
     "ASSISTANT_UPSTREAM_FAILED": ("dependency", True),
     "GATEWAY_REQUIRED": ("configuration", False),

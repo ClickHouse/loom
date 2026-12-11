@@ -357,7 +357,6 @@ def _held(
             creator=creator,
             own=authz.grant_role(own),
             restricted=restricted,
-            code=False,
         )
     elif own:
         return own
@@ -928,7 +927,7 @@ async def _authority(org: str, name: str, need: Need) -> Any:
             for a, ns in zip(admitted, sorted(src.namespaces), strict=True)
         ]
         noted = _decides(need, wielded)
-        raise AuthInsufficientError(authz.unwielded_note(refusal, noted))
+        raise AuthInsufficientError(authz.unwielded_note(refusal, noted, auth))
     return src
 
 

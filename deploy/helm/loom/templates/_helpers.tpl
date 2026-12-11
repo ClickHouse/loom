@@ -111,6 +111,12 @@ A JSON array: `include "loom.guardedNames" . | fromJsonArray`. */}}
 ["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_JWT_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
 {{- end -}}
 
+{{- /* "true" when cache.cloneMirrors is false. A release upgraded with --reuse-values
+from a chart without the value has none, and clones as before. */}}
+{{- define "loom.webClonesNoMirror" -}}
+{{- if and (hasKey .Values.cache "cloneMirrors") (not .Values.cache.cloneMirrors) }}true{{ end }}
+{{- end }}
+
 {{- /* The compiler-tier switches, as env names: the chart sets them "false" on the web
 pods that can lead the workers (loom.container). Mirrors COMPILER_TIER_SWITCHES in
 server/observability/problems.py; scripts/gates/helm_compiler_tiers.py fails when the
@@ -206,6 +212,25 @@ and an extraEnv entry, appended after the chart's own, would win over them. */}}
 {{- if has (printf "LOOM_%s" (upper $k)) $shape }}{{ fail (printf "set %s through %s, not settingsFile, while postgres.connectionBudget is set" $k $through) }}{{ end }}
 {{- end }}
 {{- end }}
+{{- /* cache.cloneMirrors false renders the mirror switches on the web pods only
+(loom.container). env, secrets.extra, settingsFile and extraEnv all reach the workers pods
+too, and an extraEnv entry, appended last, would also win over the web pods' entries. */}}
+{{- if include "loom.webClonesNoMirror" . }}
+{{- if not .Values.workers.enabled }}
+{{- fail "cache.cloneMirrors false needs workers.enabled: without workers pods no pod clones the git mirrors" }}
+{{- end }}
+{{- $mirrorNames := list "LOOM_CODE_MIRROR_WARMUP" "LOOM_CODE_HISTORY_CLONE_ON_READ" }}
+{{- range $mirrorNames }}
+{{- if hasKey $.Values.env . }}{{ fail (printf "set %s through cache.cloneMirrors, not env" .) }}{{ end }}
+{{- if hasKey $.Values.secrets.extra . }}{{ fail (printf "set %s through cache.cloneMirrors, not secrets.extra" .) }}{{ end }}
+{{- end }}
+{{- range .Values.extraEnv }}
+{{- if has .name $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not extraEnv" .name) }}{{ end }}
+{{- end }}
+{{- range $k, $_ := .Values.settingsFile | default dict }}
+{{- if has (printf "LOOM_%s" (upper $k)) $mirrorNames }}{{ fail (printf "set %s through cache.cloneMirrors, not settingsFile" $k) }}{{ end }}
+{{- end }}
+{{- end }}
 {{- /* The names the tls block renders (loom.tlsEnv), with the mount and the HTTPS probes
 they need: set anywhere else, the probes would still use HTTP. */}}
 {{- $_ := include "loom.tls" . }}
@@ -233,6 +258,21 @@ LOOM_OAUTH_ISSUER: {{ .Values.publicBaseUrl | quote }}
 {{- fail "ingress.enabled needs trustedProxies: the ingress controller's or balancer's source range, or every client shares one sign-in limit" }}
 {{- end }}
 LOOM_TRUSTED_PROXIES: {{ .Values.trustedProxies | quote }}
+{{- with dig "suffix" "" (.Values.orgHost | default dict) }}
+{{- /* Set anywhere else too, the later value would win over the ingress's wildcard rule. */}}
+{{- $name := "LOOM_ORG_HOST_SUFFIX" }}
+{{- $elsewhere := or (hasKey $.Values.env $name) (hasKey $.Values.secrets.extra $name) }}
+{{- range $.Values.extraEnv }}
+{{- if eq .name $name }}{{ $elsewhere = true }}{{ end }}
+{{- end }}
+{{- range $k, $_ := $.Values.settingsFile | default dict }}
+{{- if eq (printf "LOOM_%s" (upper $k)) $name }}{{ $elsewhere = true }}{{ end }}
+{{- end }}
+{{- if $elsewhere }}
+{{- fail "set LOOM_ORG_HOST_SUFFIX through orgHost.suffix alone" }}
+{{- end }}
+LOOM_ORG_HOST_SUFFIX: {{ . | quote }}
+{{- end }}
 LOOM_CH_HOST: {{ include "loom.chHost" . | quote }}
 LOOM_CH_PORT: {{ ternary 8123 .Values.clickhouse.port $dev | quote }}
 LOOM_CH_SECURE: {{ ternary false .Values.clickhouse.secure $dev | quote }}
@@ -655,12 +695,38 @@ loom.yaml: |
 {{- .Values.settingsFile | toJson | sha256sum -}}
 {{- end }}
 
-{{/* The pod's volumes. A web pod takes its cache from `cache`; a workers pod gets none
-here, as its StatefulSet's claim template supplies `cache`. */}}
+{{/* A claim's name in its string form, "" when none is set. Helm gives
+`--set cache.existingClaim=0` an int, and `not` on that reads 0 as absent, so a name
+Kubernetes accepts is refused as missing. Read the string form instead. */}}
+{{- define "loom.claimName" -}}
+{{- if kindIs "invalid" . -}}
+{{- else -}}
+{{- toString . | trim -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The role's cache: the web Deployment's `cache`, or the workers' own — a claim per pod
+from `workers.claim` unless `workers.claim.existingClaim` names a claim they mount. */}}
+{{- define "loom.cacheFor" -}}
+{{- if .workers -}}
+{{- $claim := include "loom.claimName" .root.Values.workers.claim.existingClaim -}}
+{{- if $claim -}}
+{{- dict "volume" "existingClaim" "existingClaim" $claim | toYaml -}}
+{{- else -}}
+{{- dict "volume" "claimTemplate" | toYaml -}}
+{{- end -}}
+{{- else -}}
+{{- .root.Values.cache | toYaml -}}
+{{- end -}}
+{{- end }}
+
+{{/* The pod's volumes. A web pod takes its cache from `cache`. A workers pod's cache is
+its StatefulSet's claim template, so it gets no volume here, unless it mounts a claim of
+its own (`workers.claim.existingClaim`). */}}
 {{- define "loom.volumes" -}}
 {{- $workers := .workers -}}
+{{- $cache := fromYaml (include "loom.cacheFor" (dict "root" .root "workers" $workers)) -}}
 {{- with .root -}}
-{{- $cache := .Values.cache -}}
 - name: tmp
   emptyDir:
     sizeLimit: {{ .Values.tmpSizeLimit }}
@@ -668,7 +734,9 @@ here, as its StatefulSet's claim template supplies `cache`. */}}
   emptyDir:
     medium: Memory
     sizeLimit: 64Mi
-{{- if not $workers }}
+{{- if and $workers (eq $cache.volume "claimTemplate") }}
+{{- /* The StatefulSet's claim template supplies the workers' cache volume. */}}
+{{- else }}
 {{- if eq $cache.volume "ephemeral" }}
 - name: cache
   ephemeral:
@@ -692,8 +760,49 @@ here, as its StatefulSet's claim template supplies `cache`. */}}
 - name: cache
   emptyDir:
     sizeLimit: {{ $cache.sizeLimit }}
+{{- else if eq $cache.volume "existingClaim" }}
+{{- $claim := include "loom.claimName" $cache.existingClaim }}
+{{- if not $claim }}
+{{- fail "cache.volume existingClaim needs cache.existingClaim (the PersistentVolumeClaim's name)" }}
+{{- end }}
+{{- /* A ReadWriteOnce claim is held by one pod: one workload, one replica. */}}
+{{- $role := "server" }}
+{{- $replicas := int .Values.replicaCount }}
+{{- $knob := "replicaCount" }}
+{{- if $workers }}
+{{- $role = "workers" }}
+{{- $replicas = int .Values.workers.replicaCount }}
+{{- $knob = "workers.replicaCount" }}
+{{- end }}
+{{- if and (not $workers) .Values.autoscaling.enabled }}
+{{- /* No HPA targets the workers pods. The server's HPA owns its count and
+       each revision records the live replica count (at least minReplicas), so
+       neither bound caps the pods that mount the claim. */}}
+{{- fail "cache.volume existingClaim: autoscaling must stay off with an existing claim (docs/operations/kubernetes.md); set autoscaling.enabled false and replicaCount 1, or give each pod its own volume with cache.volume ephemeral" }}
+{{- end }}
+{{- if gt $replicas 1 }}
+{{- fail (printf "cache.volume existingClaim: a ReadWriteOnce claim is held by one pod, but the %s workload can run %d (%s); run one replica, or give each pod its own volume with cache.volume ephemeral" $role $replicas $knob) }}
+{{- end }}
+{{- /* Both mounts read the name through `loom.claimName`, which trims it, so compare that
+       form on both sides: the raw values can differ by surrounding whitespace while each
+       role renders the one trimmed name, and a comparison of the raw values would let that
+       pass and mount one ReadWriteOnce claim on both roles. As strings: Helm's eq refuses to
+       compare an int against a string, so `--set cache.existingClaim=123` beside
+       `--set-string workers.claim.existingClaim=123` would fail the render instead of
+       naming the two claims. */}}
+{{- $serverClaim := include "loom.claimName" .Values.cache.existingClaim }}
+{{- $workersClaim := "" }}
+{{- if $workers }}
+{{- $workersClaim = include "loom.claimName" .Values.workers.claim.existingClaim }}
+{{- end }}
+{{- if and (eq .Values.cache.volume "existingClaim") $workersClaim $serverClaim (eq $serverClaim $workersClaim) }}
+{{- fail (printf "cache.existingClaim %s: the server and the workers would mount the same claim; set workers.claim.existingClaim to a second claim, or drop it so each workers pod gets a claim of its own" $serverClaim) }}
+{{- end }}
+- name: cache
+  persistentVolumeClaim:
+    claimName: {{ $claim | quote }}
 {{- else }}
-{{- fail "cache.volume must be emptyDir or ephemeral" }}
+{{- fail "cache.volume must be emptyDir, ephemeral or existingClaim" }}
 {{- end }}
 {{- end }}
 - name: settings-file
@@ -832,6 +941,13 @@ for the workers. */}}
       value: "false"
     {{- end }}
     {{- end }}
+    {{- end }}
+    {{- if and $serves (include "loom.webClonesNoMirror" $) }}
+    # The workers pods clone the git mirrors; a web pod clones none.
+    - name: LOOM_CODE_MIRROR_WARMUP
+      value: "false"
+    - name: LOOM_CODE_HISTORY_CLONE_ON_READ
+      value: "false"
     {{- end }}
     {{- if not (hasKey $.Values.env "LOOM_CODE_SCIP_CLANG_JOBS") }}
     # A web pod that leads the workers runs one scip-clang job inside its limits.

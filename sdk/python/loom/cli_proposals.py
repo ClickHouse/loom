@@ -3,6 +3,7 @@ reject proposals by the hash of the text that was read.
 
   loom proposals list --namespace team
   loom proposals list --namespace team --key deploy_window --order oldest --json
+  loom proposals list --namespace team --all
   loom proposals show deploy_window --namespace team
   loom proposals accept deploy_window --namespace team --sha256 <content_sha256> --apply
   loom proposals reject deploy_window --namespace team --sha256 <content_sha256> \\
@@ -17,6 +18,15 @@ page's check did not read), the state of the checks of the regression suite that
 its key (`-` when the answer lists none), `unavailable` when the source its writer stated
 cannot be read (`-` otherwise) and its content hash. The listing serves no hash for a row
 marked `high`, so that row's line ends without one.
+
+`list` reads one page, of `--limit N` proposals. When the queue goes on, the listing ends
+with a line that names the cursor of the next page: `--cursor VALUE` lists that page, with
+the same `--key` and `--order`. `--all` reads page after page until the queue ends and
+prints one listing; `--limit N` is then the size of a page, 500 without it, and `--cursor`
+the page it starts from. `--all --json` prints each page's answer on one line as it
+arrives. A server a release behind ignores a cursor and answers its first page again:
+the command prints nothing of that answer, says on standard error after how many
+proposals the list is cut, and exits 1.
 
 `show` prints each pending proposal under one key whole, as `memory.get_by_id` reads it,
 with the `content_sha256` the server answers for that read. An acceptance sends that
@@ -54,8 +64,9 @@ and an acceptance from anyone but a signed-in person other than the proposer.
 
 Exit 0 when every key named was decided, when a run without `--apply` printed its keys,
 and when a listing ends, also an empty one. Exit 1 when a key stays undecided, when no
-pending proposal holds the key `show` names, and when the server refuses the call. Exit
-2 when a key has no hash or the batch file cannot be read as such lines.
+pending proposal holds the key `show` names, when a server ignored the cursor `list`
+sent, and when the server refuses the call. Exit 2 when a key has no hash or the batch
+file cannot be read as such lines.
 """
 
 from __future__ import annotations
@@ -111,8 +122,17 @@ def add_parser(sub: Any) -> None:
         help="which end of the queue is listed first (default: newest)",
     )
     listing.add_argument(
-        "--limit", type=int, metavar="N", help="list at most N (default: the operation's)"
+        "--limit",
+        type=int,
+        metavar="N",
+        help="list at most N, with --all N a page (default: the operation's, with --all 500)",
     )
+    listing.add_argument(
+        "--cursor",
+        metavar="VALUE",
+        help="list the page after the one whose listing named this cursor",
+    )
+    listing.add_argument("--all", action="store_true", help="list every page, until the queue ends")
     listing.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(listing)
     show = action("show", "one key's pending proposals whole, with the hash to accept by")
@@ -292,13 +312,15 @@ def _evidence(row: Mapping[str, Any], namespace: object) -> list[str]:
     ]
 
 
-def render_list(answer: Mapping[str, Any]) -> str:
-    """The listing as lines: key, proposer, age, graded runs, the server's advice, the
+def _listed(answer: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The proposals of one answer."""
+    return [r for r in answer.get("proposals") or [] if isinstance(r, Mapping)]
+
+
+def _row_lines(rows: list[Mapping[str, Any]]) -> list[str]:
+    """One line per proposal: key, proposer, age, graded runs, the server's advice, the
     citations by verdict, the state of the suite's checks, whether the stated source
-    cannot be read and the listed hash, then how many are pending."""
-    rows = [r for r in answer.get("proposals") or [] if isinstance(r, Mapping)]
-    if not rows:
-        return "No pending proposals."
+    cannot be read and the listed hash."""
     cells = [
         (
             _line(r.get("memory_key")),
@@ -314,13 +336,27 @@ def render_list(answer: Mapping[str, Any]) -> str:
         for r in rows
     ]
     widths = [max(len(row[column]) for row in cells) for column in range(9)]
-    lines = [
+    return [
         "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
         for row in cells
     ]
+
+
+def render_list(answer: Mapping[str, Any]) -> str:
+    """The listing of one answer: a line per proposal, how many are pending, and when
+    the answer carries a cursor the line that names it."""
+    rows = _listed(answer)
+    cursor = answer.get("next_cursor") or ""
+    more = (
+        [f"More: --cursor {_line(cursor)} lists the next page, --all lists every page."]
+        if cursor
+        else []
+    )
+    if not rows:
+        return "\n".join(["No pending proposals.", *more])
     total = answer.get("total", 0)
     count = f"{total}" if len(rows) == total else f"{len(rows)} of {total}"
-    return "\n".join([*lines, f"{count} pending"])
+    return "\n".join([*_row_lines(rows), f"{count} pending", *more])
 
 
 def render_show(row: Mapping[str, Any], read: Mapping[str, Any]) -> str:
@@ -357,13 +393,46 @@ def render_decided(
     return "\n".join(lines)
 
 
-async def _list(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
-    fields = {"memory_keys": args.key, "order": args.order, "limit": args.limit}
+# The page `--all` asks for without `--limit`: the operation's largest. Each page costs
+# one read of the queue up to the server's scan cap, so fewer pages cost less.
+_ALL_PAGE = 500
+
+
+async def _list(args: argparse.Namespace, base_url: str | None) -> int:
+    """`list`: one page, or with `--all` every page until an answer carries no cursor.
+    An answer that names the cursor sent in `ignored_args` came from a server that read
+    its first page again: nothing of it is printed and the list is cut there."""
+    limit = _ALL_PAGE if args.all and args.limit is None else args.limit
+    fields = {"memory_keys": args.key, "order": args.order, "limit": limit, "cursor": args.cursor}
+    body = {name: value for name, value in fields.items() if value is not None}
+    rows: list[Mapping[str, Any]] = []
+    cut = False
     async with _session(args, base_url) as agent:
-        answer: dict[str, Any] = await agent.call(
-            LIST_OP, {name: value for name, value in fields.items() if value is not None}
+        while True:
+            answer: dict[str, Any] = await agent.call(LIST_OP, body)
+            cut = "cursor" in body and "cursor" in (answer.get("ignored_args") or ())
+            if cut:
+                break
+            rows += _listed(answer)
+            if args.all and args.json:
+                print(json.dumps(answer, separators=(",", ":"), default=str))
+            if not args.all or not answer.get("next_cursor"):
+                break
+            body["cursor"] = answer["next_cursor"]
+    if cut:
+        if rows and not args.json:
+            print("\n".join(_row_lines(rows)))
+        print(
+            "loom proposals list: a server a release behind ignored the cursor; "
+            f"the list is cut after {len(rows)} proposals",
+            file=sys.stderr,
         )
-        return answer
+        return 1
+    if not args.all:
+        print(json.dumps(answer, indent=2, default=str) if args.json else render_list(answer))
+    elif not args.json:
+        print(render_list({"proposals": rows, "total": len(rows)}))
+    return 0
 
 
 async def _show(args: argparse.Namespace, base_url: str | None) -> int:
@@ -463,9 +532,7 @@ def _decide(args: argparse.Namespace, base_url: str | None) -> int:
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom proposals <action>`; a request that fails raises, as every command's does."""
     if args.action == "list":
-        answer = asyncio.run(_list(args, base_url))
-        print(json.dumps(answer, indent=2, default=str) if args.json else render_list(answer))
-        return 0
+        return asyncio.run(_list(args, base_url))
     if args.action == "show":
         return asyncio.run(_show(args, base_url))
     return _decide(args, base_url)

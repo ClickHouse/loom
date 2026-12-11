@@ -30,9 +30,11 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Collection
 from datetime import timedelta
 from typing import Any, NamedTuple
 
+from server.core import org_registry
 from server.core.ch import sequential_reads
 from server.core.ch_names import split_table
 from server.core.datetimes import UNIX_EPOCH
@@ -297,12 +299,13 @@ async def claim_batch(
     ch: Any | None = None,
     org_filter: str | None = None,
     namespace_filter: str | None = None,
-    exclude_orgs: frozenset[str] = frozenset(),
+    exclude_orgs: Collection[str],
 ) -> list[dict[str, Any]]:
     """The oldest claimable rows (pending, lease-expired running, or held past
     their hold, each past its `lease_until`), rewritten `running` with a fresh
     lease. Returns the claimed rows (post-rewrite projection). `exclude_orgs`
-    (orgs whose model calls are switched off) leaves their rows unclaimed, and so
+    (orgs whose model calls are switched off, and those `org_registry.work_refused`
+    lists) leaves their rows unclaimed, and so
     does a request held now its enqueuer's other requests in that namespace and
     for that user: the batch is other work, never rows that would only be held
     again.
@@ -326,9 +329,7 @@ async def claim_batch(
     if namespace_filter is not None:
         scope += " AND namespace = {ns_f:String}"
         params["ns_f"] = namespace_filter
-    if exclude_orgs:
-        scope += " AND org NOT IN {xo:Array(String)}"
-        params["xo"] = sorted(exclude_orgs)
+    scope += org_registry.ch_refused_sql("org", sorted(exclude_orgs), params, "xo")
     cols = ", ".join(COLUMNS)
     rows = await ch.query_all(
         f"""
@@ -421,10 +422,10 @@ async def mark_unreachable(row: dict[str, Any], *, error: str, ch: Any | None = 
 async def mark_held(
     row: dict[str, Any], *, reason: str, seconds: float, ch: Any | None = None
 ) -> None:
-    """The replay's model call was held (its org switched off, its identity refused,
-    asked to wait or unread): `held` with the reason, no attempt spent, claimable
-    once the hold ends; meanwhile no other request of its enqueuer, namespace and
-    user is claimed (`claim_batch`)."""
+    """The replay's model call was held (its org switched off or at its memories limit,
+    its identity refused, asked to wait or unread): `held` with the reason, no attempt
+    spent, claimable once the hold ends; meanwhile no other request of its enqueuer,
+    namespace and user is claimed (`claim_batch`)."""
     from server.core.ch import get_client
 
     ch = ch or get_client()

@@ -128,7 +128,7 @@ class CodeRepoSummary(ProjectedRow):
     # already reveal: `token_scope` (restricted; the caller holds a live grant but this
     # token does not name the namespace — re-sign-in with a token that does),
     # `not_member` (no grant; join or request), `closed` (otherwise). Empty on a
-    # readable row.
+    # readable row, and where a grant read of the listing failed.
     unreadable_reason: str = ""
     # The namespace the repository's documents live in (its trunk branch's); the same on
     # every branch row of the repository.
@@ -394,8 +394,8 @@ class CodeRepoAddOutput(BaseModel):
     classification: str
     # queued at creation; the worker moves it (see CodeRepoSummary.stage)
     index_stage: str = ""
-    # `admin` when the caller became the index's first maintainer; '' for a caller with no
-    # subject.
+    # `admin` when the caller became the index's first maintainer (a delegated token: the
+    # account that created it did); '' for a caller with no subject.
     my_role: str = "admin"
     # The branch head SHA the remote answered with at add time.
     remote_head: str = ""

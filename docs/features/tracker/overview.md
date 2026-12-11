@@ -311,9 +311,10 @@ page, while `LOOM_TRACKER_SELF_SERVICE_ENABLED` is on (default) and the org hold
 than `LOOM_TRACKER_SELF_SERVICE_MAX_SOURCES` (10). The flow shows the contract first, then
 the connection (or a proposed mapping from `tracker.source.inspect`), then a
 `dry_run: true` check that returns a `CREATE OR REPLACE VIEW` draft per failing table.
-_Add_ stays disabled until the checked form is the one it sends. The registrant becomes
-the first admin. The steps as ops, the read-only user's SQL and the operator's form are in
-[adding a tracker source](record-contract.md#adding-a-tracker-source).
+_Add_ stays disabled until the checked form is the one it sends. The registrant (through a
+[delegated token](../../guides/tokens-and-grants.md#delegated-tokens), the account that
+created it) becomes the first admin. The steps as ops, the read-only user's SQL and the
+operator's form are in [adding a tracker source](record-contract.md#adding-a-tracker-source).
 
 ## Settings that change it
 

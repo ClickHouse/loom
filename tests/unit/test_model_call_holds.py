@@ -214,7 +214,7 @@ class _Identities:
         live = [
             r
             for r in self.rows
-            if r["org"] not in set(params["off"])
+            if r["org"] not in set(params.get("off", []))
             and (r["org"], r["namespace"], r["user_id"]) not in held
         ]
         return sorted(live, key=lambda r: -r["n"])[: params["lim"]]
@@ -319,6 +319,7 @@ def test_code_recovery_holds_only_the_group_it_cannot_name(by_org) -> None:
             text_of=lambda r: r["text"],
             max_attempts=5,
             result=result,
+            refused=[],
         )
     )
     assert embedded == 1 and result.failed == 0 and result.switched_off == 1

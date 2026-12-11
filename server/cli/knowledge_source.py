@@ -7,7 +7,10 @@ prints when its turn starts. `assign` names the worker subject that syncs a sour
 takes no credential. `remove` retires a source of any kind and sends nothing unless the
 name is typed again. A pause, a resume, a refresh and a removal of a worker source say
 what becomes of its stored copies (`_copies_sentence`). The `worker-*` commands call the
-source worker setup ops; a selection and a preview's answer are read from JSON files."""
+source worker setup ops: a selection is given as `--resource` flags or a JSON file, and
+`worker-preview --save` writes the answer `worker-register --preview-file` reads. `live`
+reads one resource of a worker source and stores nothing. Those ops answer only a call
+that declares session protection (`server.cli._client.declares`)."""
 
 from __future__ import annotations
 
@@ -16,12 +19,15 @@ import json
 import shlex
 import sys
 from collections.abc import Callable
+from datetime import UTC, datetime
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
 from server.cli._client import (
     DEFAULT_BASE_URL,
+    UNDECLARED_HINT,
+    declares,
     default_base_url,
     detail_line,
     jwt_claims,
@@ -29,6 +35,7 @@ from server.cli._client import (
     refused_for_agent,
     resolve_token,
 )
+from server.cli._paths import create_private
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
 _NO_MINING = "Do not mine decisions from this source's documents."
@@ -142,6 +149,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_remove.set_defaults(func=_cmd_remove)
     _register_worker_setup(ssub)
     _register_worker_links(ssub)
+    _register_live(ssub)
 
 
 def _register_update(ssub: Any) -> None:
@@ -169,10 +177,13 @@ _COLLECTION = "The collection (namespace)"
 
 
 def _worker_parser(ssub: Any, name: str, summary: str) -> argparse.ArgumentParser:
-    # The CLI declares no session protection, so each summary says the op answers it denied.
     op = "knowledge.source." + name.replace("-", "_")
-    refused = "experimental, answered denied until the CLI declares session protection"
-    text = f"{summary} ({op}; {refused})."
+    answered = "experimental; answered only to a call that declares session protection"
+    # How a call declares is a second sentence: the CLI reference prints the first.
+    text = (
+        f"{summary} ({op}; {answered}). A call declares at a terminal, or with "
+        "LOOM_SESSION_PROTECTION=v1."
+    )
     parser: argparse.ArgumentParser = ssub.add_parser(name, help=text, description=text)
     return parser
 
@@ -237,6 +248,13 @@ def _register_worker_setup(ssub: Any) -> None:
         "Check a worker source's selection through your linked account; nothing is written",
     )
     _worker_source(p_preview)
+    p_preview.add_argument(
+        "--save",
+        default=None,
+        metavar="FILE",
+        help="Write the answer to a new file only you can read, for worker-register "
+        "--preview-file, and print a summary; an existing file is never replaced",
+    )
     p_preview.set_defaults(func=_cmd_worker_preview)
     p_register = _worker_parser(
         ssub,
@@ -247,7 +265,7 @@ def _register_worker_setup(ssub: Any) -> None:
     p_register.add_argument(
         "--preview-file",
         required=True,
-        help="The file holding worker-preview's answer; - reads it from stdin",
+        help="The file worker-preview --save wrote; - reads the answer from stdin",
     )
     p_register.set_defaults(func=_cmd_worker_register)
 
@@ -273,6 +291,28 @@ def _register_worker_links(ssub: Any) -> None:
         "--reader", default=None, help="Any verified spelling of the reader; default: yourself"
     )
     p_unlink.set_defaults(func=_cmd_worker_unlink)
+    p_disconnect = _worker_parser(
+        ssub,
+        "worker-disconnect",
+        "Disconnect your own worker accounts on a profile; stored copies are kept",
+    )
+    _common(p_disconnect, _COLLECTION)
+    _profile(p_disconnect)
+    p_disconnect.set_defaults(func=_cmd_worker_disconnect)
+
+
+def _register_live(ssub: Any) -> None:
+    p_live = _worker_parser(
+        ssub,
+        "live",
+        "Read one selected resource of a worker source now, through your linked account; "
+        "nothing is stored",
+    )
+    _common(p_live, _COLLECTION)
+    p_live.add_argument("--name", required=True, help="The worker source's name")
+    p_live.add_argument("--resource", required=True, metavar="ID", help="The resource's ID")
+    p_live.add_argument("--json", action="store_true", help="Print the answer as JSON")
+    p_live.set_defaults(func=_cmd_live)
 
 
 def _common(
@@ -373,11 +413,25 @@ def _worker_source(p: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Let other members read; answers unavailable, since no operation links a team reader",
     )
-    p.add_argument(
+    selection = p.add_mutually_exclusive_group(required=True)
+    selection.add_argument(
+        "--resource",
+        action="append",
+        metavar="ID",
+        help="A resource to read, by its ID; repeatable, kept in the order given",
+    )
+    selection.add_argument(
         "--selection-file",
-        required=True,
         help='A JSON list of the resources to read, such as [{"type": "resource", "id": '
         '"..."}]; - reads it from stdin',
+    )
+    p.add_argument(
+        "--replaces",
+        default=None,
+        metavar="SOURCE_ID",
+        help="Replace the selection of your own source of this name and keep the source: "
+        "its ID, worker.source_id in `loom knowledge source list`. Every other flag must "
+        "be the source's own",
     )
 
 
@@ -420,6 +474,19 @@ def _phrase(status: int) -> str:
         return ""
 
 
+def _principal(args: argparse.Namespace) -> tuple[str, str] | None:
+    """The token and the org a command calls with, or None once it has printed why it
+    has none: an agent with no token, or a token that names no org and no `--org`."""
+    token, source = resolve_token(args.token)
+    if refused_for_agent(source):
+        return None
+    org = args.org or str(jwt_claims(token).get("org") or "")
+    if not org:
+        print("Could not infer org from the token; pass --org.", file=sys.stderr)
+        return None
+    return token, org
+
+
 def _call(
     args: argparse.Namespace,
     op: str,
@@ -430,15 +497,14 @@ def _call(
     refused: Callable[[argparse.Namespace, str, str], list[str]] | None = None,
 ) -> int:
     """Call `op` and print its answer: as JSON, or through `show` for a command that
-    words it. A refusal prints one line, or what `refused` makes of that line and the
-    refusal's code."""
-    token, source = resolve_token(args.token)
-    if refused_for_agent(source):
+    words it, with one line on stderr when the answer shown carries the server's mark of
+    private source text. A refusal prints one line, or what `refused` makes of that line
+    and the refusal's code. A `denied` or `unavailable` status of a call that declared
+    no session protection is followed by `UNDECLARED_HINT`."""
+    principal = _principal(args)
+    if principal is None:
         return 2
-    org = args.org or str(jwt_claims(token).get("org") or "")
-    if not org:
-        print("Could not infer org from the token; pass --org.", file=sys.stderr)
-        return 2
+    token, org = principal
     request = {"org": org, "namespace": args.namespace, **body}
     # Only a command with its own wait passes one; the rest keep `post_op`'s.
     if timeout is None:
@@ -461,9 +527,13 @@ def _call(
         print(json.dumps(out, indent=2, sort_keys=True))
     else:
         show(out)
-    # A worker setup op answers a refusal as a 200 carrying its `status`.
+        if out.get("mirrored") is True:
+            print("This answer holds text from a private source.", file=sys.stderr)
+    # A worker setup op and a live read answer a refusal as a 200 carrying its `status`.
     if has_status and out.get("status") != "ok":
         print(f"{op} → {out.get('status')}", file=sys.stderr)
+        if out.get("status") in ("denied", "unavailable") and not declares():
+            print(UNDECLARED_HINT, file=sys.stderr)
         return 1
     return 0
 
@@ -710,9 +780,46 @@ def _cmd_worker_unlink(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.worker_unlink", body, has_status=True)
 
 
+# What each `credential` word of a disconnect means for the person who asked.
+_DISCONNECTED = {
+    "none": "You have no account on this profile here; nothing changed.",
+    "deleted": "Disconnected. The stored token was deleted.",
+    "kept": "Disconnected. The credential stays with your operator: ask them to delete it.",
+    "pending": (
+        "Loom has stopped reading. The worker has not confirmed the deletion yet:"
+        " run the command again."
+    ),
+}
+_COPIES_KEPT = (
+    "Sources that read through this account have stopped; their stored copies are kept,"
+    " are not served, and are removed when the source is retired."
+)
+
+
+def _cmd_worker_disconnect(args: argparse.Namespace) -> int:
+    body = {"worker_id": args.worker_id, "profile_digest": args.profile_digest}
+    answered: dict[str, Any] = {}
+
+    def show(out: dict[str, Any]) -> None:
+        answered.update(out)
+        # A status other than `ok` is printed by `_call`, as for the other worker commands.
+        if out.get("status") != "ok":
+            return
+        print(_DISCONNECTED.get(str(out.get("credential")), json.dumps(out, sort_keys=True)))
+        if out.get("copies") == "kept":
+            print(_COPIES_KEPT)
+
+    code = _call(args, "knowledge.source.worker_disconnect", body, has_status=True, show=show)
+    # The worker's half is not done: a script must not read that as success.
+    return 1 if code == 0 and answered.get("credential") == "pending" else code
+
+
 def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:
     """The fields preview and register share, or None when the selection is unreadable."""
-    selection = _json_file(args.selection_file, "--selection-file", list, "not a JSON list")
+    if args.resource:
+        selection = [{"type": "resource", "id": resource} for resource in args.resource]
+    else:
+        selection = _json_file(args.selection_file, "--selection-file", list, "not a JSON list")
     if selection is None:
         return None
     return {
@@ -724,15 +831,130 @@ def _worker_source_body(args: argparse.Namespace) -> dict[str, Any] | None:
         "team_access": args.team_access,
         "selection": selection,
         **({} if args.interval_seconds is None else {"interval_seconds": args.interval_seconds}),
+        **({} if args.replaces is None else {"replaces": args.replaces}),
     }
 
 
+# What a refused replacement adds to its status line, by status.
+_REPLACEMENT_REFUSED = {
+    "denied": "Only the selection changes: the worker, profile, connection, mode, interval "
+    "and team access must be the source's own.",
+    # A server that does not know `replaces` checks the name as for a new source.
+    "name_taken": "The server that answered does not replace selections yet. Try again.",
+}
+
+
+def _replacement_lines(out: dict[str, Any]) -> list[str]:
+    """What a replacement's answer says beside its JSON: a preview's counts and whether
+    the members link again, a registration's sentence for its `copies` word, or why a
+    refused one was refused."""
+    status = out.get("status")
+    if status != "ok":
+        return [line] if (line := _REPLACEMENT_REFUSED.get(str(status))) else []
+    lines = []
+    if out.get("adds") is not None:
+        lines.append(
+            f"Adds {out.get('adds')}, removes {out.get('removes')}, keeps {out.get('keeps')}; "
+            f"{out.get('retiring')} stored copies will be removed."
+        )
+    if out.get("team_links_end"):
+        lines.append("Members who linked this source must link it again.")
+    if out.get("copies") == "retiring":
+        # The word's own sentence speaks of every copy; a replacement removes some.
+        lines.append(f"{out.get('retiring')} stored copies will be removed; the rest are kept.")
+    elif out.get("copies"):
+        lines.append(_copies_sentence(out))
+    return lines
+
+
+def _save_path(value: str) -> Path | None:
+    """Where `--save` writes, or None with the reason printed: standard output, a path
+    that exists or a directory that does not. A saved preview is never replaced: its
+    evidence expires, and a newer file under the same name would hide which preview a
+    registration used."""
+    path = Path(value)
+    if value == "-":
+        why = "names a file, not standard output"
+    elif path.exists() or path.is_symlink():
+        why = f"{value} exists and is not replaced; name a new file"
+    elif not path.parent.is_dir():
+        why = f"the directory of {value} does not exist"
+    else:
+        return path
+    print(f"--save: {why}", file=sys.stderr)
+    return None
+
+
+def _saved_summary(out: dict[str, Any], path: Path) -> list[str]:
+    """A saved preview in words. The fingerprint and the evidence stay in the file."""
+    expires = out.get("expires_at")
+    if isinstance(expires, int):
+        expires = datetime.fromtimestamp(expires, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stores = out.get("stores_copy")
+    return [
+        f"status: {out.get('status')}",
+        f"selected: {out.get('selected')}",
+        f"reader_policy: {out.get('reader_policy')}",
+        f"stores_copy: {'yes' if stores is True else 'no' if stores is False else stores}",
+        f"disclosure: {out.get('disclosure')}",
+        f"expires_at: {expires}",
+        f"saved: {path}",
+    ]
+
+
+def _call_worker_source(
+    args: argparse.Namespace,
+    op: str,
+    body: dict[str, Any],
+    timeout: float | None = None,
+    save: Path | None = None,
+) -> int:
+    """Call a preview or a registration and print its answer as JSON on stdout. With
+    `save`, an `ok` preview is written to that new file, which `worker-register
+    --preview-file` reads, and stdout gets a summary; any other status is printed and
+    nothing is written. A replacement's sentences go to stderr, after the status line of
+    a refusal."""
+    answered: dict[str, Any] = {}
+    unsaved: list[str] = []
+
+    def show(out: dict[str, Any]) -> None:
+        answered.update(out)
+        text = json.dumps(out, indent=2, sort_keys=True)
+        if save is None:
+            print(text)
+        elif out.get("status") != "ok":
+            print(f"status: {out.get('status')}")
+        else:
+            try:
+                create_private(save, text + "\n")
+            except OSError as e:
+                # A file that appeared since the check is kept as it is; a write that
+                # failed left none.
+                unsaved.append(e.strerror or "not written")
+                return
+            print("\n".join(_saved_summary(out, save)))
+
+    code = _call(args, op, body, timeout=timeout, has_status=True, show=show)
+    if unsaved:
+        print(f"--save: {save} was not written ({unsaved[0]})", file=sys.stderr)
+        code = 1
+    if args.replaces is not None:
+        for line in _replacement_lines(answered):
+            print(line, file=sys.stderr)
+    return code
+
+
 def _cmd_worker_preview(args: argparse.Namespace) -> int:
+    save = None
+    if args.save is not None:
+        save = _save_path(args.save)
+        if save is None:
+            return 2
     body = _worker_source_body(args)
     if body is None:
         return 2
     op = "knowledge.source.worker_preview"
-    return _call(args, op, body, timeout=PREVIEW_TIMEOUT_S, has_status=True)
+    return _call_worker_source(args, op, body, timeout=PREVIEW_TIMEOUT_S, save=save)
 
 
 def _cmd_worker_register(args: argparse.Namespace) -> int:
@@ -751,7 +973,27 @@ def _cmd_worker_register(args: argparse.Namespace) -> int:
         return 2
     body["fingerprint"] = preview.get("fingerprint")
     body["evidence"] = preview.get("evidence")
-    return _call(args, "knowledge.source.worker_register", body, has_status=True)
+    return _call_worker_source(args, "knowledge.source.worker_register", body)
+
+
+def _show_live(out: dict[str, Any]) -> None:
+    """A live read in words: its status, and for a document its title, its link when
+    the worker gave one, an empty line and the text."""
+    print(f"status: {out.get('status')}")
+    document = out.get("document")
+    if out.get("status") != "ok" or not isinstance(document, dict):
+        return
+    print(f"title: {document.get('title', '')}")
+    if document.get("source_link"):
+        print(f"link: {document['source_link']}")
+    print()
+    print(document.get("text", ""))
+
+
+def _cmd_live(args: argparse.Namespace) -> int:
+    body = {"name": args.name, "resource_id": args.resource}
+    show = None if args.json else _show_live
+    return _call(args, "knowledge.source.live", body, has_status=True, show=show)
 
 
 __all__ = ["register_knowledge_source_cli"]

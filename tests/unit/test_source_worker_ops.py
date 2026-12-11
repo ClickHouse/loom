@@ -1361,6 +1361,9 @@ def test_a_poll_past_the_burst_is_refused(world: _World, monkeypatch: pytest.Mon
     assert refusal.headers["Retry-After"] == str(refusal.json()["detail"]["retry_after_s"]) == "1"
     # The refused poll read nothing: the draw comes before the registry read.
     assert len(world.reads) == 20
+    # The org's bucket is drawn once per poll, by the transport's early charge; the
+    # refused one ran its handler, so it keeps its token.
+    assert limiter._org_buckets[(ORG, "source.worker.poll")].tokens == pytest.approx(179)
     # The namespace's bucket is the caller's home, and no other class was drawn.
     assert not limiter.check(HOME, "knowledge.source.worker.claim", org=ORG).allowed
     assert sum(limiter.check(HOME, "knowledge.add", org=ORG).allowed for _ in range(12)) == 10

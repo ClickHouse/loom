@@ -36,6 +36,8 @@ class MemoryAskResult:
     memory_keys: list[str] = dc_field(default_factory=list)
     # Knowledge passages shown to the synthesizer.
     knowledge_hits: int = 0
+    # The hits whose passage the block given to the model held, for the read receipts.
+    knowledge_passages: list[Any] = dc_field(default_factory=list)
     # The raw retrieved memories (MemorySearchOutput.results) so callers can
     # still inspect the sources behind the answer.
     results: list[Any] = dc_field(default_factory=list)

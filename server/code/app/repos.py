@@ -245,9 +245,10 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     source=cfg.source,
                     indexer=cfg.indexer,
                     has_maintainer=has_maintainer,
-                    unreadable_reason=_unreadable_reason(
-                        auth, cfg, restricted, state.roles.get(key, "")
-                    ),
+                    # No reason where a grant read failed: the listing may not know the caller's
+                    unreadable_reason=""
+                    if state.maintained is None
+                    else _unreadable_reason(auth, cfg, restricted, state.roles.get(key, "")),
                 )
             )
     return out
@@ -296,7 +297,6 @@ def _my_role(auth: Any, state: _DirectoryState, key: tuple[str, str], *, readabl
         creator=grant_role(role),
         own=grant_role((state.own_roles or {}).get(key)),
         restricted=is_restricted_cached(*key),
-        code=True,
     )
     return "" if held is None else held.name.lower()
 
@@ -396,6 +396,22 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         return False
 
 
+async def readable_namespaces(auth: Any, org: str) -> list[str]:
+    """The code namespaces of `org` this caller reads, sorted: the entries `code.repos`
+    lists to it as readable, each decided by the listing's own gate (`_listing_gate`) on
+    the listing's directory read, made for the org's entries alone: another org's entry
+    is in no statement. An entry it lists request-only, or hides, is not one. For a
+    refusal that tells a caller which namespace to name."""
+    from server.code.app.index.repo_registry import refresh_db_repos
+    from server.code.domain.index.repos import configured_repos, derived_once
+
+    await refresh_db_repos()
+    with derived_once():  # the gate is asked of every entry
+        entries = [cfg for cfg in configured_repos() if cfg.org == org]
+        state = await _repo_directory_state(auth, entries)
+        return sorted({c.namespace for c in entries if await _listing_gate(auth, c, state)})
+
+
 def _known_grant_kw(
     roles: dict[tuple[str, str], str], key: tuple[str, str], *, grants_read: bool
 ) -> dict[str, Any]:
@@ -410,8 +426,11 @@ def _known_grant_kw(
     return {"known_grant": grant_role(roles.get(key))}
 
 
-async def _repo_directory_state(auth: Any) -> _DirectoryState:
-    """The `_DirectoryState` of every configured code namespace, from the directory rows
+async def _repo_directory_state(
+    auth: Any, entries: Collection[Any] | None = None
+) -> _DirectoryState:
+    """The `_DirectoryState` of every configured code namespace, or of `entries` alone
+    (every statement then names those and no other), from the directory rows
     still active (a deleted namespace's row reads as none). First, together: the policies,
     the maintainers and, on a cache miss, the caller's aliases in each org the token
     reaches (a few orgs at a time), since the directory ties a person's spellings per org
@@ -431,7 +450,7 @@ async def _repo_directory_state(auth: Any) -> _DirectoryState:
     from server.code.domain.index.repos import configured_repos
     from server.core.ch import get_client
 
-    keys = [(c.org, c.namespace) for c in configured_repos()]
+    keys = [(c.org, c.namespace) for c in (configured_repos() if entries is None else entries)]
     if not keys:
         return _DirectoryState({}, {}, {}, {}, set())
     policies: _Keyed = {}

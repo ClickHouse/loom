@@ -703,6 +703,10 @@
         "curator": {
           "class": "CuratorOps",
           "methods": {
+            "opinions_request": [
+              "body",
+              "options"
+            ],
             "status": [
               "body",
               "options"
@@ -1170,6 +1174,10 @@
               "options"
             ],
             "source_worker_commit": [
+              "body",
+              "options"
+            ],
+            "source_worker_disconnect": [
               "body",
               "options"
             ],
@@ -1853,7 +1861,15 @@
               "body",
               "options"
             ],
+            "retention": [
+              "body",
+              "options"
+            ],
             "set_model_calls": [
+              "body",
+              "options"
+            ],
+            "set_retention": [
               "body",
               "options"
             ],
@@ -2938,6 +2954,12 @@
               "body"
             ],
             "sso_unlink": [
+              "body"
+            ],
+            "tenant_inflight_set": [
+              "body"
+            ],
+            "tenant_quota_set": [
               "body"
             ],
             "token_mint": [
@@ -4049,11 +4071,16 @@
           "grade",
           "offset",
           "order_by",
-          "q"
+          "q",
+          "served_key",
+          "served_kind"
         ],
         "reliance": [
           "run_id",
-          "namespaces"
+          "namespaces",
+          "request_id",
+          "include_content",
+          "keys"
         ],
         "retract_credit": [
           "run_id",
@@ -4064,9 +4091,11 @@
         "revision_runs": [
           "key",
           "kind",
+          "report_id",
           "since",
           "until",
-          "limit"
+          "limit",
+          "run_namespaces"
         ],
         "scope": [
           "begin_kwargs"

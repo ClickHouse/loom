@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.code.app.index import erasing
+from server.core import org_registry
 from server.core.errors import caller_text
 from server.llm import customer
 from server.memory.app.embedder_calibration import (
@@ -118,9 +119,14 @@ async def _run(result: CodeCalibrationResult) -> None:
     # A switched-off org's namespaces wait, and so do those being erased: a row written
     # after the purge would fail the erasure's residue check.
     off = await customer.switched_off_orgs()
+    refused = await org_registry.work_refused()
+    if refused is None:  # a shut cell gate: nothing may be taken
+        return
     for cfg in configured_repos():
         org, ns = cfg.org, cfg.namespace
         if org in off or await erasing.being_erased(org, ns):
+            continue
+        if not org_registry.takes_work(org, refused):  # a suspended org's wait
             continue
         failed_at = _failed.get((org, ns))
         if failed_at is not None and _now() - failed_at < cooldown_seconds():

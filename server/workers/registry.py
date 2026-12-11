@@ -8,6 +8,26 @@ To add a worker: implement `async def run_pass()` in the owning domain's
 `server/<domain>/workers/<name>.py`, then add a `_Worker(...)` row to
 `_WORKERS` (a pass that needs settings reads them at pass time). Each row's
 defaults are in docs/reference/workers.md, generated from this table.
+
+On a cell, a worker's work for an org that is not active (suspended, or in a state
+this build does not know) stops by two calls a pass makes:
+
+- `org_registry.work_refused()` once, before its pick reads: None takes nothing (the
+  cell gate is shut), and every pick read leaves out the orgs it lists, so a suspended
+  org's queued work waits in place and takes no slot. This check is what the org stop
+  wait rests on: a pass that checks at its start writes until its deadline, within the
+  wait (tests/unit/test_org_stop_model.py);
+- `org_registry.takes_work(org, refused)` for every item, after it is read or claimed
+  and before the first write, outward call or provider call for it. It refuses the rows
+  a deleted org left in ClickHouse, which no pick read leaves out. Most passes filter
+  the rows once, after the read (`org_registry.taken`); a pass that checks as it reaches
+  each item also stops an org suspended mid-pass sooner, which the wait does not need.
+  A refused item gets nothing from the pass: it is not failed, parked, retried, settled
+  or deleted, and no attempt is counted; what a claim statement itself wrote stands.
+
+A leg that only deletes, and a worker that deletes by age or at its writer's request,
+are not checked: a deletion leaves nothing behind. Every worker is in `ORG_PICKS` or
+`ORG_FREE_WORKERS` below (tests/unit/test_worker_org_picks.py).
 """
 
 from __future__ import annotations
@@ -251,6 +271,18 @@ _WORKERS: tuple[_Worker, ...] = (
         "retention_reconcile_interval_seconds",
     ),
     _Worker(
+        "retention_backfill",
+        "server.erasure.workers.retention_backfill",
+        "retention_reconcile_enabled",
+        "retention_reconcile_interval_seconds",
+    ),
+    _Worker(
+        "retention_restamp",
+        "server.erasure.workers.retention_restamp",
+        "retention_reconcile_enabled",
+        "retention_reconcile_interval_seconds",
+    ),
+    _Worker(
         "document_blob_gc",
         "server.knowledge.workers.blob_gc",
         "document_blob_gc_enabled",
@@ -346,6 +378,24 @@ _WORKERS: tuple[_Worker, ...] = (
     # nothing.
     _Worker("org_directory_sync", "server.identity.workers.org_directory_sync", None, 2),
     _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60),
+    # Always on: with a Postgres authority, or no org limit set, a pass runs no statement.
+    _Worker(
+        "org_usage_measure",
+        "server.identity.workers.org_usage_measure",
+        None,
+        "org_usage_measure_interval_s",
+    ),
+    # Always on: with the ClickHouse authority a pass runs no statement. A pass may run two
+    # timed-out recounts besides its budget: the headroom is the timeout's upper bound, the
+    # pass budget (PASS_BUDGET_S) and a minute for connects and locks.
+    _Worker(
+        "org_usage_recount",
+        "server.identity.workers.org_usage_recount",
+        None,
+        60,
+        max_pass_setting="org_usage_recount_timeout_s",
+        max_pass_headroom=420.0,
+    ),
     # Always on: the exports and imports a platform admin queued over the API, one a pass.
     _Worker(
         "instance_transfers",
@@ -785,3 +835,201 @@ def worker_meta() -> dict[str, dict[str, float | bool | None]]:
         }
         for row in _WORKERS
     }
+
+
+@dataclass(frozen=True)
+class OrgPicks:
+    """The dotted names of a worker's pick reads, each taking `refused` or `exclude_orgs`
+    or calling `org_registry.work_refused` itself, and of the functions that check each
+    item with `org_registry.takes_work`."""
+
+    reads: tuple[str, ...]
+    checks: tuple[str, ...]
+
+
+def _picks(reads: str | tuple[str, ...], checks: str | tuple[str, ...] = ()) -> OrgPicks:
+    """`checks` defaults to `reads`: one function that reads and checks."""
+    reads = (reads,) if isinstance(reads, str) else reads
+    checks = (checks,) if isinstance(checks, str) else checks
+    return OrgPicks(reads, checks or reads)
+
+
+# Each worker that takes no org's item, and why.
+ORG_FREE_WORKERS: dict[str, str] = {
+    "keeper_sweep": "deletes KeeperMap keys a dead process held",
+    "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
+    "recalibration": "probes the embedder for one deployment-wide row",
+    "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",
+    "erasure_reclaim": "rewrites parts without the rows an erasure already deleted",
+    "retention_reconcile": "sets table TTLs, which delete by age",
+    "retention_recalc": "recalculates the expiry parts record, so TTLs delete by age",
+    "retention_backfill": "writes each row's retention stamps, so TTLs delete by age",
+    "retention_restamp": "writes a retention change onto older rows, so TTLs delete by age",
+    "document_blob_gc": "deletes originals no live document names",
+    "namespace_gc": "erases idle bench namespaces: a deletion",
+    "pg_retention_sweep": "deletes rows past their retention, by age",
+    "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
+    "pg_payload_clear": "drops payloads ClickHouse's history holds: a deletion",
+    "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
+    "delete_version_check": "finishes deletes their writers asked for",
+    "erasure_recovery": "resumes erasures their writers asked for: a deletion",
+    "knowledge_source_retire": "finishes queued source deletions",
+    "oauth_signin_state_sweep": "deletes expired sign-in keys",
+    "org_directory_sync": "writes the org registry itself, from the router's directory",
+    "org_backfill": "registers the cell's orgs in the router's directory",
+    "org_usage_measure": "counts every org's live rows into its own table; writes no org's rows",
+    "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
+}
+
+_CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
+
+# Every other worker: the reads its pass picks items with, and its per-item checks.
+ORG_PICKS: dict[str, OrgPicks] = {
+    "embedding_worker": _picks(
+        "server.memory.store.sweeps.find_embedding_stubs",
+        "server.memory.workers.embedding.run_pass",
+    ),
+    "code_calibration": _picks("server.code.workers.calibration._run"),
+    "knowledge_ingest": _picks(
+        ("server.knowledge.store.pg_jobs.due", "server.knowledge.store.ingestions.due"),
+        "server.knowledge.workers.ingest.run_pass",
+    ),
+    "projection_repair": _picks(
+        "server.memory.app.projection_failures.scan_active_projection_failures",
+        "server.memory.workers.projection_repair.run_pass",
+    ),
+    "pg_delivery": _picks(
+        ("server.memory.store.pg_memory.claim_due", "server.memory.store.pg_memory.claim_outbox"),
+        (
+            "server.memory.app.pg_delivery.publish_claims",
+            "server.memory.app.pg_delivery.publish_audit_outbox",
+        ),
+    ),
+    "knowledge_pg_delivery": _picks(
+        "server.knowledge.store.pg_documents.claim_due",
+        "server.knowledge.app.pg_delivery.publish_due",
+    ),
+    "usage_fold": _picks(
+        (
+            "server.memory.workers.usage_fold._fold_batch",
+            "server.memory.workers.usage_fold.acted_pass",
+        )
+    ),
+    "curator": _picks("server.memory.workers.curator._tick"),
+    "namespace_reminder": _picks("server.memory.app.reminders.run"),
+    "copy_rule_runs": _picks(
+        "server.memory.store.copy_rules.due", "server.memory.workers.copy_rule_runs._pass"
+    ),
+    # A transfer's orgs are known only once its map is read: it waits as a whole.
+    "instance_transfers": _picks(
+        "server.identity.store.instance_transfers.open_transfers",
+        "server.cli.instance_jobs._wait_for_orgs",
+    ),
+    "conflict_resolver": _picks(
+        "server.memory.workers.conflict_resolver._queued",
+        "server.memory.workers.conflict_resolver._resolve_one",
+    ),
+    "graph_relink": _picks("server.memory.app.graph_relink.relink"),
+    "sensitivity_sweep": _picks("server.memory.workers.sensitivity_sweep.run_pass"),
+    "conversation_titler": _picks(
+        "server.knowledge.store.conversations.titler_candidates",
+        "server.knowledge.workers.conversation_titler.run_pass",
+    ),
+    "query_history": _picks("server.knowledge.workers.query_history.run_pass"),
+    "knowledge_gaps": _picks("server.knowledge.workers.knowledge_gaps.run_pass"),
+    "profile_consolidation": _picks(
+        "server.memory.workers.profile_consolidation.run_pass",
+        "server.memory.workers.profile_consolidation._fold",
+    ),
+    "structured_profile": _picks(
+        "server.memory.store.profile_schemas.list_active",
+        "server.memory.workers.structured_profile.run_pass",
+    ),
+    "reflection_distill": _picks(
+        "server.memory.app.session_outcomes.run_distillation",
+        (
+            "server.memory.app.session_outcomes.label_sessions",
+            "server.memory.app.session_outcomes.distil_contrasts",
+        ),
+    ),
+    "entity_extractor": _picks(
+        (
+            "server.memory.store.entities.find_unentitied_keys",
+            "server.memory.store.entities.find_unentitied_memories",
+        ),
+        "server.memory.workers.entity_extractor.run_pass",
+    ),
+    "memory_code_links": _picks(
+        (
+            "server.memory.app.code_links.link_memories",
+            "server.memory.app.code_link_recheck.recheck_all",
+        )
+    ),
+    "memory_expiry_sweep": _picks(
+        "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
+    ),
+    "observe_extract": _picks(
+        "server.memory.workers.observe_extract.find_ready_sessions",
+        "server.memory.workers.observe_extract.run_pass",
+    ),
+    "extraction_queue": _picks(
+        "server.memory.app.extraction_queue.claim_batch",
+        "server.memory.workers.extraction_queue.run_pass",
+    ),
+    "code_ingest": _picks("server.code.app.index.ingest_pass._run"),
+    "code_scip_apply": _picks("server.code.workers.scip_apply._run"),
+    "code_scip_delta": _CODE_TIER,
+    "code_scip_ts_delta": _CODE_TIER,
+    "code_scip_py_delta": _CODE_TIER,
+    "code_scip_go_delta": _CODE_TIER,
+    "code_scip_full": _CODE_TIER,
+    "code_crossref": _picks("server.code.workers.crossref.run_pass"),
+    "code_pr_history": _picks("server.code.workers.pr_history._run"),
+    "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
+    "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
+    "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "memory_vector_index": _picks(
+        ("server.memory.app.vector_index_build.select", "server.core.vectors.index.build.run_once")
+    ),
+    "knowledge_source_push": _picks("server.knowledge.workers.source_push.run_pass"),
+    "code_embed_recovery": _picks(
+        "server.code.workers.embed_recovery._run",
+        (
+            "server.code.workers.embed_recovery._run",
+            "server.code.workers.embed_recovery._embed_rows",
+            "server.code.workers.embed_recovery._republish",
+        ),
+    ),
+    "entity_communities": _picks("server.memory.app.entity_communities.run_entity_communities"),
+    "code_graph_stats": _picks("server.code.workers.graph_stats._run"),
+    "tracker_test_daily": _picks("server.tracker.workers.test_daily._run"),
+    "code_summary": _picks("server.code.workers.summary._run"),
+    "task_lease_sweep": _picks(
+        ("server.tasks.store.repo.sweep_candidates", "server.tasks.store.repo.lease_strays"),
+        ("server.tasks.app.sweep.sweep_once", "server.tasks.app.sweep.reconcile_leases"),
+    ),
+    "mcp_session_run_sweep": _picks("server.tasks.app.run._close_each"),
+    "task_webhook_deliver": _picks("server.tasks.workers.webhook_deliver.deliver_once"),
+    "memory_webhook_deliver": _picks("server.memory.workers.webhook_deliver.deliver_once"),
+    "tracker_links": _picks("server.tracker.workers.links._run"),
+    "tracker_embed": _picks("server.tracker.workers.embed._run"),
+    "code_backport_gaps": _picks("server.code.workers.backport_gaps._run"),
+    "code_coverage_notify": _picks(
+        "server.code.store.coverage_watches.pending_watches", "server.code.app.watches.notify_once"
+    ),
+    "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
+}
+
+# Every other server function or statement constant that holds SKIP LOCKED, and why it
+# is no pick: a new Postgres claim cannot go unlisted.
+NOT_PICKS: dict[str, str] = {
+    "server.core.idempotency.sweep_expired": "deletes expired keys",
+    "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
+    "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
+    "server.knowledge.store.pg_documents.sweep_settled": "deletes settled deliveries",
+    "server.knowledge.store.pg_jobs._EXPIRE": "deletes expired jobs",
+    "server.knowledge.store.pg_jobs._TAKE": "takes by key a job `pg_jobs.due` read",
+    "server.memory.store.pg_memory.clear_payloads": "drops payloads ClickHouse holds",
+    "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
+    "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
+}

@@ -27,7 +27,7 @@ from server.core.cursors import (
     sent_instant,
 )
 from server.core.datetimes import as_aware_utc, naive_utc_now
-from server.core.errors import ChecksRequiredError
+from server.core.errors import ChecksRequiredError, QuotaExceededError, caller_text
 from server.core.hashing import sha256_value_json as _content_sha256_of_stored
 from server.core.naming import named
 from server.core.past_time import bound_time, record_bound_ns
@@ -1146,6 +1146,19 @@ async def handle_memory_import_curated(
                     bytes_written=0,
                     verdict="rejected_checks_required",
                     rejection_reason=e.message,
+                )
+            )
+            rejected += 1
+            continue
+        except QuotaExceededError as e:
+            # Each later new key is refused the same way; revisions of live keys go on.
+            rows.append(
+                MemoryImportCuratedRow(
+                    memory_key=memory_key,
+                    section_heading=heading,
+                    bytes_written=0,
+                    verdict="rejected_quota",
+                    rejection_reason=caller_text(e),
                 )
             )
             rejected += 1

@@ -10,6 +10,7 @@ import math
 from datetime import datetime
 from typing import Any
 
+from server.code.domain.extract.chunker import CONTINUATION_PREFIXES
 from server.code.domain.idents import whole_literal_pattern
 from server.code.domain.index.grep_plan import GREP_FINAL_SETTINGS, any_literal_guard
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
@@ -352,7 +353,7 @@ class SearchMixin(CodeRepoBase):
     async def calibration_units(
         self, org: str, ns: str, model: str, *, limit: int
     ) -> list[dict[str, Any]]:
-        """`code.calibrate`'s documented units: the first live chunk of up to `limit` source
+        """`code.calibrate`'s documented units: the live opening chunk of up to `limit` source
         functions that have a doc comment, each with that comment and the function's name,
         in a hash order of their ids, so a rerun on an unchanged index reads the same
         rows. The chunks are read in slices of ids that each fit one HTTP form field."""
@@ -375,13 +376,22 @@ class SearchMixin(CodeRepoBase):
         rows = await query_all_sliced(
             self._ch,
             f"""
-            SELECT path, context_text, symbol_ids[1] AS symbol_id, cityHash64(chunk_id) AS draw
+            SELECT path, context_text, doc_lines,
+                   symbol_ids[1] AS symbol_id, cityHash64(chunk_id) AS draw
             {_function_chunks(model)}
               AND symbol_ids[1] IN {{ids:Array(String)}}
-            ORDER BY symbol_id, start_line
+              AND NOT arrayExists(prefix -> startsWith(content, prefix),
+                                  {{continuation_prefixes:Array(String)}})
+            ORDER BY symbol_id, start_line, chunk_id
             LIMIT 1 BY symbol_id
             """,
-            {"org": org, "ns": ns, "model": model, "ids": list(doc_of)},
+            {
+                "org": org,
+                "ns": ns,
+                "model": model,
+                "ids": list(doc_of),
+                "continuation_prefixes": list(CONTINUATION_PREFIXES),
+            },
             "ids",
         )
         rows.sort(key=lambda r: (int(r["draw"]), str(r["symbol_id"])))
@@ -391,6 +401,7 @@ class SearchMixin(CodeRepoBase):
                 "context_text": r["context_text"],
                 "doc": doc_of[str(r["symbol_id"])][0],
                 "name": doc_of[str(r["symbol_id"])][1],
+                "doc_lines": tuple(int(n) for n in (r.get("doc_lines") or ())),
             }
             for r in rows
         ]

@@ -54,6 +54,7 @@ from server.core.errors import (
     OrgExistsError,
     OrgNotFoundError,
     OrgSuspendedError,
+    OwnerClaimSpentError,
     PreconditionFailedError,
     TenancyRefusedError,
     ValidationError,
@@ -187,7 +188,7 @@ def refused_because(e: PermissionError, auth: AuthorizationClaims | None) -> str
 
     if isinstance(e, authz.ActedForRefused):
         return "the subject this token acts for is refused there"
-    return authz.unwielded_note("the token is for another org", authz.wielding_admits(auth))
+    return authz.unwielded_note("the token is for another org", authz.wielding_admits(auth), auth)
 
 
 async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None:
@@ -507,16 +508,19 @@ def _raise_router_refusal(
     """Raise the caller's error for a router refusal a resend does not change, matched by
     its code: a new org past the length limit or outside the name rule, a name the org
     directory holds, a full cell, a stale version, an org the directory has no row or
-    placement for, and a cell still reading its feed (retried after its Retry-After)."""
+    placement for, a spent owner claim, and a cell still reading its feed (retried after
+    its Retry-After)."""
     code, reason = answer.get("code"), str(answer.get("error", ""))
     if status == 400 and code in ("ORG_TOO_LONG", "VALIDATION_FAILED"):
         raise ValidationError(reason)
     if status == 409 and code == "ORG_EXISTS":
         raise OrgExistsError(reason, org)
     if status == 409 and code == "CELL_FULL":
-        raise CellFullError(reason, settings.cell)
+        raise CellFullError(reason)
     if status == 409 and code == "PRECONDITION_FAILED":
         raise PreconditionFailedError(reason, reason="version")
+    if status == 409 and code == "OWNER_CLAIM_SPENT":
+        raise OwnerClaimSpentError(reason)
     if status == 409 and code == "DIRECTORY_RECONCILING":
         raise DirectoryReconcilingError(reason, retry_after_s=_retry_after(retry_after))
     if (status, code) in ((404, "ORG_NOT_FOUND"), (409, "ORG_NOT_PLACED")):

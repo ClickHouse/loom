@@ -27,8 +27,9 @@ def _quality_pool(input: Any, pool_top_k: int, settings_obj: Any) -> int:
     A quality-filtered search widens the pool by `memory_search_quality_pool_multiplier` first:
     in a namespace where most of a fact leg's rows are junk the filter drops, the real answer
     often sits just below the cut, so filtering an unwidened pool leaves the window to
-    transcript chunks."""
-    if getattr(input, "quality_filter", False):
+    transcript chunks. `reviewed_only` widens it by the same multiplier, once for both: the
+    rows a process attested pass the legs and are dropped before the cut."""
+    if getattr(input, "quality_filter", False) or getattr(input, "reviewed_only", False):
         pool_top_k *= max(1, int(settings_obj.memory_search_quality_pool_multiplier))
     return min(pool_top_k, max(int(settings_obj.memory_search_max_pool_top_k), int(input.top_k)))
 
@@ -121,6 +122,10 @@ def _plan_retrieval(
             hyde=False,
             rerank="" if search_plan.rerank.startswith(BUILTIN_OPENAI) else search_plan.rerank,
         )
+    if input.reviewed_only:
+        # A record is no memory row: its plane is not planned, so the plan and its
+        # estimate name what runs.
+        search_plan = replace(search_plan, planes=[p for p in search_plan.planes if p != "record"])
     input = input.model_copy(update=search_plan.input_updates)
     return input, search_plan
 

@@ -129,7 +129,7 @@ GUARDED_WRITERS = {
         ("_configuration_commit", "INSERT INTO", "loom_router.audit"): 2,
         ("_configuration_commit", "UPDATE", "loom_router.cells"): 1,
         ("attach_begin.change_locked", "UPDATE", "loom_router.cells"): 1,
-        ("attach_place.change_locked", "INSERT INTO", "loom_router.placements"): 1,
+        ("_insert_placements", "INSERT INTO", "loom_router.placements"): 1,
         ("attach_place.change_locked", "UPDATE", "loom_router.cells"): 1,
         ("attach_place.change_locked", "INSERT INTO", "loom_router.audit"): 1,
         ("attach_enforced.change_locked", "UPDATE", "loom_router.cells"): 1,
@@ -160,11 +160,13 @@ EXEMPT_WRITERS = {
         ("register_orgs", "INSERT INTO", "loom_router.org_directory"): 1,
     },
     # The org directory's rows and audit. `reconciled` writes only the generation a cell
-    # read its feed under, and only while that is still the cell's mutation generation.
+    # read its feed under, and only while that is still the cell's mutation generation;
+    # `claimed` spends an owner claim of an org placed on the calling cell.
     "server/router/orgs.py": {
         ("_audit", "INSERT INTO", "loom_router.audit"): 1,
         ("create", "INSERT INTO", "loom_router.org_directory"): 1,
-        ("update", "UPDATE", "loom_router.org_directory"): 1,
+        ("update", "UPDATE", "loom_router.org_directory"): 3,
+        ("claimed", "UPDATE", "loom_router.org_directory"): 1,
         ("reconciled", "UPDATE", "loom_router.cells"): 1,
         ("carry", "INSERT INTO", "loom_router.org_directory"): 1,
     },
@@ -204,10 +206,14 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {
         ("copy_sql", "INSERT INTO", "loom.{dst}"): 1,
-        ("apply", "DROP TABLE", "loom.{twin}"): 2,
+        ("apply", "DROP TABLE", "loom.{twin}"): 1,
+        ("exchange_twin", "DROP TABLE", "loom.{twin}"): 2,
     },
+    # On chDB, the old table a boot stopped after its exchange left.
+    "server/core/schema/block_columns.py": {("apply", "DROP TABLE", "loom.{twin}"): 1},
     "server/erasure/store/mutations.py": {
         ("run_mutation", "ALTER TABLE", "{table}"): 1,
+        ("submit_mutation", "ALTER TABLE", "{table}"): 1,
         ("run_lightweight_delete", "DELETE FROM", "{table}"): 1,
         ("run_keeper_delete", "ALTER TABLE", "{table}"): 1,
     },
@@ -215,6 +221,11 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/erasure/store/retention_recalc.py": {
         ("check_or_submit_recalculation", "ALTER TABLE", "{table}"): 1
     },
+    "server/erasure/store/retention_restamp.py": {("lightweight_update", "UPDATE", "{table}"): 1},
+    "server/erasure/workers/retention_backfill.py": {
+        ("backfill_step", "UPDATE", "{set_clause}"): 1
+    },
+    "server/erasure/workers/retention_restamp.py": {("_submit", "UPDATE", "{set_clause}"): 1},
     # The pre-copy's staging tables, its scope's own rows replaced in its transaction, and
     # an erasure's removal from the copy, each over a fixed list of the copy's tables.
     "server/cli/authority_mover.py": {
@@ -360,6 +371,10 @@ MIGRATION_WRITERS = {
         ("DROP TRIGGER", "loom_router.placements"): 1,
         ("DROP TRIGGER", "loom_router.org_directory"): 1,
         ("ALTER TABLE", "loom_router.cells"): 1,
+    },
+    # The owner claim's columns.
+    "schemas/router_migrations/007_org_owner_claim.sql": {
+        ("ALTER TABLE", "loom_router.org_directory"): 4,
     },
 }
 
@@ -611,8 +626,13 @@ def function(path: str, name: str) -> ast.AST:
                 "_control_transaction(locked, seconds=CONTROL_MAX_S)",
                 "control_refusal(found, expected)",
                 "_configuration_commit(conn, found, current, pending, new, action, "
-                "registered=named, taken=taken)",
+                "registered=named)",
             ],
+        ),
+        (
+            "server/router/directory.py",
+            "attach_place",
+            ["_attach_change(cell_name, expected, change_locked, names=batch)"],
         ),
         *[
             (
@@ -623,7 +643,6 @@ def function(path: str, name: str) -> ast.AST:
             for name in (
                 "set_administration",
                 "attach_begin",
-                "attach_place",
                 "attach_enforced",
                 "attach_serving",
                 "remove",
@@ -675,7 +694,8 @@ def test_reads_registration_and_immutable_placement_are_explicit_exceptions():
     assert "place_one(conn, org, cell_name, candidate, refusal)" in calls(found.functions["place"])
     assert "cell_of(locked)" in calls(found.functions["place"])
     assert "verify(candidate)" in calls(found.functions["place"])
-    assert "refusal(candidate)" in calls(found.functions["place_one"])
+    assert "placement_reason(candidate, refusal)" in calls(found.functions["place_one"])
+    assert "refusal(candidate)" in calls(found.functions["placement_reason"])
     for name in ("set_limit", "rotate_credential"):
         assert not any(call.startswith("claim(") for call in calls(found.functions[name]))
 

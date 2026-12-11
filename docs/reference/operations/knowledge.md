@@ -503,7 +503,7 @@ A knowledge.ingest job's state, stage, coverage, failure and published revision.
 | `state` | `str` | pending, processing, ready, partial, failed or cancelled. |
 | `stage` | `str` | Where a processing job is, or where it last ran: parse, embed or publish; empty once it published. |
 | `attempts` | `int` | Runs of the job so far, a retry after a transient failure included. |
-| `error_code` | `str` | Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`, `revision_conflict`, `too_large`, `no_text`, `retries_exhausted`, ...), or `retrying` while it waits for its next attempt; empty otherwise. |
+| `error_code` | `str` | Why it failed (`format_unavailable`, `encoding`, `incomplete_extraction`, `revision_conflict`, `too_large`, `no_text`, `quota_exceeded`, `retries_exhausted`, ...), or `retrying` while it waits for its next attempt; empty otherwise. |
 | `error_message` | `str` | The failure in words, for a person; empty when it did not fail. |
 | `format` | `str` | The format the file was extracted as, empty before extraction. |
 | `coverage` | `dict[str, Any] \| None` | What the extraction covered (unit, total, extracted, failed, lost). |
@@ -1501,6 +1501,26 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `created` | `bool` | Whether this call made the source. |
 | `changed` | `bool` | Whether this call wrote a row; false when the assignment was already as sent. |
 
+## `knowledge.source.worker_disconnect`
+
+Disconnect the caller's own worker accounts on one profile of a collection.
+
+`POST /v1/knowledge.source.worker_disconnect` · MCP `loom_knowledge_source_worker_disconnect` · role `viewer` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | Organization that owns the collection. |
+| `namespace` | `str` | required | Collection the accounts are linked in. |
+| `worker_id` | `UUID` | required | Worker of the profile, as the accounts list names it. |
+| `profile_digest` | `str` | required | Digest of the profile. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `Literal['ok', 'denied', 'overloaded', 'unavailable']` | `ok`: Loom reads through none of the caller's accounts on the profile; `denied`: the caller cannot disconnect here; `overloaded`: a writer holds an account row, so retry; `unavailable`: no source workers are provisioned. |
+| `accounts` | `int` | The caller's accounts found on the profile here, active or not. |
+| `credential` | `Literal['deleted', 'kept', 'pending', 'none']` | `deleted`: the worker deleted the stored token; `kept`: the credential is one an operator wrote, which stays with them; `pending`: the worker has not confirmed every account, so call again; `none`: no account was found. |
+| `copies` | `Literal['kept', 'none']` | `kept`: an active source reads through one of the accounts, and its stored copies are kept until the source is retired; `none` otherwise. |
+
 ## `knowledge.source.worker_enroll`
 
 Link the caller's own operator-provisioned worker account to an approved profile.
@@ -1558,10 +1578,11 @@ Preview a worker source on the caller's linked account; nothing is written.
 | `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
 | `team_access` | `bool` | `False` | Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
+| `replaces` | `UUID \| None` | `None` | The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry); every other field must be the source's own, and the source keeps its ID and the copies of the resources that stay. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'denied', 'name_taken', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the preview; `denied`: the caller cannot register it here or the account cannot read every resource; `name_taken`: a source holds the name; `overloaded` (another selection check on the worker runs in this process, or the… |
+| `status` | `Literal['ok', 'denied', 'name_taken', 'overloaded', 'timeout', 'unavailable']` | `ok` carries the preview; `denied`: the caller cannot register it here, the account cannot read every resource, or `replaces` names no source of the caller's with these fields; `name_taken`: a source holds the name; `overloaded` (another… |
 | `reader_policy` | `ReaderPolicy \| None` | Who reads through the source: `owner_only`, the caller alone; `current_team_access`, also each member who links their own account. |
 | `stores_copy` | `bool \| None` | Whether Loom stores a copy. |
 | `disclosure` | `str \| None` | What the mode reads and keeps. |
@@ -1569,6 +1590,11 @@ Preview a worker source on the caller's linked account; nothing is written.
 | `fingerprint` | `str \| None` | What the registration will be; send it to register. |
 | `evidence` | `str \| None` | Opaque proof of the selection check; send it to register. |
 | `expires_at` | `int \| None` | Unix seconds when the evidence expires; register before. |
+| `adds` | `int \| None` | With `replaces`: resources the new selection adds. |
+| `removes` | `int \| None` | With `replaces`: resources the new selection drops. |
+| `keeps` | `int \| None` | With `replaces`: resources both selections hold. |
+| `team_links_end` | `bool \| None` | With `replaces`: whether each member who linked the source must link it again, which a team source's replacement asks. |
+| `retiring` | `int \| None` | With `replaces`: stored copies the new selection does not hold, which the source's next turn removes. |
 
 ## `knowledge.source.worker_profiles`
 
@@ -1607,14 +1633,17 @@ Register the worker source a preview showed, with its fingerprint and evidence.
 | `interval_seconds` | `int \| None` | `None` | Required for `selected_refresh` and refused for the other modes: the least seconds between a resource's copies, 300 to 86400. |
 | `team_access` | `bool` | `False` | Let other members read a `live` source through their own linked accounts; `unavailable` for another mode or while the deployment serves no team reads. |
 | `selection` | `list[ResourceIdentity]` | required | The exact resources the source reads, in order: 1 to 240 distinct ids. |
+| `replaces` | `UUID \| None` | `None` | The ID of the caller's own source of this name whose selection this replaces (`worker.source_id` on its list entry); every other field must be the source's own, and the source keeps its ID and the copies of the resources that stay. |
 | `fingerprint` | `str` | required | The preview's `fingerprint`. |
 | `evidence` | `str` | required | The preview's `evidence`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'denied', 'name_taken', 'stale', 'overloaded', 'unavailable']` | `ok` carries the new source; `stale`: the preview no longer holds or its evidence expired, so preview again; `name_taken`: a source holds the name; `overloaded`: another change to the collection's sources is running, or a writer holds the… |
-| `source_id` | `UUID \| None` | The new source's ID on `ok`. |
-| `name` | `str \| None` | The new source's name on `ok`. |
+| `status` | `Literal['ok', 'denied', 'name_taken', 'stale', 'overloaded', 'unavailable']` | `ok` carries the source; `stale`: the preview no longer holds, its evidence expired or the source changed since, so preview again; `name_taken`: a source holds the name; `overloaded`: another change to the collection's sources is running… |
+| `source_id` | `UUID \| None` | The source's ID on `ok`: the held one for a replacement. |
+| `name` | `str \| None` | The source's name on `ok`. |
+| `copies` | `str \| None` | With `replaces`, what the change does to the stored copies: `retiring` (the next turn removes `retiring` of them), `kept` or `none` (nothing is stored). |
+| `retiring` | `int \| None` | With `replaces`: stored copies the new selection does not hold. |
 
 ## `knowledge.source.worker_unlink`
 

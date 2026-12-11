@@ -11,7 +11,7 @@ Lock order inside a commit: the organizations' refusal locks, then the namespace
 the users', sorted (shared, except a forget's user scope, which it takes exclusively),
 then the policy scopes' advisory locks (sorted, shared), then the namespaces' generation
 rows by (org, scope), then heads by key, then deliveries by seq, then the idempotency
-key's row.
+key's row, then the orgs' loom.org_usage_counts rows by org.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from server.core import pg, pg_lease, write_stamps
+from server.core import org_quota, org_registry, pg, pg_lease, usage_counts, write_stamps
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -960,6 +960,7 @@ async def commit_versions(
                 per_row[heads[k]] |= OLD_VECTORS
         if refuse_values:
             await refusals.record_postgres(conn, stored)
+        live_change = _live_change(stored, heads, keys, current)
         seqs: list[tuple[str, str, int]] = []
         next_seq = {s: last[s] - per_scope[s] for s in scopes}
         for r in stored:
@@ -1011,6 +1012,9 @@ async def commit_versions(
             )
             if held is None:
                 raise IdempotencyFenced()
+        # Last, so the counter row is the last lock taken and held only to the commit.
+        for org, (delta, first) in sorted(live_change.items()):
+            await usage_counts.apply(conn, org, org_quota.MEMORIES, delta, key="/".join(first))
     return Committed(
         rows=[decode_row(r) for r in stored],
         audits=[dict(a) for a in audits],
@@ -1020,6 +1024,28 @@ async def commit_versions(
         if publisher_lease
         else started,
     )
+
+
+def _live_change(
+    stored: list[dict[str, Any]],
+    heads: dict[IdentityKey, int],
+    keys: list[IdentityKey],
+    current: dict[IdentityKey, dict[str, Any]],
+) -> dict[str, tuple[int, IdentityKey]]:
+    """org → (how many more live heads `_UPSERT_HEADS` leaves it, its first key): a row
+    written live over no head or a tombstone adds one, a tombstone over a live head takes
+    one away, and a row below its head's version writes nothing."""
+    change: dict[str, tuple[int, IdentityKey]] = {}
+    for k in keys:
+        row, head = stored[heads[k]], current.get(k)
+        if head is not None and int(row["version"]) < int(head["version"]):
+            continue
+        was_live = head is not None and head.get("tombstoned_at") is None
+        delta = int(row.get("tombstoned_at") is None) - int(was_live)
+        if delta:
+            total, first = change.get(k[0], (0, k))
+            change[k[0]] = (total + delta, first)
+    return change
 
 
 def _replaces_vectors(row: dict[str, Any], head: dict[str, Any] | None) -> bool:
@@ -1231,10 +1257,15 @@ class Claimed:
 
 
 async def claim_due(
-    limit: int, *, scope: tuple[str, str] | None = None, seqs: Sequence[int] | None = None
+    limit: int,
+    *,
+    refused: Sequence[str],
+    scope: tuple[str, str] | None = None,
+    seqs: Sequence[int] | None = None,
 ) -> list[Claimed]:
     """Take up to `limit` deliveries whose lease ran out, oldest first, under a new
-    lease token each, skipping locked and parked ones; one out of attempts is parked
+    lease token each, skipping locked and parked ones and those of the `refused` orgs
+    and of deleted ones (`org_registry.work_refused`); one out of attempts is parked
     here or comes back for its stub, and one whose revision's payload was cleared sends
     its head's row, or is parked here when the revision is no longer the head
     (storage-authority.md, "Delivery"). `scope`: only those of one (org, namespace), in
@@ -1244,16 +1275,21 @@ async def claim_due(
         limit,
         float(settings.pg_delivery_lease_seconds),
         settings.pg_delivery_max_attempts,
+        list(refused),
     ]
+    taken = org_registry.pg_refused_sql("d.org", 4)
     if scope is None:
         # Any delivery still owing a target; one out of attempts is parked here or comes
         # back for its stub (`pg_delivery._last_attempt`).
-        where = "d.lease_until < now() AND NOT d.settled"
+        where = f"d.lease_until < now() AND NOT d.settled AND {taken}"
         order = "lease_until"
     else:
         # `lease_until < now()` already leaves parked rows out, but only the spelled-out
         # predicate lets the planner read the namespace through memory_deliveries_owed.
-        where = f"d.lease_until < now() AND {_OWED_DELIVERY} AND d.org = $4 AND d.namespace = $5"
+        where = (
+            f"d.lease_until < now() AND {_OWED_DELIVERY} AND d.org = $5 AND d.namespace = $6 "
+            f"AND {taken}"
+        )
         order = "seq"
         args += list(scope)
         if seqs is not None:
@@ -1625,9 +1661,12 @@ async def oldest_owed_audit_ts() -> datetime | None:
     return value if isinstance(value, datetime) else None
 
 
-async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], int, float]:
+async def claim_outbox(
+    limit: int, *, refused: Sequence[str]
+) -> tuple[list[dict[str, Any]], int, float]:
     """Take up to `limit` audit rows of the outbox past their `due_at`, of the namespace
-    whose unclaimed row is due first, each pushed out by the claim's bound: its dedup read, then
+    whose unclaimed row is due first, leaving out the `refused` orgs and deleted ones
+    (`org_registry.work_refused`), each pushed out by the claim's bound: its dedup read, then
     an insert that lands within the insert bound. Returns them, how many rows it parked
     (below), and the monotonic time their read and insert must start by, so no later
     claimer finds them unpublished. A row refused LOOM_PG_DELIVERY_MAX_ATTEMPTS times is
@@ -1638,7 +1677,8 @@ async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], int, float]:
     read_s = float(settings.ch_timeout_read_s) or pg.insert_bound_s()
     rows = await pg.fetch(
         "WITH first AS (SELECT org, namespace FROM loom.audit_outbox "
-        "  WHERE due_at <= now() ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED), "
+        f"  WHERE due_at <= now() AND {org_registry.pg_refused_sql('audit_outbox.org', 4)} "
+        "  ORDER BY due_at LIMIT 1 FOR UPDATE SKIP LOCKED), "
         "due AS (SELECT o.org, o.namespace, o.row_hash, o.attempts >= $3 AS parks "
         "  FROM loom.audit_outbox o "
         "  JOIN first USING (org, namespace) WHERE o.due_at <= now() "
@@ -1650,6 +1690,7 @@ async def claim_outbox(limit: int) -> tuple[list[dict[str, Any]], int, float]:
         limit,
         read_s + pg.insert_bound_s(),
         settings.pg_delivery_max_attempts,
+        list(refused),
     )
     for r in rows:
         if r["parks"]:

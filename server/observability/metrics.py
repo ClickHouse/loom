@@ -55,6 +55,8 @@ _paid_errors: Any = None
 _meter_lost: Any = None
 _meter_unattributed: Any = None
 _meter_unmetered: Any = None
+_org_usage_drift: Any = None
+_org_usage_timeouts: Any = None
 _process_refusals: Any = None
 _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
@@ -75,6 +77,7 @@ _worker_passes: Any = None
 _worker_pass_duration: Any = None
 _auth_refusals: Any = None
 _agents_provisioned: Any = None
+_orgs_signed_up: Any = None
 
 _initialized = False
 
@@ -130,6 +133,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
         _init_usage_meter_instruments(meter)
+        _init_org_usage_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -366,7 +370,7 @@ def _init_worker_instruments(meter: Any) -> None:
 
 def _init_auth_instruments(meter: Any) -> None:
     """The authentication instruments, and the refusals made before any route runs."""
-    global _auth_refusals, _agents_provisioned, _process_refusals
+    global _auth_refusals, _agents_provisioned, _process_refusals, _orgs_signed_up
     # A refused bearer has no op ledger row (the request has no principal yet;
     # a /v1/me/* route writes only its own me.* row) and never reaches the SLI
     # rollup, so this counter is the trace of a 401 storm or of every caller
@@ -412,6 +416,13 @@ def _init_auth_instruments(meter: Any) -> None:
             " outcome: made (its namespace was made) or at_cap (refused, the trust had"
             " made --max-agents)"
         ),
+        unit="1",
+    )
+    # Deployment-wide and unlabelled: an alert on its hourly increase is the platform's
+    # one view of a sign-up flood; refusing on it would let a few addresses stop everyone.
+    _orgs_signed_up = meter.create_counter(
+        name="loom.signup.orgs_created",
+        description="Orgs a verified self-service sign-up created",
         unit="1",
     )
 
@@ -489,6 +500,17 @@ def record_agent_provisioned(org: str, trust: str, *, outcome: str) -> None:
         _agents_provisioned.add(
             1, attributes={"loom.org": org, "loom.trust": trust, "outcome": outcome}
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_org_signup() -> None:
+    """One tick of `loom.signup.orgs_created`. Never raises."""
+    if _orgs_signed_up is None:
+        return
+    try:
+        _orgs_signed_up.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1105,6 +1127,31 @@ def _init_usage_meter_instruments(meter: Any) -> None:
         _meter_unattributed.add(0, attributes={"reason": reason})
     for reason in usage_meter.UNMETERED_REASONS:
         _meter_unmetered.add(0, attributes={"reason": reason})
+
+
+# The org_usage_recount worker's findings under the Postgres authority, by unit.
+def _init_org_usage_instruments(meter: Any) -> None:
+    global _org_usage_drift, _org_usage_timeouts
+    _org_usage_drift = meter.create_counter(
+        name="loom.org_usage.recount_drift",
+        description="Heads an org's usage counters were off by at a recount, by unit",
+        unit="1",
+    )
+    _org_usage_timeouts = meter.create_counter(
+        name="loom.org_usage.recount_timeouts",
+        description="Org recounts stopped at org_usage_recount_timeout_s, by unit",
+        unit="1",
+    )
+
+
+def record_org_usage_recount_drift(unit: str, heads: int) -> None:
+    if _org_usage_drift is not None:
+        _org_usage_drift.add(int(heads), attributes={"unit": unit})
+
+
+def record_org_usage_recount_timeout(unit: str) -> None:
+    if _org_usage_timeouts is not None:
+        _org_usage_timeouts.add(1, attributes={"unit": unit})
 
 
 def record_meter_lost(reason: str, increments: int) -> None:

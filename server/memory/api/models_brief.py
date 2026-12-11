@@ -52,6 +52,8 @@ class MemoryBriefOutput(BaseModel):
     # Not on the wire: the search hits `evidence` was made from, for the read receipts
     # (an evidence entry names a key, not the row or its version).
     _evidence_hits: list[Any] = PrivateAttr(default_factory=list)
+    # Not on the wire: the hits whose passage its ask gave the model, for the same.
+    _knowledge_passages: list[Any] = PrivateAttr(default_factory=list)
 
     # Echo of the request's query.
     query: str = ""

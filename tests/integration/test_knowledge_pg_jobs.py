@@ -168,7 +168,7 @@ async def test_the_queue_offers_a_due_job_and_a_stale_run(stores: None) -> None:
         await pg_jobs.insert(row)
 
     async def offered() -> list[str]:
-        due = await pg_jobs.due(1000, stale_after_s=120)
+        due = await pg_jobs.due(1000, stale_after_s=120, refused=[])
         return [d["ingestion_id"] for d in due if d["org"] == org]
 
     lease = await leases.take(f"knowledge-ingest:{running['ingestion_id']}", ttl_s=60)
@@ -246,12 +246,14 @@ async def test_an_expired_job_is_neither_offered_nor_waited_on(stores: None) -> 
     try:
         for row in (expired, later):
             await pg_jobs.insert(row)
-        due = [d["ingestion_id"] for d in await pg_jobs.due(1000, stale_after_s=120)]
+        due = [d["ingestion_id"] for d in await pg_jobs.due(1000, stale_after_s=120, refused=[])]
         assert later["ingestion_id"] in due and expired["ingestion_id"] not in due
         assert not await pg_jobs.earlier_open(later)
         # ClickHouse's copy too, which its TTL drops only at a later merge.
         with sequential_reads():
-            offered = [d["ingestion_id"] for d in await ingestions.due(1000, stale_after_s=120)]
+            offered = [
+                d["ingestion_id"] for d in await ingestions.due(1000, stale_after_s=120, refused=[])
+            ]
             assert expired["ingestion_id"] not in offered
             assert await ingestions.older_open(later, limit=100) == []
     finally:
@@ -336,7 +338,7 @@ async def test_the_queue_serves_the_namespace_served_longest_ago_and_a_stale_run
             await pg_jobs.insert(row)
         due = [
             d["ingestion_id"]
-            for d in await pg_jobs.due(1000, stale_after_s=120)
+            for d in await pg_jobs.due(1000, stale_after_s=120, refused=[])
             if d["org"] in (busy, quiet)
         ]
         assert due == [quiet_due["ingestion_id"], stale["ingestion_id"]]

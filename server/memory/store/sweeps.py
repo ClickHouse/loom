@@ -5,11 +5,14 @@ and the live entity_vectors rows a dead key's re-emit tombstones.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Collection, Sequence
+from typing import Any, NamedTuple
 
-from server.core import pg
+from server.core import org_registry, pg
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.memory.domain.memory_types import NON_SEARCHABLE_TYPES
+from server.memory.domain.repair_walk import Key, KeySlice, key_of
+from server.memory.store.key_slices import slice_where
 from server.memory.store.rows import MemoryRow, _hydrate, identity_key, next_version
 from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, _SEQUENTIAL, attested_sql
 
@@ -35,6 +38,7 @@ async def find_expired_candidates(
     batch_size: int = 500,
     org_filter: str | None = None,
     namespace_filter: str | None = None,
+    refused: Sequence[str],
     ch: _CHClient | None = None,
 ) -> list[MemoryRow]:
     """Live rows whose `expires_at` has passed, oldest expiry first — the
@@ -44,6 +48,7 @@ async def find_expired_candidates(
     window): loom sets none by default. Full projection so the sweep can
     write a version row without a second read. The read filter already
     hides these rows from get/search; the sweep gives them their post-action.
+    The `refused` orgs' rows (`org_registry.work_refused`) wait, taking no slot.
     """
     ch = ch or _default_client()
     # Under the ClickHouse authority a namespace with `retention_days` is deleted by its
@@ -60,6 +65,7 @@ async def find_expired_candidates(
     if namespace_filter:
         extra += " AND namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
+    extra += org_registry.ch_refused_sql("org", refused, params)
     # Ask whether anything has expired before reading the sixty-column
     # projection under FINAL. The probe is narrow (two
     # columns) and not FINAL: a live version that qualifies is a physical
@@ -99,12 +105,13 @@ async def find_embedding_stubs(
     max_attempts: int,
     org_filter: str | None = None,
     namespace_filter: str | None = None,
-    exclude_orgs: frozenset[str] = frozenset(),
+    exclude_orgs: Collection[str],
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """memory_embeddings rows with embedding_dim=0 (stubs) that haven't
     been poisoned. Used by the embedding_worker. `exclude_orgs` (orgs whose
-    model calls are switched off) leaves their stubs where they are. Held stubs
+    model calls are switched off, and those `org_registry.work_refused` lists)
+    leaves their stubs where they are. Held stubs
     wait until `embed_retry_at` before taking a slot.
 
     `version` rides along so the worker can write its replacement at
@@ -121,9 +128,7 @@ async def find_embedding_stubs(
     if namespace_filter is not None:
         extra_where += " AND namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
-    if exclude_orgs:
-        extra_where += " AND org NOT IN {exclude_orgs:Array(String)}"
-        params["exclude_orgs"] = sorted(exclude_orgs)
+    extra_where += org_registry.ch_refused_sql("org", sorted(exclude_orgs), params, "exclude_orgs")
     # Two phases. Under FINAL the WHERE is applied after the merge, so a
     # single query would read every selected column of every row (3.1 GB and
     # 488k rows per pass) to find an empty queue. Phase 1 has no FINAL:
@@ -384,39 +389,61 @@ def in_flight_cutoff(version: int) -> int:
     return max(0, int(version) - grace * 1_000_000_000)
 
 
+# The left side of both orphan scans past the join: a live head that is embedded, older
+# than the grace. A 'high' row has no embedding row BY DESIGN; without its filter the
+# reconcile would re-embed one right after the sensitivity sweep tombstoned its vector, and
+# the stub alone would already be a live embedding row. Episodic and profile rows are never
+# embedded (is_embedded()): a missing embedding row is their normal state. Under FINAL the
+# version is the head's: a key whose head is younger than the grace is left alone, whatever
+# the age of its older versions.
+_ORPHAN_HEAD_WHERE = """m.tombstoned_at IS NULL
+          AND m.sensitivity != 'high'
+          AND m.memory_type NOT IN {unsearchable:Array(String)}
+          AND m.version <= {cutoff:UInt64}"""
+
+_ORPHAN_JOIN_ON = """m.org        = e.org
+        AND m.namespace  = e.namespace
+        AND m.agent      = e.agent
+        AND m.user_id    = e.user_id
+        AND m.session_id = e.session_id
+        AND m.memory_key = e.memory_key"""
+
+
+def _orphan_params(batch_size: int) -> dict[str, Any]:
+    return {
+        "lim": int(batch_size),
+        "cutoff": in_flight_cutoff(next_version()),
+        "unsearchable": sorted(NON_SEARCHABLE_TYPES),
+    }
+
+
 async def find_memories_without_embedding_rows(
     *,
     batch_size: int,
     embedding_model: str,
+    since_seconds: int,
     org_filter: str | None = None,
     namespace_filter: str | None = None,
-    since_seconds: int | None = None,
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
-    """Live memories whose key holds no live `memory_embeddings` row: unfindable by search.
+    """Live memories created in the last `since_seconds` whose key holds no live
+    `memory_embeddings` row of their text: unfindable by search, or found by another
+    text's vector. The worker runs it on every pass; `find_orphans_in_slice` walks the
+    older memories. The recent-namespace set is read without FINAL: a version row of any
+    age names the namespace, and a superset there only widens the pruned side.
 
-    `since_seconds` narrows the scan to memories created in
-    that window and to the embedding keys of the namespaces those memories
-    live in — the shape the worker runs on every pass; the full anti-join
-    (None) runs on its own slow clock. The recent-namespace set is read
-    without FINAL: a version row of any age names the namespace, and a
-    superset there only widens the pruned side.
-
-    The windowed form also returns a memory whose key holds live embedding rows, none
-    of which, in the served slot (scope `private`, under `embedding_model`), carries
-    the head's content hash: search serves that key by the vector and excerpt of
-    another text. The full form joins on the identity alone, so a vector of other text
-    under a memory created before the window stays until the key is written again or
-    `memory.reindex` replaces it.
+    It returns a memory whose key holds no live embedding row, and one whose live rows in
+    the served slot (scope `private`, under `embedding_model`) none carry the head's
+    content hash: search serves that key by the vector and excerpt of another text.
 
     Only a head written more than the grace ago is an orphan (`in_flight_cutoff`): a
     write between its memory insert and its embedding insert reads the same as one that
     lost the second, and a stub for it would land at the version of the vector the
     writer is about to store, with a fill above it that carries no conflict mark. The
-    predicate is on the head's version, the writer's clock, in both forms of the scan
-    and in the read of the rows; a rewrite of a key carries `created_at` forward. A
-    delivery of the Postgres authority publishes a revision at any age: a head whose
-    search document one still owes is no orphan either (`_not_owed_a_document`).
+    predicate is on the head's version, the writer's clock, in both reads; a rewrite of a
+    key carries `created_at` forward. A delivery of the Postgres authority publishes a
+    revision at any age: a head whose search document one still owes is no orphan either
+    (`_not_owed_a_document`).
 
     Distinct from `find_embedding_stubs`, which returns rows with
     `embedding_dim = 0`: those are queued and the worker drains them. These have no
@@ -430,99 +457,126 @@ async def find_memories_without_embedding_rows(
     """
     ch = ch or _default_client()
     extra_where = ""
-    params: dict[str, Any] = {"lim": int(batch_size), "cutoff": in_flight_cutoff(next_version())}
+    params = _orphan_params(batch_size)
     if org_filter is not None:
         extra_where += " AND m.org = {org_filter:String}"
         params["org_filter"] = org_filter
     if namespace_filter is not None:
         extra_where += " AND m.namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
-    # Two reads. The anti-join has to see every live memory key against every
-    # live embedding key, and under FINAL every selected column of every row
-    # is read — selecting the content columns here would cost 233 MB a pass
-    # to return 3 rows. Phase 1 joins the sort
-    # keys only; phase 2 reads the full rows of the few keys that came back,
-    # pruned by the primary index. `length(value) > 0` moves to phase 2: it
-    # would have forced the value column into phase 1.
+    # Two reads. Under FINAL every selected column of every row is read, so phase 1 joins
+    # the sort keys only and phase 2 reads the full rows of the few keys that came back,
+    # pruned by the primary index. `length(value) > 0` moves to phase 2: it would have
+    # forced the value column into phase 1. The left side is the memories of the window
+    # and the right side only the embedding keys of the namespaces they live in: the
+    # primary index prunes the rest (2.5 MB for a ten-minute window).
     #
-    # Even keys-only, the full join is 110 MB a pass (every live embedding key
-    # on the service) for a handful of rows. With a
-    # window, the left side is the memories of the last `since_seconds` and
-    # the right side only the embedding keys of the namespaces they live in
-    # — the primary index prunes the rest (2.5 MB for a ten-minute window).
-    with_recent = ""
-    e_hash = ""
-    e_where = ""
-    on_hash = ""
-    if since_seconds is not None and since_seconds > 0:
-        params["since_s"] = int(since_seconds)
-        params["model"] = embedding_model
-        with_recent = """
+    # The right side is the served slot alone, each row with the hash of the text it
+    # mirrors, and the join compares that hash with the head's (loom.memory pads its own
+    # with zero bytes): a key whose served slot holds another text's row, or none beside
+    # a row of another scope or model, comes back with the orphans. The hash columns are
+    # read for every row of the recent namespaces: 21 MB against 8 MB for one namespace
+    # of 100,000 memories and as many vectors.
+    orphan_keys = await ch.query_all(
+        f"""
         WITH recent AS (
             SELECT DISTINCT org, namespace
             FROM loom.memory
-            WHERE created_at > now() - toIntervalSecond({since_s:UInt32})
+            WHERE created_at > now() - toIntervalSecond({{since_s:UInt32}})
               AND tombstoned_at IS NULL
-        )"""
-        # The right side is the served slot alone, each row with the hash of the text
-        # it mirrors, and the join compares that hash with the head's (loom.memory pads
-        # its own with zero bytes): a key whose served slot holds another text's row,
-        # or none beside a row of another scope or model, comes back with the orphans.
-        # The hash columns are read for every row of the recent namespaces: 21 MB
-        # against 8 MB for one namespace of 100,000 memories and as many vectors.
-        e_hash = ", content_sha256"
-        e_where = (
-            " AND (org, namespace) IN recent"
-            " AND scope = 'private' AND embedding_model = {model:String}"
         )
-        on_hash = "\n        AND toStringCutToZero(m.content_sha256) = e.content_sha256"
-    # The window clause belongs to phase 1 only: `recent` is a CTE of that
-    # statement, and phase 2 addresses exact keys, so a window there would be
-    # redundant at best and at worst a reference to a CTE that statement does
-    # not define (code 47).
-    window_where = (
-        " AND (m.org, m.namespace) IN recent"
-        " AND m.created_at > now() - toIntervalSecond({since_s:UInt32})"
-        if with_recent
-        else ""
-    )
-    orphan_keys = await ch.query_all(
-        f"""{with_recent}
         SELECT m.org, m.namespace, m.agent, m.user_id, m.session_id, m.memory_key
         FROM loom.memory AS m FINAL
         LEFT ANTI JOIN (
-            SELECT org, namespace, agent, user_id, session_id, memory_key{e_hash}
+            SELECT org, namespace, agent, user_id, session_id, memory_key, content_sha256
             FROM loom.memory_embeddings FINAL
-            WHERE tombstoned_at IS NULL{e_where}
+            WHERE tombstoned_at IS NULL AND (org, namespace) IN recent
+              AND scope = 'private' AND embedding_model = {{model:String}}
         ) AS e
-        ON  m.org        = e.org
-        AND m.namespace  = e.namespace
-        AND m.agent      = e.agent
-        AND m.user_id    = e.user_id
-        AND m.session_id = e.session_id
-        AND m.memory_key = e.memory_key{on_hash}
-        WHERE m.tombstoned_at IS NULL
-          -- A 'high' row has no embedding row BY DESIGN; without this filter
-          -- the reconcile would re-embed one right after the sensitivity
-          -- sweep tombstoned its vector. Exclude it here, not downstream:
-          -- the stub alone would already be a live embedding row.
-          AND m.sensitivity != 'high'
-          -- Episodic and profile rows are never embedded (is_embedded()); a
-          -- missing embedding row is their normal state, not an orphan.
-          AND m.memory_type NOT IN {{unsearchable:Array(String)}}
-          -- Under FINAL this is the head's version: a key whose head is younger
-          -- than the grace is left alone, whatever the age of its older versions.
-          AND m.version <= {{cutoff:UInt64}}
-          {extra_where}{window_where}
+        ON  {_ORPHAN_JOIN_ON}
+        AND toStringCutToZero(m.content_sha256) = e.content_sha256
+        WHERE {_ORPHAN_HEAD_WHERE}
+          AND (m.org, m.namespace) IN recent
+          AND m.created_at > now() - toIntervalSecond({{since_s:UInt32}})
+          {extra_where}
         ORDER BY m.created_at ASC
         LIMIT {{cand_lim:UInt32}}
         """,
         params={
             **params,
+            "since_s": int(since_seconds),
+            "model": embedding_model,
             "cand_lim": int(batch_size) * 2,
-            "unsearchable": sorted(NON_SEARCHABLE_TYPES),
         },
     )
+    # The window belongs to phase 1 only: `recent` is a CTE of that statement, and
+    # phase 2 addresses exact keys.
+    return await _orphan_heads(ch, orphan_keys, params, extra_where)
+
+
+class SliceOrphans(NamedTuple):
+    """The heads an orphan scan of one slice returned, and the key it stopped at when it
+    found more than one batch of orphans (None when it read the slice to its end)."""
+
+    heads: list[dict[str, Any]]
+    stopped_at: Key | None
+
+
+async def find_orphans_in_slice(
+    *,
+    batch_size: int,
+    key_slice: KeySlice,
+    namespace_filter: str | None = None,
+    ch: _CHClient | None = None,
+) -> SliceOrphans:
+    """Live memories of `key_slice` whose key holds no live `memory_embeddings` row, at
+    most `batch_size` of them, the first in key order: one step of the embedding worker's
+    walk over the memories its window does not cover. The join is on the identity
+    alone, so a vector of other text under an older memory stays until the key is written
+    again or `memory.reindex` replaces it. The grace, the owed documents and phase 2 are
+    those of `find_memories_without_embedding_rows`.
+
+    Both sides name the slice's org and its key range, so the primary index prunes them
+    to the slice: the embedding side to the slice's keys under each scope and model."""
+    ch = ch or _default_client()
+    params = _orphan_params(batch_size)
+    left = slice_where(key_slice, params, alias="m.")
+    right = slice_where(key_slice, params)
+    extra_where = ""
+    if namespace_filter is not None:
+        extra_where = " AND m.namespace = {ns_filter:String}"
+        params["ns_filter"] = namespace_filter
+    orphan_keys = await ch.query_all(
+        f"""
+        SELECT m.org, m.namespace, m.agent, m.user_id, m.session_id, m.memory_key
+        FROM loom.memory AS m FINAL
+        LEFT ANTI JOIN (
+            SELECT org, namespace, agent, user_id, session_id, memory_key
+            FROM loom.memory_embeddings FINAL
+            WHERE tombstoned_at IS NULL{right}
+        ) AS e
+        ON  {_ORPHAN_JOIN_ON}
+        WHERE {_ORPHAN_HEAD_WHERE}{left}{extra_where}
+        ORDER BY m.namespace, m.agent, m.user_id, m.session_id, m.memory_key
+        LIMIT {{lim:UInt32}}
+        """,
+        params=params,
+    )
+    # A full batch may leave orphans further on in the slice: the next step starts
+    # after the last key read.
+    stopped_at = key_of(orphan_keys[-1]) if len(orphan_keys) >= int(batch_size) else None
+    heads = await _orphan_heads(ch, orphan_keys, params, extra_where)
+    return SliceOrphans(heads, stopped_at)
+
+
+async def _orphan_heads(
+    ch: _CHClient, orphan_keys: list[dict[str, Any]], params: dict[str, Any], extra_where: str
+) -> list[dict[str, Any]]:
+    """Phase 2 of an orphan scan: the full head rows of the keys phase 1 found, oldest
+    first, less those a delivery still owes a document. The memory row's version rides
+    along as the stub's: a 'high' write that lands after this read fences above it, so the
+    stub (and its fill at + 1) stays hidden. The cutoff again: a key rewritten since phase
+    1 has a head in flight."""
     if not orphan_keys:
         return []
     keys = [
@@ -536,9 +590,7 @@ async def find_memories_without_embedding_rows(
         )
         for r in orphan_keys
     ]
-    # The memory row's version rides along as the stub's: a 'high' write that lands
-    # after this read fences above it, so the stub (and its fill at + 1) stays hidden.
-    # The cutoff again: a key rewritten since phase 1 has a head in flight.
+    used = ("lim", "cutoff", "org_filter", "ns_filter")
     heads = await query_all_sliced(
         ch,
         f"""
@@ -554,7 +606,7 @@ async def find_memories_without_embedding_rows(
         ORDER BY m.created_at ASC
         LIMIT {{lim:UInt32}}
         """,
-        {**{k: v for k, v in params.items() if k not in ("since_s", "model")}, "keys": keys},
+        {**{k: v for k, v in params.items() if k in used}, "keys": keys},
         "keys",
     )
     # A form field of keys at a time, each its own oldest: the oldest of them all.

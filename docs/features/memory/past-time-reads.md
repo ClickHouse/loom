@@ -116,14 +116,14 @@ call and a `verdict` for each key; `missing` lists the keys with `found: false`.
 | `valid_basis`    | On an `as_of` read, how many answers rest on each basis.                               |
 | `summary`        | One sentence that states the above. The MCP result's text starts with it.              |
 
-| Gap reason                | When it is listed                                                                                          |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `before_retained_history` | The record time is older than the oldest version the namespace holds.                                      |
-| `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left. |
-| `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                         |
-| `cut`                     | A key has more versions at or below the record time than one read counts.                                  |
-| `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                               |
-| `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.      |
+| Gap reason                | When it is listed                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `before_retained_history` | The record time is older than the oldest version the namespace holds.                                                |
+| `retention_window`        | A key answered `not_retained`, or the namespace is older than its retention window, so keys may have left.           |
+| `pending`                 | The record time is inside the settle window, or a key's history is behind its row.                                   |
+| `cut`                     | No version one read counted decides, and the key has more versions at or below the record time than one read counts. |
+| `date_not_stated`         | On an `as_of` read, `count` answers rest on a date the writer did not state.                                         |
+| `below_precision`         | On a list, `count` keys hold two stored rows of one version that differ, so the page rests on either.                |
 
 A gap of a list carries `count`, the number of the page's keys it applies to. A list
 counts a key under `below_precision` when the two rows differ in status, delete stamp
@@ -234,8 +234,9 @@ the cost of a page grows with the versions the scope holds after the cursor, not
 `limit`. A scope with more
 version rows than the server's limit on a caller-shaped read
 ([`LOOM_CH_CALLER_SHAPED_MAX_ROWS_TO_READ`](../../reference/configuration.md)) is refused
-with a 422 before it is read; the message says to narrow it with a prefix, an agent, a
-user or a session.
+with a 422 as its read starts, on ClickHouse's count of the rows the statement would
+read: the statement stops at its first block and the scope is not read. The message
+says to narrow it with a prefix, an agent, a user or a session.
 
 The statement that names the keys leaves out the keys of a user whose erasure is
 unfinished. It matches the user id as the erasure spells it: a key of that user under
@@ -868,6 +869,27 @@ answer = await agent.memory.ask("when does the launch ship", known_as_of=moment)
 print(answer["answer"], answer["coverage"]["complete"])
 ```
 
+## What a run was served
+
+`run.reliance` with `include_content` returns, for each revision a run was served, the
+text the history holds of it beside what the item says today
+([what it was served, as it was then](../runs.md#what-it-was-served-as-it-was-then)).
+Its `coverage` has the record clock, `known_as_of` the instant of the call with
+`record_defaulted: true`, and these kinds:
+
+| Kind        | Level                                                                 | Gaps                                                                                                                                    |
+| ----------- | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `receipts`  | `identified`                                                          | `before_retained_history` (no receipt at or before the run's start), `not_recorded` (no served item, or reported and never read), `cut` |
+| `memory`    | `exact`, or `identified` when a revision matched by `nearest_version` | `retention_window`, `not_recorded` (revisions with `match: "none"`), `cut`                                                              |
+| `documents` | `identified`                                                          | `not_recorded`, `cut`; the title, tags and access are today's                                                                           |
+| `skills`    | `exact`                                                               | `not_recorded`                                                                                                                          |
+
+The three content kinds are listed only with `include_content`. `complete` is true only
+when no gap is listed. The removal rules above apply to each text: an erased key
+answers as one the history never held, a redacted version is its marker, and a `high`
+key's text is read by key alone. `run.list` with `served_key` carries the `receipts`
+kind.
+
 ## A client checks the coverage
 
 Every SDK raises when a request with a time field gets an answer without `coverage`:
@@ -879,7 +901,9 @@ check keeps that row from being read as the answer for the time asked. The error
 retryable. `namespace.rollback` and `memory.search_trace`, whose answers have no
 `coverage` block, are not checked, and neither is `tracker.duplicate_check`, whose `as_of`
 is a string that is empty for now. The Java and .NET clients take the two time fields on their
-typed `get` and reach every other op through their generic call.
+typed `get` and reach every other op through their generic call. The Python client
+applies the same check to `run.reliance` sent with `include_content`, `keys` or
+`request_id`, and to `run.list` sent with `served_key`.
 
 Search over another time is described in
 [validity time](./writing.md#validity-time-valid_at-and-valid_to); the version list of

@@ -129,7 +129,7 @@ def test_without_doc_removes_the_query_from_its_positive() -> None:
         "csrc/norm.py · csrc\nnorm::rms(x)\n---\n"
         'def rms(x):\n    """Compute the RMS norm of each row in place."""\n    return x / x.norm()\n'
     )
-    stripped = without_doc(text, doc)
+    stripped = without_doc(text, doc, (2,))
     assert "Compute the RMS norm" not in stripped
     assert stripped.startswith("csrc/norm.py · csrc\nnorm::rms(x)\n---\ndef rms(x):")
     assert "return x / x.norm()" in stripped
@@ -150,7 +150,10 @@ def test_without_doc_removes_every_copy_of_a_multi_paragraph_docstring() -> None
         'def port():\n    """Get the port from the environment.\n\n    Returns:\n'
         '        The port, or None.\n    """\n    return 1\n'
     )
-    stripped = without_doc(text, doc)
+    # the chunk reports both copies: the four rows it wrote ahead of the body, and the
+    # five the source keeps inside it
+    stripped = without_doc(text, doc, (1, 2, 3, 4, 6, 7, 8, 9, 10))
+    assert stripped is not None
     assert "Get the port" not in stripped
     assert "The port, or None" not in stripped
     assert stripped.endswith("def port():\n    return 1")
@@ -164,13 +167,20 @@ def test_without_doc_ignores_comment_lines_without_words() -> None:
     assert "# keep" in stripped
 
 
-def _chunked(path: str, source: str, name: str = "total") -> tuple[str, str]:
-    """The text a function's chunk is embedded from, and its parsed doc comment."""
+def _chunked(path: str, source: str, name: str = "total") -> Unit:
+    """The unit a probe reads for a function in `source`: its text, its doc, and the
+    rows of that text the chunk says the doc stands on."""
     parsed, error = parse_for_ingest(path, source.encode())
     assert parsed is not None and not error
     symbol = next(s for s in parsed.symbols if s.name == name and s.kind == "function")
     chunk = next(c for c in chunk_file(parsed) if symbol.id in c.symbol_ids)
-    return f"{path} · x\n{name}()\n---\n{chunk.content}", symbol.doc_comment
+    text = f"{path} · x\n{name}()\n---\n{chunk.content}"
+    return Unit(path, text, symbol.doc_comment, name, tuple(chunk.doc_lines))
+
+
+def _positive(unit: Unit) -> str | None:
+    """The unit's positive, taken the way sample_probes takes it."""
+    return without_doc(unit.context_text, unit.doc_comment, unit.doc_lines)
 
 
 _SUM = "Return the sum of both page counts."
@@ -225,8 +235,8 @@ def test_without_doc_removes_a_doc_that_stands_on_lines_of_its_own(
 ) -> None:
     # A chunk's text goes through the parser and the chunker, which prepend the doc to
     # the body.
-    text, doc = _chunked(path, source)
-    assert without_doc(text, doc) == f"{path} · x\ntotal()\n---\n{kept}"
+    unit = _chunked(path, source)
+    assert _positive(unit) == f"{path} · x\ntotal()\n---\n{kept}"
 
 
 @pytest.mark.parametrize(
@@ -243,6 +253,14 @@ def test_without_doc_removes_a_doc_that_stands_on_lines_of_its_own(
         ("a.py", f'def total():\n    """{_SUM}"""\n    label = "{_SUM}"\n    return label\n'),
         ("a.py", f'def total():\n    """{_SUM}"""\n    return ("{_SUM}")\n'),
         ("a.cpp", f'/// {_SUM}\nstd::string total() {{ return "{_SUM}"; }}\n'),
+        # a doc string that shares its row with a short statement, carrying enough
+        # non-ASCII that a byte column and a character index disagree
+        (
+            "a.py",
+            "def total(a, b):\n"
+            '    """Résumé über die Größe beider Zahlungen für Prüfungen.""";x=1\n'
+            "    return a + b\n",
+        ),
     ],
     ids=[
         "py-one-line",
@@ -255,13 +273,34 @@ def test_without_doc_removes_a_doc_that_stands_on_lines_of_its_own(
         "py-identical-literal-assigned",
         "py-identical-literal-parenthesised",
         "cpp-identical-literal",
+        "py-non-ascii-docstring-shared-row",
     ],
 )
 def test_without_doc_refuses_a_doc_it_cannot_remove_by_itself(path: str, source: str) -> None:
     # The doc shares a source line with code, or its text occurs again in the body: the
     # unit is not a probe, nothing is rewritten.
-    text, doc = _chunked(path, source)
-    assert without_doc(text, doc) is None
+    unit = _chunked(path, source)
+    assert _positive(unit) is None
+
+
+def test_a_non_ascii_docstring_that_shares_its_row_with_code_reports_no_span() -> None:
+    # The parser reports columns in bytes. A guard that sliced a DECODED row by those
+    # columns measured this doc's end short of where it ends -- the row is longer in
+    # bytes than in characters -- read `;x=1` as part of the doc, and let the unit
+    # through with `x=1` deleted. The doc shares its row with code, so the symbol
+    # reports no span, the chunker writes the text as it stands, and the unit is refused.
+    source = (
+        "def total(a, b):\n"
+        '    """Résumé über die Größe beider Zahlungen für Prüfungen.""";x=1\n'
+        "    return a + b\n"
+    )
+    parsed, error = parse_for_ingest("a.py", source.encode())
+    assert parsed is not None and not error
+    symbol = next(s for s in parsed.symbols if s.name == "total")
+    assert symbol.doc_span == (0, 0)
+    unit = _chunked("a.py", source)
+    assert unit.doc_lines, "the copy the chunker writes ahead of the body is still reported"
+    assert _positive(unit) is None
 
 
 @pytest.mark.parametrize(
@@ -283,8 +322,39 @@ def test_without_doc_keeps_a_multi_line_docstring_apart_from_the_code_around_it(
         '    """\n'
         "    return a + b\n"
     )
-    text, doc = _chunked("a.py", source)
-    assert without_doc(text, doc) == "a.py · x\ntotal()\n---\ndef total(a, b):\n    return a + b"
+    unit = _chunked("a.py", source)
+    assert _positive(unit) == "a.py · x\ntotal()\n---\ndef total(a, b):\n    return a + b"
+
+
+@pytest.mark.parametrize(("size", "cap"), [(6000, 6000), (200, 160)])
+def test_oversized_function_reports_doc_offsets_per_piece(size: int, cap: int) -> None:
+    doc = "Returns a stable result today."
+    source = f'def total(value="{"x" * size}"):\n    """{doc}"""\n    return 17\n'
+    parsed, error = parse_for_ingest("src/a.py", source.encode())
+    assert parsed is not None and not error
+    symbol = next(s for s in parsed.symbols if s.name == "total")
+    first, *continuations = [c for c in chunk_file(parsed, cap) if symbol.id in c.symbol_ids]
+    assert continuations[0].start_line == first.start_line
+    assert first.doc_lines == [1]
+
+    for chunk in continuations:
+        marker, *body = chunk.content.splitlines()
+        assert marker.startswith("# … continued from ")
+        assert chunk.doc_lines == [
+            row for row, line in enumerate(body, 2) if line.strip() == f'"""{doc}"""'
+        ]
+
+
+def test_sample_probes_refuses_a_continuation_when_the_first_piece_is_unavailable() -> None:
+    doc = "Returns a stable result today."
+    continuation = Unit(
+        "src/a.py",
+        "src/a.py · src\ntotal()\n---\n# … continued from def total():\n    return 17\n",
+        doc,
+        "total",
+        (1, 2, 3),  # rows already indexed with the first piece's doc offset
+    )
+    assert sample_probes("ns", [continuation], [], size=1).positives == []
 
 
 def test_without_doc_refuses_a_doc_line_a_returned_template_literal_holds() -> None:
@@ -293,8 +363,8 @@ def test_without_doc_refuses_a_doc_line_a_returned_template_literal_holds() -> N
     source = (
         f"/**\n * {_SUM}\n */\nexport function total(): string {{\n  return `\n{_SUM}\n`;\n}}\n"
     )
-    text, doc = _chunked("a.ts", source)
-    assert without_doc(text, doc) is None
+    unit = _chunked("a.ts", source)
+    assert _positive(unit) is None
 
 
 def test_without_doc_refuses_a_complete_doc_block_a_returned_template_literal_holds() -> None:
@@ -305,8 +375,60 @@ def test_without_doc_refuses_a_complete_doc_block_a_returned_template_literal_ho
     # body, and which of the two the text holds cannot be told, so the unit is refused.
     block = f"/**\n * {_SUM}\n */"
     source = f"{block}\nexport function total(): string {{\n  return `\n{block}\n`;\n}}\n"
-    text, doc = _chunked("a.ts", source)
-    assert without_doc(text, doc) is None
+    unit = _chunked("a.ts", source)
+    assert _positive(unit) is None
+
+
+def test_without_doc_refuses_a_doc_block_a_brace_ended_template_literal_holds() -> None:
+    # The literal's first line ends with a brace -- the shape a declaration opens its
+    # body with -- and the doc's complete block follows it inside the literal. The block
+    # is body all the same: nothing is cut from it, and a positive that still reads the
+    # query is not a positive, so the unit is refused. Built through the parser and the
+    # chunker: the doc's position comes from the parser, never from the shape of the text.
+    block = f"/**\n * {_SUM}\n */"
+    source = f"{block}\nexport function total(): string {{\n  return `{{\n{block}\n`;\n}}\n"
+    unit = _chunked("a.ts", source)
+    assert _positive(unit) is None
+
+
+def test_without_doc_keeps_a_brace_ended_template_literal_whole() -> None:
+    # The control for the refusal above: the same literal holding no line of the doc is
+    # a probe, and every line of it comes through as written.
+    source = (
+        f"/**\n * {_SUM}\n */\n"
+        "export function total(): string {\n"
+        "  return `{\n  count: 1,\n}`;\n"
+        "}\n"
+    )
+    unit = _chunked("a.ts", source)
+    assert _positive(unit) == (
+        "a.ts · x\ntotal()\n---\nexport function total(): string {\n"
+        "  return `{\n  count: 1,\n}`;\n}"
+    )
+
+
+def test_without_doc_refuses_a_doc_block_repeated_inside_the_body() -> None:
+    # The block stands again as a comment in a nested scope, behind a line that opens
+    # one. Only the stored copy ahead of the declaration is the doc.
+    block = f"/**\n * {_SUM}\n */"
+    source = (
+        f"{block}\nexport function total(n: number): number {{\n"
+        f"  if (n) {{\n{block}\n    n += 1;\n  }}\n  return n;\n}}\n"
+    )
+    unit = _chunked("a.ts", source)
+    assert _positive(unit) is None
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [f"# {_SUM}", f'"""{_SUM}"""', f"/* {_SUM} */"],
+    ids=["hash", "docstring-quotes", "block"],
+)
+def test_without_doc_removes_only_the_stored_doc_verbatim(opening: str) -> None:
+    # The first row says the doc's words but is not the stored doc, and the chunk reports
+    # no rows: nothing says this row is the doc, so it is not cut and the unit is refused.
+    text = f"a.cpp · x\ntotal()\n---\n{opening}\nint total() {{ return 1; }}\n"
+    assert without_doc(text, f"// {_SUM}") is None
 
 
 def test_without_doc_refuses_a_later_doc_line_the_body_still_holds() -> None:
@@ -322,8 +444,8 @@ def test_without_doc_refuses_a_later_doc_line_the_body_still_holds() -> None:
         f'  return "{later}";\n'
         "}\n"
     )
-    text, doc = _chunked("a.ts", source)
-    assert without_doc(text, doc) is None
+    unit = _chunked("a.ts", source)
+    assert _positive(unit) is None
 
 
 def test_without_doc_removes_every_line_of_a_multi_line_doc() -> None:
@@ -333,8 +455,8 @@ def test_without_doc_removes_every_line_of_a_multi_line_doc() -> None:
     source = (
         f'/**\n * {_SUM}\n * {later}\n */\nexport function total(): string {{\n  return "x";\n}}\n'
     )
-    text, doc = _chunked("a.ts", source)
-    assert without_doc(text, doc) == (
+    unit = _chunked("a.ts", source)
+    assert _positive(unit) == (
         'a.ts · x\ntotal()\n---\nexport function total(): string {\n  return "x";\n}'
     )
 
@@ -344,6 +466,8 @@ def _unit(path: str, n: int) -> Unit:
         path=path,
         context_text=f'{path} · x\nf{n}()\n---\ndef f{n}():\n    """Describe unit number {n} of {path} well."""\n',
         doc_comment=f"Describe unit number {n} of {path} well.",
+        # the store reports the docstring's row, as the chunker does
+        doc_lines=(2,),
     )
 
 
@@ -457,6 +581,8 @@ def _documented(n: int) -> list[dict[str, str]]:
             ),
             "doc": f"Return the total weight of bucket {i} now.",
             "name": "weight",
+            # the docstring stands on the second row of the text the store returns
+            "doc_lines": (2,),
         }
         for i in range(n)
     ]
@@ -662,12 +788,28 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
     ch.on("FROM loom.code_symbols", [{"symbol_id": "s1", "name": "f", "doc": "Sum each row."}])
     ch.on(
         "symbol_ids[1] IN",
-        [{"path": "a/x.py", "context_text": text, "symbol_id": "s1", "draw": 3}],
+        [
+            {
+                "path": "a/x.py",
+                "context_text": text,
+                "doc_lines": [],
+                "symbol_id": "s1",
+                "draw": 3,
+            }
+        ],
     )
     ch.on("SELECT path, context_text", [{"path": "b/y.py", "context_text": "b"}])
     units = await CodeRepo(ch).calibration_units("org", "ns", "m", limit=10)
     pool = await CodeRepo(ch).calibration_pool("org", "ns", "m", limit=7)
-    assert units == [{"path": "a/x.py", "context_text": text, "doc": "Sum each row.", "name": "f"}]
+    assert units == [
+        {
+            "path": "a/x.py",
+            "context_text": text,
+            "doc": "Sum each row.",
+            "name": "f",
+            "doc_lines": (),
+        }
+    ]
     assert pool == [{"path": "b/y.py", "context_text": "b"}]
     docs, chunks, others = ch.calls
     assert docs.params == {
@@ -677,6 +819,9 @@ async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment
         "test_path_pattern": TEST_PATH_PATTERN,
     }
     assert (chunks.params["ids"], chunks.params["model"]) == (["s1"], "m")
+    assert "startsWith(content, prefix)" in chunks.sql
+    assert chunks.sql.index("startsWith(content, prefix)") < chunks.sql.index("LIMIT 1 BY")
+    assert "ORDER BY symbol_id, start_line, chunk_id" in chunks.sql
     assert (others.params["model"], others.params["limit"]) == ("m", 7)
 
 

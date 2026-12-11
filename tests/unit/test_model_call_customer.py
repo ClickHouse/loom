@@ -405,7 +405,7 @@ def test_a_reflection_is_written_for_the_org_of_its_pair(
 
     cfg = so.DistillConfig()
     result = so.DistillResult()
-    asyncio.run(so.distil_contrasts(_CH(), _LLM(), cfg, result, writer=writer))
+    asyncio.run(so.distil_contrasts(_CH(), _LLM(), cfg, result, writer=writer, refused=()))
     assert seen == [("llm", "acme"), ("write", "acme")] and result.reflections_written == 1
 
 
@@ -875,6 +875,7 @@ def test_code_embed_recovery_embeds_each_group_for_its_org(metered, caplog) -> N
             text_of=lambda r: r["text"],
             max_attempts=5,
             result=result,
+            refused=[],
         )
     )
     assert embedded == 2 and seen == ["acme", "beta"]
@@ -917,6 +918,7 @@ def test_code_embed_recovery_gives_up_on_a_row_naming_no_customer_without_a_call
             text_of=lambda r: r["text"],
             max_attempts=5,
             result=result,
+            refused=[],
         )
     )
     assert embedded == 1 and result.poisoned == 1 and seen == ["acme"]
@@ -975,7 +977,7 @@ def test_observe_extract_names_each_sessions_org(metered, monkeypatch, caplog) -
     seen: list[str] = []
     session = {"org": "acme", "namespace": "ns", "agent": "a", "session_id": "s1"}
 
-    async def sessions(cfg: Any, ch: Any) -> list[dict[str, Any]]:
+    async def sessions(cfg: Any, ch: Any, **_: object) -> list[dict[str, Any]]:
         return [session]
 
     async def observations(session: Any, cfg: Any, ch: Any) -> list[Any]:

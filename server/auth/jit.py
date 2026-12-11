@@ -106,6 +106,14 @@ class _Name(enum.Enum):
     NONE_FREE = enum.auto()  # every name tried is taken
 
 
+def account_name(ident: str) -> str:
+    """The SSO account name of a verified, lowered email: a readable slug and an email
+    hash, so two different emails never collide onto one account."""
+    local = ident.split("@", 1)[0]
+    slug = "".join(c if c.isalnum() else "-" for c in local).strip("-")[:40] or "user"
+    return f"{SSO_NAMESPACE_PREFIX}{slug}-{hashlib.sha256(ident.encode()).hexdigest()[:8]}"
+
+
 async def jit_provision_for_email(email: str) -> login.Identity | None:
     """Just-in-time provisioning for OIDC: when enabled, a verified email with
     no loom account gets a personal namespace auto-created (in oidc_jit_org),
@@ -127,11 +135,7 @@ async def jit_provision_for_email(email: str) -> login.Identity | None:
     allowed = _settings.oidc_jit_email_domains_set
     if allowed and domain not in allowed:
         return None
-    # Deterministic, unique-per-email namespace: a readable slug + an email
-    # hash so two different emails can never collide onto one account.
-    local = ident.split("@", 1)[0]
-    slug = "".join(c if c.isalnum() else "-" for c in local).strip("-")[:40] or "user"
-    base = f"{SSO_NAMESPACE_PREFIX}{slug}-{hashlib.sha256(ident.encode()).hexdigest()[:8]}"
+    base = account_name(ident)
     org = _settings.oidc_jit_org
     # One sign-up per email at a time on any replica, under self-signup's claim of
     # the email: a second sign-in waits and finds the account the first wrote.

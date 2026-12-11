@@ -1,7 +1,9 @@
 """run.revision_runs: the handler over a scripted client.
 
 Two reads of the item's range of the read record: its served pairs, then the exact
-counts of the listed entries. The answer is whole or the call fails, and it carries no
+counts of the listed entries. When a listed entry was read under a run, two more: the
+tally of its run labels against the run rows of the namespaces read, then the rows of
+the runs the tally lists. The answer is whole or the call fails, and it carries no
 content hash and no reader.
 """
 
@@ -10,15 +12,15 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 import server.core.ch as ch_core
-from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
 from server.observability.consumer import INSPECTOR_CONSUMERS
 from server.tasks.api.models_revision import RunRevisionRunsInput, RunRevisionRunsOutput
-from server.tasks.domain.revision_outcomes import PAIR_CAP
+from server.tasks.domain.revision_outcomes import PAIR_CAP, RUNS_LISTED
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 from tests.unit.test_run_ledger import _FakeCH
 
@@ -35,7 +37,13 @@ def env():
     from server.tasks.app import revision_runs as h
 
     fake = _FakeCH()
-    with patch.object(h, "get_client", return_value=fake), patch.object(h, "_now", lambda: NOW):
+    # The caller administers nothing here, so no problem report is read.
+    no_reports = AsyncMock(return_value=None)
+    with (
+        patch.object(h, "get_client", return_value=fake),
+        patch.object(h, "_now", lambda: NOW),
+        patch.object(h.reports_app, "reports_on_item", no_reports),
+    ):
         yield fake, h
 
 
@@ -62,6 +70,40 @@ def _counted(rev: int, **changed: Any) -> dict[str, Any]:
     return {**row, **changed}
 
 
+def _tallied(rev: int, **changed: Any) -> dict[str, Any]:
+    """One row of the run tally: a revision with one readable run that is not graded."""
+    row = {
+        "rev": rev,
+        "runs": 1,
+        "readable": 1,
+        "elsewhere": 0,
+        "ambiguous": 0,
+        "passed": 0,
+        "failed": 0,
+        "ungraded": 1,
+        "reported": 0,
+        "retrieved_only": 1,
+        "reliance_unknown": 0,
+        "listed": ["run-a"],
+    }
+    return {**row, **changed}
+
+
+def _stored(run_id: str, namespace: str = "n", **changed: Any) -> dict[str, Any]:
+    """One run row as the read by id returns it."""
+    row = {
+        "namespace": namespace,
+        "run_id": run_id,
+        "status": "completed",
+        "grade": "",
+        "grade_source": "",
+        "graded_at": None,
+        "duration_ms": 1200,
+        "names_key": 0,
+    }
+    return {**row, **changed}
+
+
 def _call(h: Any, **fields: Any) -> RunRevisionRunsOutput:
     body = {"org": "o", "namespace": "n", "key": "metric/active-users", **fields}
     return asyncio.run(h.handle_run_revision_runs(RunRevisionRunsInput(**body)))
@@ -71,10 +113,11 @@ def test_the_two_reads_bind_the_item_the_window_and_the_listed_pairs(env) -> Non
     fake, h = env
     fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10), _pair(V1, "", at=5)])
     fake.all.append([_counted(1, receipts=4, runs=2, readers=2), _counted(2, unlabelled=1)])
+    fake.all.append([_tallied(1, runs=2, readable=0, elsewhere=2, ungraded=0, listed=[])])
 
     out = _call(h)
 
-    (_, pairs_sql, pairs_params), (_, counts_sql, counts_params) = fake.calls
+    (_, pairs_sql, pairs_params), (_, counts_sql, counts_params), _ = fake.calls
     item = {
         "org": "o",
         "ns": "n",
@@ -154,6 +197,205 @@ def test_clickhouse_refusing_the_second_statement_is_a_typed_503_and_no_partial_
     assert len(seen) == 2
 
 
+@pytest.mark.parametrize("failing", [3, 4], ids=["the_tally", "the_rows_by_id"])
+def test_a_failed_read_of_the_run_rows_fails_the_call(env, failing: int) -> None:
+    """The record listed a revision that a run read; a read of the run rows is refused.
+    An answer built without it would print the revision's runs with zero grades."""
+    fake, h = env
+    fake.all.append([_pair(V1, H1, at=10)])
+    fake.all.append([_counted(1)])
+    fake.all.append([_tallied(1, passed=1, ungraded=0)])
+    answered = fake.query_all
+    seen: list[str] = []
+
+    async def refusing(sql, params=None):
+        seen.append(sql)
+        if len(seen) == failing:
+            raise BackendUnavailableError("ClickHouse refused the read; retry")
+        return await answered(sql, params)
+
+    fake.query_all = refusing
+
+    with pytest.raises(BackendUnavailableError) as refused:
+        _call(h)
+
+    assert refused.value.status_code == 503
+    assert len(seen) == failing
+
+
+def test_the_run_reads_bind_the_named_namespaces_and_the_listed_labels(env) -> None:
+    """Fails when the run rows are read outside the namespaces the check returned, when
+    the tally numbers its revisions otherwise than the counts, or when the read by id
+    takes a label the tally did not list."""
+    fake, h = env
+    graded = datetime(2026, 5, 21, 9, 0, 0)
+    fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10)])
+    fake.all.append([_counted(1, runs=3), _counted(2)])
+    fake.all.append(
+        [
+            _tallied(
+                1,
+                runs=4,
+                readable=2,
+                elsewhere=1,
+                ambiguous=1,
+                passed=1,
+                failed=1,
+                ungraded=0,
+                reported=1,
+                retrieved_only=0,
+                reliance_unknown=1,
+                listed=["run-c", "run-b"],
+            ),
+            _tallied(2, failed=1, ungraded=0, listed=["run-b"]),
+        ]
+    )
+    fake.all.append(
+        [
+            _stored("run-b", grade="fail", grade_source="ci", graded_at=graded, names_key=1),
+            _stored("run-c", "alice-home", grade="pass", grade_source="human", graded_at=graded),
+        ]
+    )
+    asked: list[tuple[str, str, list[str]]] = []
+
+    async def readable(org: str, namespace: str, names: list[str]) -> list[str]:
+        asked.append((org, namespace, names))
+        return [namespace, "alice-home"]
+
+    with patch.object(h, "readable_namespaces", readable):
+        out = _call(h, run_namespaces=["@me"])
+
+    assert asked == [("o", "n", ["@me"])]
+    _, (_, _, counts_params), (_, tally_sql, tally_params), (_, rows_sql, rows_params) = fake.calls
+    assert tally_params == {**counts_params, "nss": ["n", "alice-home"], "listed": RUNS_LISTED}
+    assert rows_params == {
+        "org": "o",
+        "nss": ["n", "alice-home"],
+        "key": "metric/active-users",
+        "ids": ["run-b", "run-c"],
+    }
+    for sql in (tally_sql, rows_sql):
+        assert "FROM loom.agent_runs FINAL" in sql
+        assert "WHERE org = {org:String} AND namespace IN {nss:Array(String)}" in sql
+    newer, older = out.revisions
+    # `runs` is the tally's: the three sums are of one statement.
+    assert (newer.runs, newer.runs_readable, newer.runs_elsewhere, newer.runs_ambiguous) == (
+        4,
+        2,
+        1,
+        1,
+    )
+    assert newer.grades == {"pass": 1, "fail": 1, "ungraded": 0}
+    assert (newer.reported, newer.retrieved_only, newer.reliance_unknown) == (1, 0, 1)
+    assert newer.flags == []
+    assert [run.model_dump() for run in newer.runs_listed] == [
+        {
+            "namespace": "alice-home",
+            "run_id": "run-c",
+            "status": "completed",
+            "grade": "pass",
+            "grade_source": "human",
+            "graded_at": "2026-05-21T09:00:00.000Z",
+            "duration_ms": 1200,
+            "reported": None,
+        },
+        {
+            "namespace": "n",
+            "run_id": "run-b",
+            "status": "completed",
+            "grade": "fail",
+            "grade_source": "ci",
+            "graded_at": "2026-05-21T09:00:00.000Z",
+            "duration_ms": 1200,
+            "reported": True,
+        },
+    ]
+    assert [run.run_id for run in older.runs_listed] == ["run-b"]
+    assert newer.statement.endswith(
+        " 4 runs read it. 2 runs can be read here: 1 graded pass, 1 graded fail, 0 not graded."
+        " Of the runs stored in its namespace, 1 reported relying on it and 0 did not."
+        " 1 run stored in another namespace cannot report it: a report names keys of the"
+        " run's own namespace."
+        " 1 run is not shown: its row is in a namespace this call did not read, was erased,"
+        " or was never opened."
+        " 1 run label matched a run in more than one namespace read and took no grade."
+    )
+
+
+def test_a_run_namespace_the_caller_may_not_read_refuses_the_call_before_any_read(env) -> None:
+    fake, h = env
+
+    async def refusing(org: str, namespace: str, names: list[str]) -> list[str]:
+        raise AuthInsufficientError("viewer on alice-home is required")
+
+    with patch.object(h, "readable_namespaces", refusing), pytest.raises(AuthInsufficientError):
+        _call(h, run_namespaces=["alice-home"])
+
+    assert fake.calls == []
+
+
+def test_an_entry_no_run_read_makes_no_read_of_the_run_rows(env) -> None:
+    fake, h = env
+    fake.all.append([_pair(V1, H1, at=10)])
+    fake.all.append([_counted(1, runs=0, unlabelled=2)])
+
+    out = _call(h)
+
+    assert len(fake.calls) == 2
+    [revision] = out.revisions
+    assert (revision.runs, revision.runs_readable, revision.runs_elsewhere) == (0, 0, 0)
+    assert revision.grades == {"pass": 0, "fail": 0, "ungraded": 0}
+    assert (revision.reported, revision.retrieved_only, revision.reliance_unknown) == (0, 0, 0)
+    assert (revision.runs_ambiguous, revision.flags, revision.runs_listed) == (0, [], [])
+
+
+def test_a_document_has_no_reliance_counts(env) -> None:
+    fake, h = env
+    fake.all.append([_pair(3, H1, at=10)])
+    fake.all.append([_counted(1)])
+    fake.all.append([_tallied(1, failed=1, ungraded=0)])
+    fake.all.append([_stored("run-a", grade="fail", names_key=1)])
+
+    [revision] = _call(h, kind="document", key="docs://guide").revisions
+
+    assert (revision.runs_readable, revision.grades["fail"]) == (1, 1)
+    assert (revision.reported, revision.retrieved_only, revision.reliance_unknown) == (
+        None,
+        None,
+        None,
+    )
+    assert [run.reported for run in revision.runs_listed] == [None]
+
+
+def test_a_listed_run_whose_row_is_gone_at_the_read_by_id_is_left_out(env) -> None:
+    """A run row can be erased between the tally and the read by id. Fails on an error,
+    or on a listed run with no row behind it."""
+    fake, h = env
+    fake.all.append([_pair(V1, H1, at=10)])
+    fake.all.append([_counted(1, runs=2)])
+    fake.all.append([_tallied(1, runs=2, readable=2, ungraded=2, listed=["run-b", "run-a"])])
+    fake.all.append([_stored("run-a")])
+
+    [revision] = _call(h).revisions
+
+    assert [run.run_id for run in revision.runs_listed] == ["run-a"]
+
+
+def test_two_failed_runs_raise_the_flag_with_its_title(env) -> None:
+    fake, h = env
+    fake.all.append([_pair(V1, H1, at=10)])
+    fake.all.append([_counted(1, runs=2)])
+    fake.all.append([_tallied(1, runs=2, readable=2, failed=2, ungraded=0, listed=[])])
+
+    [revision] = _call(h).revisions
+
+    title = "2 or more runs that read this revision were graded fail"
+    assert [flag.model_dump() for flag in revision.flags] == [
+        {"code": "repeated_failures", "title": title}
+    ]
+    assert revision.statement.endswith(f" {title}.")
+
+
 def test_clickhouse_refusing_the_first_statement_fails_the_call(env) -> None:
     fake, h = env
 
@@ -185,6 +427,8 @@ def test_a_listed_entry_with_no_counted_row_is_left_out(env) -> None:
     fake, h = env
     fake.all.append([_pair(V2, H2, at=20), _pair(V1, H1, at=10)])
     fake.all.append([_counted(2)])
+    fake.all.append([_tallied(2)])
+    fake.all.append([_stored("run-a")])
     fake.all.append([_pair(V1, H1, at=10)])
     fake.all.append([])
 
@@ -223,20 +467,28 @@ def test_more_pairs_than_the_cap_are_cut_and_the_total_is_not_known(env) -> None
     assert fake.calls[-1][2]["pairs"] == [(V1, f"{0:064x}")]
 
 
-def test_both_reads_run_under_the_caller_shaped_ceilings_and_say_what_narrows_them(env) -> None:
+def test_every_read_runs_under_the_caller_shaped_ceilings_and_says_what_narrows_it(env) -> None:
     fake, h = env
     fake.all.append([_pair(V1, H1, at=10)])
-    shaped: list[bool] = []
+    shaped: list[tuple[bool, str]] = []
     answered = fake.query_all
 
     async def watching(sql, params=None):
-        shaped.append(ch_core.caller_shaped_var.get())
+        shaped.append((ch_core.caller_shaped_var.get(), ch_core._narrow_var.get()))
         return await answered(sql, params)
 
     fake.query_all = watching
     fake.all.append([_counted(1)])
+    fake.all.append([_tallied(1)])
+    fake.all.append([_stored("run-a")])
     _call(h)
-    assert shaped == [True, True]
+    runs = "fewer run namespaces or a shorter window"
+    assert shaped == [
+        (True, "a shorter window"),
+        (True, "a shorter window"),
+        (True, runs),
+        (True, runs),
+    ]
 
     over = RuntimeError(
         "Code: 158. DB::Exception: Limit for rows (controlled by 'max_rows_to_read' setting)"

@@ -8,6 +8,7 @@ its docstring which defect fails it.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
@@ -311,17 +312,160 @@ async def test_skill_usage_stale_codes(store: Skills, monkeypatch: pytest.Monkey
     # The closed set of this build: each code has its sentence, and no other has one.
     assert set(usage._STALE_SENTENCE) == {
         usage.DRAFT_WAITING,
+        usage.DRAFT_EVIDENCE_GONE,
         usage.UNKNOWN_OPERATION,
         usage.FORK_ORIGINAL_CHANGED,
         usage.FORK_ORIGINAL_GONE,
     }
     assert set(usage._STALE_SENTENCE) == {
         "draft_waiting",
+        "draft_evidence_gone",
         "unknown_operation",
         "fork_original_changed",
         "fork_original_gone",
     }
     assert usage.DRAFT_WAITING_DAYS == 14
+
+
+NOTES = "journal"
+MEMORY_ID = "0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11"
+RUN_ID = "run-2f4d8f0c"
+GONE_SENTENCE = (
+    "A draft names evidence that no longer exists, so it cannot be published. Save it "
+    "again without that evidence."
+)
+
+
+def _cites(*entries: tuple[str, str]) -> str:
+    """The `origin` of a save that names `entries`, each a kind and an id in `NOTES`."""
+    return json.dumps(
+        {"evidence": [{"kind": kind, "namespace": NOTES, "id": id} for kind, id in entries]}
+    )
+
+
+def _cited_draft(store: Skills) -> None:
+    """`runbook`: revision 1 published, revision 2 an open draft saved a day ago that
+    names a run and a memory, which both exist."""
+    store.weak_reads = True
+    store.runs.add((NOTES, RUN_ID))
+    store.memories.add((NOTES, MEMORY_ID))
+    store.add(NAME, 1, "save", 1, A, at=_ago(days=30))
+    store.add(NAME, 2, "publish", 1, A, at=_ago(days=29))
+    origin = _cites(("run", RUN_ID), ("memory", MEMORY_ID))
+    store.add(NAME, 3, "save", 2, B, at=_ago(days=1), origin=origin)
+
+
+async def test_usage_marks_the_draft_whose_evidence_is_gone(store: Skills) -> None:
+    """Fails when a draft that names a deleted row has no code, a draft whose rows all
+    exist has one, the open draft's row is not part of the report's one point read, or
+    the rows are read with sequential consistency."""
+    _cited_draft(store)
+    store.add("notes", 1, "save", 1, C, at=_ago(days=1), origin=_cites(("run", RUN_ID)))
+
+    before = {s["name"]: s["stale"] for s in (await _usage(WRITER))["skills"]}
+    assert before == {NAME: [], "notes": []}
+    assert store.origins_asked == [[("notes", 1), (NAME, 3)]]
+
+    store.memories.clear()
+    after = {s["name"]: s["stale"] for s in (await _usage(WRITER))["skills"]}
+    assert after == {NAME: ["draft_evidence_gone"], "notes": []}
+    # Each distinct row once, in one call of each reader, not sequential.
+    assert store.runs_asked[-1] == [(NOTES, RUN_ID)]
+    assert store.memories_asked[-1] == [(NOTES, MEMORY_ID)]
+    assert store.strong_asked == [False, False]
+    assert usage.DRAFT_EVIDENCE_GONE == "draft_evidence_gone"
+
+
+async def test_usage_clears_the_code_after_the_same_text_is_saved_without_the_entry(
+    store: Skills,
+) -> None:
+    """Fails when the code stays on a skill whose draft was saved again, with the same
+    files, without the entry that is gone."""
+    _cited_draft(store)
+    store.memories.clear()
+    [blocked] = (await _usage(WRITER))["skills"]
+    assert blocked["stale"] == ["draft_evidence_gone"]
+
+    store.add(NAME, 4, "save", 3, B, at=_ago(hours=1), origin=_cites(("run", RUN_ID)))
+
+    [cleared] = (await _usage(WRITER))["skills"]
+    assert cleared["stale"] == [] and "evidence" not in cleared["statement"]
+    assert store.origins_asked[-1] == [(NAME, 4)]
+
+
+async def test_usage_withholds_the_code_below_writer(store: Skills) -> None:
+    """Fails when a viewer is answered the code or its sentence, or when the open
+    drafts' rows are asked for or a liveness read runs for that caller."""
+    _cited_draft(store)
+    store.memories.clear()
+
+    [skill] = (await _usage(VIEWER))["skills"]
+
+    assert skill["stale"] == [] and "evidence" not in skill["statement"]
+    assert store.origins_asked == [] and store.evidence_reads == []
+    # An administrator writes the namespace and is told.
+    [as_admin] = (await _usage(ADMIN))["skills"]
+    assert as_admin["stale"] == ["draft_evidence_gone"]
+
+
+async def test_usage_checks_open_drafts_only(store: Skills) -> None:
+    """Fails when a published revision whose evidence was deleted later, or a rejected
+    draft, gets the code or costs a liveness read."""
+    store.weak_reads = True
+    origin = _cites(("memory", MEMORY_ID))
+    store.add(NAME, 1, "save", 1, A, at=_ago(days=30), origin=origin)
+    store.add(NAME, 2, "publish", 1, A, at=_ago(days=29))
+    store.add("notes", 1, "save", 1, B, at=_ago(days=3), origin=origin)
+    store.add("notes", 2, "reject", 1, B, at=_ago(days=2))
+    store.add("zeta", 1, "save", 1, C, at=_ago(days=1), origin=origin)
+
+    answer = await _usage(WRITER)
+
+    assert {s["name"]: s["stale"] for s in answer["skills"]} == {
+        NAME: [],
+        "notes": [],
+        "zeta": ["draft_evidence_gone"],
+    }
+    # The open draft's row alone is asked for, and its one memory read.
+    assert store.origins_asked == [[("zeta", 1)]]
+    assert store.evidence_reads == [("memory", False)]
+
+
+async def test_a_namespace_without_a_draft_or_an_import_adds_no_statement(store: Skills) -> None:
+    """Fails when a namespace with no open draft and no imported save pays the point
+    read of an `origin`, or when a namespace whose drafts cite nothing pays a liveness
+    read."""
+    store.add(NAME, 1, "save", 1, A, at=_ago(days=30))
+    store.add(NAME, 2, "publish", 1, A, at=_ago(days=29))
+
+    await _usage(WRITER)
+    assert store.origins_asked == [] and store.evidence_reads == []
+
+    # A draft that cites nothing: the one point read, and no liveness read.
+    store.add(NAME, 3, "save", 2, B, at=_ago(days=1))
+    [skill] = (await _usage(WRITER))["skills"]
+    assert skill["stale"] == []
+    assert store.origins_asked == [[(NAME, 3)]] and store.evidence_reads == []
+
+
+async def test_the_code_has_its_sentence_in_the_skills_statement(store: Skills) -> None:
+    """Fails when the statement of a skill with the code lacks the sentence, the code is
+    not answered after `draft_waiting` and before `unknown_operation`, or the sentence
+    names a namespace or an id."""
+    store.weak_reads = True
+    store.add(NAME, 1, "save", 1, A, at=_ago(days=30), op_names=["memory.gone"])
+    store.add(NAME, 2, "publish", 1, A, at=_ago(days=29))
+    store.add(NAME, 3, "save", 2, B, at=_ago(days=15), origin=_cites(("memory", MEMORY_ID)))
+
+    [skill] = (await _usage(WRITER))["skills"]
+
+    assert skill["stale"] == ["draft_waiting", "draft_evidence_gone", "unknown_operation"]
+    assert skill["statement"].endswith(
+        f"A draft has waited for review for more than 14 days. {GONE_SENTENCE} The "
+        "published revision names an operation this server does not serve."
+    )
+    assert usage._STALE_SENTENCE[usage.DRAFT_EVIDENCE_GONE] == GONE_SENTENCE
+    assert NOTES not in skill["statement"] and MEMORY_ID not in skill["statement"]
 
 
 async def test_a_reader_is_reported_only_the_skills_it_lists(store: Skills) -> None:

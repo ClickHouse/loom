@@ -16,6 +16,7 @@ from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
+from server.core import org_registry
 from server.core.ch import caller_shaped, sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.read_scope import ReadFilters, scope_where
@@ -155,7 +156,7 @@ async def list_live(
 
 
 async def due(
-    now: datetime, limit: int, *, ch: _CHClient | None = None
+    now: datetime, limit: int, *, refused: Sequence[str], ch: _CHClient | None = None
 ) -> list[tuple[str, str, str]]:
     """The `(org, namespace, rule_id)` of the rules due to run unattended at `now`,
     the longest due first, at most `limit`: the ClickHouse form of
@@ -168,7 +169,15 @@ async def due(
 
     The one read of copy rules outside an `(org, namespace)` range: the worker serves
     every namespace. It returns no rule's content, and it is not sequentially
-    consistent: a run decides again from the two point reads under the rule's claim."""
+    consistent: a run decides again from the two point reads under the rule's claim.
+    The `refused` orgs (`org_registry.work_refused`) have none due: a rule they cannot
+    run never moves its due time, so it would hold the head of the order."""
+    params: dict[str, Any] = {
+        "now": now,
+        "lim": limit,
+        "retry_s": int(RETRY_AFTER_FAILED.total_seconds()),
+    }
+    left_out = org_registry.ch_refused_sql("org", refused, params)
     rows = await (ch or _default_client()).query_all(
         f"""
         SELECT org, namespace, rule_id
@@ -185,7 +194,7 @@ async def due(
                 FROM {TABLE} FINAL
                 WHERE schedule_hours > 0 AND schedule_revision = revision
                   AND schedule_consented_at IS NOT NULL
-                  AND enabled AND tombstoned_at IS NULL
+                  AND enabled AND tombstoned_at IS NULL{left_out}
             ) AS rule
             LEFT JOIN (
                 SELECT org, namespace, rule_id, started_at, outcome
@@ -198,11 +207,7 @@ async def due(
         ORDER BY due_at, org, namespace, rule_id
         LIMIT {{lim:UInt32}}
         """,
-        params={
-            "now": now,
-            "lim": limit,
-            "retry_s": int(RETRY_AFTER_FAILED.total_seconds()),
-        },
+        params=params,
     )
     return [(str(r["org"]), str(r["namespace"]), str(r["rule_id"])) for r in rows]
 

@@ -221,6 +221,15 @@ def test_the_journal_files() -> None:
         "172_usage_meter.sql",
         "173_memory_embeddings_dim_index.sql",
         "174_memory_vectors.sql",
+        "175_local_org_directory.sql",
+        "176_retention_restamp.sql",
+        "177_org_usage.sql",
+        "178_ttl_merge_interval.sql",
+        "179_read_receipts_as_of.sql",
+        "180_memory_versions_by_key.sql",
+        "181_oauth_signin_state_key_limit.sql",
+        "182_org_usage_counts_gate.sql",
+        "183_code_chunk_doc_lines.sql",
     ]
 
 

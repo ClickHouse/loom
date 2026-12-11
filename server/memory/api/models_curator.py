@@ -108,7 +108,7 @@ class CuratorFinding(BaseModel):
     # The fact's key.
     memory_key: str
     # Why the fact is listed: `harm_reported`, `graded_fails`, `stale_link`,
-    # `source_changed`, `served_often`, `unused_pin` or `over_budget_pin`.
+    # `source_changed`, `source_gone`, `served_often`, `unused_pin` or `over_budget_pin`.
     code: str
     # The code in words, the same on every surface.
     title: str
@@ -127,7 +127,9 @@ class CuratorFinding(BaseModel):
     # For `served_often`: the distinct pairs of reader and session among those reads
     # that named a session; 0 when none did. Null whenever `readers` is.
     sessions: int | None = None
-    # What the finding points at: for `stale_link` the linked file and definition.
+    # What the finding points at: for `stale_link` the linked file and definition; for
+    # a fact whose cited document changed (`source_changed`) or has no live head
+    # (`source_gone`), `document:` and the document's address.
     ref: str = ""
     # The write that applies the finding. For a flagged or stale fact and for a pin
     # candidate it carries the content hash memory.get serves for the fact, and leaves
@@ -158,6 +160,11 @@ class CuratorFindings(BaseModel):
     # days, each with null `readers`, and none listed for its readers alone. Null when
     # nothing is left out, and whenever `unavailable` is set.
     partial: CuratorCode | None = None
+    # On `stale` alone, why no fact is listed for its cited document: `too_large` when
+    # more facts cite a document than the section reads, `unavailable` when the cited
+    # documents could not be read. `items` then holds the other stale facts. "" when
+    # those facts were judged.
+    citing_unavailable: str = ""
 
 
 class CuratorOpinion(BaseModel):
@@ -240,6 +247,82 @@ class CuratorOpinions(BaseModel):
     # The namespace's newest request for opinions on chosen proposals, in every mode
     # and whatever `unavailable` says; null for a namespace with none.
     request: CuratorRequest | None = None
+
+
+class CuratorOpinionsRequestInput(BaseModel):
+    """Ask the deployment's model whether each named pending proposal fits the
+    namespace's guide, for a namespace admin. The curator's worker serves the request
+    at its next check: it sends the guide and each proposal's text, cut to 2,000
+    characters, to the deployment's model provider, and `curator.status` then serves
+    the opinions. The default `dry_run=true` answers the plan and the estimated cost,
+    sends nothing and stores nothing. A sent request cannot be withdrawn."""
+
+    org: str
+    namespace: str
+    # The proposals to ask about, 1 to 20, by the id `memory.proposals` lists each under.
+    memory_ids: list[str] = Field(min_length=1, max_length=20)
+    # True (the default) answers the plan and the estimated cost and stores nothing;
+    # false files the request.
+    dry_run: bool = True
+
+
+class CuratorAsked(BaseModel):
+    """A proposal a request asks about."""
+
+    # The proposal's stable id.
+    memory_id: str
+    # The proposal's key.
+    memory_key: str
+
+
+class CuratorPassedOver(BaseModel):
+    """A named id a request does not ask about; it costs nothing."""
+
+    # The id as sent.
+    memory_id: str
+    # The proposal's key; "" for `not_pending`.
+    memory_key: str = ""
+    # The first that holds: `not_pending` (no pending proposal of this namespace has the
+    # id), `sensitive` (marked `high`, or its text reads as sensitive), `scoped` (filed
+    # under a user or a session), `no_text` (its value is empty), `has_opinion` (an
+    # opinion on this text at the guide's revision is stored).
+    code: str
+    # The words for `code`, the same on every surface.
+    title: str
+
+
+class CuratorEstimate(BaseModel):
+    """What the model calls of a request are estimated to cost: four characters a token
+    of each prompt and the whole output limit of each call, so it leans high."""
+
+    # The model calls the request makes: one for each proposal asked about.
+    calls: int = 0
+    # The estimated cost in USD; null when the model has no listed price.
+    usd: float | None = 0.0
+    # Whether the model has a listed price.
+    priced: bool = True
+
+
+class CuratorOpinionsRequestOutput(BaseModel):
+    """The plan of a request for opinions, and for a sent one the row that was filed."""
+
+    # As sent.
+    dry_run: bool
+    # The proposals the request asks about, in the order sent, each id once.
+    asked: list[CuratorAsked] = Field(default_factory=list)
+    # The ids it does not ask about, each with why.
+    passed_over: list[CuratorPassedOver] = Field(default_factory=list)
+    # What the calls for the proposals asked about are estimated to cost: `calls`, `usd`
+    # (null for a model with no listed price) and `priced`.
+    estimate: CuratorEstimate = Field(default_factory=CuratorEstimate)
+    # The longest the request waits before the curator's worker reads it, in seconds.
+    starts_within_s: int
+    # The id of the request filed, which `curator.status` reports under
+    # `opinions.request`; "" for a plan and when nothing was asked.
+    request_id: str = ""
+    # `queued` when the request was filed; `nothing_to_ask` when every id was passed
+    # over, which files nothing; "" for a plan.
+    state: str = ""
 
 
 class CuratorSetup(BaseModel):
@@ -475,7 +558,8 @@ class CuratorStatusOutput(BaseModel):
     # conflicts list.
     flagged: CuratorFindings | None = None
     # Served facts with a stale code link, newest check first, then those tagged
-    # `source-changed`, newest write first.
+    # `source-changed`, newest write first, then those whose cited document changed or
+    # is gone, newest write first.
     stale: CuratorFindings | None = None
     # The tokens the guide and the pinned facts spend of the startup context's budgets.
     primer: CuratorPrimer | None = None

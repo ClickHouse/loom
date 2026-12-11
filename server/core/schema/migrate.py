@@ -38,6 +38,7 @@ import re
 import socket
 import sys
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC
 from pathlib import Path
@@ -48,7 +49,7 @@ from server.core.ch_names import NamedClient
 from server.core.hashing import sha256_text as _checksum
 from server.core.leases import LOCK_TABLE
 from server.core.paths import MIGRATIONS_DIR
-from server.core.schema import table_rebuild, vector_index_ddl, view_cutover
+from server.core.schema import block_columns, table_rebuild, vector_index_ddl, view_cutover
 from server.core.schema.journal import (
     baseline_map,
     classify_ledger,
@@ -503,12 +504,17 @@ def _new_table_layout(ch: Client, codec: CodecSettings) -> tuple[int | None, str
         )
     if not codec.codec:
         return None, (
-            f"vector tables created plain: {CODEC_SETTING} is held at 0 here; "
+            f"vector tables created plain: {CODEC_SETTING} is held at 0 here (on ClickHouse "
+            "Cloud a settings-profile override turns it on, "
+            "docs/operations/deployment.md#recommended-clickhouse-settings); "
             "scripts/ops/vector_codec_rebuild.py codes them once it is on"
         )
     width = _install_vector_width(ch)
     if width is None:
-        return None, "vector tables created plain, as the install's existing ones are"
+        return None, (
+            "vector tables created plain, as the install's existing ones are; "
+            "scripts/ops/vector_codec_rebuild.py codes them in a maintenance window"
+        )
     if not codable(width):
         return None, (
             f"vector tables created plain: width {width} is not a multiple of 8, "
@@ -520,6 +526,21 @@ def _new_table_layout(ch: Client, codec: CodecSettings) -> tuple[int | None, str
             f"general codec after it ({CHAIN_SETTING} is held at 0 here)"
         )
     return width, "Quantized codec available: fresh vector tables are created coded"
+
+
+def _plain_install_refused(ch: Client) -> bool:
+    """With LOOM_VECTOR_CODEC_REQUIRED on, whether new vector tables would be created
+    plain, said on stderr. A property of the install, not of the pending files: `main`
+    asks before the lease and the migrator's own tables, so a refused run sends nothing."""
+    from server.settings import settings
+
+    if not settings.vector_codec_required:
+        return False
+    width, layout = _new_table_layout(ch, _codec_settings(ch))
+    if width is not None:
+        return False
+    print(f"  ✗ LOOM_VECTOR_CODEC_REQUIRED is on: {layout}", file=sys.stderr)
+    return True
 
 
 DIMENSIONS_SETTING = "allow_dimensions_outside_sorting_key"
@@ -646,11 +667,40 @@ def _apply_file(
             # The server forbids enabling NLP functions (ClickHouse Cloud),
             # and there it accepts stem() without the flag.
             settings.pop("allow_experimental_nlp_functions", None)
-        issue = functools.partial(_command, ch, stmt, settings or None, tolerated)
+        issue = _issue(ch, stmt, settings or None, tolerated, nlp_ok, codec)
         if mutations is not None and table is not None:
             mutations.run(i, stmt, table, issue)
         else:
             issue()
+
+
+def _issue(
+    ch: Client,
+    stmt: str,
+    settings: dict[str, int] | None,
+    tolerated: set[int],
+    nlp_ok: bool,
+    codec: CodecSettings,
+) -> Callable[[], None]:
+    """What sends one statement. One that sets the block-number columns is sent as it
+    is too; `block_columns.send` answers a server that takes them only at creation."""
+    issue = functools.partial(_command, ch, stmt, settings, tolerated)
+    table = block_columns.statement_table(stmt)
+    if table is None:
+        return issue
+    twin_settings = functools.partial(_twin_settings, nlp_ok, codec)
+    return functools.partial(block_columns.send, ch, table, issue, twin_settings)
+
+
+def _twin_settings(nlp_ok: bool, codec: CodecSettings, create: str) -> dict[str, int]:
+    """The settings a twin's CREATE is sent with: those a file's own CREATE of the
+    table gets."""
+    from server.core.schema.vector_codec_ddl import statement_settings
+
+    settings = _stmt_experimental_settings(create) or {}
+    if not nlp_ok:
+        settings.pop(_NLP_SETTING, None)
+    return {**settings, **statement_settings(create, codec)}
 
 
 def _command(ch: Client, stmt: str, settings: dict[str, int] | None, tolerated: set[int]) -> None:
@@ -1006,6 +1056,9 @@ def main(argv: list[str] | None = None, *, check_server: bool = True) -> int:
     if report.stranded:
         # Fail closed: running the baseline would skip the replaced files this
         # database lacks, and recording it would claim their schema.
+        return 1
+
+    if _plain_install_refused(ch):
         return 1
 
     # The ledger is classified against every file; the target limits only what runs.

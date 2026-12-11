@@ -219,6 +219,7 @@ async def test_embedding_input_is_clipped(monkeypatch: pytest.MonkeyPatch) -> No
                     "end_line": 2,
                     "lexemes": [],
                     "symbol_ids": (),
+                    "doc_lines": (),
                     "chunk_id": lambda self, ns: "0" * 32,
                 },
             )()

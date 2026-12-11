@@ -543,8 +543,8 @@ async def _worker_turns(org: str, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     selection, turn = worker.repo.active_after, worker._source
     turned: list[str] = []
 
-    async def own_org(after: str, limit: int) -> list[dict[str, Any]]:
-        return [row for row in await selection(after, 1000) if row["org"] == org]
+    async def own_org(after: str, limit: int, refused: Any = ()) -> list[dict[str, Any]]:
+        return [row for row in await selection(after, 1000, refused) if row["org"] == org]
 
     async def recorded(source: dict[str, Any], deadline: float) -> int:
         turned.append(str(source["name"]))

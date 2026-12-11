@@ -10,6 +10,7 @@ runs."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, get_args
@@ -44,9 +45,11 @@ STATUS_SECTIONS: tuple[StatusSection, ...] = get_args(StatusSection)
 # flagged: an accepted fact reported harmful, or relied on by runs graded fail
 HARM_REPORTED = "harm_reported"
 GRADED_FAILS = "graded_fails"
-# stale: a fact whose linked code changed, or whose source document changed
+# stale: a fact whose linked code changed, whose source document changed, or whose
+# source document has no live head
 STALE_LINK = "stale_link"
 SOURCE_CHANGED = "source_changed"
+SOURCE_GONE = "source_gone"
 # pin: a fact that is not pinned and is served day after day, or to several readers
 SERVED_OFTEN = "served_often"
 # unpin: a pinned fact with no `used` label, or one of the least used while the pinned
@@ -73,6 +76,7 @@ FINDING_TITLES: dict[str, str] = {
     GRADED_FAILS: "Relied on by runs graded fail",
     STALE_LINK: "Linked code changed",
     SOURCE_CHANGED: "Source document changed",
+    SOURCE_GONE: "Source document gone",
     SERVED_OFTEN: (
         f"Served on {PIN_MIN_DAYS} or more of the last {PIN_WINDOW_DAYS} days, or to "
         f"{PIN_MIN_READERS} or more readers in them; "
@@ -97,6 +101,11 @@ BREADTH_UNREAD_TITLE = (
     "Facts read by many readers are not listed: the read record could not be counted"
 )
 
+# The `stale` section when the facts that cite a document could not be judged: the read
+# failed. The section then lists its other kinds and none of these, as it does at the
+# scan cap, where the code is `too_large`.
+CITING_UNAVAILABLE = "unavailable"
+
 # The one write that fixes a flagged or stale fact, and what keeps it from overwriting a
 # change made since the report.
 APPLY_OP = "memory.update_by_id"
@@ -117,6 +126,24 @@ UNPIN_GUARD = (
 def link_ref(path: str, qualified_name: str) -> str:
     """Where a stale link points: the file, then the definition when the link names one."""
     return f"{path}::{qualified_name}" if qualified_name else path
+
+
+def document_ref(key: str) -> str:
+    """Where a fact with a changed or missing source document points: the document."""
+    return f"document:{key}"
+
+
+def citation_state(doc_sha256: str, head_sha256: str | None) -> str:
+    """What a stored citation reads as against the cited document's live head: '' when
+    the document holds the title and text that were cited, `SOURCE_GONE` when it has no
+    live head (`head_sha256` is None) and `SOURCE_CHANGED` when the head holds another
+    hash. `doc_sha256` is the document row's hash the citation stored, over the title
+    and the text: a citation without one is not judged, and a head stored without a
+    hash differs from every citation. The revision number is no part of the rule: a
+    rechunk and a reindex move it and leave the title and the text."""
+    if not doc_sha256 or doc_sha256 == head_sha256:
+        return ""
+    return SOURCE_GONE if head_sha256 is None else SOURCE_CHANGED
 
 
 def over_budget(used_pins: Sequence[tuple[str, int, int]]) -> list[str]:
@@ -462,6 +489,36 @@ REQUEST_MODEL_TITLES: dict[str, str] = {
     MODEL_OVER_CAP: "The curator's share of the namespace's daily cost cap is spent",
     MODEL_UNAVAILABLE: "Three calls in a row failed",
 }
+
+
+# How long a filed request waits for the worker at the most before a tick reads it.
+REQUEST_STARTS_WITHIN_SECONDS = 300  # not a setting: the worker's tick
+
+# Why `curator.opinions_request` passes over a chosen id, which then costs nothing and is
+# not asked about: the first that holds, in this order.
+PASSED_NOT_PENDING = "not_pending"
+PASSED_SENSITIVE = "sensitive"
+PASSED_SCOPED = "scoped"
+PASSED_NO_TEXT = "no_text"
+PASSED_HAS_OPINION = "has_opinion"
+PASSED_OVER_TITLES: dict[str, str] = {
+    PASSED_NOT_PENDING: "Not a pending proposal of this namespace",
+    PASSED_SENSITIVE: "Marked or read as sensitive",
+    PASSED_SCOPED: "Filed under a user or a session",
+    PASSED_NO_TEXT: "Holds no text to ask about",
+    PASSED_HAS_OPINION: "Has an opinion on this text and guide",
+}
+# What an applied request answers when every id was passed over: it files nothing.
+REQUEST_NOTHING_TO_ASK = "nothing_to_ask"
+
+
+def is_memory_id(raw: str) -> bool:
+    """Whether `raw` is an id as `memory.proposals` lists one: a UUID in its canonical
+    text, which a statement can bind and compare with a row's id as text."""
+    try:
+        return str(uuid.UUID(raw)) == raw
+    except ValueError:
+        return False
 
 
 def request_state(*, status: str, outcome: str, filed_s: int, taken_s: int, now_s: int) -> str:

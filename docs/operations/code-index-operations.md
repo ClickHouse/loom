@@ -1529,6 +1529,52 @@ watermark alone. Files whose content is unchanged keep their chunks and embeddin
 symbols, facets and edges are re-derived. Add `--edges-second-pass` when many files gained
 symbols at once.
 
+**After the doc rows (migration 183).** `code_chunks.doc_lines` is the 1-indexed rows of a
+chunk's `content` that hold the unit's doc comment: the copy the chunker writes ahead of
+the declaration, and the copy the source keeps inside the chunk, whose rows the parser
+puts on the symbol. `code.calibrate` samples the opening chunk and removes its doc by
+those rows. When the chunk stage stamp changes, the worker fills the rows by re-ingesting
+`LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS` live paths of the affected language families per
+pass, including paths whose content is unchanged. A chunk row is
+content-addressed and converges onto the same `chunk_id` as a new version. Nothing is
+re-embedded for a chunk whose text did not move. `code.index_status` shows the pass in its
+`extractor_stamp*` state keys; a large index takes hours.
+
+Two cases it does not cover, and the re-index for each: a namespace whose recorded
+`extractor_stamp` is empty (the worker records a first observation and never heals it),
+and an index nothing re-ingests (`LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED=false`, or an entry
+another Loom instance indexes). Re-ingest at the namespace's own watermark:
+
+```bash
+HEAD=$(docker exec loom-workers loom code stats --namespace "$NS" | awk '$1 == "git_head" {print $2}')
+git --git-dir var/code_repos/<name>.git ls-tree -r --name-only "$HEAD" > /tmp/$NS-paths.txt
+docker cp /tmp/$NS-paths.txt loom-workers:/tmp/
+docker exec loom-workers loom code backfill --namespace "$NS" --commit "$HEAD" --no-fetch --embed \
+  --paths-file /tmp/$NS-paths.txt
+```
+
+Until the column is filled, a chunk holds `[]`. A unit whose doc the chunker wrote ahead
+of the body still gives up that copy, which is arithmetic on the chunk's own text; a unit
+whose doc stands inside the chunk behind other text is refused, so the drawn probe set is
+smaller, and a namespace left below the sampler's twenty usable pairs
+(`MIN_NAMESPACE_PROBES`) calibrates on the fixed corpus. The answer says which:
+`code.calibrate` returns `probe_source` as `namespace` or `fixture`. A `fixture` answer on
+a large namespace can indicate that its doc rows still need backfilling.
+
+The migration adds the column to `loom.code_chunks`. Apply the same column addition to
+every existing full chunk table mapped through `LOOM_CODE_VECTOR_TABLES` before starting
+the upgraded API or workers. Ordinary ingest writes `doc_lines` to those tables, and
+`code.calibrate` reads it from them. `loom code reembed` copies the column with the full
+chunk row when writing a second embedding label.
+
+```sql
+ALTER TABLE <table> ADD COLUMN IF NOT EXISTS doc_lines Array(UInt32) DEFAULT [];
+```
+
+The `loom code vector-twin` command fills the prefix shortlist with a narrower row
+containing the vector prefix and lookup fields. That table layout has neither `doc_lines`
+nor `context_text` and needs no column addition.
+
 The optional lanes are switched by settings; after turning one on, run the repair over
 the matching paths:
 

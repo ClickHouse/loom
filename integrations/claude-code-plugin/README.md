@@ -88,7 +88,9 @@ claude plugin install loom@loom \
   namespace; a repository's team rules need the index, so they need `both`.
 - **Every mode keeps the run ledger**: the session's first prompt, its last
   reply and its token usage ([data handling](#data-handling)).
-  `LOOM_RUN_LEDGER=off` and `LOOM_USAGE=off` turn those off.
+  `LOOM_RUN_LEDGER=off` and `LOOM_USAGE=off` turn those off. The run is not
+  graded and names no memory as relied on; a pipeline that starts a session
+  can grade it ([grade runs from CI](../../docs/guides/grade-runs-from-ci.md)).
 - **An event starts one hook process in every mode**, and a shell command
   none before it unless it runs `gh`. At a prompt, after a
   tool call, at Stop, at SessionEnd and before a compaction that process is the launcher

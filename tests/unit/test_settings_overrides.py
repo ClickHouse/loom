@@ -888,7 +888,7 @@ async def test_resetting_a_retired_setting_is_audited_with_no_value_before(
 async def test_a_native_command_chunks_as_the_http_op_does_under_an_override(
     monkeypatch: pytest.MonkeyPatch, stored: dict
 ) -> None:
-    """`loom rechunk` and knowledge.upsert share `_chunk_text`: inside a native command
+    """`loom rechunk` and knowledge.upsert share `chunk_text`: inside a native command
     it reads the stored override, not the startup default."""
     from server.core import retirement
     from server.insights.app import provider_command as pc
@@ -908,9 +908,9 @@ async def test_a_native_command_chunks_as_the_http_op_does_under_an_override(
     stored[("knowledge_chunk_size",)] = 0  # stored deployment-wide: one chunk per document
     text = "words " * 1000
     try:
-        assert len(writes._chunk_text(text)) > 1  # the startup default
+        assert len(writes.chunk_text(text)) > 1  # the startup default
         async with pc.model_command():
-            assert len(writes._chunk_text(text)) == 1
+            assert len(writes.chunk_text(text)) == 1
     finally:
         so.adopt({})
 

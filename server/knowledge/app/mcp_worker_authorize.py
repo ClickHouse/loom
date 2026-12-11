@@ -26,6 +26,7 @@ from server.auth.oauth_store import PENDING_TTL, token_id
 from server.core.diagnostics import private_work
 from server.core.errors import AuthInsufficientError
 from server.core.errors import ValidationError as RequestRefused
+from server.core.shielded import drain_waits_for, finish_cleanup, held
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app.mcp_worker_approval import (
     WorkerSetupRefused,
@@ -58,6 +59,19 @@ _PENDING = "connect-worker:"
 _START_SECONDS = 10.0  # not a setting: bounds the retries of one start
 _FINISH_SECONDS = 30.0  # not a setting: bounds the retries of one finish
 _RETRY_WAIT_SECONDS = (0.1, 0.3)  # not a setting: the random wait before a retry
+# A finish whose connection Loom did not link asks the worker to delete the token it may
+# have stored, in a bound of its own.
+_CLEANUP_ATTEMPTS = 3  # not a setting: asks of one failed finish
+_CLEANUP_WAIT_SECONDS = 0.2  # not a setting: the wait between two of them
+# A cleanup asks for this long at most, counted from the failure, whatever ended the
+# finish. A call in flight is not cut at the end of the finish's window for retries, so
+# the failure can come after it. A stopping server waits 5 seconds for the writes a
+# cancelled request left running, the audit row among them, and its cancellation can
+# arrive once the cleanup is running.
+_CLEANUP_SECONDS = 3.0  # not a setting: inside the shutdown's wait for writes
+# How long the cleanup waits for Postgres to revoke Loom's own row, whatever its
+# transaction is doing; the rest of the bound is the worker's (`_revoke_row`).
+_ROW_SECONDS = 1.0  # not a setting: a share of the cleanup's bound
 
 _Name = Annotated[str, StringConstraints(min_length=1, max_length=255)]
 _Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -139,7 +153,7 @@ async def _authority(auth: AuthInfo, key: approvals.ApprovalKey) -> EnrollmentAu
     return authority
 
 
-async def _admitted[T](call: Callable[[], Awaitable[T]], until: float) -> T:
+async def admitted[T](call: Callable[[], Awaitable[T]], until: float) -> T:
     """`call`'s answer, asked again after a random wait while it answers `overloaded` and
     the wait ends before `until`. The worker refuses `overloaded` before it writes."""
     loop = asyncio.get_running_loop()
@@ -197,7 +211,7 @@ async def _start(auth: AuthInfo, body: StartBody, arrived: float) -> Started | N
         )
         return await route.channel.request_authorization(key.worker_id, "authorize_start", grant)
 
-    answer = _StartAnswer.model_validate_json(await _admitted(ask, arrived + _START_SECONDS))
+    answer = _StartAnswer.model_validate_json(await admitted(ask, arrived + _START_SECONDS))
     if not _carries_state(answer.authorization_url, state):
         return None
     # The worker's reply may outlast a revocation.
@@ -240,7 +254,10 @@ async def finish(
     """Finish the authorization `state` names for the caller who started it. `code` is
     None for a declined consent. The entry is read, checked and only then spent, so a
     request without the cookie leaves it for its owner; it is spent before the worker is
-    asked."""
+    asked. A connection the worker may hold a token of and Loom did not link is revoked
+    at the worker before the answer, or named in a `worker_account.orphaned` audit row
+    when the worker did not answer `deleted`; a cancelled finish does the same before
+    its cancellation goes on."""
     with private_work():
         try:
             org, subject = await accounts.own_subject(auth)
@@ -286,13 +303,89 @@ async def _still_current(authority: EnrollmentAuthority, account: enrollment.Acc
         return await authority.is_current(conn)
 
 
+async def _revoke_row(
+    account: enrollment.AccountKey, until: float, origin: enrollment.WriteOrigin
+) -> None:
+    """Revoke `account`'s row at generation 1, waiting `_ROW_SECONDS` at most and never
+    past the loop time `until`. A link whose commit the finish did not hear (its answer
+    lost, the request cancelled or timed out from the COMMIT on) may have left the row
+    active; the revocation takes the account's lock, which that transaction holds until
+    it ends. Nothing is written when the link stored no row. The revocation is a task of
+    its own, so the wait ends on time: a revocation Postgres has not answered by then
+    is cancelled and left to roll back and give its connection back, which can take two
+    seconds more, and one Postgres refused ends the wait at once. The row then stays as
+    it is and the worker is asked all the same: no token is kept for the row's sake."""
+
+    async def revoke() -> None:
+        try:
+            async with enrollment.owner_transaction(account) as conn:
+                await enrollment.revoke_account(conn, account, generation=1, origin=origin)
+        except Exception:  # noqa: BLE001 — the worker is asked whatever became of the row
+            return
+
+    loop = asyncio.get_running_loop()
+    revocation = held(revoke(), name="worker account row revocation")
+    wait = min(until - loop.time(), _ROW_SECONDS)
+    done, _ = await asyncio.wait({revocation}, timeout=max(wait, 0.0))
+    if not done:
+        revocation.cancel()  # not waited for: its unwinding is not the worker's time
+
+
+async def _delete_unlinked(
+    account: enrollment.AccountKey, until: float, origin: enrollment.WriteOrigin
+) -> None:
+    """Revoke the account row a link may have committed, then ask the worker to delete
+    the token of `account`'s connection, which Loom did not link, until it answers
+    `deleted` or the attempts are spent. Loom's row goes first, as in a disconnect, so
+    the account is left connected with its token deleted only when Postgres did not let
+    the row be revoked (`_revoke_row`). The worker's revocation marks or creates the
+    revoked record, so a finish still running there stores nothing that stays. Only
+    `deleted` confirms. After any other answer (no routes, a worker or a profile the
+    routes do not name, a profile no person authorizes, a record the worker kept, three
+    asks unanswered) the token may stay in the worker's mount with no active account row
+    to name it: one audit row holds the worker's and the connection's ids, which are not
+    secrets, for the operator who deletes the record. Asking stops at the loop time
+    `until`; the audit row is written after it too."""
+    from server.knowledge.app.mcp_worker_credentials import revoke_at_worker
+
+    await _revoke_row(account, until, origin)
+    loop = asyncio.get_running_loop()
+    routes = current_routes()
+    for attempt in range(_CLEANUP_ATTEMPTS):
+        if routes is None:
+            break  # nobody to ask
+        if attempt:
+            await asyncio.sleep(_CLEANUP_WAIT_SECONDS)
+        word = await revoke_at_worker(routes, account, 1, until=until)
+        if word == "deleted":
+            return
+        # `kept` or `unreached` is answered the same when asked again, and past
+        # `until` nobody is asked.
+        if word != "pending" or loop.time() >= until:
+            break
+    await audit.emit(
+        "worker_account.orphaned",
+        org=account.org,
+        namespace=account.namespace,
+        actor=origin.actor,
+        subject={
+            "worker_id": str(account.worker_id),
+            "connection_id": str(account.connection_id),
+        },
+    )
+
+
 async def _link(
     auth: AuthInfo, entry: dict[str, Any], subject: str, code: str, arrived: float
 ) -> bool:
     """Hand the code to the worker and link the account it stored. The caller's
     standing, the approval and the erasure ledger are read before each call that
     carries the code: when one changed since the start no such call is made, and this
-    returns False or raises."""
+    returns False or raises. When the worker may have stored a token and the link did
+    not follow, the worker is asked to delete it before this raises
+    (`_delete_unlinked`), for `_CLEANUP_SECONDS` at most. A cancellation is such a
+    failure: the cleanup runs to its end in a task of its own, and the cancellation is
+    raised once it has."""
     key = approvals.ApprovalKey(
         entry["org"], entry["namespace"], UUID(entry["worker_id"]), entry["profile_digest"]
     )
@@ -313,7 +406,10 @@ async def _link(
     )
     until = arrived + _FINISH_SECONDS
 
+    stored = False  # whether the worker may hold a token of this connection
+
     async def hand_over() -> bytearray:
+        nonlocal stored
         # A retry may have waited out a revocation or the start of an erasure: the code
         # goes only to a current caller.
         if not await _still_current(authority, account):
@@ -326,7 +422,17 @@ async def _link(
             code=code,
             key_id=entry["key_id"],
         )
-        return await route.channel.request_authorization(key.worker_id, "authorize_finish", grant)
+        # From the send on the worker may store the token, whatever ends the wait for
+        # its answer: a failure, a timeout or this request's cancellation.
+        stored = True
+        try:
+            return await route.channel.request_authorization(
+                key.worker_id, "authorize_finish", grant
+            )
+        except WorkerReadRefused as refusal:
+            # A worker that answers `denied` or `overloaded` left no token.
+            stored = refusal.reason not in ("denied", "overloaded")
+            raise
 
     async def link() -> None:
         # Each attempt keeps the enrollment's own deadline, which ends before its
@@ -336,6 +442,18 @@ async def _link(
             authority, connection_id=connection_id, generation=1, deadline=deadline
         )
 
-    _FinishAnswer.model_validate_json(await _admitted(hand_over, until))
-    await _admitted(link, until)
+    # A cancelled link spends its challenge before the cleanup below starts: a stopping
+    # server's drain waits for the block, and so for a cleanup that has yet to start.
+    with drain_waits_for("worker account link"):
+        try:
+            _FinishAnswer.model_validate_json(await admitted(hand_over, until))
+            await admitted(link, until)
+        except BaseException:  # a cancellation too: a token the worker stored is not left
+            if stored:
+                asking_ends = asyncio.get_running_loop().time() + _CLEANUP_SECONDS
+                await finish_cleanup(
+                    _delete_unlinked(account, asking_ends, write_origin(auth)),
+                    name="worker account cleanup",
+                )
+            raise
     return True

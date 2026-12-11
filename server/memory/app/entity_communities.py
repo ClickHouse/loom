@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Protocol
 
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.workers import pass_context
@@ -326,8 +327,13 @@ async def run_entity_communities(
         ch = get_client()
     result = EntityCommunitiesResult()
     now = naive_utc_now()
+    refused = await org_registry.work_refused()
+    if refused is None:  # a shut cell gate: nothing may be taken
+        return result
     for org, ns in await _namespaces_with_edges(ch, cfg):
         pass_context.check_stop()
+        if not org_registry.takes_work(org, refused):
+            continue  # its org is not active on this cell
         key = f"{org}/{ns}"
         try:
             raw = await _edges(ch, org, ns, cfg)

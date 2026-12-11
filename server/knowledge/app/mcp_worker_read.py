@@ -28,11 +28,13 @@ _ENROLLMENT_PATH = "/v1/enroll"
 # not a setting: bounds the signed enrollment response and its JSON envelope
 _MAX_ENROLLMENT_BODY = 8192 + 64
 # A person's authorization, in the enrollment share. A start answers an address of at most
-# 8,192 characters and a key id; a finish answers a status and a generation.
-AuthorizationOperation = Literal["authorize_start", "authorize_finish"]
+# 8,192 characters and a key id; a finish answers a status and a generation; a revocation
+# answers a status and what became of the credential.
+AuthorizationOperation = Literal["authorize_start", "authorize_finish", "authorize_revoke"]
 _AUTHORIZATION: dict[AuthorizationOperation, tuple[str, int]] = {
     "authorize_start": ("/v1/authorize/start", 8192 + 256),
     "authorize_finish": ("/v1/authorize/finish", 256),
+    "authorize_revoke": ("/v1/authorize/revoke", 256),
 }
 # not a setting: enrollment is a rare setup step; two in flight per worker bound its pool share
 _ENROLLMENT_CAPACITY = 2
@@ -354,9 +356,9 @@ class WorkerReadChannel:
     async def request_authorization(
         self, worker_id: UUID, operation: AuthorizationOperation, token: str
     ) -> bytearray:
-        """Send a grant that starts or finishes a person's authorization. The grant holds
-        everything the worker needs, so the request has no body; it takes an enrollment
-        slot, the same rare setup step."""
+        """Send a grant that starts, finishes or revokes a person's authorization. The
+        grant holds everything the worker needs, so the request has no body; it takes an
+        enrollment slot, the same rare setup step."""
         path, maximum = _AUTHORIZATION[operation]
         return await self._setup_post(worker_id, token, path, maximum=maximum)
 
