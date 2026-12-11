@@ -3154,6 +3154,9 @@ class MemorySettings(BaseModel):
     # ---- scratchpad ----
     # Characters each injected working-memory block renders before it is cut with "(truncated)".
     memory_scratchpad_max_chars: int = Field(default=2000, ge=1)
+    # Seconds a working_memory.set, append, replace or delete waits for another write to the
+    # same block to finish; past it the write answers 503 and writes nothing.
+    working_memory_lease_wait_s: Annotated[float, LIVE] = Field(default=1.0, gt=0)
 
     # ---- pre-edit block ----
     # Tokens (4 characters each) memory.for_file gives its decision and constraint rows, which
@@ -7704,12 +7707,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "webhook.register": 800,
     # A registry read of the namespace and one insert.
     "webhook.remove": 400,
-    "working_memory.append": 80,
-    "working_memory.delete": 40,
+    # A working-memory write (set, append, replace, delete): the block's lease (three Keeper
+    # statements), a sequential head read, a clock read and one guarded insert; uncontended
+    # p99 115-125 ms on a local server.
+    "working_memory.append": 160,
+    "working_memory.delete": 160,
     "working_memory.get": 40,
     "working_memory.render": 60,
-    "working_memory.replace": 80,
-    "working_memory.set": 40,
+    "working_memory.replace": 160,
+    "working_memory.set": 160,
 }
 
 # Budgets for the request shapes an op prices separately: a handler that notes a

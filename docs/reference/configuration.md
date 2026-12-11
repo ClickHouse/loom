@@ -1183,6 +1183,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
 | `LOOM_MEMORY_SCRATCHPAD_MAX_CHARS` | `int` | `2000` |  | Characters each injected working-memory block renders before it is cut with "(truncated)". |
+| `LOOM_WORKING_MEMORY_LEASE_WAIT_S` | `float` | `1.0` | live | Seconds a working_memory.set, append, replace or delete waits for another write to the same block to finish; past it the write answers 503 and writes nothing. |
 
 ### Pre-edit block
 
