@@ -1003,6 +1003,42 @@ GROUP BY rev
   fewer run namespaces or send a shorter window. The op is refused to a narrowed token,
   since its counts cover reads other users made.
 
+### The op that compares two revisions
+
+`run.compare_revisions` compares two revisions of one item by the runs each was served
+([comparing two revisions](../features/runs.md#comparing-two-revisions)). It runs the
+first two statements above for the two revisions the call names, then one statement
+(`run_comparison`) that joins their run labels to the run rows as `run_tally` does and
+groups by the set of the two revisions each label was served.
+
+- **A label is in one set.** `groupBitOr` over a label's receipts gives 1 for the
+  baseline alone, 2 for the compared revision alone and 3 for both. Set 3 is
+  `served_both` and reaches no side.
+- **The task set is a condition of the statement.** For each of `agent`, `environment`,
+  `model` and `consumer` an empty list takes every row and a listed value is compared
+  exactly, so a run that recorded none matches the empty string. A label with one row
+  the task set leaves out counts under `outside_task_set`.
+- **Every count of a side comes from the one statement**: the grades, the reliance,
+  the runs without a duration, the two `quantilesExact` of the durations above 0, and
+  for each field the runs of every value (`sumMap`), of which the answer lists the ten
+  most frequent. The values are counted whole, so the listed counts are exact and
+  `differs` compares the two sides' sets of values.
+- **Python adds what a count needs to be read.** `comparison`
+  (`server/tasks/domain/revision_comparison.py`) computes the pass share, its 95% Wilson
+  interval (`wilson_interval` in `server/tracker/domain/test_signal.py`, the computation
+  behind the tracker's lower bound) and the sentences. The answer has no field that
+  ranks the sides.
+- **The cost is the tally's.** The statement reads the item's receipts in the window
+  twice and the run rows of the namespaces read. For two revisions of 2,000 runs each,
+  with 200,000 receipts of the item among 2.3 million of its namespace, 40,000 run rows
+  in the namespace read and 200,000 in one the call did not name, it reads about
+  458,000 rows and each of the two reads of the record about 207,000
+  (`test_two_revisions_of_two_thousand_runs_each_are_all_counted_in_the_stated_rows` in
+  `tests/integration/test_run_compare_revisions.py`).
+- **A run the caller cannot read is one count.** The run rows are read in the item's
+  namespace and the named ones the caller may read, so the answer is the same whether
+  or not a row exists elsewhere, and it names no run.
+
 ## Cost
 
 - **On the request's path**, a note is a dictionary write (a row whose stored hash is
@@ -1319,7 +1355,8 @@ and the rows an older build wrote stay as they are.
 - `server/memory/store/read_receipts.py`
 - `server/memory/store/receipt_reads.py` (`READER`, `SERVED`, `served_params`: what
   every count of served reads shares; `revision_pairs`, `revision_counts`, `run_tally`: the
-  statements `run.revision_runs` runs over the record; `broad_readers`: the readers of every memory key
+  statements `run.revision_runs` runs over the record; `run_comparison`: the runs of two
+  revisions, for `run.compare_revisions`; `broad_readers`: the readers of every memory key
   of a namespace, for the `pin` section of `curator.status`) and
   `server/memory/app/receipt_reads.py`, which serves them to another handler
 - `server/knowledge/app/read_receipts.py` (the document ops' wrapped handlers)
@@ -1332,6 +1369,8 @@ and the rows an older build wrote stay as they are.
 - `server/tasks/app/revision_runs.py` (`handle_run_revision_runs`) and
   `server/tasks/domain/revision_outcomes.py` (`entries_of`, `window_of`, `run_outcomes`,
   `listed_runs`, the statements' sentences)
+- `server/tasks/app/revision_compare.py` (`handle_run_compare_revisions`) and
+  `server/tasks/domain/revision_comparison.py` (`named_revisions`, `comparison`)
 
 ## Related
 
