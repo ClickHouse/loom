@@ -34,6 +34,7 @@ READS = frozenset(
         "memory.get",
         "memory.definitions.list",
         "memory.lineage",
+        "memory.history",
         "knowledge.get",
         "knowledge.search",
         "knowledge.reports.get",
@@ -135,8 +136,10 @@ class ScriptedLoom:
     the server which stage runs: a call added to one stage does not shift another's.
     `lag` serves one subject's reads of one op from the state before the last write.
     `wrong` names what this server gets wrong: an op whose role gate is off, or one of
-    the behaviours of `FAULTS`. `served` holds the receipts: for each run that labelled a
-    read, the versions of each key it was served, by content hash."""
+    the behaviours of `FAULTS`. `replays` makes an accept of an applied plan answer the
+    stored outcomes, where the server refuses it with them. `served` holds the receipts:
+    for each run that labelled a read, the versions of each key it was served, by
+    content hash."""
 
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -146,6 +149,7 @@ class ScriptedLoom:
         self.stage = ""
         self.page = 500
         self.wrong: set[str] = set()
+        self.replays = False
         self.lacks_ops: set[str] = set()
         self.lacks_fields: set[tuple[str, str]] = set()
         self.trace_log = False
@@ -160,7 +164,7 @@ class ScriptedLoom:
         self.erasure: dict[str, Any] = {"status": "completed", "residue_count": 0}
         tables = ("namespaces", "grants", "rows", "shared", "documents", "runs", "reports")
         # A collection by name, and the names of the deleted ones, which are never free.
-        tables += ("collections", "deleted", "corrections")
+        tables += ("collections", "deleted", "corrections", "history")
         self.state: dict[str, Any] = {name: {} for name in (*tables, "erasures")} | {"audit": []}
         self.before = copy.deepcopy(self.state)
         self.lagging: dict[tuple[str, str], list[Any]] = {}
@@ -292,6 +296,9 @@ class ScriptedLoom:
         held = self.state["rows"].get(key)
         row["memory_id"] = held["memory_id"] if held else self.new_id()
         self.state["rows"][key] = row
+        names = ("memory_id", "version", "content_sha256", "source_trace")
+        version = {name: row[name] for name in names} | {"version_text": str(row["version"])}
+        self.state["history"].setdefault(key, []).append(version)
         return row
 
     def stale(self, what: str, held: str) -> tuple[int, Any] | None:
@@ -335,6 +342,12 @@ class ScriptedLoom:
         # As the server answers: the row's fields, and not the key the request named.
         served = {name: value for name, value in row.items() if name != "memory_key"}
         return 200, {"found": True, **served, "version_text": str(row["version"])}
+
+    def on_memory_history(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """Every version written of the row a body names, the newest first."""
+        key = "|".join((body["namespace"], body["agent"], body["memory_key"]))
+        rows = self.state["history"].get(key, [])
+        return 200, {"rows": copy.deepcopy(rows[::-1]), "next_cursor": None}
 
     def on_memory_promote(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         row = self.row(body)
@@ -478,8 +491,12 @@ class ScriptedLoom:
     # ---- documents, runs, audit and erasure -------------------------------------------
 
     def on_knowledge_upsert(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
-        document = {"doc_id": self.new_id(), "revision": 1, "content": body["content"]}
-        self.state["documents"][body["namespace"] + "|" + body["source_uri"]] = document
+        """A first publication is revision 1; an edit of the address is the next
+        revision, under an id of its own."""
+        key = body["namespace"] + "|" + body["source_uri"]
+        revision = self.state["documents"].get(key, {}).get("revision", 0) + 1
+        document = {"doc_id": self.new_id(), "revision": revision, "content": body["content"]}
+        self.state["documents"][key] = document
         return 200, {"doc_id": document["doc_id"]}
 
     def on_knowledge_get(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
@@ -816,22 +833,53 @@ class ScriptedLoom:
         self.audited("knowledge.corrections.cancel", who, call)
         return 200, {"correction": self.correction(who, held)}
 
+    def superseded(self, held: dict[str, Any]) -> list[dict[str, Any]]:
+        """The `stale` outcome of each item of a plan one of whose citations names a
+        revision that is no longer its document's newest."""
+        documents, moved = self.state["documents"], []
+        for asked in held["asked"]:
+            for ref in (cited["ref"] for cited in asked["citations"]):
+                head = documents.get(held["namespace"] + "|" + ref["key"])
+                if head is None or head["revision"] != ref["version"]:
+                    moved.append({"item": asked["item"], "state": "stale", "reason": "superseded"})
+                    break
+        return moved
+
     def on_knowledge_corrections_apply(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         """The accept: by a person who administers the namespace and did not write the
-        plan, of a plan that awaits review, by its hash. Each item is written as the
-        reviewer's own row with the correction as its trace, and promoted."""
+        plan, of a plan that awaits review, by its hash. A plan that cites a superseded
+        revision is stored `stale` and refused. Each item of any other is written as
+        the reviewer's own row with the correction as its trace, and promoted. An
+        accept of a plan that takes no decision is refused with its state and outcomes."""
         held = self.state["corrections"].get(body["correction_id"])
         if held is None or held["namespace"] != body["namespace"]:
             return 404, refusal("RESOURCE_NOT_FOUND")
         if not self.accepts(who, held):
             return 403, refusal("AUTH_INSUFFICIENT")
         waits = held["plan_state"] == "awaiting_review"
-        if not waits and "a rejected plan is accepted" not in self.wrong:
+        applied = held["plan_state"] == "applied"
+        if applied and self.replays and body["approved_sha256"] == held["plan_sha256"]:
+            self.audited("knowledge.corrections.apply", who, call)
+            served = self.correction(who, held)
+            return 200, {"correction": served, "outcomes": served["outcomes"], "reports": []}
+        again = applied and "a second accept publishes again" in self.wrong
+        if not (waits or again) and "a rejected plan is accepted" not in self.wrong:
             stored = {"state": held["state"], "plan_state": held["plan_state"]}
+            stored["outcomes"] = copy.deepcopy(held["outcomes"])
             return 409, refusal("PRECONDITION_FAILED", reason="state", **stored)
         refused = self.stale("stale accept", held["plan_sha256"])
         if refused and body["approved_sha256"] != held["plan_sha256"]:
             return refused
+        moved = self.superseded(held)
+        if moved and "a stale plan is accepted" not in self.wrong:
+            if "a stale accept leaves the plan waiting" not in self.wrong:
+                held.update(plan_state="stale", outcomes=moved)
+                for item in held["plan"]:
+                    for cited in item["citations"]:
+                        cited.update(verdict="unchecked", reason="superseded")
+            items = [{"item": found["item"], "reason": found["reason"]} for found in moved]
+            stored = {"reason": "stale", "plan_state": "stale", "items": items}
+            return 409, refusal("PRECONDITION_FAILED", **stored)
         for asked in held["asked"]:
             held["outcomes"].append(self.publish(who, held, asked))
         held["plan_state"] = "applied"
@@ -926,7 +974,7 @@ class ScriptedLoom:
         namespace = body["scope_value"]
         if self.role(who, namespace) < RANK["admin"]:
             return 403, refusal("AUTH_INSUFFICIENT")
-        for table in ("rows", "shared", "documents"):
+        for table in ("rows", "shared", "documents", "history"):
             kept = self.state[table].items()
             self.state[table] = {k: v for k, v in kept if not k.startswith(namespace + "|")}
         for table in ("runs", "reports", "corrections"):

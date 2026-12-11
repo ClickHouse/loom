@@ -220,13 +220,13 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "source_edit_before_accept"
+        "needs": "--case correction"
       },
       "duplicate_publication_guard": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "second_accept"
+        "needs": "--case correction"
       },
       "real_agent_run": {
         "kind": "criterion",
@@ -772,13 +772,13 @@
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "source_edit_before_accept"
+        "needs": "--case correction"
       },
       "duplicate_publication_guard": {
         "kind": "criterion",
         "exercised": false,
         "gates_qualified": true,
-        "needs": "second_accept"
+        "needs": "--case correction"
       },
       "real_agent_run": {
         "kind": "criterion",

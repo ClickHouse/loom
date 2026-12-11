@@ -40,7 +40,7 @@
   "result": {
     "mode": "deterministic",
     "status": "passed",
-    "qualified": false,
+    "qualified": true,
     "case": "correction",
     "stages_selected": [],
     "run": {
@@ -139,11 +139,17 @@
       {
         "stage": "review",
         "status": "passed",
+        "stale_reason": "superseded",
         "corrections": [
           {
             "correction_id": "<correction_id>",
             "plan_sha256": "<plan_sha256>",
             "plan_state": "rejected"
+          },
+          {
+            "correction_id": "<correction_id>",
+            "plan_sha256": "<plan_sha256>",
+            "plan_state": "stale"
           },
           {
             "correction_id": "<correction_id>",
@@ -167,6 +173,11 @@
           "correction_id": "<correction_id>",
           "plan_sha256": "<plan_sha256>",
           "plan_state": "applied"
+        },
+        "second_accept": {
+          "state": "refused",
+          "status": 409,
+          "code": "PRECONDITION_FAILED"
         },
         "copy": {
           "kind": "memory",
@@ -302,7 +313,7 @@
           "kind": "document",
           "source_uri": "urn:loom:example:kf:data-dictionary",
           "doc_id": "<doc_id>",
-          "revision": 1
+          "revision": 2
         },
         "held_by": "loom",
         "read": "knowledge.corrections.get: the plan's citation; memory.provenance: source_resource_id"
@@ -430,15 +441,13 @@
       },
       "stale_source_refusal": {
         "kind": "criterion",
-        "exercised": false,
-        "gates_qualified": true,
-        "needs": "source_edit_before_accept"
+        "exercised": true,
+        "gates_qualified": true
       },
       "duplicate_publication_guard": {
         "kind": "criterion",
-        "exercised": false,
-        "gates_qualified": true,
-        "needs": "second_accept"
+        "exercised": true,
+        "gates_qualified": true
       },
       "real_agent_run": {
         "kind": "criterion",
@@ -811,6 +820,34 @@
         "request_id": "<request_id>"
       },
       {
+        "name": "source_document_edited",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "accept_after_the_source_edit_refused",
+        "stage": "review",
+        "passed": true,
+        "detail": "409 PRECONDITION_FAILED",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "plan_reads_stale_and_the_definition_is_unchanged",
+        "stage": "review",
+        "passed": true,
+        "detail": "stale",
+        "request_id": ""
+      },
+      {
+        "name": "next_attempt_cites_the_new_source_revision",
+        "stage": "review",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
         "name": "curator_read_of_reporter_namespace_refused",
         "stage": "review",
         "passed": true,
@@ -958,10 +995,31 @@
         "request_id": "<request_id>"
       },
       {
+        "name": "published_plan_cites_the_updated_source",
+        "stage": "publication",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "second_accept_publishes_nothing",
+        "stage": "publication",
+        "passed": true,
+        "detail": "409 PRECONDITION_FAILED",
+        "request_id": "<request_id>"
+      },
+      {
         "name": "report_resolved_with_the_published_revision",
         "stage": "publication",
         "passed": true,
         "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "audit_log_holds_one_publication",
+        "stage": "publication",
+        "passed": true,
+        "detail": "1 row(s)",
         "request_id": ""
       },
       {
@@ -1074,7 +1132,7 @@
       "doc_id": "<doc_id>",
       "promotion_events": ["<promotion_events>", "<promotion_events>"],
       "report_id": "<report_id>",
-      "correction_ids": ["<correction_ids>", "<correction_ids>"]
+      "correction_ids": ["<correction_ids>", "<correction_ids>", "<correction_ids>"]
     },
     "cleanup": "not_run"
   }
