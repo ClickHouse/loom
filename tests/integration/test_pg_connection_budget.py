@@ -22,6 +22,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.core import pg
 from tests.integration._eventually import overrides_adopted
 from tests.integration._resources import unique_org
 from tests.integration.test_pg_authority import _published_or_delivered
@@ -137,10 +138,11 @@ async def _until_answered(call: Any, op: str, body: dict[str, Any]) -> tuple[htt
 
 
 # The server's backends by process (participant_tag), the test's own session aside, and
-# how many of them wait for a lock.
+# how many of them wait for a lock that session holds.
 _BACKENDS = (
     "SELECT application_name, count(*) AS n, "
-    "count(*) FILTER (WHERE wait_event_type = 'Lock') AS waiting FROM pg_stat_activity "
+    "count(*) FILTER (WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))) AS waiting "
+    "FROM pg_stat_activity "
     "WHERE datname = current_database() AND pid <> pg_backend_pid() "
     "AND application_name LIKE 'loom-participant/%' GROUP BY application_name"
 )
@@ -191,6 +193,7 @@ async def test_a_burst_of_writes_is_answered_or_refused_and_none_waits_forever(
                 if row["waiting"] and not waited:
                     end, waited = time.monotonic() + min(1.0, lock_timeout_ms / 2000), True
             await asyncio.sleep(0.05)
+        assert waited, f"no write of the burst waited for the org's policy lock: {peak}"
     answers = await burst
     assert all(r.status_code == 200 for r, _ in answers), [r.text for r, _ in answers]
     refusals = [refused for _, refused in answers]
@@ -217,6 +220,7 @@ async def test_an_erasure_refused_for_a_busy_process_records_nothing(
         org: _caller(control_plane_url, mint_test_token, org)
         for org in (unique_org("pgbudget") for _ in range(places + 1))
     }
+    delivered = 0
     for org, call in calls.items():
         response = await call(
             "memory.set",
@@ -230,10 +234,13 @@ async def test_an_erasure_refused_for_a_busy_process_records_nothing(
             },
         )
         assert response.status_code == 200, response.text
-        # Published first: an erasure that removes a delivery still in flight waits out
-        # its publisher on its long session (`pg.wait_out`: the rest of the lease and
-        # the insert bound, 80 s by default).
-        await _published_or_delivered(pg_conn, org)
+        delivered += await _published_or_delivered(pg_conn, org)
+    # Published before the erasures start: an erasure waits out, on its long session, every
+    # publisher that may still send a delivery it removes (`pg.wait_out`). That is the
+    # write's own flush while it runs, and the insert bound past one this process had to
+    # deliver once the flush left it, which passes here instead.
+    if delivered:
+        await asyncio.sleep(pg.insert_bound_s())
 
     async def erase(org: str) -> tuple[httpx.Response, int]:
         body = {"scope_type": "user_id", "scope_value": "user", "requester": "operator"}
