@@ -263,6 +263,17 @@ moment ago; at the next scheduled pass, or for an assigned source at its worker'
 check; or not until sync is on, where it is off on the deployment. See
 [syncing a source](knowledge.md#syncing-a-source).
 
+A worker source's row menu holds **Pause** or **Resume**, **Sync now** and **Retire**, to
+the callers the server serves each for: a source worker's registration to its owner with
+the writer role or a namespace admin, and a source assigned to a worker subject to the
+subject that assigned it, with Sync now for any writer and Retire for a platform admin.
+Each asks first and then says what the server answered of the stored copies. A paused
+source carries a **Paused** badge for every reader, and its **Sync now** stays listed and
+cannot be chosen, with the reason "Paused" (for an assigned source, "Paused by" the
+subject that assigned it). A registration's row shows its owner and a namespace admin how
+its last turn ended and when. See
+[a worker source's row menu](knowledge.md#document-sources).
+
 A source connected with another person's account, whose sync state is not shown to
 you, reads "Sync state is not available to you" on its card. An administrator of the
 place reads instead who connected it: "Connected by" the owner, "who sees its sync

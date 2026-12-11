@@ -24,6 +24,7 @@ import {
   parseKnowledgeSourceLinks,
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
+import { ApiError } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { useStore } from "../lib/state";
@@ -34,6 +35,7 @@ import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPrevie
 import {
   accessRuleWords,
   actorScope,
+  copiesWords,
   credentialLabel,
   emptySourceForm,
   KIND_FORM,
@@ -46,12 +48,14 @@ import {
   sourceFormTouched,
   sourceLinks,
   syncRequestWords,
+  WORKER_CONTROL_UNSERVED,
   type AccessRule,
   type KnowledgeSource,
   type KnowledgeSourceCheckResult,
   type KnowledgeSourceProbe,
   type PlaceNoun,
   type SourceForm,
+  type WorkerKind,
 } from "../lib/knowledgeSources";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
@@ -536,33 +540,44 @@ export function CheckSourceDialog({
   );
 }
 
+/** A refused refresh in words. `SOURCE_WORKER_OWNED` on a worker source is the answer of a
+ *  replica that does not refresh one yet; any other refusal keeps the server's words. */
+function workerSourceError(e: unknown, worker: WorkerKind | null): string {
+  return worker && e instanceof ApiError && e.code === "SOURCE_WORKER_OWNED"
+    ? WORKER_CONTROL_UNSERVED
+    : humanizeError(e);
+}
+
 export function SyncNowDialog({
   open,
   onOpenChange,
   org,
   namespace,
   name,
-  assigned = false,
+  worker = null,
   onRequested,
 }: DialogProps & {
   name: string;
-  /** A worker subject syncs the source. */
-  assigned?: boolean;
+  /** The kind of a worker source: a worker subject syncs an assigned one, and a source
+   *  worker's registration has no listing, so the server ignores `full` for it. */
+  worker?: WorkerKind | null;
   onRequested: () => void;
 }) {
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const listed = worker !== "registered";
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const out = await syncKnowledgeSourceNow({ org, namespace }, name, full);
-      toast(syncRequestWords(out, assigned), "ok");
+      const out = await syncKnowledgeSourceNow({ org, namespace }, name, listed && full);
+      // The answer's word for a worker source's copies follows the start.
+      toast([syncRequestWords(out, worker), copiesWords(out)].filter(Boolean).join(" "), "ok");
       onRequested();
       onOpenChange(false);
     } catch (e) {
-      setError(humanizeError(e));
+      setError(workerSourceError(e, worker));
     } finally {
       setBusy(false);
     }
@@ -583,11 +598,13 @@ export function SyncNowDialog({
         </>
       }
     >
-      <Checkbox
-        label="List every document, not only those changed since the last sync"
-        checked={full}
-        onCheckedChange={(v) => setFull(v === true)}
-      />
+      {listed && (
+        <Checkbox
+          label="List every document, not only those changed since the last sync"
+          checked={full}
+          onCheckedChange={(v) => setFull(v === true)}
+        />
+      )}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
@@ -660,35 +677,46 @@ export function RetireSourceDialog({
   name,
   enabled,
   access,
-  assigned = false,
+  worker = null,
   onRetired,
 }: DialogProps & {
   name: string;
   enabled: boolean;
   access: KnowledgeSource["access"];
-  /** A source assigned to a worker subject: its copies always go with it. */
-  assigned?: boolean;
+  /** The kind of a worker source: its copies always go with it, whatever the request asks. */
+  worker?: WorkerKind | null;
   onRetired: () => void;
 }) {
   const [typed, setTyped] = useState("");
   const [deleteDocuments, setDeleteDocuments] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const always = access === "mirrored" || assigned;
+  const always = access === "mirrored" || worker !== null;
   const retireDocuments = always || deleteDocuments;
-  const description = assigned
-    ? "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then."
-    : access === "mirrored"
-      ? `Loom stops pulling from this source. Mirrored copies are always queued for retirement. Only this source's imported copies are retired over future sync passes${enabled ? "." : "; retirement waits until sync is on."}`
-      : access === "namespace"
-        ? "Loom stops pulling from the source and clears any credential it stored. The documents it wrote stay unless you ask for them to go too."
-        : "Loom stops pulling from this source. Its stored access mode is one this dashboard does not know: imported copies may be retired even if you leave the retirement request unchecked.";
+  const description =
+    worker === "assigned"
+      ? "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then."
+      : worker === "registered"
+        ? "Loom stops reading this source. Its stored copies, which only its owner reads, are removed."
+        : access === "mirrored"
+          ? `Loom stops pulling from this source. Mirrored copies are always queued for retirement. Only this source's imported copies are retired over future sync passes${enabled ? "." : "; retirement waits until sync is on."}`
+          : access === "namespace"
+            ? "Loom stops pulling from the source and clears any credential it stored. The documents it wrote stay unless you ask for them to go too."
+            : "Loom stops pulling from this source. Its stored access mode is one this dashboard does not know: imported copies may be retired even if you leave the retirement request unchecked.";
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
       const out = await removeKnowledgeSource({ org, namespace }, name, typed.trim(), retireDocuments);
-      toast(retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, assigned), "ok");
+      // A worker source's answer words its copies; an answer without the word, as of any
+      // other source, keeps the sentence its kind and access give.
+      const said = copiesWords(out);
+      toast(
+        said
+          ? `Retired ${name}. ${said}`
+          : retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, worker === "assigned"),
+        "ok",
+      );
       onRetired();
       onOpenChange(false);
     } catch (e) {

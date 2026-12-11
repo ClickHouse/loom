@@ -19,6 +19,8 @@ const sources = vi.hoisted(() => ({
   updateKnowledgeSource: vi.fn(),
   checkKnowledgeSource: vi.fn(),
   syncKnowledgeSourceNow: vi.fn(),
+  pauseSource: vi.fn(),
+  removeKnowledgeSource: vi.fn(),
 }));
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
@@ -86,6 +88,30 @@ function connectedSource(name: string, owner?: string): KnowledgeSource {
 function writer() {
   useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["writer"] } });
 }
+
+/** A source worker's registration, as a server that pauses it lists it to any reader. */
+const REGISTERED: KnowledgeSource = {
+  ...LISTED.sources[0]!,
+  name: "wiki",
+  kind: "mcp",
+  credential_mode: "worker",
+  access: "mirrored",
+  paused: false,
+  worker: { mode: "selected_refresh", interval_seconds: 900, resource_count: 2 },
+  sync: { ...LISTED.sources[0]!.sync, status: "", last_synced_at: "" },
+};
+
+/** A source assigned to a worker subject by a subject that is not the caller. */
+const ASSIGNED_NOTES: KnowledgeSource = {
+  ...LISTED.sources[0]!,
+  name: "notes",
+  kind: "mcp",
+  credential_mode: "worker",
+  items: [{ id: "page-1" }],
+  worker_subject: "sa:fleet:scout",
+  managed_by: "sa:host-control",
+  paused: false,
+};
 
 describe("SourcesList", () => {
   afterEach(() => {
@@ -298,16 +324,209 @@ describe("SourcesList", () => {
   it.each([
     ["a worker connection", { credential_mode: "worker", kind: "mcp" }],
     ["a shared row carrying the worker kind", { kind: "mcp" }],
-  ])("offers no action on %s", async (_name, change) => {
+  ])("offers an administrator only Retire on %s that carries no paused field", async (_name, change) => {
     useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
     sources.listKnowledgeSources.mockResolvedValue({
       enabled: true,
       sources: [{ ...LISTED.sources[0]!, ...change }],
     });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
-    expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Actions for design-docs" })).not.toBeInTheDocument();
+    // A server that answers no `paused` serves no pause and no refresh: removal is left.
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for design-docs" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for design-docs" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Retire"]);
     expect(screen.getByText("Sync state is not shown for worker sources")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a writer who does not own it", ["writer"], false],
+    ["a reader", ["viewer"], false],
+    // The server asks the owner for the writer role too.
+    ["its owner without the writer role", ["viewer"], true],
+  ])("offers %s no action on a registered worker source", async (_name, roles, owned) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...REGISTERED, owned_by_caller: owned }],
+    });
+    render(
+      <SourcesList
+        org="acme"
+        namespace="docs"
+        place={place}
+        manageable={false}
+        connectedManageable={roles.includes("writer")}
+      />,
+    );
+    expect(await screen.findByRole("button", { name: "wiki" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Actions for wiki" })).not.toBeInTheDocument();
+  });
+
+  // Fails when the menu offers the owner an item the server refuses, when a pause does not
+  // send the flag, or when the row keeps its state from before the action.
+  it("the owner pauses a registered source from its row, and the list is read again", async () => {
+    writer();
+    const owned = { ...REGISTERED, owned_by_caller: true };
+    sources.listKnowledgeSources
+      .mockResolvedValueOnce({ enabled: true, sources: [owned] })
+      .mockResolvedValue({ enabled: true, sources: [{ ...owned, paused: true }] });
+    sources.pauseSource.mockResolvedValue({ name: "wiki", copies: "kept" });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for wiki" }));
+    const menu = await screen.findByRole("menu", { name: "Actions for wiki" });
+    expect(
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Pause", "Sync now", "Retire"]);
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Pause" }));
+    const dialog = await screen.findByRole("dialog", { name: "Pause wiki?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Pause" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Paused wiki. Stored copies are kept. They are not served while it is paused.",
+        "ok",
+      ),
+    );
+    expect(sources.pauseSource).toHaveBeenCalledWith({ org: "acme", namespace: "docs" }, "wiki", true);
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    // The row read again is paused: its menu offers the way back.
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for wiki" }));
+    const paused = await screen.findByRole("menu", { name: "Actions for wiki" });
+    await userEvent.click(within(paused).getByRole("menuitem", { name: "Resume" }));
+    expect(await screen.findByRole("dialog", { name: "Resume wiki?" })).toBeInTheDocument();
+  });
+
+  // Fails when a paused source's Sync now can be chosen, or says nothing of why it cannot.
+  it("sync now on a paused source is disabled with its reason", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...REGISTERED, paused: true },
+        { ...ASSIGNED_NOTES, paused: true },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for wiki" }));
+    const registered = await screen.findByRole("menu", { name: "Actions for wiki" });
+    expect(
+      within(registered)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Resume", "Sync now", "Retire"]);
+    expect(within(registered).getByRole("menuitem", { name: "Sync now" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(registered).getByText("Paused")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    // An administrator who did not assign it: Sync now alone, with who paused it.
+    await userEvent.click(screen.getByRole("button", { name: "Actions for notes" }));
+    const assigned = await screen.findByRole("menu", { name: "Actions for notes" });
+    expect(within(assigned).getByRole("menuitem", { name: "Sync now" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(assigned).getByText("Paused by sa:host-control")).toBeInTheDocument();
+    expect(sources.syncKnowledgeSourceNow).not.toHaveBeenCalled();
+  });
+
+  // Fails when a worker source's Retire offers a choice the server does not serve, words a
+  // registration as a shared source, or claims more of the copies than the answer's word.
+  it("retire says what happens to the copies for each kind", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [REGISTERED, { ...ASSIGNED_NOTES, managed_by: "alice" }],
+    });
+    sources.removeKnowledgeSource
+      .mockResolvedValueOnce({ name: "wiki", documents_pending: 0, copies: "retiring" })
+      .mockResolvedValueOnce({ name: "notes", documents_pending: 0, copies: "none" });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    const retire = async (name: string, description: string) => {
+      await userEvent.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
+      const menu = await screen.findByRole("menu", { name: `Actions for ${name}` });
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Retire" }));
+      const dialog = await screen.findByRole("dialog", { name: `Retire ${name}?` });
+      expect(within(dialog).getByText(description)).toBeInTheDocument();
+      expect(within(dialog).queryByRole("checkbox")).toBeNull();
+      await userEvent.type(within(dialog).getByLabelText(/to confirm/), name);
+      await userEvent.click(within(dialog).getByRole("button", { name: "Retire source" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    };
+    await retire("wiki", "Loom stops reading this source. Its stored copies, which only its owner reads, are removed.");
+    expect(toast).toHaveBeenLastCalledWith("Retired wiki. Its stored copies will be removed.", "ok");
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    await retire(
+      "notes",
+      "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then.",
+    );
+    expect(toast).toHaveBeenLastCalledWith("Retired notes. Nothing is stored for this source.", "ok");
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(3));
+  });
+
+  // Fails when a registration's state is shown to a reader the server answered none, or
+  // hidden from the owner it answered.
+  it("the owner's row shows its state and another reader's does not", async () => {
+    writer();
+    const state = { status: "ok", last_synced_at: "2026-01-01T00:10:00Z", requested_at: "2026-01-01T00:20:00Z" };
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...REGISTERED, owned_by_caller: true, worker: { ...REGISTERED.worker, ...state } },
+        // Another person's: the server answers this caller no state.
+        { ...REGISTERED, name: "handbook", worker: { ...REGISTERED.worker, status: null } },
+        {
+          ...REGISTERED,
+          name: "fresh",
+          owned_by_caller: true,
+          worker: { ...REGISTERED.worker, status: "", last_synced_at: "", requested_at: "" },
+        },
+        {
+          ...REGISTERED,
+          name: "refused",
+          owned_by_caller: true,
+          worker: { ...REGISTERED.worker, status: "denied", last_synced_at: "2026-01-01T00:10:00Z", requested_at: "" },
+        },
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+    const row = (name: string) => screen.getByRole("button", { name }).closest("li")!;
+    await screen.findByRole("button", { name: "wiki" });
+    expect(within(row("wiki")).getByText("Synced")).toBeInTheDocument();
+    expect(row("wiki")).toHaveTextContent(/synced .*refresh requested /);
+    expect(within(row("wiki")).queryByText("Sync state is not shown for worker sources")).toBeNull();
+    expect(within(row("handbook")).getByText("Sync state is not shown for worker sources")).toBeInTheDocument();
+    expect(row("handbook")).not.toHaveTextContent(/Synced|refresh requested/);
+    // Nothing recorded yet: the words alone, with no time.
+    expect(within(row("fresh")).getByText("Not synced yet")).toBeInTheDocument();
+    expect(row("fresh").querySelector("time")).toBeNull();
+    expect(within(row("refused")).getByText("Access was denied at the source")).toBeInTheDocument();
+    expect(row("refused").querySelectorAll("time")).toHaveLength(1);
+    expect(row("refused")).not.toHaveTextContent("refresh requested");
+  });
+
+  // Fails when a paused source reads as a running one to a reader with no menu.
+  it("every reader sees the paused badge", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [
+        { ...REGISTERED, paused: true },
+        { ...ASSIGNED_NOTES, paused: true },
+        { ...REGISTERED, name: "running" },
+        LISTED.sources[0]!,
+      ],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    const row = (name: string) => screen.getByRole("button", { name }).closest("li")!;
+    await screen.findByRole("button", { name: "wiki" });
+    expect(within(row("wiki")).getByText("Paused")).toBeInTheDocument();
+    expect(within(row("notes")).getByText("Paused")).toBeInTheDocument();
+    expect(within(row("running")).queryByText("Paused")).toBeNull();
+    expect(within(row("design-docs")).queryByText("Paused")).toBeNull();
+    // A reader is offered no item and no state of a registration.
+    expect(screen.queryByRole("button", { name: /^Actions for/ })).toBeNull();
+    expect(within(row("wiki")).getByText("Sync state is not shown for worker sources")).toBeInTheDocument();
   });
 
   it("a worker source shows its mode and interval", async () => {

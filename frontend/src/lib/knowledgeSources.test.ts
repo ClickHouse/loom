@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   accessRuleWords,
+  copiesWords,
   copiesWithheld,
   outsideBound,
   withheldSourcesWords,
@@ -22,12 +23,15 @@ import {
   sourceFormFingerprint,
   sourceFormProblems,
   notImported,
+  sourceActions,
   syncBadge,
   syncCounts,
+  syncRequestWords,
   toggleInclude,
   unconvertedDetail,
   workerModeWords,
   type KnowledgeSourceSync,
+  type SourceCaller,
   type SourceForm,
 } from "./knowledgeSources";
 
@@ -850,5 +854,128 @@ describe("outsideBound", () => {
     expect(outsideBound({ outside_bound: "" })).toBe("");
     expect(outsideBound({})).toBe("");
     expect(outsideBound({ outside_bound: "archive" })).toBe("");
+  });
+});
+
+describe("sourceActions", () => {
+  const registered = {
+    kind: "mcp",
+    worker_subject: "",
+    managed_by: "",
+    owned_by_caller: false,
+    paused: false,
+    worker: { mode: "selected_refresh" as const, interval_seconds: 900, resource_count: 2 },
+    sync: sync(),
+  };
+  const assigned = { ...registered, worker: null, worker_subject: "sa:fleet:scout", managed_by: "sa:host-control" };
+  const reader: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+  const writer = { ...reader, writer: true };
+  const admin = { ...writer, admin: true };
+  const registrant = { ...writer, subject: "sa:host-control" };
+  const platformAdmin = { ...reader, platformAdmin: true };
+  const names = (...args: Parameters<typeof sourceActions>) => sourceActions(...args).map((item) => item.action);
+
+  // Fails when a caller is offered an item the server refuses them, or loses one it serves.
+  it("the actions offered follow the kind and the caller", () => {
+    const owned = { ...registered, owned_by_caller: true };
+    // A registration: its owner with the writer role and the place's administrator.
+    expect(names(owned, writer)).toEqual(["pause", "sync", "retire"]);
+    expect(names(registered, admin)).toEqual(["pause", "sync", "retire"]);
+    expect(names({ ...owned, paused: true }, writer)).toEqual(["resume", "sync", "retire"]);
+    // A live registration stores nothing to refresh.
+    expect(names({ ...owned, worker: { mode: "live" } }, writer)).toEqual(["pause", "retire"]);
+    // An owner without the writer role is refused by the server, and so is another writer.
+    expect(names(owned, reader)).toEqual([]);
+    expect(names(registered, writer)).toEqual([]);
+    expect(names(registered, registrant)).toEqual([]);
+    expect(names(registered, platformAdmin)).toEqual([]);
+    expect(names(registered, reader)).toEqual([]);
+    // An assigned source: the subject that assigned it pauses and retires, any writer asks
+    // for a sync, and a platform admin retires only.
+    expect(names(assigned, registrant)).toEqual(["pause", "sync", "retire"]);
+    expect(names({ ...assigned, paused: true }, registrant)).toEqual(["resume", "sync", "retire"]);
+    expect(names(assigned, { ...registrant, writer: false })).toEqual(["pause", "retire"]);
+    expect(names(assigned, admin)).toEqual(["sync"]);
+    expect(names(assigned, writer)).toEqual(["sync"]);
+    expect(names(assigned, platformAdmin)).toEqual(["retire"]);
+    expect(names(assigned, reader)).toEqual([]);
+    // The server's flag decides the owner: an assigned source has none.
+    expect(names({ ...assigned, owned_by_caller: true }, writer)).toEqual(["sync"]);
+    // A source that is no worker source is not this function's.
+    expect(names({ ...registered, kind: "gdrive" }, admin)).toEqual([]);
+  });
+
+  // Fails when a place that refuses a pause and a sync still offers them, or drops Retire.
+  it("a closed place offers Retire alone", () => {
+    const closed = { closed: true };
+    expect(names({ ...registered, owned_by_caller: true }, { ...writer, ...closed })).toEqual(["retire"]);
+    expect(names(registered, { ...admin, ...closed })).toEqual(["retire"]);
+    expect(names(assigned, { ...registrant, ...closed })).toEqual(["retire"]);
+    expect(names(assigned, { ...platformAdmin, ...closed })).toEqual(["retire"]);
+    expect(names(assigned, { ...writer, ...closed })).toEqual([]);
+    expect(names(registered, { ...writer, ...closed })).toEqual([]);
+  });
+
+  // Fails when a server that pauses no source is asked to pause or refresh one.
+  it("an entry without the paused field offers no pause and no refresh of a registered source", () => {
+    const { paused: _paused, ...older } = registered;
+    expect(names({ ...older, owned_by_caller: true }, writer)).toEqual(["retire"]);
+    expect(names(older, admin)).toEqual(["retire"]);
+    // An assigned source keeps the sync any writer could already ask for.
+    const { paused: _held, ...olderAssigned } = assigned;
+    expect(names(olderAssigned, registrant)).toEqual(["sync", "retire"]);
+    expect(names(olderAssigned, writer)).toEqual(["sync"]);
+  });
+
+  // Fails when a paused source's Sync now is offered with no reason, when the reason of a
+  // withdrawn source is lost to the pause, or when a source that is not paused carries one.
+  it("sync now on a paused source carries its reason, after a withdrawn one's", () => {
+    const syncItem = (...args: Parameters<typeof sourceActions>) =>
+      sourceActions(...args).find((item) => item.action === "sync");
+    expect(syncItem({ ...assigned, paused: true }, writer)).toEqual({
+      action: "sync",
+      reason: "Paused by sa:host-control",
+    });
+    expect(syncItem({ ...registered, paused: true }, admin)).toEqual({ action: "sync", reason: "Paused" });
+    const withdrawn = "Access was withdrawn at the provider. Assign the source again to sync it.";
+    expect(syncItem({ ...assigned, paused: true, sync: sync({ status: "revoked" }) }, writer)?.reason).toBe(withdrawn);
+    expect(syncItem({ ...assigned, sync: sync({ status: "revoked" }) }, writer)?.reason).toBe(withdrawn);
+    expect(syncItem(assigned, writer)).toEqual({ action: "sync" });
+    expect(syncItem(registered, admin)).toEqual({ action: "sync" });
+  });
+});
+
+describe("copiesWords", () => {
+  // Fails when a word reads as another's sentence, when an answer without a word claims
+  // anything about the copies, or when a word of a later server is dropped.
+  it("each copies word has its sentence, and an unknown word is shown as sent", () => {
+    expect(copiesWords({ copies: "kept" })).toBe("Stored copies are kept.");
+    expect(copiesWords({ copies: "kept" }, "pause")).toBe(
+      "Stored copies are kept. They are not served while it is paused.",
+    );
+    expect(copiesWords({ copies: "kept" }, "resume")).toBe("Stored copies are kept.");
+    const times = { copies_withheld_at: "2030-01-02T00:00:00+00:00", copies_delete_at: "2030-01-09T00:00:00+00:00" };
+    expect(copiesWords({ copies: "expiring", ...times }, "pause")).toBe(
+      "Its copies are withheld after Jan 2, 2030, 00:00 UTC and deleted on Jan 9, 2030, 00:00 UTC unless it is resumed and verified.",
+    );
+    expect(copiesWords({ copies: "retiring" })).toBe("Its stored copies will be removed.");
+    expect(copiesWords({ copies: "none" }, "pause")).toBe("Nothing is stored for this source.");
+    expect(copiesWords({ copies: "" }, "pause")).toBe("");
+    expect(copiesWords({})).toBe("");
+    expect(copiesWords({ copies: "archived" })).toBe("archived");
+    expect(copiesWords({ copies: "constructor" })).toBe("constructor");
+  });
+});
+
+describe("syncRequestWords", () => {
+  // Fails when a worker source's request is said to start at the sync worker's pass.
+  it("words a worker source's request by its kind", () => {
+    const out = { enabled: true, starts_after: "" };
+    expect(syncRequestWords(out, "registered")).toBe("Requested. It is read again at its next turn.");
+    expect(syncRequestWords(out, "assigned")).toBe("Requested. Its worker starts it at its next check.");
+    expect(syncRequestWords(out)).toBe("Requested. It starts at the next scheduled pass.");
+    expect(syncRequestWords({ ...out, enabled: false }, "registered")).toBe(
+      "Requested. Sync is off on this deployment: nothing runs until it is on.",
+    );
   });
 });

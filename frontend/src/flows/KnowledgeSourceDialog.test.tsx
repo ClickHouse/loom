@@ -25,6 +25,7 @@ import {
   type KnowledgeSource,
   type KnowledgeSourceSyncNowResult,
   type SourceForm,
+  type WorkerKind,
 } from "../lib/knowledgeSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
@@ -726,35 +727,85 @@ describe("SyncNowDialog", () => {
   const PAST = "2026-01-01T00:02:00+00:00";
   const LATER = new Date(Date.now() + 86_400_000).toISOString().replace(/\.\d+Z$/, "+00:00");
   const NEXT_PASS = "Requested. It starts at the next scheduled pass.";
-  it.each<[string, Partial<KnowledgeSourceSyncNowResult>, boolean, string]>([
-    ["now", { starts_after: PAST }, false, "Sync starts within a minute"],
-    ["later", { starts_after: LATER }, false, `Sync starts at ${listTimeTitle(LATER)}`],
-    ["empty", { starts_after: "" }, false, NEXT_PASS],
+  it.each<[string, Partial<KnowledgeSourceSyncNowResult>, WorkerKind | null, string]>([
+    ["now", { starts_after: PAST }, null, "Sync starts within a minute"],
+    ["later", { starts_after: LATER }, null, `Sync starts at ${listTimeTitle(LATER)}`],
+    ["empty", { starts_after: "" }, null, NEXT_PASS],
     // A server that does not answer the time yet: read as an empty one.
-    ["a server without the time", {}, false, NEXT_PASS],
+    ["a server without the time", {}, null, NEXT_PASS],
     // Nothing starts with sync off, whatever time the server answered.
     [
       "sync disabled",
       { enabled: false, starts_after: PAST },
-      false,
+      null,
       "Requested. Sync is off on this deployment: nothing runs until it is on.",
     ],
     // A worker subject starts an assigned source's turn, not the sync worker.
-    ["an assigned source", { starts_after: "" }, true, "Requested. Its worker starts it at its next check."],
-  ])("the confirmation states the start: %s", async (_case, answer, assigned, words) => {
+    ["an assigned source", { starts_after: "" }, "assigned", "Requested. Its worker starts it at its next check."],
+    // The answer's word for the copies follows the start.
+    [
+      "an assigned source whose answer words its copies",
+      { starts_after: "", copies: "kept" },
+      "assigned",
+      "Requested. Its worker starts it at its next check. Stored copies are kept.",
+    ],
+  ])("the confirmation states the start: %s", async (_case, answer, worker, words) => {
     vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({ name: "design-docs", enabled: true, ...answer });
     render(
-      <SyncNowDialog
-        open
-        onOpenChange={() => {}}
-        {...NS}
-        name="design-docs"
-        assigned={assigned}
-        onRequested={() => {}}
-      />,
+      <SyncNowDialog open onOpenChange={() => {}} {...NS} name="design-docs" worker={worker} onRequested={() => {}} />,
     );
     fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith(words, "ok"));
+  });
+
+  // Fails when a registration is offered a full listing the server ignores, or when its
+  // request is said to start at the sync worker's pass with nothing said of its copies.
+  it("a registered source's sync request offers no full listing", async () => {
+    vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({
+      name: "wiki",
+      enabled: true,
+      starts_after: "",
+      copies: "kept",
+    });
+    const onRequested = vi.fn();
+    render(
+      <SyncNowDialog open onOpenChange={() => {}} {...NS} name="wiki" worker="registered" onRequested={onRequested} />,
+    );
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
+    await waitFor(() => expect(onRequested).toHaveBeenCalled());
+    expect(syncKnowledgeSourceNow).toHaveBeenCalledWith(NS, "wiki", false);
+    expect(toast).toHaveBeenCalledWith("Requested. It is read again at its next turn. Stored copies are kept.", "ok");
+  });
+
+  // Fails when a source paused after the list was read refuses with words that do not say
+  // it is paused, or when a replica that serves no refresh reads as the caller's fault.
+  it("a paused refusal reads as paused", async () => {
+    vi.mocked(syncKnowledgeSourceNow).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: "SOURCE_PAUSED",
+        message: "source 'wiki' is paused; resume it with knowledge.source.update (paused: false), then ask again",
+      }),
+    );
+    const onRequested = vi.fn();
+    render(
+      <SyncNowDialog open onOpenChange={() => {}} {...NS} name="wiki" worker="registered" onRequested={onRequested} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^Paused: resume it first\./);
+    expect(onRequested).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    vi.mocked(syncKnowledgeSourceNow).mockRejectedValueOnce(
+      new ApiError({ status: 422, code: "SOURCE_WORKER_OWNED", message: "source 'wiki' is owned by a source worker" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Not changed: the server that answered does not pause or refresh worker sources yet. Try again.",
+      ),
+    );
   });
 });
 
@@ -789,7 +840,7 @@ describe("RetireSourceDialog", () => {
         name="design-docs"
         enabled
         access="namespace"
-        assigned
+        worker="assigned"
         onRetired={onRetired}
       />,
     );
