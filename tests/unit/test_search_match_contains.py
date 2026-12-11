@@ -33,6 +33,7 @@ from server.knowledge.app.search import (
 from server.knowledge.domain import search_cursor
 from server.knowledge.domain.search_match import MATCH_ALL_MAX_TOKENS, inner_tokens
 from server.knowledge.store import lexical, source_candidates
+from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, Statement
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
@@ -366,9 +367,9 @@ async def test_both_are_hard_filters_on_every_leg(monkeypatch: pytest.MonkeyPatc
         for term in (*terms, *needle):
             assert term in sql
         assert (bound | bound_needle).items() <= params.items()
-    for sql, _params, settings in ch.calls:
+    for sql, _params, sent in ch.calls:
         in_text = "query_plan_direct_read_from_text_index = 0" in sql
-        assert in_text or settings == DIRECT_READ_OFF
+        assert in_text or sent == DIRECT_READ_OFF
     for sql, _params in opened:
         assert "query_plan_direct_read_from_text_index = 0" in sql
 
@@ -387,10 +388,28 @@ async def test_a_statement_without_a_text_term_carries_no_setting() -> None:
     await keys_search(q, ch=ch)
     await lexical_leg.rank(q, ch=ch)
     assert len(ch.calls) == 3
-    for sql, params, settings in ch.calls:
-        assert settings is None
+    for sql, params, sent in ch.calls:
+        assert sent is None
         assert "Tokens(" not in sql and "position(" not in sql
         assert "needle" not in params and "inner" not in params
+
+
+def test_a_literal_of_one_hyphen_is_a_filter_like_any_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`-` is a string to find, not an unset field: a request that sends it is a
+    filtered one. Fails when its cursor digests as a request without a literal, when a
+    live source is searched beside it, or when its empty page is recorded as a gap."""
+    recent = {"search_mode": "lexical", "order": "recent"}
+    assert ks._cursor_digest(_input(contains="-", **recent)) != ks._cursor_digest(_input(**recent))
+    live = [{"namespace": "n", "name": "tracker"}]
+    with pytest.raises(errors.ValidationError) as refused:
+        ks._check_live_request(_input(contains="-", live_sources=live))
+    assert "cannot be combined with contains" in refused.value.message
+    monkeypatch.setattr(settings, "knowledge_gaps_enabled", True)
+    assert ks._missed(_input(), [], skipped=False, dropped=False)
+    assert not ks._missed(_input(contains="-"), [], skipped=False, dropped=False)
+    assert not ks._missed(_input(match="all"), [], skipped=False, dropped=False)
 
 
 # --- ordered by date -----------------------------------------------------------------

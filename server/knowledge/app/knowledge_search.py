@@ -281,7 +281,7 @@ def _check_live_request(input: KnowledgeSearchInput) -> None:
     if len(input.query) > 1000:
         raise ValidationError("live_sources takes a query of at most 1,000 characters")
     for name in _STORED_CHUNK_FILTERS:
-        if gaps_app.filtered(input, (name,)):
+        if _narrows(input, name):
             raise ValidationError(
                 f"live_sources cannot be combined with {name}: a live source is not filtered by it"
             )
@@ -553,6 +553,15 @@ _HARD_FILTERS = (
 _STORED_CHUNK_FILTERS = tuple(f for f in _HARD_FILTERS if f != "namespaces")
 
 
+def _narrows(input: KnowledgeSearchInput, name: str) -> bool:
+    """Whether the request sets the hard filter `name`. A literal is set whatever its
+    text: `-` is a string to find, where `gaps_app.filtered` reads it as an unset
+    identity field."""
+    if name == "contains":
+        return input.contains is not None
+    return gaps_app.filtered(input, (name,))
+
+
 def _missed(
     input: KnowledgeSearchInput, top: list[_SearchHit], *, skipped: bool, dropped: bool
 ) -> bool:
@@ -566,7 +575,7 @@ def _missed(
         return False
     if input.cursor is not None:
         return False
-    if gaps_app.filtered(input, _HARD_FILTERS):
+    if any(_narrows(input, name) for name in _HARD_FILTERS):
         return False
     if input.search_mode == "lexical" and top:
         return False
@@ -700,7 +709,7 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     kinds = ("session_ids", "source_classes", "formats", "block_types")
     # In the digest only when the request sets one, so a cursor of a request that sets
     # neither reads the same on a build without these fields.
-    exact = tuple(name for name in ("match", "contains") if gaps_app.filtered(input, (name,)))
+    exact = tuple(name for name in ("match", "contains") if _narrows(input, name))
     return search_cursor.filters_digest(
         {
             "tokens": knowledge_bm25.tokenize(input.query),
