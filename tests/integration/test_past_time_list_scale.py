@@ -34,8 +34,9 @@ AGENTS, USERS = 5, 1000
 # The budget of a page of 100 at another time, at p95.
 PAGE_BUDGET_S = 1.5
 # Where the sent form is held to be no slower than its alternative, its median may be
-# over the other's by this share, or by the spread of the runs when that is more.
-SLOWER_BY = 1.25
+# over the other's by this share of the other's, or by the spread of the runs when that
+# is more.
+SLOWER_BY = 0.25
 # One statement's runs differ in the bytes they read by hundredths of a percent.
 BYTES_JITTER = 1.01
 RUNS = 5
@@ -132,13 +133,13 @@ def _pair(
     """`sent`, the statement the code sends, against `other`: each is run once to warm
     it, then `RUNS` times in turn, and the rows and bytes read, the peak memory and the
     times of each are printed. Fails when the two return different rows. With
-    `reads_no_more`, fails when every run of `sent` read more rows than every run of
-    `other`, or more bytes by over a hundredth: a merge between two runs moves what
-    both read by a granule, so the fewest of one are held against the most of the
-    other. With `no_slower`, fails when the median time of `sent` is over that of
-    `other` by more than a quarter and by more than the spread between the fastest and
-    the slowest run of either form: under that spread a difference between two medians
-    is the noise of the runs."""
+    `reads_no_more`, fails when `sent` read more rows than `other`, or more bytes by
+    over a hundredth, in most of the turns: a merge between the two runs of a turn
+    moves what the later one reads by a granule, and it lands in one turn. With
+    `no_slower`, fails when the median time of `sent` is over that of `other` by more
+    than a quarter and by more than the spread of either form's runs with its fastest
+    and slowest left out: under that spread a difference between two medians is the
+    noise of the runs."""
     forms = (("sent", sent), ("other", other))
     answers = {form: _measure(ch, sql, params)[0] for form, sql in forms}
     assert answers["sent"] == answers["other"], f"{name}: the two forms return different rows"
@@ -158,14 +159,14 @@ def _pair(
             f"({times[form][0] / 1000:.1f} to {times[form][-1] / 1000:.1f})"
         )
     if reads_no_more:
+        turns = list(zip(runs["sent"], runs["other"], strict=True))
         for unit, allowed in (("rows", 1.0), ("bytes", BYTES_JITTER)):
-            fewest = min(c[unit] for c in runs["sent"])
-            most = max(c[unit] for c in runs["other"])
-            assert fewest <= most * allowed, f"{name}: the sent form reads more {unit}: {runs}"
+            more = sum(ours[unit] > theirs[unit] * allowed for ours, theirs in turns)
+            assert more * 2 < RUNS, f"{name}: the sent form reads more {unit}: {runs}"
     if no_slower:
         over = median["sent"] - median["other"]
-        spread = max(us[-1] - us[0] for us in times.values())
-        slower = over > median["other"] * (SLOWER_BY - 1) and over > spread
+        spread = max(us[-2] - us[1] for us in times.values())
+        slower = over > median["other"] * SLOWER_BY and over > spread
         assert not slower, f"{name}: the form the code sends is slower past the noise: {times}"
 
 
@@ -217,16 +218,15 @@ async def _each_deletes_one(
 
 
 async def test_final_cost_measured(client, me, ch_client) -> None:
-    """The statement that names a page's keys is measured against the three forms it
-    could take instead: with `FINAL`, with the aggregation in key order, and with the
-    cursor as a tuple comparison. Fails when the form the code sends returns other rows
-    than its alternative or reads more rows or bytes than it, when it is slower than
-    the form with `FINAL` past the noise of the runs, when the cursor form sent selects
-    more granules than the tuple form, or when a page of 100 takes more than 1.5 s at
-    p95, also when each of its hundred users holds a deletion. The times against the
-    forms with no fence leg, in key order and with the tuple cursor are printed and not
-    held: at this size they are tens of milliseconds, and nothing claims the sent form
-    is the faster."""
+    """The statement that names a page's keys is measured against the four forms it
+    could take instead: with no fence leg, with `FINAL`, with the aggregation in key
+    order, and with the cursor as a tuple comparison. Fails when the form the code sends
+    returns other rows than its alternative or reads more rows or bytes than it, when
+    it is slower than the form with `FINAL` or with no fence leg past the noise of the
+    runs, when the cursor form sent selects more granules than the tuple form, or when
+    a page of 100 takes more than 1.5 s at p95, also when each of its hundred users
+    holds a deletion. The times against the forms in key order and with the tuple
+    cursor are printed and not held: nothing claims the sent form is the faster."""
     base = _now() - timedelta(days=VERSIONS + 2)
     _seed(ch_client, me, base)
     known = base + timedelta(days=VERSIONS // 2, hours=12)  # five versions a key count
@@ -249,12 +249,21 @@ async def test_final_cost_measured(client, me, ch_client) -> None:
     # the rows of the erasure ledger among it.
     assert sent.count(store._UNFENCED) == 1
     unfenced = sent.replace(store._UNFENCED, "")
-    _pair(ch_client, "with the fence's leg", sent, unfenced, params, reads_no_more=False)
+    _pair(
+        ch_client,
+        "with the fence's leg",
+        sent,
+        unfenced,
+        params,
+        reads_no_more=False,
+        no_slower=True,
+    )
     table = "FROM loom.memory_versions\n"
     assert sent.count(table) == 1
     with_final = sent.replace(table, "FROM loom.memory_versions FINAL\n")
     _pair(ch_client, "FINAL", sent, with_final, params, no_slower=True)
-    # No setting stops the aggregation early: in key order it reads the same rows.
+    # In key order the aggregation reads the same rows on this namespace; a larger one
+    # (`LOOM_PAST_TIME_KEYS`) shows whether the setting stops it early.
     _pair(
         ch_client,
         "aggregation in key order",
