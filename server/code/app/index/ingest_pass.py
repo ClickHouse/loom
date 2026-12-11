@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
-from server.code.app.index import erasing, history_bound
+from server.code.app.index import erasing, history_bound, tier_lags
 from server.code.app.index.pass_budget import (
     CodeIngestResult,
     PassBudget,
@@ -306,10 +306,11 @@ async def _walk_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget
 
 async def _post_steps(plan: RepoPass, result: CodeIngestResult) -> None:
     """Seconds per entry, after every cursor of the pass is written so a cut
-    pass never loses them: the change-driven table counts for an entry whose
-    commits moved rows this pass, where the head now sits in the merged-PR ledger
-    (`history_bound`), and the `embedding` → `ready` flip for a self-service entry
-    whose first index exists."""
+    pass never loses them: the lags the pass left behind (`tier_lags`), the
+    change-driven table counts for an entry whose commits moved rows this pass,
+    where the head now sits in the merged-PR ledger (`history_bound`), and the
+    `embedding` → `ready` flip for a self-service entry whose first index exists."""
+    await tier_lags.publish(plan.repo, plan.cfg, plan.head)
     if plan.commits:
         # The pass that moved the rows publishes their counts,
         # so the Repositories page reads a point instead of seven FINAL scans.
@@ -454,6 +455,8 @@ async def _run_repo(
     # running `git rev-parse` per repository on every cold open. Soft: a pass
     # never fails on this row.
     await _publish_clone_head(repo, org, ns, head, cfg.git_branch)
+    # Each watermark is counted against the tip just fetched, and again in `_post_steps`.
+    await tier_lags.publish(repo, cfg, head)
     watermark = await repo.get_state(org, ns, "git_head")
     result.head = head
     plan = RepoPass(cfg, repo, head, watermark, self_service, walk=bool(watermark))
@@ -658,8 +661,9 @@ async def _maybe_reconcile(
     """Once per `code_reconcile_interval_seconds` per namespace: measure the
     paths whose chunks predate their last change and heal a bounded batch.
     The count lands in code_index_state (key `reconcile`, value = stale
-    count, detail = JSON) so the `loom.code.stale_files` gauge reads it
-    without re-running git. Failures are logged, never fatal to the pass."""
+    count, detail = JSON) so the `loom.code.entries_with_stale_files` gauge
+    reads it without re-running git. Failures are logged, never fatal to the
+    pass."""
     import json
 
     if not settings.code_reconcile_enabled:

@@ -324,8 +324,12 @@ A fresh `bench-…` namespace is classed `bench`, so a load test does not starve
 class); the org tier is three times the namespace tier. A subject tier per (org,
 credential, op class) takes a fraction of the org bucket (`LOOM_RATELIMIT_SUBJECT_FRACTION`,
 default 1.0, the org bucket's size). An optional per-actor tier takes a fraction of the
-namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). A call must pass every
-bucket, and a refusal decrements none.
+namespace bucket (`LOOM_RATELIMIT_ACTOR_FRACTION`, 1.0 = off). For the two worker classes
+(`source.worker.poll`, `source.worker.write`) a trust-domain tier per (org, trust of the
+calling agent, op class) divides the org's limit among the trust domains active in the
+last minute; it is drawn and given back with the org bucket
+([many sources in one org](document-sources.md#many-sources-in-one-org)). A call must pass
+every bucket, and a refusal decrements none.
 
 A call draws its buckets in two charges:
 

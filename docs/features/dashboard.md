@@ -631,6 +631,8 @@ namespace you write, as a draft there.
   (what a reviewer may want to read) and **Operations it names** (an operation the
   server's build does not hold is marked). The name, the description and the content
   hash the folder declares follow.
+- A finding that has a section on the [skills page](skills.md#check-a-folder) links to
+  it with **What to do**, here and on a skill's **Checks** tab.
 - A folder with no refusal is a package Loom accepts. The check does not say whether the
   folder's text is safe to follow.
 

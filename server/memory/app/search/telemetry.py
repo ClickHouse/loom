@@ -419,7 +419,7 @@ async def _start_actual_work(input: MemorySearchInput) -> tuple[dict[str, Any], 
             actual_work["enumeration_shaped"] = True
             from server.observability.metrics import record_enumeration_shaped
 
-            record_enumeration_shaped(namespace=input.namespace)
+            record_enumeration_shaped()
     except Exception as e:  # noqa: BLE001 — a signal never fails a read
         log.debug("enumeration-shape check failed: %s", e)
 
