@@ -3474,7 +3474,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `ORDER_RECENT_NEEDS_A_WORD`. A client that filters during a rollout reads
      `ignored_args` on each answer and sends the call again until no answer names the
      fields; the Python client's `search` and `search_page` raise on such an answer. A
-     cursor's digest holds the two fields when the request sets one, so a build that
+     cursor's digest holds each of the two fields the request sets, so a build that
      reads cursors and not these fields refuses with `CURSOR_FILTERS_CHANGED` the cursor
      N issued for such a request, and N refuses that build's; a request that sets
      neither pages across both. The change adds no column, no gate holds the rollout,
