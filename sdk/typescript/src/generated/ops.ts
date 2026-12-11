@@ -7640,6 +7640,8 @@ export interface MemoryBulkSetOutput {
   skipped_locked?: string[];
   skipped_blacklisted?: string[];
   skipped_checks_required?: ChecksHeld[];
+  skipped_review_required?: string[];
+  proposed?: string[];
   merged?: string[];
   value_updates_linked?: number;
   rejected_pinned?: string[];
@@ -9273,7 +9275,7 @@ export interface MemoryImportResult {
   index: number;
   key: string;
   outcome: "written" | "held" | "skipped" | "refused";
-  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
+  reason?: "" | "blacklist" | "blacklist_unchecked" | "pinned" | "locked" | "pinned_peer" | "checks_required" | "review_required" | "merge" | "identity_duplicate" | "unchanged" | "deleted" | "superseded" | "rejected" | "proposed" | "revised" | "sensitivity_kept" | "repeated" | "unknown" | "duplicate" | "conflicted" | "refines";
   held_by?: string;
   content_sha256?: string;
   note?: "" | "category_unregistered" | "category_refused" | "category_not_linked" | "category_rescinded";
@@ -10618,6 +10620,7 @@ export interface RefusedFact {
 export interface MemorySetFromMessagesOutput {
   written?: BulkSetResult[];
   refused?: RefusedFact[];
+  proposed?: string[];
   tokens_in?: number;
   tokens_out?: number;
   llm_provider?: string;
