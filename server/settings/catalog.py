@@ -7555,7 +7555,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # not cluster-sized.
     "namespace.validate": 1500,
     # Two FINAL reads of the namespace's rows without their values (the waiting rows,
-    # the served copies) joined to the window's served rows, and the stewardship
+    # the served copies) joined to the window's served rows, the read receipts of the
+    # listed keys in the window with at most 50 run rows a key, and the stewardship
     # derivation over at most 500 items (their heads and their stewards' grants);
     # namespace-sized.
     "namespace.worklist": 3000,

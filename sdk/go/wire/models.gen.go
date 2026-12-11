@@ -12653,21 +12653,26 @@ type NamespaceWorklistInput struct {
 
 // NamespaceWorklistOutput is the response from namespace.worklist.
 type NamespaceWorklistOutput struct {
-	IgnoredArgs    *[]string            `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string   `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                `json:"mirrored,omitempty"`
-	Degraded       *[]string            `json:"degraded,omitempty"`
-	Org            string               `json:"org"`
-	Namespace      string               `json:"namespace"`
-	ComputedAt     string               `json:"computed_at"`
-	WindowDays     int64                `json:"window_days"`
-	Kinds          []WorklistKind       `json:"kinds"`
-	Items          []WorklistItem       `json:"items"`
-	Entries        *[]WorklistEntry     `json:"entries,omitempty"`
-	NotListed      *[]WorklistNotListed `json:"not_listed,omitempty"`
-	UnknownKinds   *[]string            `json:"unknown_kinds,omitempty"`
-	ServedRecorded bool                 `json:"served_recorded"`
-	ServedCovers   string               `json:"served_covers"`
+	IgnoredArgs     *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                `json:"mirrored,omitempty"`
+	Degraded        *[]string            `json:"degraded,omitempty"`
+	Org             string               `json:"org"`
+	Namespace       string               `json:"namespace"`
+	ComputedAt      string               `json:"computed_at"`
+	WindowDays      int64                `json:"window_days"`
+	Kinds           []WorklistKind       `json:"kinds"`
+	Items           []WorklistItem       `json:"items"`
+	Entries         *[]WorklistEntry     `json:"entries,omitempty"`
+	NotListed       *[]WorklistNotListed `json:"not_listed,omitempty"`
+	UnknownKinds    *[]string            `json:"unknown_kinds,omitempty"`
+	ServedRecorded  bool                 `json:"served_recorded"`
+	ServedCovers    string               `json:"served_covers"`
+	ServedTotal     Optional[int64]      `json:"served_total,omitempty"`
+	RunsEvidence    Optional[string]     `json:"runs_evidence,omitempty"`
+	GradedCovers    *string              `json:"graded_covers,omitempty"`
+	FallbackSteward Optional[string]     `json:"fallback_steward,omitempty"`
+	FallbackProblem Optional[string]     `json:"fallback_problem,omitempty"`
 }
 
 // ObserveCrystallizeInput is the request to observe.crystallize.
@@ -17707,36 +17712,47 @@ type WorkingMemorySetOutput = WorkingMemoryMutationOutput
 
 // WorklistEntry is a model used by Loom operations.
 type WorklistEntry struct {
-	Kind         string `json:"kind"`
-	TargetKind   string `json:"target_kind"`
-	TargetKey    string `json:"target_key"`
-	Agent        string `json:"agent"`
-	Ref          string `json:"ref"`
-	Revision     *int64 `json:"revision"`
-	State        string `json:"state"`
-	Label        string `json:"label"`
-	WaitingSince string `json:"waiting_since"`
+	Kind           string           `json:"kind"`
+	TargetKind     string           `json:"target_kind"`
+	TargetKey      string           `json:"target_key"`
+	Agent          string           `json:"agent"`
+	Ref            string           `json:"ref"`
+	Revision       *int64           `json:"revision"`
+	State          string           `json:"state"`
+	Label          string           `json:"label"`
+	WaitingSince   string           `json:"waiting_since"`
+	Steward        Optional[string] `json:"steward,omitempty"`
+	Responsible    Optional[string] `json:"responsible,omitempty"`
+	StewardProblem Optional[string] `json:"steward_problem,omitempty"`
 }
 
 // WorklistItem is a model used by Loom operations.
 type WorklistItem struct {
-	Kind         string           `json:"kind"`
-	MemoryKey    string           `json:"memory_key"`
-	MemoryID     string           `json:"memory_id"`
-	Version      int64            `json:"version"`
-	Agent        string           `json:"agent"`
-	UserID       string           `json:"user_id"`
-	SessionID    string           `json:"session_id"`
-	SourceClass  string           `json:"source_class"`
-	Sensitivity  string           `json:"sensitivity"`
-	UpdatedAt    string           `json:"updated_at"`
-	ServedCount  int64            `json:"served_count"`
-	ServedAgents int64            `json:"served_agents"`
-	LastServedAt *string          `json:"last_served_at"`
-	UsedCount    int64            `json:"used_count"`
-	HarmCount    int64            `json:"harm_count"`
-	VerifiedBy   *string          `json:"verified_by,omitempty"`
-	VerifiedAt   Optional[string] `json:"verified_at,omitempty"`
+	Kind           string                     `json:"kind"`
+	MemoryKey      string                     `json:"memory_key"`
+	MemoryID       string                     `json:"memory_id"`
+	Version        int64                      `json:"version"`
+	Agent          string                     `json:"agent"`
+	UserID         string                     `json:"user_id"`
+	SessionID      string                     `json:"session_id"`
+	SourceClass    string                     `json:"source_class"`
+	Sensitivity    string                     `json:"sensitivity"`
+	UpdatedAt      string                     `json:"updated_at"`
+	ServedCount    int64                      `json:"served_count"`
+	ServedAgents   int64                      `json:"served_agents"`
+	LastServedAt   *string                    `json:"last_served_at"`
+	UsedCount      int64                      `json:"used_count"`
+	HarmCount      int64                      `json:"harm_count"`
+	VerifiedBy     *string                    `json:"verified_by,omitempty"`
+	VerifiedAt     Optional[string]           `json:"verified_at,omitempty"`
+	Steward        Optional[string]           `json:"steward,omitempty"`
+	Responsible    Optional[string]           `json:"responsible,omitempty"`
+	StewardProblem Optional[string]           `json:"steward_problem,omitempty"`
+	Runs           Optional[int64]            `json:"runs,omitempty"`
+	RunsExamined   Optional[int64]            `json:"runs_examined,omitempty"`
+	RunsReadable   Optional[int64]            `json:"runs_readable,omitempty"`
+	Grades         Optional[map[string]int64] `json:"grades,omitempty"`
+	RunsSampled    Optional[bool]             `json:"runs_sampled,omitempty"`
 }
 
 // WorklistKind is a model used by Loom operations.

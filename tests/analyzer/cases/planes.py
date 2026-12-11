@@ -441,7 +441,8 @@ _HANDLER_ROWS = rows_by_substring(
         "AS msg_count": [{"thread_id": "t1", "msg_count": 1, "first_seen": _DT, "last_seen": _DT}],
         "{tids:Array(String)}": [{"thread_id": "t1", "n": 1, "last_turn": ("a", "user", "x")}],
         # namespace.worklist: one waiting row no read served, so the usage totals of the
-        # listed ids and the served probe render after the ranking read.
+        # listed ids, the namespace's served sum and the runs behind the listed key render
+        # after the ranking read.
         "LIMIT {lim:UInt32} BY kind": [
             {
                 "kind": "conflict",

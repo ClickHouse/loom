@@ -329,7 +329,12 @@ bulk import can seed with no reads behind it); the inspector's **Last recalled**
 them. `memory.health` counts a row as recalled, not silent, on its own recall credit or a
 served row on any live copy of its key within `silent_after_days`. `namespace.worklist`
 orders the memories that wait for a decision by their key's served reads ([the
-worklist](../namespaces-and-sharing.md#the-worklist)).
+worklist](../namespaces-and-sharing.md#the-worklist)). Two records are behind an item
+there: the served rows answer its `served_count` and the answer's `served_total`, and the
+[read receipts](../../architecture/read-receipts.md#reading-the-table) answer the runs
+its key was served to. They can differ: a served row is written for a retrieval read by
+a named agent or consumer, a receipt for every read of a receipted operation, a key
+lookup included, and only a receipt under a run label counts as a run.
 
 **A team on the coding plugins** sees `recall_count` stay at 0 unless its tokens name a
 consumer. The session primer and prompt recall are `context.pack` calls, whose memory
