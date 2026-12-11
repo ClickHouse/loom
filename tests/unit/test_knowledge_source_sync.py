@@ -4024,3 +4024,47 @@ def test_a_released_file_the_turn_cannot_write_makes_one_full_listing(
     assert world.docs[_uri("doc2")]["actor"] == "human:someone"
     asyncio.run(source_sync.run_sync())
     assert "modifiedTime > '2026-01-03T00:00:00.000Z'" in _listings(world)[-1]
+
+
+def _a_held_pdf_released(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    suite = _suite_holds(world, monkeypatch, _uri("pdf1", "file"))
+    world.files = [
+        _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
+        _file("pdf1", PDF, "2026-01-02T00:00:00.000Z", size="14"),
+    ]
+    asyncio.run(source_sync.run_sync())
+    assert list(_detail(world)["checks_held"]) == ["pdf1"]
+    suite["state"][_uri("pdf1", "file")] = "satisfied"
+
+
+def test_a_released_file_keeps_its_record_while_its_extractor_cannot_be_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An extractor that cannot be read fails the turn and settles no file: the
+    released file keeps its record, so the turn after lists every file and writes it."""
+    _a_held_pdf_released(world, monkeypatch)
+    world.extractor_down = True
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert detail["status"] == "failed" and "extractor_unavailable" in detail["error"]
+    assert list(detail["checks_held"]) == ["pdf1"]
+    assert _uri("pdf1", "file") not in world.docs
+    world.extractor_down = False
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime >" not in _listings(world)[-1]
+    assert _uri("pdf1", "file") in world.docs and "checks_held" not in _detail(world)
+
+
+def test_a_released_file_no_extractor_serves_drops_its_record(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A released file whose format no extractor serves any more is settled as
+    unconverted: its record goes, and the turn after is incremental."""
+    _a_held_pdf_released(world, monkeypatch)
+    world.routes = set()
+    asyncio.run(source_sync.run_sync())
+    detail = _detail(world)
+    assert detail["status"] == "ok" and detail["unconverted_reasons"] == {"no_extractor": 1}
+    assert "checks_held" not in detail and _uri("pdf1", "file") not in world.docs
+    asyncio.run(source_sync.run_sync())
+    assert "modifiedTime >" in _listings(world)[-1]

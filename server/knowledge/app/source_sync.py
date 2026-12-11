@@ -1433,7 +1433,8 @@ async def sync_item(
         _forget_held(turn, file_id)
         return True
     if before_fetch is not None and not await before_fetch():
-        _forget_held(turn, file_id)
+        # The check keeps the file's books: it drops the record of a file it settles
+        # and leaves that of one whose check failed the turn, which no stamp passes.
         return True
     if bound := run.cut_by():
         turn.mark(TurnMark.PASS_BOUND, bound=bound)
@@ -1523,14 +1524,17 @@ async def _fetchable(f: dict[str, Any], run: Pass, turn: TurnResult) -> bool:
         if not await _servable(f, run):
             turn.waits.pop(str(f["id"]), None)
             turn.unconverted_for("no_extractor")
+            _forget_held(turn, str(f["id"]))
             return False
     except extractors.ExtractorUnavailable as e:
         # The service its format is routed to cannot be read: the whole format waits,
-        # the turn's, not this file's.
+        # the turn's, not this file's. A released file keeps its record, so the turn
+        # after lists every file and reaches it again.
         turn.fail("failed", f"extractor_unavailable: {e}"[:200])
         return False
     if _over_size(f):
         give_up(f, turn, "too_large")  # the listing says so
+        _forget_held(turn, str(f["id"]))
         return False
     return True
 

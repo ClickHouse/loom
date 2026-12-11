@@ -156,9 +156,10 @@ fail and the stamp moves.
   drops its record, written or not: one whose address another writer holds, one past
   the source's or the org's bound and one whose waiting passes are spent are settled
   as any listed file, so a file the turn cannot write does not make every later turn a
-  full listing. Only a file held again, or one waiting on a failed fetch or conversion,
-  keeps its record. A read that fails releases nothing. A forced full sync does not
-  release a held file.
+  full listing. Only a file held again, one waiting on a failed fetch or conversion,
+  or one whose format's extractor cannot be read, which fails the turn, keeps its
+  record. A read that fails releases nothing. A forced full sync does not release a
+  held file.
 - **An upstream change** drops the record: the file is fetched and written as any
   changed file, and held again under its new hash if the suite still holds it.
 - **The bound.** The record holds 500 files. A held file past it is counted
