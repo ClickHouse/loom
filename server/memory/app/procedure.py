@@ -443,9 +443,11 @@ async def handle_procedure_list(input: ProcedureListInput) -> ProcedureListOutpu
 
 async def _load_procedure_value(
     org: str, namespace: str, agent: str, user_id: str, session_id: str, memory_key: str
-) -> tuple[dict[str, Any], str]:
-    """Return (value, content_sha256) for a procedure row. The hash is the
-    optimistic-concurrency token for the write-back."""
+) -> tuple[dict[str, Any], str, dict[str, str]]:
+    """Return (value, content_sha256, stored) for a procedure row. The hash is the
+    optimistic-concurrency token for the write-back, and `stored` the agent, user and
+    session the row is held under, as the answer names them: `memory.get` finds the same
+    user's row under another agent or session, and the hash is of that row."""
     from server.memory.app.handlers import handle_memory_get
 
     get_input = MemoryGetInput(
@@ -467,7 +469,10 @@ async def _load_procedure_value(
         # A read for a key that holds no procedure is 404
         # RESOURCE_NOT_FOUND on the wire, never an INTERNAL_ERROR 500.
         raise NotFoundError(f"no procedure at memory_key {memory_key!r}")
-    return value, get_out.content_sha256
+    # A part the answer does not name is the one the read asked for.
+    asked = {"agent": agent, "user_id": user_id, "session_id": session_id}
+    stored = {part: getattr(get_out, part, named) for part, named in asked.items()}
+    return value, get_out.content_sha256, stored
 
 
 async def handle_procedure_record_run(
@@ -484,7 +489,7 @@ async def handle_procedure_record_run(
     from server.memory.app import procedure_ledger
 
     steps_taken = int(input.steps_taken) if input.steps_taken is not None else len(input.path)
-    value, _ = await _load_procedure_value(
+    value, _, _ = await _load_procedure_value(
         input.org,
         input.namespace,
         input.agent,
@@ -544,7 +549,7 @@ async def handle_procedure_locate(input: ProcedureLocateInput) -> ProcedureLocat
         steps_to_graph,
     )
 
-    value, _ = await _load_procedure_value(
+    value, _, _ = await _load_procedure_value(
         input.org,
         input.namespace,
         input.agent,
