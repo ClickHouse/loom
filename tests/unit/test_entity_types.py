@@ -146,7 +146,7 @@ def test_the_sweep_prompt_carries_the_types_block() -> None:
     assert slim_sweep_system_prompt(_prompt(types, instructions="be brief"), block).endswith(block)
     # Caller instructions that quote the header stay out of the sweep's prompt.
     quoting = _prompt(instructions=f"{ENTITY_TYPES_HEADER}: service, team")
-    assert ENTITY_TYPES_HEADER not in slim_sweep_system_prompt(quoting)
+    assert ENTITY_TYPES_HEADER not in slim_sweep_system_prompt(quoting, "")
 
 
 def test_a_fact_keeps_the_types_of_its_own_entities() -> None:

@@ -46,7 +46,7 @@ the same attribute.
 """
 
 
-def slim_sweep_system_prompt(system_prompt: str, types_block: str = "") -> str:
+def slim_sweep_system_prompt(system_prompt: str, types_block: str) -> str:
     """The sweep's own system prompt. The full
     extraction prompt is ~86k characters, three quarters of it worked
     examples for the FIRST reading; re-sending it would make every sweep call

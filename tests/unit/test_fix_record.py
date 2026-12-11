@@ -850,7 +850,7 @@ def test_the_rules_are_in_the_prompt_only_of_a_session_that_made_a_tested_change
     # The extractor keys it as any fact: a record left out is written under that key.
     assert '"key" as for any other fact' in _FIX_RECORD_RULES
     # The schema stays the last section, which is what a sweep's prompt takes.
-    assert slim_sweep_system_prompt(asked) == slim_sweep_system_prompt(plain)
+    assert slim_sweep_system_prompt(asked, "") == slim_sweep_system_prompt(plain, "")
     # A conversation is never asked for one.
     assert "FIX RECORD" not in _extraction_base_prompt(False, fix_record=True)
 

@@ -116,7 +116,7 @@ class OntologyEntry(NamedTuple):
     cardinality: str
 
 
-# (org, namespace) -> (loaded_at_monotonic, accepted entries in name order), kept the TTL
+# (org, namespace) -> (loaded_at_monotonic, accepted entries by kind, then name), kept the TTL
 # read at the put; the setting is live, so a reader checks the age too.
 _ontology_cache: TtlCache[tuple[str, str], tuple[float, tuple[OntologyEntry, ...]]] = TtlCache(
     lambda: settings.namespace_ontology_cardinality_ttl_s,

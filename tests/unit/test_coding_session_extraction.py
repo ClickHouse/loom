@@ -73,7 +73,7 @@ def test_the_coding_session_prompt_ends_with_a_schema_the_parser_reads() -> None
     assert fact.source_message_indices == [0]
     assert len(fact.entities) == 4 and fact.tags == ["code", "pitfall"]
     # The schema is the last section, so a sweep's prompt takes it without the rules.
-    slim = slim_sweep_system_prompt(prompt)
+    slim = slim_sweep_system_prompt(prompt, "")
     assert "source_message_indices" in slim and "DO NOT EXTRACT" not in slim
 
 

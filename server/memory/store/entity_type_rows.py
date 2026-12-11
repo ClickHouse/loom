@@ -13,9 +13,12 @@ from server.memory.domain.temporal_sql import TYPE_HOLDER_SQL
 # Rows one statement of the type read may scan (a page whose names pass one 64 KiB
 # parameter is read in several, each with this cap); past it the read fails, and the page
 # answers without types (`entity_types_unread`). Not a setting: a type only labels the page.
-# ponytail: a fixed cap that fails open; a per-(entity, type) count kept at write time
-# if an entity typed past it needs its type.
 MAX_ROWS_READ = 2_000_000
+# Type rows of one entity whose `loom.memory` row the read checks: an entity typed in more
+# is voted on this many, chosen by a hash of the row id. Each costs a `loom.memory`
+# granule in every part that holds the namespace's rows, so one heavily typed entity
+# cannot carry its page past `MAX_ROWS_READ`.
+VOTE_SAMPLE = 256
 
 
 async def insert_rows(ch: Any, rows: Sequence[dict[str, Any]]) -> None:
@@ -27,33 +30,35 @@ async def entity_types(
     ch: Any, *, org: str, namespace: str, entities: Collection[str], accepted: Collection[str]
 ) -> dict[str, str]:
     """The type of each of `entities` that has one: of the `accepted` types, the one the
-    most distinct rows gave it, the first by name on a tie. A row counts while it holds
-    the value that gave the type (`TYPE_HOLDER_SQL`): a delete, a revision, a retirement,
-    an expiry or a 'high' relabel stops its vote, and a restore of that value brings it
-    back; the end of the row's validity window does not. The type rows are read by key
-    range from 128-row granules, and each one's memory row by its identity, `loom.memory`'s
-    sort key: two reads of each entity's key range and one `loom.memory` granule per type
-    row in each monthly partition that holds the namespace's rows, whatever the namespace's
-    size. A type row of a type no longer accepted is read and skipped. Raises past
-    `MAX_ROWS_READ`."""
+    most distinct rows gave it, the first by name on a tie; of an entity typed in more than
+    `VOTE_SAMPLE` rows, the one most of `VOTE_SAMPLE` of them gave it. A row counts while it
+    holds the value that gave the type (`TYPE_HOLDER_SQL`): a delete, a revision, a
+    retirement, an expiry or a 'high' relabel stops its vote, and a restore of that value
+    brings it back; the end of the row's validity window does not. The type rows are read
+    by key range from 128-row granules, and each voting row's memory row by its identity,
+    `loom.memory`'s sort key: two reads of each entity's key range and one `loom.memory`
+    granule per voting row in each part that holds the namespace's rows. A type row of a
+    type no longer accepted is read and skipped. Raises past `MAX_ROWS_READ`."""
     if not entities or not accepted:
         return {}
     best: dict[str, tuple[int, str]] = {}
     for part in chunks(sorted(set(entities))):
         rows = await ch.query_all(
             f"""
+            WITH voting AS (
+                SELECT * FROM loom.entity_type_rows
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND entity IN {{entities:Array(String)}}
+                ORDER BY entity, cityHash64(memory_id)
+                LIMIT {VOTE_SAMPLE} BY entity)
             SELECT entity, entity_type, uniqExact(memory_id) AS rows
-            FROM loom.entity_type_rows
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND entity IN {{entities:Array(String)}}
-              AND (memory_id, content_sha256) IN (
-                  SELECT memory_id, content_sha256 FROM loom.memory FINAL
-                  WHERE (org, namespace, agent, user_id, session_id, memory_key) IN (
-                        SELECT org, namespace, agent, user_id, session_id, memory_key
-                        FROM loom.entity_type_rows
-                        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                          AND entity IN {{entities:Array(String)}})
-                    AND {TYPE_HOLDER_SQL})
+            FROM voting
+            WHERE (memory_id, content_sha256) IN (
+                SELECT memory_id, content_sha256 FROM loom.memory FINAL
+                WHERE (org, namespace, agent, user_id, session_id, memory_key) IN (
+                      SELECT org, namespace, agent, user_id, session_id, memory_key
+                      FROM voting)
+                  AND {TYPE_HOLDER_SQL})
             GROUP BY entity, entity_type
             """,
             params={"org": org, "ns": namespace, "entities": part},

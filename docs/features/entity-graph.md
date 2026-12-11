@@ -129,14 +129,16 @@ of the namespace's accepted verbs as preferred relation words. A fact may then g
 type. A type outside the accepted set is not stored and yields an `ontology_warnings` entry. Each typed entity of a
 row the write stores becomes a `loom.entity_type_rows` row, under the entity's name as the row stores it.
 
-- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie. `facts.list`
-  returns it as `subject_type` and `object_type`, and `facts.related` as `entity_type`; "" when it has none. While
-  the namespace accepts no type, no read looks it up.
+- An entity's type is the accepted type the most distinct rows gave it, the first by name on a tie; an entity typed
+  in more than 256 rows is voted on 256 of them, chosen by a hash of the row id. `facts.list` returns it as
+  `subject_type` and `object_type`, and `facts.related` as `entity_type`; "" when it has none. While the namespace
+  accepts no type, no read looks it up.
 - A namespace with no accepted type, or with verbs only, gets the extraction prompt with no entity-types block.
 - A `high` row gets no type: a type is read from the row's text.
 - A type counts while its row holds the value that gave it: deleting, revising, retiring or expiring the row, or
   making it `high`, stops its vote, and restoring that value brings it back. The end of the row's validity window does
-  not: a type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer read.
+  not: a type belongs to the entity, not to the dated fact. A type that is no longer accepted is no longer served; its
+  rows are still read, and count toward the read's row cap and an entity's 256 votes.
 - Only a write that stores a row types it: an extraction that restates a stored fact unchanged stores nothing, so a
   row stored before its namespace accepted a type gets one only when a write changes it.
 - `memory.consolidate` writes its summary as a new value with no type rows and retires the cluster's rows, so their
@@ -146,12 +148,11 @@ row the write stores becomes a `loom.entity_type_rows` row, under the entity's n
   `entity_types_dropped` in the reply's degradations; a deferred extraction (`defer=true`) logs it.
 - The read takes the type rows of the page's entities and checks each against its `loom.memory` row under `FINAL`,
   found by the row's identity, which the type row carries and which is that table's sort key. Both tables keep
-  128-row granules, so its cost follows the page's entities and the rows that type them, about one `loom.memory`
-  granule each in every monthly partition (by `created_at`) that holds the namespace's rows, not the namespace's
-  size. The most connected entities, which an unfiltered `facts.list` returns
-  first, are the ones most rows type. Each statement of the read stops at 2,000,000 rows scanned (a page whose names
-  fill more than one 64 KiB parameter takes more than one): past it the page is answered without types and the
-  reply's degradations name `entity_types_unread`.
+  128-row granules, so the read costs the page's type rows, read twice, and about one `loom.memory` granule per
+  voting row in every part that holds the namespace's rows, at most the namespace's rows. Each statement of the read
+  stops at 2,000,000 rows scanned (a page whose names fill more than one 64 KiB parameter takes more than one): past
+  it the page is answered without types and the reply's degradations name `entity_types_unread`. The 256-vote limit
+  keeps one heavily typed entity from carrying its page past that cap.
 - `memory.set` and the `entity_extractor` worker type no entity.
 
 ## Operations

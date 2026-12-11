@@ -1,6 +1,6 @@
 """The entity type statements on clickhouse-local, against the tables as schema.sql has
 them: the writer's rows read back column by column, and the count by entity over the rows
-that hold their value (`TYPE_HOLDER_SQL`)."""
+that hold their value (`TYPE_HOLDER_SQL`), at most `VOTE_SAMPLE` of them per entity."""
 
 from __future__ import annotations
 
@@ -130,6 +130,38 @@ async def test_a_type_counts_while_its_row_holds_the_value_its_window_ended_or_n
 
 
 @pytest.mark.asyncio
+async def test_an_entity_typed_in_more_rows_than_the_sample_is_voted_on_the_sample(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = (A, B, C, D, E, F, G, H, J)
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("entity_type_rows"),
+        *(_memory(m, SHA[m]) for m in ids),
+    )
+    await ch.insert(
+        "loom.entity_type_rows",
+        [
+            *(_row("maria", "team" if m in (D, B, H) else "person", m) for m in ids),
+            _row("atlas", "team", A),
+        ],
+    )
+
+    async def types() -> dict[str, str]:
+        return await entity_type_rows.entity_types(
+            ch, org="o", namespace="n", entities=["maria", "atlas"], accepted=["person", "team"]
+        )
+
+    assert await types() == {"maria": "person", "atlas": "team"}
+    # Six rows say `person` and three `team`; by cityHash64 of the id, the first three are
+    # D, B and H, which say `team`.
+    monkeypatch.setattr(entity_type_rows, "VOTE_SAMPLE", 3)
+    assert await types() == {"maria": "team", "atlas": "team"}
+
+
+@pytest.mark.asyncio
 async def test_past_its_row_cap_the_type_read_fails_and_the_page_has_no_types(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -181,11 +213,14 @@ async def test_the_type_read_finds_each_memory_row_by_its_sort_key(tmp_path: Pat
         Spy(), org="o", namespace="n", entities=["maria"], accepted=["person"]
     )
     ((sql, params),) = sent
-    # EXPLAIN does not expand an IN subquery's plan: explain the `loom.memory` one itself.
+    # EXPLAIN does not expand an IN subquery's plan: explain the `loom.memory` one itself,
+    # under the statement's `WITH`.
+    voting = sql[sql.index("WITH voting") : sql.index("SELECT entity, entity_type")]
     start = sql.index("SELECT memory_id, content_sha256 FROM loom.memory")
     check = sql[start : sql.rindex(")", start, sql.index("GROUP BY"))]
     plan = "\n".join(
-        r["explain"] for r in await ch.query_all(f"EXPLAIN indexes = 1 {check}", params=params)
+        r["explain"]
+        for r in await ch.query_all(f"EXPLAIN indexes = 1 {voting}{check}", params=params)
     )
     pk = plan[plan.index("PrimaryKey") :]
     keys = pk[pk.index("Keys:") : pk.index("Condition:")].split()[1:]
