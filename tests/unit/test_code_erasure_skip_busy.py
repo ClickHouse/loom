@@ -343,12 +343,29 @@ async def test_lite_does_not_wait_on_a_switched_off_tier(
     monkeypatch.setattr(settings, "storage", storage)
     monkeypatch.setattr(erasing, "_now", lambda: world.recorded + timedelta(seconds=60))
     world.ingest_row(world.recorded + timedelta(seconds=20))
-    _py_delta_row(world, world.recorded - timedelta(days=3))  # written before its switch went off
+    _py_delta_row(world, world.recorded - timedelta(seconds=700))  # its next pass is due
     if storage == "chdb":
         assert await _purge(world) == 7
     else:
         with pytest.raises(OverloadedError, match="code_scip_py_delta pass that began before"):
             await _purge(world)
+
+
+async def test_a_stale_row_of_a_worker_with_no_pass_in_flight_does_not_hold_the_purge(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker that was alive would have started the pass due after its newest row and
+    written a row by that pass's deadline. A row older than that, with nothing newer, is a
+    worker that stopped (switched off, crashed), not a pass in flight: it holds the purge
+    for no longer than its own pass could have run, not for a deadline past the erasure."""
+    monkeypatch.setattr(erasing, "_now", lambda: world.recorded + timedelta(seconds=60))
+    world.ingest_row(world.recorded + timedelta(seconds=20))
+    _py_delta_row(world, world.recorded - timedelta(days=3))
+    assert await _purge(world) == 7
+    world.rows.pop()
+    _py_delta_row(world, world.recorded - timedelta(seconds=700))  # due 100 s ago: in flight
+    with pytest.raises(OverloadedError, match="code_scip_py_delta pass that began before"):
+        await _purge(world)
 
 
 async def test_lite_still_waits_on_a_code_worker_it_runs(

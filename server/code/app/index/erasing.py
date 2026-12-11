@@ -43,8 +43,9 @@ async def _pass_begun_before(recorded: datetime) -> str:
     the erasure, so its next pass may have begun by then, and whose deadline is not past. An
     enabled one with no finished row (its first pass, while a supervisor reports) counts the
     same way. `recorded` is the second the erasure was recorded in, so a pass due anywhere in
-    that second counts as begun before it. A status store that cannot be read refuses,
-    retryably, since nothing is then known."""
+    that second counts as begun before it. A worker whose newest row is older than that
+    pass's deadline (and one more interval) has stopped and holds nothing. A status store
+    that cannot be read refuses, retryably, since nothing is then known."""
     from server.workers import registry, status_store
 
     try:
@@ -68,7 +69,12 @@ async def _pass_begun_before(recorded: datetime) -> str:
             continue
         rest = row.get("interval_s") if row.get("status") in ("ok", "idle", "partial") else 0
         began_by = datetime.fromisoformat(row["pass_finished"]) + timedelta(seconds=rest or 0)
-        if began_by < by and now < by + timedelta(seconds=row["deadline_s"] or 0):
+        deadline = timedelta(seconds=row["deadline_s"] or 0)
+        # A live worker starts its next pass by `began_by` (an interval of slack for a late
+        # start) and writes a row when it ends, at the deadline at the latest. A newest row
+        # older than that is a worker that stopped, so no pass of it is in flight.
+        stopped = by >= began_by + deadline + timedelta(seconds=row.get("interval_s") or 0)
+        if began_by < by and now < by + deadline and not stopped:
             return str(name)
     if not rows:  # no supervisor reports here, so no worker can be in its first pass
         return ""
