@@ -70,9 +70,16 @@ async def _soft_deleted(client: Any, org: str, namespace: str, kind: str, ahead:
     return row
 
 
-def _live(row: Any) -> tuple[Any, ...]:
-    keys = ("active", "classification", "join_policy", "retention_days", "review_policy")
-    return tuple(row[k] for k in keys)
+def _taken_back(old: Any, got: Any, **written: Any) -> None:
+    """`got` is `old` written again live, every column compared: the first row keeps the
+    soft-deleted row's restriction, join rule and policy, and is never versioned behind."""
+    assert got["updated_at"] >= old["updated_at"]
+    assert got["created_at"] >= old["created_at"]
+    clocks = ("created_at", "updated_at")
+    want = {**old, "active": True, "owner_email": "", **written}
+    assert {k: v for k, v in got.items() if k not in clocks} == {
+        k: v for k, v in want.items() if k not in clocks
+    }
 
 
 @pytest.mark.parametrize("ahead", [0, 3600], ids=["same clock", "versioned ahead"])
@@ -84,16 +91,17 @@ async def test_a_repository_name_taken_back_reads_back_live(
         org, "code-x", describe("it/x", "main"), row, restricted=True, join_policy="closed"
     )
     got = await namespace_row(org, "code-x", ch=client)
-    assert got is not None and got["kind"] == "code"
-    assert _live(got) == (True, "restricted", "closed", 30, "on")
-    await put_back(row)  # the add failed after the take-back: deleted again
+    assert got is not None
+    _taken_back(row, got, description=describe("it/x", "main"), tags=["code"])
+    await put_back([row])  # the add failed after the take-back: deleted again
     again = await namespace_row(org, "code-x", ch=client)
-    assert again is not None and again["active"] is False
+    assert again is not None and again["updated_at"] >= got["updated_at"]
+    assert {**again, "updated_at": row["updated_at"]} == row
 
 
 @pytest.mark.parametrize("ahead", [0, 3600], ids=["same clock", "versioned ahead"])
 async def test_a_tracker_name_taken_back_reads_back_live(client: Any, org: str, ahead: int) -> None:
-    await _soft_deleted(client, org, "tracker-x", "tracker", ahead)
+    row = await _soft_deleted(client, org, "tracker-x", "tracker", ahead)
     assert await tracker_registry.ensure_tracker_registered(
         org,
         "tracker-x",
@@ -103,5 +111,9 @@ async def test_a_tracker_name_taken_back_reads_back_live(client: Any, org: str, 
         taken_back=True,
     )
     got = await namespace_row(org, "tracker-x", ch=client)
-    assert got is not None and got["kind"] == "tracker"
-    assert _live(got) == (True, "restricted", "closed", 30, "on")
+    _taken_back(
+        row,
+        got,
+        description="tracker record, read live (issues, PRs, triage, risk; read-only reference data)",
+        tags=["tracker"],
+    )

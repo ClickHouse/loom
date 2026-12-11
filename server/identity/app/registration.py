@@ -8,7 +8,9 @@ through identity's store.
 
 from __future__ import annotations
 
+import logging
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, TypeGuard
 
@@ -16,6 +18,8 @@ from server.core.errors import AuthInsufficientError
 from server.core.repo_base import _CHClient
 from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
+
+logger = logging.getLogger(__name__)
 
 
 async def namespace_row(
@@ -32,10 +36,29 @@ def soft_deleted(row: dict[str, Any] | None) -> TypeGuard[dict[str, Any]]:
     return row is not None and row.get("active") is False
 
 
-async def put_back(row: dict[str, Any]) -> None:
-    """Write a soft-deleted `row` again over the first row an add took the name back with,
-    when the add failed after that write: the name is soft-deleted again, so the add can be
-    retried. Never behind the first row: on a tie the row inserted last wins."""
+async def put_back(rows: Iterable[dict[str, Any] | None]) -> None:
+    """Write each soft-deleted row of `rows` an add took a name back from again, when the
+    add failed or was cut short after the take-back began: the names are soft-deleted
+    again, so the add can be retried. Each write runs to its end through a cancellation
+    (anyio repeats one at every await) and never behind the first row the add wrote, as
+    on a tie the row inserted last wins. A put-back that fails leaves its name live."""
+    from server.core.shielded import finish_cleanup
+
+    for row in rows:
+        if not soft_deleted(row):
+            continue
+        try:
+            await finish_cleanup(_write_back(row), name="namespace.put_back")
+        except Exception as e:  # noqa: BLE001 — the add's own failure is the answer
+            logger.warning(
+                "%s/%s stays live after a failed add: %s",
+                row["org"],
+                row["namespace"],
+                type(e).__name__,
+            )
+
+
+async def _write_back(row: dict[str, Any]) -> None:
     from server.auth.authz import identity_write
     from server.core.ch import get_client
 

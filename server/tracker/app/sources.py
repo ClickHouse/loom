@@ -783,18 +783,15 @@ async def handle_tracker_source_add(input: TrackerSourceAddInput) -> TrackerSour
         if subject:
             for spec in specs:
                 await _make_admin(input.org, spec["namespace"], subject)
-        # A name taken back before the source: no pass writes its soft-deleted row again,
-        # so a failed write leaves an add to retry.
+        # A name taken back before the source: no pass writes its soft-deleted row again.
         back = [spec for spec in specs if taken_back[spec["namespace"]] is not None]
-        await _register_namespaces(input.org, back, taken_back)
         try:
+            await _register_namespaces(input.org, back, taken_back)
             await registry_sources.insert_source(src)
-        except Exception:
+        except BaseException:  # deleted again, so the add can be retried
             from server.identity.app.registration import put_back
 
-            for row in taken_back.values():  # deleted again, so the add can be retried
-                if row is not None:
-                    await put_back(row)
+            await put_back(taken_back.values())
             raise
         await registry_sources.refresh_db_sources(force=True)
         contract_reports.remember(name, report)

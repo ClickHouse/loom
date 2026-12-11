@@ -488,36 +488,40 @@ async def test_the_registrants_grants_are_written_before_the_source(_cfg, monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fails", ["", "row", "source"])
+@pytest.mark.parametrize("fails", ["", "row", "second row", "source"])
 async def test_a_name_taken_back_is_written_again_before_the_source(
     _cfg: Any, monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
     """No pass writes a soft-deleted row again, so a take-back's directory row comes
-    before the source: a failed write stores no source, a failed source puts the row
-    back soft-deleted, and either way the add can be retried."""
+    before the source: a failed write or source stores no source and puts every name
+    taken back back soft-deleted, so the add can be retried."""
     from datetime import datetime
     from unittest.mock import AsyncMock
 
     import server.tracker.app.sources as sources_app
 
-    _cfg.namespace_rows.append(
-        {
-            "org": ORG,
-            "namespace": "tracker-clickstack",
-            "kind": "tracker",
-            "active": False,
-            "classification": "standard",
-            "join_policy": "open",
-            "updated_at": datetime(2026, 1, 1),
-        }
-    )
+    for namespace, classification in [
+        ("tracker-clickstack", "standard"),
+        ("tracker-stack-private", "restricted"),
+    ]:
+        _cfg.namespace_rows.append(
+            {
+                "org": ORG,
+                "namespace": namespace,
+                "kind": "tracker",
+                "active": False,
+                "classification": classification,
+                "join_policy": "approval",
+                "updated_at": datetime(2026, 1, 1),
+            }
+        )
     monkeypatch.setattr(sources_app, "_namespace_taken", AsyncMock(return_value=False))
     order: list[Any] = []
     real_register, real_insert = reg.ensure_tracker_registered, rs.insert_source
 
     async def _register(org: str, namespace: str, **k: Any) -> bool:
         order.append((namespace, k["taken_back"]))
-        if fails == "row":
+        if fails == "row" or (fails == "second row" and namespace == "tracker-stack-private"):
             raise RuntimeError("insert failed")
         return await real_register(org, namespace, **k)
 
@@ -530,16 +534,17 @@ async def test_a_name_taken_back_is_written_again_before_the_source(
     monkeypatch.setattr(reg, "ensure_tracker_registered", _register)
     monkeypatch.setattr(rs, "insert_source", _insert)
     rows = _cfg.inserted.setdefault("loom.namespaces", [])
+    both = [("tracker-clickstack", True), ("tracker-stack-private", True)]
     if fails:
         with pytest.raises(RuntimeError):
             await handle_tracker_source_add(_add_input())
-        assert order == [("tracker-clickstack", True), "source"][: 1 if fails == "row" else 2]
+        assert order == {"row": both[:1], "second row": both, "source": [*both, "source"]}[fails]
         assert "loom.qa_sources" not in _cfg.inserted
-        written = [r["active"] for r in rows if r["namespace"] == "tracker-clickstack"]
-        assert written == ([] if fails == "row" else [True, False])
+        landed = {"row": [], "second row": [True], "source": [True, True]}[fails]
+        assert [r["active"] for r in rows] == [*landed, False, False]  # both put back
         return
     await handle_tracker_source_add(_add_input())
-    assert order == [("tracker-clickstack", True), "source", ("tracker-stack-private", False)]
+    assert order == [*both, "source"]
 
 
 @pytest.mark.asyncio

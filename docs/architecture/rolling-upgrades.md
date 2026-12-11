@@ -3586,21 +3586,6 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String} AND review_policy != ''`.
      The fleet gate protects the roll forward only. `tests/integration/test_review_policy.py` writes a row without the
      column and reads it as off, and the mixed-version gate does not check this rule.
-192. **A name taken back registers again** (no migration): N's `code.repo.add`,
-     `code.repo.add_branch` and `tracker.source.add` write a soft-deleted namespace they
-     take back as a first directory row: live, built from the add, with the retention,
-     review rule, cost caps and capture choice it had, and never versioned behind the
-     soft-deleted row. A restricted name stays restricted with a `closed` rule it had: N
-     writes the repository's entry restricted and refuses a tracker source a standard
-     namespace there, where N-1 writes both as asked.
-     N-1 leaves the row soft-deleted, so a name taken back on an N-1 replica stays out of
-     `namespace.browse` and `namespace.list`, and a restricted one out of every sign-in's
-     claim, and no pass of either build brings it back later. After the rollout or a
-     rollback its admin registers it with `namespace.register` and `active: true`. A
-     restricted name an N-1 replica took back as standard then keeps a standard entry or
-     source under its restricted row: the gate still treats it as restricted, and the
-     tracker source reads public rows only. `tests/unit/test_take_back_registers_again.py`
-     checks N's side, and the mixed-version gate does not check this rule.
 
 192. **A suite's document selection** (migration `189_knowledge_suite_documents.sql`,
      the columns `source_uris`, `source_uri_prefixes` and `documents_stated` of
@@ -3624,6 +3609,23 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      checks the gate, the constant against the migration's file name and the read of a
      row N-1 wrote, and the mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).
+
+193. **A name taken back registers again** (no migration): N's `code.repo.add`,
+     `code.repo.add_branch` and `tracker.source.add` write a soft-deleted namespace of
+     their own kind they take back as a first directory row, before the entry or source,
+     and write the soft-deleted row back when the add fails after it. The first row is
+     live, built from the add, with the retention, review rule, cost caps and capture
+     choice it had, and never versioned behind the soft-deleted row. A restricted name
+     stays restricted with a `closed` rule it had: N writes the repository's entry
+     restricted and refuses a tracker source a standard namespace there, where N-1 writes
+     both as asked. N-1 leaves the row soft-deleted, so a name taken back on an N-1 replica stays out of
+     `namespace.browse` and `namespace.list`, and a restricted one out of every sign-in's
+     claim, and no pass of either build brings it back later. After the rollout or a
+     rollback its admin registers it with `namespace.register` and `active: true`. A
+     restricted name an N-1 replica took back as standard then keeps a standard entry or
+     source under its restricted row: the gate still treats it as restricted, and the
+     tracker source reads public rows only. `tests/unit/test_take_back_registers_again.py`
+     checks N's side, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

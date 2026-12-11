@@ -197,7 +197,7 @@ class CodeRepoAddInput(BaseModel):
     branch: str = ""
     # `open`: any org member joins at once; `approval`: a maintainer approves each
     # request. A `restricted` repository is registered as `approval`, or `closed` when
-    # its name, taken back from a soft-deleted row, was.
+    # its name is taken back from a closed one.
     join_policy: Literal["open", "approval"] = "open"
     # `standard` or `restricted` (a reader needs an approved grant and a token that
     # names the namespace). A name taken back from a soft-deleted restricted row stays

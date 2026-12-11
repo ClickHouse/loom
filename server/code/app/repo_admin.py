@@ -221,18 +221,18 @@ async def _register(
             from server.identity.app.registration import grant_self_admin
 
             await grant_self_admin(org, namespace, subject)
-        if soft_deleted(row):  # before the entry, so a failed write leaves an add to retry
-            from server.code.app.index.registry import describe, register_taken_back
-
-            await register_taken_back(
-                org,
-                namespace,
-                describe(repo, branch),
-                row,
-                restricted=classification == "restricted",
-                join_policy=join_policy,
-            )
         try:
+            if soft_deleted(row):  # before the entry: no pass writes a soft-deleted row again
+                from server.code.app.index.registry import describe, register_taken_back
+
+                await register_taken_back(
+                    org,
+                    namespace,
+                    describe(repo, branch),
+                    row,
+                    restricted=classification == "restricted",
+                    join_policy=join_policy,
+                )
             await reg.insert_entry(
                 org=org,
                 namespace=namespace,
@@ -250,9 +250,8 @@ async def _register(
                 git_proxy_identity=git_proxy_identity,
                 base_namespace=base_namespace,
             )
-        except Exception:
-            if soft_deleted(row):  # deleted again, so the add can be retried
-                await put_back(row)
+        except BaseException:  # deleted again, so the add can be retried
+            await put_back([row])
             raise
         await reg.refresh_db_repos(force=True)
         cfg = next(

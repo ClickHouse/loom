@@ -6,6 +6,7 @@ directory writers leaves a soft-deleted row as it is."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -233,15 +234,18 @@ async def test_a_failed_take_back_write_refuses_the_add_before_its_entry(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", [RuntimeError("insert failed"), asyncio.CancelledError()], ids=type
+)
 async def test_a_failed_entry_puts_the_soft_deleted_row_back(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException
 ) -> None:
     """The name is soft-deleted again, never behind the row the take-back wrote, so the
-    add can be retried."""
+    add can be retried; an add the claim's time limit cuts short puts it back too."""
     client = _stub_rows(monkeypatch, _deleted())
     stubs = _stub_code_add(monkeypatch)
-    stubs["entry"].side_effect = RuntimeError("insert failed")
-    with pytest.raises(RuntimeError):
+    stubs["entry"].side_effect = failure
+    with pytest.raises(type(failure)):
         await _code_add()
     written, put_back = client.inserted
     assert (written["active"], put_back["active"]) == (True, False)
