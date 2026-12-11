@@ -149,12 +149,17 @@ def content_hash_mode() -> str:
 
 def content_sha256_of(value: Any) -> str:
     """The canonical content hash of a decoded memory value under the current mode: the
-    full value under `complete`, the previous build's native-rendered projection under
-    `projection`. Prefer `row_content_hash` for a row that carries `value_json`, whose
+    full value under `complete`; under `projection`, the hash the previous build's
+    `SERVED_VALUE` served — the native-rendered object when its rendering is longer than
+    `{}`, else the full value (the previous build's text fallback for a rendering that
+    short). Prefer `row_content_hash` for a row that carries `value_json`, whose
     rendering is the exact text the previous build served."""
     if content_hash_mode() == "complete":
         return served_content_sha256(value)
-    return served_content_sha256(native_rendered_value(value))
+    rendered = native_rendered_value(value)
+    if len(json.dumps(rendered, default=str)) > 2:
+        return served_content_sha256(rendered)
+    return served_content_sha256(value)
 
 
 def _row_field(row: Any, name: str) -> Any:
@@ -176,7 +181,7 @@ def row_content_hash(row: Any) -> str:
     """The canonical hash of the value a row serves under the current mode — the one a read
     token, verify's precondition and an attestation must agree on. `complete` hashes the
     full persisted value; `projection` hashes the row's `value_json` column — the exact
-    text the previous build's `SERVED_VALUE` served (objects only; the `len > 2` rule
+    text the previous build's `SERVED_VALUE` served (the `len > 2` rule
     reproduces its text fallback for scalar rows, so those hash their raw text in both
     builds)."""
     if content_hash_mode() == "complete":
@@ -185,8 +190,11 @@ def row_content_hash(row: Any) -> str:
     if isinstance(raw, dict):
         raw = json.dumps(raw, sort_keys=True, separators=(",", ":"))
     if raw and len(str(raw)) > 2:
-        native = served_row_value({"value": raw})
-        if isinstance(native, dict):
+        try:
+            native = json.loads(raw) if isinstance(raw, str) else raw
+        except (json.JSONDecodeError, ValueError, TypeError):
+            native = None
+        if native is not None:
             return served_content_sha256(native)
     return served_content_sha256(_row_value(row))
 
@@ -217,9 +225,11 @@ def live_sha256(stored: str | bytes | None, value_json: str | None) -> str:
         return ""
     if content_hash_mode() == "projection":
         try:
-            return sha256_value_json(
-                json.dumps(native_rendered_value(json.loads(value_json)), default=str)
-            )
+            rendered = native_rendered_value(json.loads(value_json))
+            text = json.dumps(rendered, default=str)
+            if len(text) > 2:
+                return sha256_value_json(text)
+            return sha256_value_json(value_json)
         except (json.JSONDecodeError, ValueError, TypeError):
             pass
     return sha256_value_json(value_json)

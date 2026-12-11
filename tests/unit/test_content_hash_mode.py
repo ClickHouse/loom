@@ -22,6 +22,7 @@ from server.memory.domain.trust import (
     row_content_hash,
     row_content_sha256,
 )
+from server.memory.store.rows import parse_memory_value
 
 
 @pytest.fixture(autouse=True)
@@ -37,12 +38,21 @@ def _old_build_served_hash(value: dict) -> str:
     return sha256_value(native_rendered_value(value))
 
 
-def _row(value: dict, value_json: str | None = None) -> dict:
+def _row(value, value_json: str | None = None) -> dict:
+    # The `value` column holds what SERVED_VALUE serves: the full stored text for an
+    # object row (the '{' branch), the native rendering for a list row, the stored
+    # text for a scalar (the len > 2 fallback).
+    if isinstance(value, dict):
+        served = json.dumps(value)
+    elif isinstance(value, list):
+        served = json.dumps(native_rendered_value(value), separators=(",", ":"))
+    else:
+        served = str(value)
     return {
-        "value": json.dumps(value),
-        "value_json": value_json if value_json is not None else json.dumps(
-            native_rendered_value(value), separators=(",", ":")
-        ),
+        "value": served,
+        "value_json": value_json
+        if value_json is not None
+        else json.dumps(native_rendered_value(value), separators=(",", ":")),
     }
 
 
@@ -120,9 +130,11 @@ def test_live_sha256_complete_hashes_text():
     from server.settings import settings
 
     settings.memory_content_hash_mode = "complete"
-    assert live_sha256("", text) == served_content_sha256(
-        json.loads(text)
-    ) == sha256_value(json.loads(text))
+    assert (
+        live_sha256("", text)
+        == served_content_sha256(json.loads(text))
+        == sha256_value(json.loads(text))
+    )
 
 
 def test_row_content_hash_memoryrow_attribute_path():
@@ -175,3 +187,52 @@ def test_row_content_sha256_unset_column_hashes_projection():
         value_json=json.dumps({"title": "hello"}, separators=(",", ":")),
     )
     assert row_content_sha256(row) == served_content_sha256({"title": "hello"})
+
+
+def test_projection_trivial_object_agrees_with_row_hash_and_old_build():
+    # A value whose native rendering is "{}" (all members null/empty): the previous
+    # build's SERVED_VALUE fell back to the stored text, so its canonical hash is the
+    # FULL value — and every projection-mode surface must compute the same one.
+    value = {"a": None}
+    row = _row(value, value_json="{}")
+    full = served_content_sha256(value)
+    assert served_content_sha256(native_rendered_value(value)) != full
+    assert row_content_hash(row) == full
+    assert content_sha256_of(value) == full
+    assert live_sha256("", json.dumps(value)) == full
+    # the old build's token for the same row: it served the stored text
+    assert content_sha256_of(value) == served_content_sha256(
+        served_row_value({"value": json.dumps(value), "value_json": "{}"})
+    )
+
+
+def test_projection_helpers_agree_for_rendered_and_trivial_objects():
+    # Every projection-mode surface — the read token (content_sha256_of over the served
+    # value), verify's precondition (row_content_hash) and live recomputation — computes
+    # the same canonical hash for the same unchanged row, for rendered and trivial
+    # objects alike (Bugbot: "Projection hash helpers disagree").
+    cases = [
+        {"keep": 1, "omitted": None, "nested": {}},
+        {"a": None},
+        {"all": None, "both": []},
+        {"keep": 1},
+        [1, None, {"a": None}],
+        "plain",
+    ]
+    for value in cases:
+        row = _row(value)
+        served = parse_memory_value(row["value"])
+        assert (
+            content_sha256_of(served) == row_content_hash(row) == live_sha256("", json.dumps(value))
+        )
+    # complete mode: the surfaces agree on the hash of the row's full persisted value
+    from server.settings import settings
+
+    settings.memory_content_hash_mode = "complete"
+    for value in cases:
+        row = _row(value)
+        persisted = served_row_value(row)
+        assert content_sha256_of(parse_memory_value(row["value"])) == served_content_sha256(
+            persisted
+        )
+        assert row_content_hash(row) == served_content_sha256(persisted)
