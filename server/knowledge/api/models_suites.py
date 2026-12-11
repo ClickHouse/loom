@@ -145,13 +145,13 @@ class KnowledgeSuitesPublishInput(BaseModel):
     # document lists are all empty is retired: it then covers nothing.
     memory_key_prefixes: list[_KeyPrefix] = Field(max_length=50)
     # Addresses of documents the suite covers, at most 200, each a document's
-    # `source_uri` exactly as it is stored. Omitted keeps the suite's addresses; a list,
-    # an empty one included, replaces them. Check the answer's `ignored_args`: a server
-    # that does not hold the field ignores it.
+    # `source_uri` exactly as it is stored; omitted keeps the suite's addresses, and a
+    # list, an empty one included, replaces them. Check the answer's `ignored_args`: a
+    # server that does not hold the field ignores it.
     source_uris: list[_SourceUri] | None = Field(default=None, max_length=200)
-    # Prefixes of document addresses the suite covers, at most 50: a prefix covers every
-    # address that starts with it. Omitted keeps the suite's prefixes; a list, an empty
-    # one included, replaces them.
+    # Prefixes of document addresses the suite covers, at most 50, each covering every
+    # address that starts with it; omitted keeps the suite's prefixes, and a list, an
+    # empty one included, replaces them.
     source_uri_prefixes: list[_SourceUriPrefix] | None = Field(default=None, max_length=50)
     # The whole set of cases of the new revision, at most 200. A case under the id of a
     # pending draft of the suite adds that draft, with the origin its drafter stored;

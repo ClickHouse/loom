@@ -1798,8 +1798,8 @@ Publish one frozen revision of a namespace's regression suite: the memory keys, 
 | `expected_revision` | `int` | required | The revision this document was made from; 0 creates the suite. |
 | `memory_keys` | `list[str]` | required | Exact memory keys the suite covers, at most 200. |
 | `memory_key_prefixes` | `list[str]` | required | Prefixes of memory keys the suite covers, at most 50. |
-| `source_uris` | `list[str] \| None` | `None` | Addresses of documents the suite covers, at most 200, each a document's `source_uri` exactly as it is stored. |
-| `source_uri_prefixes` | `list[str] \| None` | `None` | Prefixes of document addresses the suite covers, at most 50: a prefix covers every address that starts with it. |
+| `source_uris` | `list[str] \| None` | `None` | Addresses of documents the suite covers, at most 200, each a document's `source_uri` exactly as it is stored; omitted keeps the suite's addresses, and a list, an empty one included, replaces them. |
+| `source_uri_prefixes` | `list[str] \| None` | `None` | Prefixes of document addresses the suite covers, at most 50, each covering every address that starts with it; omitted keeps the suite's prefixes, and a list, an empty one included, replaces them. |
 | `cases` | `list[SuiteCase]` | required | The whole set of cases of the new revision, at most 200. |
 | `required` | `bool \| None` | `None` | Whether accepting a proposal on a covered key needs satisfied checks for its exact content at this revision; omitted keeps the suite's value, and a new suite is not required. |
 
