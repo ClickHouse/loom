@@ -62,9 +62,10 @@ async def refresh(repo: Any) -> None:
     seeded whatever the replicas read, and the residue is what the mixed window costs.
 
     A namespace whose cursor is `finish` is the seed's own build publishing: its cursor goes
-    and its seed stays. A read that fails logs a warning and keeps the seeds already
-    loaded, and clears nothing; the map the read builds replaces the loaded one whole,
-    never cleared first."""
+    and its seed stays. The map is built aside and swapped in, with the loaded flag, as the
+    last step, after every awaited write has finished. A read or a write that fails logs a
+    warning and leaves the state as it was: the seeds already loaded stand, and a process
+    that has loaded none is still unknown."""
     from server.code.app.index.seed import CURSOR_KEY as SEED_CURSOR_KEY
     from server.code.app.index.seed import FINISH, clear
 
@@ -77,22 +78,22 @@ async def refresh(repo: Any) -> None:
         settled = [
             key for key in fresh if rows["git_head"].get(key) and rows[SEED_CURSOR_KEY].get(key)
         ]
+        for org, ns in settled:
+            if rows[SEED_CURSOR_KEY][(org, ns)] == FINISH:
+                await repo.set_state(org, ns, SEED_CURSOR_KEY, "")
+                continue
+            logger.info(
+                "chunk id seed: %s/%s was finished by another build; its seed state goes", org, ns
+            )
+            await clear(repo, org, ns)
+            fresh.pop((org, ns))
     except Exception as e:  # noqa: BLE001 — the seeds already loaded stand until the next run
         logger.warning("chunk id seeds not read: %s", e)
         _unknown = not _loaded
         return
-    _loaded, _unknown = True, False
-    for org, ns in settled:
-        if rows[SEED_CURSOR_KEY][(org, ns)] == FINISH:
-            await repo.set_state(org, ns, SEED_CURSOR_KEY, "")
-            continue
-        logger.info(
-            "chunk id seed: %s/%s was finished by another build; its seed state goes", org, ns
-        )
-        await clear(repo, org, ns)
-        fresh.pop((org, ns))
     _SEEDS.clear()
     _SEEDS.update(fresh)
+    _loaded, _unknown = True, False
 
 
 def reset(*, loaded: bool = False) -> None:
