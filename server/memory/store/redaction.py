@@ -56,6 +56,8 @@ the text of a version, and what this module scrubs:
 
 Out of scope, with the reason:
   `tags`, `files`: caller-supplied labels, not the value's text.
+  `rejection_reason`: a reviewer's own text, kept on the row; `memory.history`
+    returns it only with the version's text, so not for a redacted version.
   `content_sha256`: a hash, kept so audit rows still verify.
   loom.memory_evidence: the source transcript a fact was extracted from, not
     the memory; erasure owns it.

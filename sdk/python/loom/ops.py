@@ -19793,6 +19793,7 @@ class MemoryHistoryRow(TypedDict, total=False):
     agent: NotRequired[str]
     written_at: NotRequired[Optional[str]]
     status: NotRequired[str]
+    rejection_reason: NotRequired[Optional[str]]
     conflict_with: NotRequired[list[str]]
     tags: NotRequired[list[str]]
     verified_at: NotRequired[Optional[str]]

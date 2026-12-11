@@ -995,7 +995,8 @@ A row that landed anyway is removed by key, with the `agent` stored on the row.
 when no row matched, so read the row back. A call with a different `agent` leaves
 `status` `active`. A call with the row's `agent` sets `status` `rejected`.
 `memory.list` and `memory.search` then leave the key out. `memory.get` still returns
-it, with that status.
+it, with that status, and `memory.history` lists the rejected version with the call's
+`rejection_reason`.
 
 ```console
 $ loom call memory.reject org=dev namespace=local agent=coder memory_key=always-redis

@@ -210,6 +210,10 @@ class _MemoryHistoryRow(BaseModel):
     # State a version can change with the value unchanged: a reader tells
     # such a version from the one before it by these.
     status: str = "active"
+    # Why the version was rejected, as `memory.reject` or the proposal's reviewer gave
+    # it. Null for a version that is not rejected, for one rejected with no reason, and
+    # for one whose text is not returned (redacted, or `withheld`).
+    rejection_reason: str | None = None
     conflict_with: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     verified_at: datetime | None = None

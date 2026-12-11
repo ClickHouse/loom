@@ -152,6 +152,14 @@ A history row carries `version` (the write's nanosecond epoch), `written_at`, `v
 is the row's first write and repeats on every version. `agent="*"` spans every writer of
 the key.
 
+A version whose `status` is `rejected` carries `rejection_reason`: the reason
+`memory.reject` was called with, or the one a reviewer gave when rejecting a proposal.
+Whoever can read the key's history can read it. It is null on a version that is not
+rejected and on one rejected with no reason. The reason is the reviewer's own text and
+can quote the value, and `memory.redact` rewrites the value and leaves the stored
+reason, so the history returns the reason only where it returns the version's text: a
+redacted or anonymized version and one with `withheld: "refused"` carry null.
+
 ```python
 from loom import Agent
 
@@ -183,9 +191,11 @@ the newest revisions; the Python client raises on that answer.
 ```
 
 `loom history versions <key> --namespace <ns>` prints one line a revision with the
-period it stood for. `--diff A B` reads the two versions and prints who wrote each and
-a unified diff of their texts, or says which side is redacted or withheld. In the
-dashboard, tick **Compare** on two versions under a memory's **History**: each is read
+period it stood for and, for a rejected revision, `reason:` and the reason on the same
+line; `--json` prints the answer with `rejection_reason`. `--diff A B` reads the two
+versions and prints who wrote each and a unified diff of their texts, or says which side
+is redacted or withheld. In the dashboard, a memory's **History** shows the reason
+under a rejected version. Tick **Compare** on two versions there: each is read
 by its version, and the drawer shows who wrote each, when, its source and the period it
 stood for, then the difference of the two texts, or why a side has none.
 

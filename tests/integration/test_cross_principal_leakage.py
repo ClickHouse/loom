@@ -6520,6 +6520,53 @@ def test_memory_changes_other_namespace(control_plane_url, seed, tokens) -> None
         )
 
 
+def test_a_rejection_reason_reaches_only_readers_of_its_namespace(
+    control_plane_url, mint_test_token
+) -> None:
+    """memory.history serves why a version was rejected, in the reviewer's own words. A
+    viewer of the key's namespace reads the reason. A caller of another namespace or
+    another org is answered for the rejected key as for a key that was never written:
+    the same status and code, no row and no reason. Fails when the viewer is not served
+    the reason, or when an outsider's two answers differ or either holds it."""
+    org, tag, nonce = unique_org("rejection-reason-leak"), uuid.uuid4().hex[:6], _canary()
+    home, key = f"home-{tag}", f"withdrawn-{tag}"
+    scope = {"org": org, "namespace": home, "agent": "a"}
+    reason = f"superseded by the ruling {nonce}"
+    alice = mint_test_token(org=org, namespaces=[home], roles=["admin", "writer"], subject="alice")
+    for op, body in (
+        ("memory.set", {"memory_key": key, "value": "the levy is four per cent"}),
+        ("memory.reject", {"memory_key": key, "rejection_reason": reason}),
+    ):
+        wrote = _post(control_plane_url, alice, op, {**scope, **body})
+        assert wrote.status_code == 200, f"{op}: {wrote.text[:300]}"
+
+    def history(token: str, memory_key: str) -> httpx.Response:
+        return _post(
+            control_plane_url, token, "memory.history", {**scope, "memory_key": memory_key}
+        )
+
+    viewer = mint_test_token(org=org, namespaces=[home], roles=["viewer"], subject="vera")
+    own = history(viewer, key)
+    assert own.status_code == 200, own.text[:300]
+    assert own.json()["rows"][0]["rejection_reason"] == reason, own.text[:300]
+    outsiders = {
+        "another namespace": mint_test_token(
+            org=org, namespaces=[f"other-{tag}"], roles=["admin", "writer"], subject="bob"
+        ),
+        "another org": mint_test_token(
+            org=f"{org}-other", namespaces=["*"], roles=["admin", "writer"], subject="mallory"
+        ),
+    }
+    for who, token in outsiders.items():
+        held, never = history(token, key), history(token, f"never-{key}")
+        assert held.status_code == never.status_code, (who, held.text[:300])
+        assert nonce not in held.text, who
+        if held.status_code == 200:
+            assert held.json()["rows"] == never.json()["rows"] == [], (who, held.text[:300])
+        else:
+            assert held.json()["detail"]["code"] == never.json()["detail"]["code"], who
+
+
 def test_coverage_other_namespace_is_missing(control_plane_url, seed, tokens) -> None:
     """namespace.history_coverage states where tenant A's history starts and how many
     keys changed. A caller of another namespace or another org is answered for A's
