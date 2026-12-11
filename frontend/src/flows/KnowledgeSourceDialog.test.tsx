@@ -716,6 +716,7 @@ describe("SyncNowDialog", () => {
     vi.mocked(syncKnowledgeSourceNow).mockResolvedValue({ name: "design-docs", enabled: false });
     const onRequested = vi.fn();
     render(<SyncNowDialog open onOpenChange={() => {}} {...NS} name="design-docs" onRequested={onRequested} />);
+    expect(screen.getByText(/this source is the next one Loom syncs/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("checkbox", { name: /List every document/ }));
     fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
     await waitFor(() => expect(onRequested).toHaveBeenCalled());
@@ -772,6 +773,12 @@ describe("SyncNowDialog", () => {
       <SyncNowDialog open onOpenChange={() => {}} {...NS} name="wiki" worker="registered" onRequested={onRequested} />,
     );
     expect(screen.queryByRole("checkbox")).toBeNull();
+    // The request waits for the source's turn: it is not moved ahead of the others.
+    expect(
+      screen.getByText(
+        "Records a request: Loom reads every selected resource again at this source's next turn. Nothing is fetched while you wait.",
+      ),
+    ).toBeInTheDocument();
     expect(await axeViolations(document.body)).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Request sync" }));
     await waitFor(() => expect(onRequested).toHaveBeenCalled());
@@ -825,12 +832,22 @@ describe("RetireSourceDialog", () => {
     return onRetired;
   }
 
+  // Fails when the toast drops the count of an assigned source's copies still live, or
+  // says they will be removed once none is left.
   it.each([
-    { pending: 0, said: "Retired design-docs; its copies are removed" },
-    { pending: 1, said: "Retired design-docs; 1 copy is still being removed" },
-    { pending: 40, said: "Retired design-docs; 40 copies are still being removed" },
-  ])("retires an assigned source with its copies, $pending left", async ({ pending, said }) => {
-    vi.mocked(removeKnowledgeSource).mockResolvedValue({ name: "design-docs", documents_pending: pending });
+    { pending: 0, word: "retiring", said: "Retired design-docs; its copies are removed" },
+    { pending: 1, word: "retiring", said: "Retired design-docs; 1 copy is still being removed" },
+    { pending: 40, word: "retiring", said: "Retired design-docs; 40 copies are still being removed" },
+    // An answer without the word keeps the count too.
+    { pending: 40, word: "", said: "Retired design-docs; 40 copies are still being removed" },
+    // A source that held no copy: the word says so.
+    { pending: 0, word: "none", said: "Retired design-docs. Nothing is stored for this source." },
+  ])("retires an assigned source with its copies, $pending left after $word", async ({ pending, word, said }) => {
+    vi.mocked(removeKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      documents_pending: pending,
+      ...(word ? { copies: word } : {}),
+    });
     const onRetired = vi.fn();
     render(
       <RetireSourceDialog

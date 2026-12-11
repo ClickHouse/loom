@@ -262,31 +262,36 @@ goes to the store it was typed for.
 A worker source's row menu holds up to four items, by the source's kind and the caller.
 The server authorizes each call, and a refusal is shown as it came back:
 
-| Worker source                         | Caller                                               | Items                                                               |
-| ------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------- |
-| A source worker's registration        | Its owner with the writer role, or a namespace admin | Pause or Resume, Sync now unless the registration is `live`, Retire |
-| A source assigned to a worker subject | The subject that assigned it                         | Pause or Resume, Sync now with the writer role, Retire              |
-| A source assigned to a worker subject | Any other writer of the namespace                    | Sync now                                                            |
-| A source assigned to a worker subject | A platform admin                                     | Retire                                                              |
+| Worker source                         | Caller                                               | Items                                                                                           |
+| ------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| A source worker's registration        | Its owner with the writer role, or a namespace admin | Pause or Resume, Sync now unless the registration is `live`, Retire                             |
+| A source assigned to a worker subject | The subject that assigned it                         | Pause with the writer role or Resume with the admin role, Sync now with the writer role, Retire |
+| A source assigned to a worker subject | Any other writer of the namespace                    | Sync now                                                                                        |
+| A source assigned to a worker subject | A platform admin                                     | Retire                                                                                          |
 
 Anyone else gets no menu, and a place that takes no new source offers Retire alone.
 Pause, Resume and a registration's Sync now show only when the list entry carries
-`paused`. Every reader sees a **Paused** badge on a paused worker source. Sync now on a
-paused source stays listed and cannot be chosen, with its reason: "Paused" for a
-registration, "Paused by" the subject that assigned it for an assigned source. A
-registration's row shows its owner and a namespace admin how its last turn ended, when it
-ended and when a refresh was requested; any other reader sees "Sync state is not shown for
-worker sources".
+`paused`, and a registration's only when the entry carries its `worker` block: a worker
+row the server reads as neither kind offers Retire alone. Every reader sees a **Paused**
+badge on a paused worker source. Sync now on a paused source stays listed and cannot be
+chosen, with its reason: "Paused" for a registration, "Paused by" the subject that
+assigned it for an assigned source. A registration's row shows its owner and a namespace
+admin how its last turn ended, when it ended and when a refresh was requested; a `live`
+registration takes no turn, and its row says nothing of one while none is recorded. Any
+other reader sees "Sync state is not shown for worker sources".
 
 Each of the four asks first, then says what the server answered of the stored copies,
 from the answer's `copies`: "Stored copies are kept." (after a pause, with "They are not
 served while it is paused."), "Its copies are withheld after … and deleted on … unless it
 is resumed and verified." with the answer's two times, "Its stored copies will be
-removed." or "Nothing is stored for this source." An answer without the word says nothing
-of the copies. The pause of an assigned source shows the two times of its list entry
-before the person confirms. Retire offers no choice for a worker source, whose copies
-always go: a registration's are read only by its owner, and an assigned source's by every
-reader of the namespace.
+removed." or "Nothing is stored for this source." Retire of an assigned source that held
+copies says how many are still being removed, or that they are removed, from the
+answer's `documents_pending`. An answer without the word says nothing of the copies after
+a pause, a resume or a sync request; Retire then keeps the sentence the source's access
+gives. The pause of an assigned source shows the two times of its list entry before the
+person confirms. Retire offers no choice for a worker source, whose copies always go: a
+registration's are read only by its owner, and an assigned source's by every reader of
+the namespace.
 
 In the Library, Add a source also chooses the destination. The **Destination** select
 lists the place the dialog opened from first, then every collection the person writes or

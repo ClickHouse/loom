@@ -890,11 +890,16 @@ describe("sourceActions", () => {
     expect(names(registered, registrant)).toEqual([]);
     expect(names(registered, platformAdmin)).toEqual([]);
     expect(names(registered, reader)).toEqual([]);
-    // An assigned source: the subject that assigned it pauses and retires, any writer asks
-    // for a sync, and a platform admin retires only.
+    // A worker row the server reads as neither kind carries no `worker` block: the server
+    // refuses its pause and its refresh, and removes it.
+    expect(names({ ...registered, worker: null }, admin)).toEqual(["retire"]);
+    // An assigned source: the subject that assigned it retires it, pauses it with the
+    // writer role and resumes it with the admin role; any writer asks for a sync, and a
+    // platform admin retires only.
     expect(names(assigned, registrant)).toEqual(["pause", "sync", "retire"]);
-    expect(names({ ...assigned, paused: true }, registrant)).toEqual(["resume", "sync", "retire"]);
-    expect(names(assigned, { ...registrant, writer: false })).toEqual(["pause", "retire"]);
+    expect(names({ ...assigned, paused: true }, registrant)).toEqual(["sync", "retire"]);
+    expect(names({ ...assigned, paused: true }, { ...registrant, admin: true })).toEqual(["resume", "sync", "retire"]);
+    expect(names(assigned, { ...registrant, writer: false })).toEqual(["retire"]);
     expect(names(assigned, admin)).toEqual(["sync"]);
     expect(names(assigned, writer)).toEqual(["sync"]);
     expect(names(assigned, platformAdmin)).toEqual(["retire"]);
@@ -974,7 +979,11 @@ describe("syncRequestWords", () => {
     expect(syncRequestWords(out, "registered")).toBe("Requested. It is read again at its next turn.");
     expect(syncRequestWords(out, "assigned")).toBe("Requested. Its worker starts it at its next check.");
     expect(syncRequestWords(out)).toBe("Requested. It starts at the next scheduled pass.");
+    // A registration's request also waits for the switch that keeps worker copies.
     expect(syncRequestWords({ ...out, enabled: false }, "registered")).toBe(
+      "Requested. Nothing runs until sync and stored worker copies are on for this deployment.",
+    );
+    expect(syncRequestWords({ ...out, enabled: false })).toBe(
       "Requested. Sync is off on this deployment: nothing runs until it is on.",
     );
   });

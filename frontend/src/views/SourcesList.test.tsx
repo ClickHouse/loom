@@ -487,6 +487,13 @@ describe("SourcesList", () => {
           owned_by_caller: true,
           worker: { ...REGISTERED.worker, status: "denied", last_synced_at: "2026-01-01T00:10:00Z", requested_at: "" },
         },
+        // Read live: no turn ever records a state for it.
+        {
+          ...REGISTERED,
+          name: "inbox",
+          owned_by_caller: true,
+          worker: { mode: "live", resource_count: 2, status: "", last_synced_at: "", requested_at: "" },
+        },
       ],
     });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
@@ -503,6 +510,10 @@ describe("SourcesList", () => {
     expect(within(row("refused")).getByText("Access was denied at the source")).toBeInTheDocument();
     expect(row("refused").querySelectorAll("time")).toHaveLength(1);
     expect(row("refused")).not.toHaveTextContent("refresh requested");
+    // A live registration is never synced: its mode is all the row says of its state.
+    expect(row("inbox")).toHaveTextContent("read live");
+    expect(row("inbox")).not.toHaveTextContent("Not synced yet");
+    expect(row("inbox")).not.toHaveTextContent("Sync state is not shown for worker sources");
   });
 
   // Fails when a paused source reads as a running one to a reader with no menu.

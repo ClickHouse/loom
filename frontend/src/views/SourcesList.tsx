@@ -166,7 +166,10 @@ function SourceRow({ s, items, onOpen }: { s: KnowledgeSource; items: RowMenuIte
             </span>
           ) : turn ? (
             <>
-              <span className="text-xs text-text-muted">{workerStatusWords(turn.status ?? "")}</span>
+              {/* A registration read live takes no turn: it has no status to word until one is recorded. */}
+              {(turn.status || turn.mode !== "live") && (
+                <span className="text-xs text-text-muted">{workerStatusWords(turn.status ?? "")}</span>
+              )}
               {turn.last_synced_at && (
                 <span className="text-xs text-text-muted">
                   synced <ListTime time={turn.last_synced_at} quiet />

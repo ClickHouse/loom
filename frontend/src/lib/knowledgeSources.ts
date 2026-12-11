@@ -276,7 +276,8 @@ export interface KnowledgeSourceRemoveResult extends Pick<SourceCopies, "copies"
 
 export interface KnowledgeSourceSyncNowResult extends Pick<SourceCopies, "copies"> {
   name: string;
-  /** Whether this deployment runs the sync worker; always true for an assigned source. */
+  /** Whether this deployment runs the sync worker, and for a source worker's registration
+   *  also keeps worker copies; always true for an assigned source. */
   enabled: boolean;
   /** The earliest time the source's turn starts, which it does within a minute of it; ""
    *  when the request waits for the sync worker's next pass. Absent from an older server. */
@@ -292,13 +293,15 @@ export const SYNC_OFF = "Sync is off on this deployment: sources are stored and 
 
 /** When the turn a recorded sync request asked for starts. `worker`: the kind of a worker
  *  source. A worker subject syncs an assigned one, so its next check starts the turn; a
- *  source worker's registration is read again at its next turn in the sync worker's pass.
- *  No time, or one that does not parse, is a request that waits for the sync worker's
- *  pass. */
+ *  source worker's registration is read again at its next turn in the sync worker's pass,
+ *  which runs one only while the deployment also keeps worker copies. No time, or one
+ *  that does not parse, is a request that waits for the sync worker's pass. */
 export function syncRequestWords(
   out: Pick<KnowledgeSourceSyncNowResult, "enabled" | "starts_after">,
   worker: WorkerKind | null = null,
 ): string {
+  if (!out.enabled && worker === "registered")
+    return "Requested. Nothing runs until sync and stored worker copies are on for this deployment.";
   if (!out.enabled) return "Requested. Sync is off on this deployment: nothing runs until it is on.";
   if (worker === "assigned") return "Requested. Its worker starts it at its next check.";
   if (worker === "registered") return "Requested. It is read again at its next turn.";
@@ -1216,10 +1219,12 @@ function syncRefusal(s: Pick<KnowledgeSource, "paused" | "managed_by" | "sync">,
  *  server authorizes each call and its refusal is shown.
  *  - A source worker's registration, to its owner holding the writer role or to the
  *    place's administrator: Pause or Resume, Sync now unless it reads live, Retire.
- *  - A source assigned to a worker subject: Pause or Resume to the subject that assigned
- *    it, Sync now to any writer, Retire to that subject or a platform admin.
+ *  - A source assigned to a worker subject: to the subject that assigned it, Pause with
+ *    the writer role and Resume with the admin role, as the server asks of each; Sync now
+ *    to any writer; Retire to that subject or a platform admin.
  *  - Pause, Resume and a registration's Sync now need the entry's `paused`: a server that
- *    sends none does not serve them.
+ *    sends none does not serve them. A registration's also need its `worker` block: a
+ *    worker row the server reads as neither kind carries none, and is only removed.
  *  - A closed place: Retire alone. */
 export function sourceActions(
   s: Pick<KnowledgeSource, "kind" | "worker_subject" | "managed_by" | "owned_by_caller" | "paused" | "worker" | "sync">,
@@ -1234,7 +1239,9 @@ export function sourceActions(
       : caller.admin || (s.owned_by_caller === true && caller.writer);
   const retire: SourceAction[] = retires ? [{ action: "retire" }] : [];
   if (caller.closed) return retire;
-  const pauses = typeof s.paused === "boolean" && (kind === "assigned" ? registrant : retires);
+  const pauses =
+    typeof s.paused === "boolean" &&
+    (kind === "assigned" ? registrant && (s.paused ? caller.admin : caller.writer) : retires && !!s.worker);
   const syncs = kind === "assigned" ? caller.writer : pauses && s.worker?.mode !== "live";
   const reason = syncRefusal(s, kind);
   return [

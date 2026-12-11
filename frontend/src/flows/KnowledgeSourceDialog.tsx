@@ -588,7 +588,12 @@ export function SyncNowDialog({
       onOpenChange={onOpenChange}
       width={460}
       title={`Sync ${name} now`}
-      description="Records a request: this source is the next one Loom syncs. Nothing is fetched while you wait."
+      // A registration's request waits for its turn in the pass and moves it ahead of no other.
+      description={
+        listed
+          ? "Records a request: this source is the next one Loom syncs. Nothing is fetched while you wait."
+          : "Records a request: Loom reads every selected resource again at this source's next turn. Nothing is fetched while you wait."
+      }
       footer={
         <>
           <CancelButton />
@@ -709,8 +714,9 @@ export function RetireSourceDialog({
     try {
       const out = await removeKnowledgeSource({ org, namespace }, name, typed.trim(), retireDocuments);
       // A worker source's answer words its copies; an answer without the word, as of any
-      // other source, keeps the sentence its kind and access give.
-      const said = copiesWords(out);
+      // other source, keeps the sentence its kind and access give. An assigned source's
+      // answer counts the copies still live, which says more than `retiring`.
+      const said = worker === "assigned" && out.copies === "retiring" ? "" : copiesWords(out);
       toast(
         said
           ? `Retired ${name}. ${said}`
