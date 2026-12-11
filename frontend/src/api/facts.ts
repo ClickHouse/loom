@@ -21,7 +21,7 @@ export interface TraversalNode {
   // Validity window of the edge that reached this node; ISO text, "" when unbounded.
   valid_from?: string;
   valid_to?: string;
-  // Chain from the seed to this node, seed first.
+  // The stored chain to this node; it starts at the seed or another spelling of it.
   path: string[];
   // Reported but not expanded by the hub policy.
   hub?: boolean;

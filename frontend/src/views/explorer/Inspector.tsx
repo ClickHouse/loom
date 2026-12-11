@@ -694,7 +694,7 @@ export function Inspector({
                         type="button"
                         size="sm"
                         weight="mono"
-                        onClick={() => onSelect({ kind: "node", entity: e })}
+                        onClick={() => onSelect({ kind: "node", entity: i === 0 ? model.seed : e })}
                         className="min-w-0 break-words text-left"
                       >
                         {e}

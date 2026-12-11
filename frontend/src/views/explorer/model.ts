@@ -33,7 +33,7 @@ export interface XNode {
   valid_from: string;
   valid_to: string;
   community_id: number | null;
-  /** Chain from the seed to this node, seed first. */
+  /** The stored chain to this node; it starts at the seed or another spelling of it. */
   path: string[];
   /** The node before it on the path; null for the seed only. */
   parent: string | null;
@@ -69,9 +69,11 @@ export function hasEdgeFilters(f: EdgeFilters): boolean {
   return f.relations.size > 0 || f.provenance.size > 0;
 }
 
+// A first-hop node hangs off the root whichever spelling of the seed its edge is stored
+// on: `path[0]` names that spelling, which is no node of the walk.
 function parentFromPath(n: TraversalNode, seed: string): string {
   const p = n.path || [];
-  return p.length >= 2 ? p[p.length - 2] : seed;
+  return p.length > 2 ? p[p.length - 2] : seed;
 }
 
 /** A `facts.traverse` result as a model. The seed is the tree's root and is
