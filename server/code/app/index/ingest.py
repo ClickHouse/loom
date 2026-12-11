@@ -94,14 +94,14 @@ async def _embed_texts(texts: list[str], embedder: Any) -> EmbedResult:
             except customer.HOLDS:
                 raise  # the org's model calls are held: the repository waits
             except Exception as e:  # noqa: BLE001 — provider errors degrade to stubs
-                from server.clients._http_errors import credentials_refused
+                from server.clients._http_errors import refused_credentials
 
-                if credentials_refused(e):
+                if refused := refused_credentials(e):
                     # Asking again per text would be refused the same way.
-                    logger.warning("code ingest: embedding credentials refused (%s), stubs", e)
-                    result.failures.update(
-                        dict.fromkeys(range(start, start + len(batch)), str(e)[:300])
+                    logger.warning(
+                        "code ingest: embedding credentials refused (%s), stubs", refused
                     )
+                    result.failures.update(dict.fromkeys(range(start, start + len(batch)), refused))
                     continue
                 logger.warning("code ingest: embed_many failed (%s), per-text fallback", e)
         if vecs is not None:

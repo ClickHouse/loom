@@ -78,24 +78,19 @@ def _cursor_batches(paths: list[str], start: int = 0, *, size: int) -> list[tupl
 
 
 async def _refused_credential(embedder: Any, org: str, ns: str) -> str:
-    """One embedding call before the run of a provider that holds credentials, made
-    as the run's model calls are: the
-    provider's refusal of the credentials (its status and error code, never its
-    message, which can quote part of the key), or '' when it answered or failed for
-    any other reason, which the run's own per-batch handling covers."""
-    import httpx
-
-    from server.clients._http_errors import credentials_refused, provider_error_code
+    """The provider's refusal of the credentials (`refused_credentials`) to one call
+    made as the run's are, or '' when it answered or failed any other way, which the
+    run's per-batch handling covers. A local model has no credential to check."""
+    from server.clients._http_errors import refused_credentials
     from server.embedding.embedder import provider_for
 
-    if provider_for(embedder.model_name) == "local":  # in process: no credential to refuse
+    if provider_for(embedder.model_name) == "local":
         return ""
     try:
         with customer.for_org(org, namespace=ns):
             await embedder.embed("loom code backfill: credential check")
     except Exception as e:  # noqa: BLE001 — only a refused credential stops the run here
-        if isinstance(e, httpx.HTTPStatusError) and credentials_refused(e):
-            return f"HTTP {e.response.status_code} {provider_error_code(e)}".rstrip()
+        return refused_credentials(e)
     return ""
 
 

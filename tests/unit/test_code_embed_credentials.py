@@ -46,7 +46,7 @@ def test_a_refused_credential_stubs_the_batch_without_asking_per_text() -> None:
     assert embedder.calls == 1
     assert res.vectors == {}
     assert sorted(res.failures) == [0, 1, 2]
-    assert all("invalid_api_key" in v for v in res.failures.values())
+    assert set(res.failures.values()) == {"HTTP 401 invalid_api_key"}  # no key text in a row
 
 
 def test_another_provider_error_still_falls_back_per_text() -> None:
@@ -56,14 +56,15 @@ def test_another_provider_error_still_falls_back_per_text() -> None:
     assert sorted(res.failures) == [0, 1]
 
 
-def test_in_the_bearer_mode_a_401_still_falls_back_per_text(monkeypatch) -> None:
-    """There a 401 makes the next call read the workload token file again."""
+def test_in_the_bearer_mode_only_a_401_still_falls_back_per_text(monkeypatch) -> None:
+    """There a 401 makes the next call read the workload token file again; a 403 is final."""
     from server.settings import settings
 
     monkeypatch.setattr(settings, "inference_workload_token_mode", "bearer")
-    embedder = _Refusing(_status(401))
-    asyncio.run(ingest._embed_texts(["a", "b"], embedder))
-    assert embedder.calls == 3
+    for code, calls in ((401, 3), (403, 1)):
+        embedder = _Refusing(_status(code))
+        asyncio.run(ingest._embed_texts(["a", "b"], embedder))
+        assert embedder.calls == calls
 
 
 def test_the_backfill_preflight_names_only_a_refused_credential() -> None:
