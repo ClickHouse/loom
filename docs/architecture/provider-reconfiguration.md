@@ -261,10 +261,12 @@ views are preserved, and view rebinding completes before backup cleanup.
 Discovery follows the source tables' `dependencies_database` and
 `dependencies_table` arrays, not their asynchronous loading dependencies.
 Missing view metadata and cross-database dependencies fail closed.
-Before the first rename, publication captures the live views again and refuses
-when their names, UUIDs or DDL differ from the frozen recipe, as after a migration
-run while the transition sat failed: rebinding the recipe would undo that
-migration, or refuse only once every table was renamed. The refusal renames
+Before the first rename, publication reads each live table's schema and the live
+views again, and refuses when a schema differs from the one verification checked
+or the views' names, UUIDs or DDL differ from the frozen recipe, as after a
+migration run while the transition sat failed at publish: the altered table would
+be dropped with its backup at cleanup, and rebinding the recipe would undo the
+view change, or refuse only once every table was renamed. The refusal renames
 nothing, so the transition can still be discarded. A publication already under
 way is not compared: its views follow the renamed backups, and the rebind's
 identity check guards the resume.
@@ -310,9 +312,9 @@ it does not create the coordinator lease or prove distributed quiescence itself.
 Boot migrations share the provider configuration fence once its table exists.
 Same-schema restarts skip migration DDL while a transition is pending; upgrades
 with pending migrations must wait for that transition to finish, a failed one
-included. Publication refuses a changed view, and verification a changed table
-schema, but nothing detects rows a migration wrote into a rebuilt table after its
-snapshot: publication would replace them. Retention DDL is
+included. Publication refuses a changed table schema or view, but nothing detects
+rows a migration wrote into a rebuilt table after its snapshot: publication would
+replace them. Retention DDL is
 admitted through the model-work gate and is skipped on a maintenance restart.
 Apply a changed retention environment after the rebuild by restarting again.
 MCP idle-run sweeps do not start new summarization work during maintenance.

@@ -45,6 +45,11 @@ def setup(monkeypatch):
         "prepare_live_table": AsyncMock(side_effect=lambda *args, **kwargs: uuid4()),
         "publish_prepared_table": AsyncMock(),
         "publication_started": AsyncMock(return_value=False),
+        "source_schema": AsyncMock(
+            side_effect=lambda names, **kwargs: storage._schema(
+                next(table for table in manifest.tables if table.table == names.table)
+            )
+        ),
         "capture_rebuild_views": AsyncMock(return_value=()),
         "reset_derived_index": AsyncMock(),
         "cleanup_rebuild_copies": AsyncMock(),
@@ -247,6 +252,10 @@ async def test_a_raw_identity_hold_survives_a_worker_change_and_recovers(setup, 
             replace(p, columns=columns) if p.table == "memory_embeddings" else p
             for p in manifest.tables
         ),
+    )
+    # The live tables carry this manifest's columns.
+    effects["source_schema"].side_effect = lambda names, **kwargs: storage._schema(
+        next(p for p in manifest.tables if p.table == names.table)
     )
     index = REBUILD_TABLES.index("memory_embeddings")
     current.update(
@@ -451,3 +460,23 @@ async def test_a_publish_already_under_way_resumes_without_comparing_views(setup
     await backend.publish(manifest.job_id, _prepared(manifest))
     effects["capture_rebuild_views"].assert_not_awaited()
     assert effects["publish_prepared_table"].await_count == len(REBUILD_TABLES)
+
+
+@pytest.mark.asyncio
+async def test_a_table_altered_after_verification_stops_publish_before_any_rename(setup):
+    """A change that failed at publish has passed verification: a migration that altered
+    a rebuilt table since would be dropped with its backup at cleanup."""
+    from dataclasses import replace
+
+    backend, manifest, effects, *_ = setup
+    altered = REBUILD_TABLES[1]
+    original = effects["source_schema"].side_effect
+    effects["source_schema"].side_effect = lambda names, **kwargs: (
+        replace(original(names), fingerprint="c" * 64)
+        if names.table == altered
+        else original(names)
+    )
+    with pytest.raises(ValueError, match="Live schema changed"):
+        await backend.publish(manifest.job_id, _prepared(manifest))
+    effects["capture_rebuild_views"].assert_not_awaited()
+    effects["publish_prepared_table"].assert_not_awaited()
