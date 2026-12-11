@@ -396,8 +396,11 @@ async def test_the_cases_under_thirty_parallel_readers(
             )
             assert out["resolved"] is True, out
 
+            # A read that serves the other claim first carries the pair's state too, and
+            # is not judged: each wait ends on a read that served the definition.
             async def allow_read() -> bool:
-                return (await judged(stands["version"], "memory.search"))["state"] == "allowed"
+                got = await judged(stands["version"], "memory.search")
+                return (got["served"], got["state"]) == (fixture.SERVED_KEY, "allowed")
 
             await eventually(allow_read, max_wait=30, description="a read serves the allow")
             body = f"Signed in during the last {91 + n} days."
@@ -406,7 +409,8 @@ async def test_the_cases_under_thirty_parallel_readers(
 
             async def rewrite_read() -> bool:
                 got = await judged(row["version"], "memory.search")
-                return [claim["version"] for claim in got["others"]] == [row["version"]]
+                versions = [claim["version"] for claim in got["others"]]
+                return got["served"] == fixture.SERVED_KEY and versions == [row["version"]]
 
             # The allow still stands on the text the rewrite replaced.
             await eventually(rewrite_read, max_wait=30, description="a read serves the rewrite")
