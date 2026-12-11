@@ -939,8 +939,8 @@ class KnowledgeSourceExcludeInput(BaseModel):
     One assigned to a worker subject stores a listed document no more, and only the
     subject that assigned it or a platform admin may change its list
     (SOURCE_MANAGED_BY_REGISTRANT for anyone else). One every reader of the namespace
-    reads is changed by a namespace admin, and the sync worker's pass over it does not
-    read the list."""
+    reads is changed by a namespace admin, and the sync worker stores a listed document
+    no more."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")

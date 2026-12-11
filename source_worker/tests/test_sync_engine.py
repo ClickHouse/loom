@@ -134,6 +134,11 @@ class _Server:
         # Whether an answer leaves out its empty values, as the generic op tool's does.
         self.lean = True
         self.over_budget = False
+        # The upstream ids on the source's exclusion list: a put of one stores nothing.
+        # The claim names them unless `sends_excluded` is off, as a build one release
+        # behind leaves the field out.
+        self.excluded: list[str] = []
+        self.sends_excluded = True
         self.copies: dict[str, dict[str, Any]] = {}
         # How many times each (document id, revision) was written.
         self.writes: Counter[tuple[str, str]] = Counter()
@@ -221,6 +226,8 @@ class _Server:
             "checkpoint": self.checkpoint,
             "remaining_documents": max(0, self.cap - len(self.copies)),
         }
+        if self.sends_excluded:
+            source["excluded"] = list(self.excluded)
         return _ok(
             {
                 "status": "claimed",
@@ -266,7 +273,7 @@ class _Server:
             return _ok({"status": "too_large", "source_uri": ""})
         if any(tag.casefold().startswith(_RESERVED) for tag in arguments["tags"]):
             return _refused("VALIDATION_FAILED")
-        if held is not None and held["searchable"] and same:
+        if key in self.excluded or (held is not None and held["searchable"] and same):
             return _ok({"status": "unchanged", "source_uri": "source://" + key})
         if held is None and len(self.copies) >= self.cap:
             return _ok({"status": "over_cap", "source_uri": ""})

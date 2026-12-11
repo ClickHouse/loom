@@ -26,10 +26,9 @@ RUN = frozenset(
     }
 )
 # What differs between two runs, by case. The default loop adds hashes, versions, the
-# revision a report was resolved with and waits; the hits of its review window are an
-# observation of the ordinary legs, which depend on the embedder. The two-source case
-# adds the names of the collections a run created, the ids of its two runs and each
-# document revision.
+# revision a report was resolved with, waits, and the ids of its correction's attempts
+# with the hash of each plan. The two-source case adds the names of the collections a
+# run created, the ids of its two runs and each document revision.
 VOLATILE = {
     "correction": RUN
     | {
@@ -42,12 +41,14 @@ VOLATILE = {
         "promotion_events",
         "audit_request_id",
         "waited_ms",
-        "window_hits",
+        "correction_id",
+        "correction_ids",
+        "plan_sha256",
     },
     "two-source": RUN | {"collections", "run_id", "revision"},
 }
 # A list of names or ids, compared by its length.
-COUNTED = frozenset({"promotion_events", "collections"})
+COUNTED = frozenset({"promotion_events", "collections", "correction_ids"})
 # The file under the fixture folder that holds each case's expected result.
 EXPECTED = {"correction": "expected.json", "two-source": "two-source/expected.json"}
 

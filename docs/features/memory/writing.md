@@ -389,7 +389,8 @@ source (a path, document id or URL). The values are in
 ## Validity time: `valid_at` and `valid_to`
 
 `created_at` is when Loom recorded the row, `valid_at` when the fact became true, and
-`valid_to` when it stopped. Default reads drop a row past its `valid_to`. Extraction fills
+`valid_to` when it stopped. A search and the context served to a session drop a row past
+its `valid_to`. `memory.get` and `memory.list` still return it. Extraction fills
 `valid_at` for past-tense state changes; most writers leave it unset.
 
 `memory.timeline` orders by `coalesce(valid_at, created_at)`. `memory.get`,
@@ -423,6 +424,36 @@ A row expires only when its writer or the namespace owner asks: `ttl_seconds`,
 `demote` or `anonymize`. `clear_expiry=true` overrides type and namespace defaults. An
 edit to other fields keeps a live expiry. See
 [retention and erasure](./retention-and-erasure.md#writer-set-expiry).
+
+## Short-lived facts
+
+A fact that is true only until a date should say so on the write. Two fields do
+different jobs.
+
+`valid_to` is the date the fact stops. A search and the context a session is given drop
+a row past that date. A key read does not. `memory.get` still returns the row, and
+`memory.list` includes it. Use `valid_to` when later searches should stop offering the
+fact and a direct read should still show it.
+
+`ttl_seconds` with `on_expire` `demote` hides the row once the clock passes, until
+`memory.sweep_expired` (admin) applies the demotion. On one write with `ttl_seconds` 2,
+`on_expire` `demote` and an `expire_reason`, `memory.get` returned the row with
+`confidence` 1.0 and `on_expire` `demote` before the deadline. After the deadline, and
+before the sweep, `memory.get` returned `found: false`. The sweep answered `demoted: 1`.
+The next `memory.get` returned the same value at `confidence` 0.5
+(`LOOM_MEMORY_EXPIRY_DEMOTE_FACTOR`), with `expires_at` cleared and `expire_reason`
+prefixed `demoted on expiry:`. `on_expire` `tombstone` and `anonymize` are the other
+two endings; the table is in
+[writer-set expiry](./retention-and-erasure.md#writer-set-expiry).
+
+```console
+$ loom call memory.set org=dev namespace=local agent=coder key=sprint-cache \
+    value='The in-process cache is a stop-gap for this sprint.' \
+    ttl_seconds=1209600 on_expire=demote expire_reason='stop-gap for this sprint'
+```
+
+`memory.touch` changes the expiry of a row that is already stored, without a new value.
+`clear_expiry=true` on `memory.set` drops a live expiry.
 
 ## Importing from another memory system
 
@@ -760,6 +791,48 @@ A drafted answer is not a proposal: `memory.proposals` does not list it and no r
 serves it. A person who administers the namespace accepts it with `learnings.review`
 and `approved_sha256`, the `content_sha256` `learnings.list` served for it, and it
 becomes a fact with that reviewer as its `actor`.
+
+### Have your coding agent ask before it saves
+
+A project instruction can tell the agent to propose a fact instead of storing it.
+`memory.set` with `proposed` true writes `status` `proposed`. A search that does not
+pass `include_proposed` does not return it. `memory.get` by key does, with that status,
+so the writer can read the text it proposed.
+
+Put this in the instruction file the coding agent reads:
+
+```text
+When you learn a fact that should outlast this task, call memory.set with proposed
+set to true, and with an agent name. Do not call memory.set without proposed for a
+new fact. A person reviews the proposal before it is served. A one-off instruction
+for this task is not a fact: do not store it.
+```
+
+A token is required to name `agent`. The stock server with sign-in off fills `agent`
+`http` only when the call has no token.
+
+Review is the three calls in
+[deciding proposals from a script](#deciding-proposals-from-a-script): `memory.proposals`,
+a full read, then `memory.proposal_decide` with `approved_sha256` set to the
+`content_sha256` of that read. A decision without the hash does not bind. The caller
+is an administrator.
+
+The accepter is not the proposer. A token for the same person who proposed the row
+answers `code` `not_independent`, `reason` `the reviewer proposed it; another
+administrator accepts it`, and leaves `status` `proposed`. On a server with sign-in
+off, a call that carries no token is the one user of that server, and that call can
+decide the proposal. The result codes are in the table under
+[deciding proposals from a script](#deciding-proposals-from-a-script).
+
+A citation on the proposal is a quote from a stored document, checked at write time.
+It is not a copy of the chat turn. See
+[citing a document on a proposal](#citing-a-document-on-a-proposal).
+
+The coding-agent plugins do not follow this instruction for their own capture. They
+send the session to `memory.set_from_messages`, which writes extracted facts directly.
+Those facts are not proposals. The instruction covers the agent's own `memory.set`
+calls. To constrain what extraction keeps, see
+[when captures keep task-only instructions](./extraction.md#when-captures-keep-task-only-instructions).
 
 ### Citing a document on a proposal
 

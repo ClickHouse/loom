@@ -3,11 +3,12 @@
 Needs a disposable org on a Loom server and three tokens minted for it.
 [`sdk/python/examples/knowledge_factory.py`](../../sdk/python/examples/knowledge_factory.py)
 runs one correction over HTTP: a weekly report fails on an outdated definition, the
-reporter files a problem report against the revision it read, a writer prepares a
-correction from the source document, an administrator approves the exact text and
-resolves the report with the published revision, and a fresh run is served the
-published definition and passes on other numbers. This guide gives the commands, what a
-pass proves, the reads that show it without the script, and the limits.
+reporter files a problem report against the revision it read, a writer records its
+investigation as a [correction](../architecture/corrections.md) whose change plan cites
+the source document, an administrator accepts the plan by its hash and resolves the
+report with the published revision, and a fresh run is served the published definition
+and passes on other numbers. This guide gives the commands, what a pass proves, the
+reads that show it without the script, and the limits.
 
 The reporter, the curator, the reviewer and the grader are scripted, and no call is
 answered by a model. A pass shows that Loom keeps its contract. It does not measure an
@@ -15,15 +16,15 @@ agent.
 
 The run does not exercise the following, and its result lists each under `coverage`:
 
-- a curation pass, its retry after an interruption, a source that changed before the
-  approval, and a guard against publishing twice
+- a source document that changed before the accept, and a second accept of a plan that
+  is applied
 - a run by a real agent, and the MCP transport
 - the seven extensions the [Coverage](#coverage) table names, none of which gates
 - a report from two collections, which `run --case two-source` exercises with the
   extension `audience`
 
-Until the first is exercised the result reads `qualified: false`, also when every
-check passes.
+Until both parts of the first item are exercised the result reads `qualified: false`,
+also when every check passes.
 
 The [knowledge factory walkthrough](../use-cases/knowledge-factory.md#run-a-knowledge-factory-walkthrough)
 is a shell session that publishes a document and saves a lesson citing it. This guide
@@ -109,44 +110,47 @@ Three things to know before running:
 
 ## The stages
 
-| Stage           | Token              | What happens                                                                                                                                                                                                                                                                                                                                                                   |
-| --------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `preflight`     | all three          | Identity, claims, ops and fields, the absent team namespace; then the two writers' `memory.definitions.list` must answer 403                                                                                                                                                                                                                                                   |
-| `setup`         | all three          | `namespace.register` for both names with the run's marker, and the curator's refused read of the reporter's namespace; the definition (`memory.set`, `memory.promote`), the data dictionary (`knowledge.upsert`), the procedure (`procedure.add`), a personal request; then a `memory.search` of the shared scope for the copy the promotion wrote                             |
-| `run_1`         | reporter, reviewer | `run.begin`, a labelled `memory.search` and `memory.get`, the report on week 1's numbers, `run.complete` with a reflection, `run.grade`: fail, then `run.reliance`, which lists the copy the first promotion wrote                                                                                                                                                             |
-| `report`        | reporter, reviewer | `memory.get` of the definition's source row, then `knowledge.reports.submit` against that revision with the run and its reflection as evidence, and the same submit a second time; the reviewer's `knowledge.reports.update`: `take`, then a `resolve` refused with the reason `not_newer`; `knowledge.reports.get`, whose target and report id the reviewer hands the curator |
-| `investigation` | curator            | `memory.get` of the definition, which must hold the revision the report names; `knowledge.get` of the source document, then the candidate: `memory.set` with `if_match_sha256` and `source_resource_id`; the same write sent a second time answers 409                                                                                                                         |
-| `review`        | all three          | What a reader is served meanwhile, two refused promotions, an amended candidate, a stale approval refused with 409, a personal request proposed for the team and rejected, a team note proposed and accepted, a note the reviewer proposed and cannot accept                                                                                                                   |
-| `publication`   | reviewer           | `memory.get` of the amended text, a `resolve` of that revision refused with the reason `awaits_promotion`, `memory.promote` of that read's hash, `memory.lineage`, `audit.list`, `knowledge.reports.update` with `resolve` and the published revision, then a `memory.search` of the shared scope for the copy the promotion wrote                                             |
-| `run_2`         | reporter, reviewer | A new client, session and run on week 2's numbers: the first search result is the governed definition, the report passes, and `run.reliance` lists the copy the correction's promotion wrote                                                                                                                                                                                   |
-| `evidence`      | reporter           | `run.get` for both runs, the reflection, `memory.provenance`, the resolved report (`knowledge.reports.get`)                                                                                                                                                                                                                                                                    |
+| Stage           | Token              | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `preflight`     | all three          | Identity, claims, ops and fields, the absent team namespace; then the two writers' `memory.definitions.list` must answer 403                                                                                                                                                                                                                                                                                                                                                                             |
+| `setup`         | all three          | `namespace.register` for both names with the run's marker, and the curator's refused read of the reporter's namespace; the definition (`memory.set`, `memory.promote`), the data dictionary (`knowledge.upsert`), the procedure (`procedure.add`), a personal request; then a `memory.search` of the shared scope for the copy the promotion wrote                                                                                                                                                       |
+| `run_1`         | reporter, reviewer | `run.begin`, a labelled `memory.search` and `memory.get`, the report on week 1's numbers, `run.complete` with a reflection, `run.grade`: fail, then `run.reliance`, which lists the copy the first promotion wrote                                                                                                                                                                                                                                                                                       |
+| `report`        | reporter, reviewer | `memory.get` of the definition's source row, then `knowledge.reports.submit` against that revision with the run and its reflection as evidence, and the same submit a second time; the reviewer's `knowledge.reports.update`: `take`, then a `resolve` refused with the reason `not_newer`; `knowledge.reports.get`, whose target and report id the reviewer hands the curator                                                                                                                           |
+| `investigation` | curator            | `memory.get` of the definition, which must hold the revision the report names; `knowledge.get` of the source document; then the correction: `knowledge.corrections.open` on the row and the document, a `knowledge.corrections.checkpoint` that names both as inspected, and `knowledge.corrections.close` with a change plan of one item that cites the document. A new client of the curator then opens the same inputs and lists its corrections, and its close with another plan answers 409         |
+| `review`        | all three          | What a reader is served while the plan awaits review, the two writers' refused `knowledge.corrections.apply`, the reporter's `knowledge.corrections.get`, the curator's `knowledge.corrections.cancel` and its next attempt with the amended text, the reviewer's accept of the rejected plan and its accept with the first plan's hash, each refused with 409, a personal request proposed for the team and rejected, a team note proposed and accepted, a note the reviewer proposed and cannot accept |
+| `publication`   | reviewer           | `knowledge.corrections.get` of the plan that awaits review, `knowledge.corrections.apply` with that read's `plan_sha256`, then the reads of what it published: `memory.get`, `memory.definitions.list`, `memory.provenance`, `memory.lineage` and `audit.list`; `knowledge.reports.update` with `resolve` and the published revision, then a `memory.search` of the shared scope for the copy the accept's promotion wrote                                                                               |
+| `run_2`         | reporter, reviewer | A new client, session and run on week 2's numbers: the first search result is the governed definition, the report passes, and `run.reliance` lists the copy the correction's promotion wrote                                                                                                                                                                                                                                                                                                             |
+| `evidence`      | reporter           | `run.get` for both runs, the reflection, `memory.provenance`, which names the source document's address, the resolved report (`knowledge.reports.get`)                                                                                                                                                                                                                                                                                                                                                   |
 
 The numbers come from the fixture's numbers source on every run and are never saved as
 knowledge: no request of the example holds one of them.
 
 ## What Loom enforces and what the example arranges
 
-| Property                                                    | Loom                                                                                                                                                                                        | The example                                                                                                 |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Publication needs `admin` on the namespace                  | Enforced: `memory.promote` answers 403 to a `writer`                                                                                                                                        |                                                                                                             |
-| An approval names the exact text                            | Enforced: `approved_sha256`, else 409 `PRECONDITION_FAILED` with `current_sha256`                                                                                                           | Reads the text again after a 409                                                                            |
-| A write does not replace a revision its writer did not read | Enforced for a write that sends `if_match_sha256`: 409 when the row holds another hash                                                                                                      | Both of the curator's writes send it                                                                        |
-| The approver of a definition is a person                    | Not enforced: a service account with `admin` can promote                                                                                                                                    | Preflight requires a person's token for the reviewer                                                        |
-| The approver is not the author                              | Not enforced for a promotion                                                                                                                                                                | By tokens: the curator holds `writer`; the result shows author and approver                                 |
-| Deciding a proposal needs `admin` on the namespace          | Enforced: `memory.proposal_decide` answers 403 to a `writer`                                                                                                                                |                                                                                                             |
-| A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                                                                                 | The reviewer cannot accept a note it proposed: 200 with nothing decided                                     |
-| A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                                                                                                                           | The same search returns the row once it is accepted                                                         |
-| A `writer` cannot change an active team row without review  | Enforced for a writer who is not a person where the namespace's `review_policy` is `independent` ([the review rule](../features/memory/writing.md#the-review-rule)); not enforced otherwise | The example leaves the rule off: a limit, below                                                             |
-| The approved definition stays served during review          | No: an edit of its source row ends governance until the next approval                                                                                                                       | The reporter uses a definition only from a governed hit                                                     |
-| The link from the problem to the correction                 | Held: a report keeps the revision it was filed against and, once resolved, its `resolution_revision` ([knowledge reports](../architecture/knowledge-reports.md))                            | Files the report and resolves it with the revision the promotion published                                  |
-| The link from missing knowledge to the definition           | Held: a report with no target is resolved by a reference, `resolution_kind` `shared` with the promoted definition's key, and keeps the copy's version the server read                       | Not run: the example reports a definition that exists                                                       |
-| One problem is one report                                   | Enforced: the same reporter, kind, target and problem text give the same `report_id`                                                                                                        | Sends the same `knowledge.reports.submit` twice                                                             |
-| Only an administrator takes, resolves or dismisses a report | Enforced: `knowledge.reports.update` needs `admin` on the namespace                                                                                                                         | The reviewer takes and resolves; the curator holds `writer` and calls no report op                          |
-| A resolution names a newer revision                         | Enforced: 422 with the reason `not_newer` while the target holds no revision newer than the reported one, and `not_served_revision` for a number other than the version `memory.get` serves | The reviewer's `resolve` before the correction is refused                                                   |
-| A resolution names a published revision                     | Enforced: 422 with the reason `not_accepted` for a revision that awaits review, and `awaits_promotion` while the shared copy promoted from the row holds other text                         | The reviewer's `resolve` of the amended revision is refused before its promotion and accepted after it      |
-| The revision a run was served                               | Kept as a read receipt where one is written; `run.reliance` lists it ([what a run read](../features/runs.md#what-a-run-read))                                                               | Reads it after each run and compares it with the copy the last promotion wrote; a run with no receipt fails |
-| An independent grader                                       | Not enforced: `run.grade` takes any `writer`                                                                                                                                                | The reviewer's token grades; the audit row shows who called                                                 |
-| No duplicate publication                                    | Not enforced: `memory.promote` is not idempotent                                                                                                                                            | One call; one that gets no usable answer is settled by reads                                                |
+| Property                                                    | Loom                                                                                                                                                                                                                                                                                                                                                                                                          | The example                                                                                                    |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Publication needs `admin` on the namespace                  | Enforced: `memory.promote` and `knowledge.corrections.apply` answer 403 to a `writer`                                                                                                                                                                                                                                                                                                                         | The curator's and the reporter's accept of the plan                                                            |
+| An approval names the exact text                            | Enforced: `approved_sha256` is the `plan_sha256` the reviewer read, else 409 `PRECONDITION_FAILED` with `current_sha256`                                                                                                                                                                                                                                                                                      | Reads the plan again after a 409 and accepts the hash of that read                                             |
+| A plan does not replace a revision its author did not read  | Enforced: an item names its target's `version` and `content_sha256`, and a close or an accept on a target that moved is refused ([change plans](../architecture/corrections.md#change-plans))                                                                                                                                                                                                                 | The plan's item names the revision the curator read                                                            |
+| The approver of a definition is a person                    | Enforced for a plan: `knowledge.corrections.apply` answers 403 to a service account. Not enforced for `memory.promote`, which a service account with `admin` can call                                                                                                                                                                                                                                         | Preflight requires a person's token for the reviewer, which also sends the first `memory.promote`              |
+| The approver is not the author                              | Enforced for a plan: 403 with the reason `actor` to the caller who prepared it ([who accepts](../architecture/corrections.md#who-accepts)). Not enforced for `memory.promote`                                                                                                                                                                                                                                 | The curator prepares the plan and the reviewer accepts it; the result shows author and approver                |
+| Deciding a proposal needs `admin` on the namespace          | Enforced: `memory.proposal_decide` answers 403 to a `writer`                                                                                                                                                                                                                                                                                                                                                  |                                                                                                                |
+| A person other than the proposer accepts a proposal         | Enforced by `memory.proposal_decide` ([proposals](../features/memory/writing.md#proposals))                                                                                                                                                                                                                                                                                                                   | The reviewer cannot accept a note it proposed: 200 with nothing decided                                        |
+| A proposal is not served                                    | Enforced: a `proposed` row is in no search result                                                                                                                                                                                                                                                                                                                                                             | The same search returns the row once it is accepted                                                            |
+| A `writer` cannot change an active team row without review  | Enforced for a writer who is not a person where the namespace's `review_policy` is `independent` ([the review rule](../features/memory/writing.md#the-review-rule)); not enforced otherwise                                                                                                                                                                                                                   | The example leaves the rule off: a limit, below                                                                |
+| The approved definition stays served during review          | Yes while a plan awaits review: a correction writes no memory until its plan is accepted. No after an edit of the source row, which ends governance until the next approval                                                                                                                                                                                                                                   | Compares the search and the definitions list while the plan awaits review with those before it                 |
+| One investigation of the same inputs is one correction      | Enforced: an open of inputs its opener already has open answers that correction with `resumed: true` ([opening and resuming](../architecture/corrections.md#opening-and-resuming))                                                                                                                                                                                                                            | A new client of the curator opens the same inputs                                                              |
+| A closed plan is final                                      | Enforced: a close with another plan answers 409 `PRECONDITION_FAILED`, and an accept of a `rejected` plan answers 409 with `plan_state`                                                                                                                                                                                                                                                                       | An edited candidate is a rejected plan and a next attempt                                                      |
+| Only its opener and an administrator read a correction      | Enforced: `knowledge.corrections.get` answers anyone else as for an id that does not exist ([who reads a correction](../architecture/corrections.md#who-reads-a-correction))                                                                                                                                                                                                                                  | The reporter's read of the curator's correction equals its read of an id that names none                       |
+| The link from the problem to the correction                 | Held: a report keeps the revision it was filed against and, once resolved, its `resolution_revision` ([knowledge reports](../architecture/knowledge-reports.md))                                                                                                                                                                                                                                              | Files the report and resolves it with the revision the accept published                                        |
+| The link from missing knowledge to the definition           | Held: a report with no target is resolved by a reference, `resolution_kind` `shared` with the promoted definition's key, and keeps the copy's version the server read                                                                                                                                                                                                                                         | Not run: the example reports a definition that exists                                                          |
+| One problem is one report                                   | Enforced: the same reporter, kind, target and problem text give the same `report_id`                                                                                                                                                                                                                                                                                                                          | Sends the same `knowledge.reports.submit` twice                                                                |
+| Only an administrator takes, resolves or dismisses a report | Enforced: `knowledge.reports.update` needs `admin` on the namespace                                                                                                                                                                                                                                                                                                                                           | The reviewer takes and resolves; the curator holds `writer` and calls no report op                             |
+| A resolution names a newer revision                         | Enforced: 422 with the reason `not_newer` while the target holds no revision newer than the reported one, and `not_served_revision` for a number other than the version `memory.get` serves                                                                                                                                                                                                                   | The reviewer's `resolve` before the correction is refused                                                      |
+| A resolution names a published revision                     | Enforced: 422 with the reason `not_accepted` for a revision that awaits review, and `awaits_promotion` while the shared copy promoted from the row holds other text                                                                                                                                                                                                                                           | Not run: the accept writes the row and promotes it in one call, so no revision of the run awaits its promotion |
+| The revision a run was served                               | Kept as a read receipt where one is written; `run.reliance` lists it ([what a run read](../features/runs.md#what-a-run-read))                                                                                                                                                                                                                                                                                 | Reads it after each run and compares it with the copy the last promotion wrote; a run with no receipt fails    |
+| An independent grader                                       | Not enforced: `run.grade` takes any `writer`                                                                                                                                                                                                                                                                                                                                                                  | The reviewer's token grades; the audit row shows who called                                                    |
+| No duplicate publication                                    | Enforced for a plan: an accept sent again publishes nothing twice. One that stopped before its outcomes were stored finds the row an item published by its trace and hash; one sent after the plan is `applied` answers 409 `PRECONDITION_FAILED` with `plan_state` and the stored `outcomes` ([retries](../architecture/corrections.md#retries)). Not enforced for `memory.promote`, which is not idempotent | One call each; one that gets no usable answer is settled by reads                                              |
 
 [Governed definitions in search](../concepts/identities-and-namespaces.md#governed-definitions-in-search)
 explains when a definition is governed and how a query matches its term.
@@ -154,22 +158,35 @@ explains when a definition is governed and how a query matches its term.
 ## What the example checks
 
 1. Only an administrator publishes, and a `writer` cannot decide a proposal. The
-   curator's and the reporter's `memory.promote` and the curator's
-   `memory.proposal_decide` answer 403, and the definitions list is unchanged after
+   curator's and the reporter's `knowledge.corrections.apply` and the curator's
+   `memory.proposal_decide` answer 403, and the published definition is unchanged after
    them. The curator's decision is a rejection, which the role alone refuses: an
    acceptance also needs a person. A refusal counts only as Loom's 403, which carries
-   the code `AUTH_INSUFFICIENT`. After publication `memory.lineage` names the reviewer
-   as `promoted_by` and `memory.get` names the curator as `actor`.
-2. An approval names the text it approved. The reviewer's approval of the hash it read
-   before the curator amended the candidate answers 409 with the current hash. The
-   reviewer reads the row again, compares it with the text it accepts and approves the
-   hash of that read.
-3. A candidate write names the revision it read. Both of the curator's writes send
-   `if_match_sha256`, and the candidate write sent a second time answers 409 with the
-   current hash, because the revision it names is gone.
-4. Nothing unreviewed is served as governed. While the candidate awaits review the
-   definition is `lapsed` with reason `changed`, no search hit is governed, and the
-   reporter, given that search, produces no report.
+   the code `AUTH_INSUFFICIENT`. After publication `memory.get` names the reviewer as
+   the row's `actor`, `memory.lineage` names the reviewer as `promoted_by`, and the
+   correction names the curator as `opened_by`. The row is `derived`: its
+   `source_trace` is `correction:<correction_id>:definition`, its `source_resource_id`
+   the address of the document the plan's item cites, and the promotion's `rationale`
+   the same trace.
+2. An accept names the plan it approved. A closed plan is final, so the amended text is
+   a next attempt: the curator rejects its own plan with `knowledge.corrections.cancel`,
+   opens the same inputs again and closes with the amended text. The reviewer's accept
+   of the rejected plan answers 409 with `plan_state: "rejected"`, and its accept of the
+   next attempt with the first plan's hash answers 409 with `current_sha256`. The
+   reviewer then reads the plan, compares its item with the text it accepts and accepts
+   the `plan_sha256` of that read.
+3. An investigation is one recorded correction. The curator opens it on the revision of
+   the row it read and on the source document, records one stage that names both as
+   inspected, and closes it with a change plan of one item, whose citation Loom finds in
+   the cited revision. The curator's client then stops. A new one opens the same inputs
+   and is answered the same correction and plan with `resumed: true`, the curator's
+   list holds that one correction, and a close with another plan answers 409 and leaves
+   the plan as it was. Only its opener and an administrator read a correction: the
+   reporter's `knowledge.corrections.get` answers the same as for an id that names none.
+4. Nothing unreviewed is served. A correction writes no memory row, so while the plan
+   awaits review the reporter's search still returns the reported revision as governed
+   with `term_leg` `complete`, `memory.get` serves that revision, and the definition's
+   entry in the definitions list equals the one read before the correction was opened.
 5. A proposal is served only once it is accepted. The curator cannot read the
    reporter's namespace. The personal request it writes as a team proposal is listed,
    stays `proposed`, is in no result of a search for its text and is rejected by the
@@ -208,12 +225,10 @@ explains when a definition is governed and how a query matches its term.
     `VALIDATION_FAILED` with the reason `not_newer` in the error's detail, and the
     report stays `taken` at version 2. Only its reporter and an administrator read a
     report, so the reviewer hands the curator the target the report names and its id;
-    the curator reads that revision and calls no report op. A `resolve` that names the
-    amended revision before its promotion answers 422 with the reason
-    `awaits_promotion`: the shared copy still holds the text promoted before it. After
-    the promotion the reviewer resolves the report with the `version_text` that
-    `memory.get` served, and the reporter reads its report as `resolved` with that
-    `resolution_revision`.
+    the curator reads that revision, opens its correction on the row and the document,
+    and calls no report op. After the accept the reviewer resolves the report with the
+    `version_text` that `memory.get` served for the row the accept published, and the
+    reporter reads its report as `resolved` with that `resolution_revision`.
 12. Every link between the stages is typed and says who holds it: `loom`, or `client`
     for a link that is only text the example wrote.
 
@@ -230,46 +245,53 @@ With the names and ids of the result file, each read as the token named:
 2. `memory.get` on `reflection:<run 1>` with agent `kf-reporter` (any): the problem as
    the reporter recorded it.
 3. `memory.provenance` on `definition/active-account` with agent `-` (any):
-   `source_resource_id`. Then `knowledge.get` on the source URI: the same `doc_id`, and
-   its `revision`.
-4. `memory.lineage` on the definition with agent `-` and `scope: "shared"` (any):
-   `promoted_by`, `rationale`, `promotion_event`.
-5. `audit.list` with `event_type` `memory.promote`, then `run.grade` (reviewer): who
-   called each, by request id.
-6. `memory.search` for "What is an active account?" (any): the first result has
+   `source_class` is `derived`, `source_trace` is `correction:<correction_id>:definition`
+   with the last id of `ids.correction_ids`, and `source_resource_id` is the source
+   URI. Then `knowledge.get` on that URI: the `doc_id` of `ids`, and its `revision`.
+4. `knowledge.corrections.get` with that correction id (curator or reviewer):
+   `opened_by` is the curator, `plan_state` is `applied`, and the plan's one item holds
+   the published text as `proposed` and one citation of the source URI whose `verdict`
+   is `found`. The same read as the reporter answers `found: false`.
+   `knowledge.corrections.list` (curator): the two ids of `ids.correction_ids`. The
+   first of them reads `plan_state` `rejected`.
+5. `memory.lineage` on the definition with agent `-` and `scope: "shared"` (any):
+   `promoted_by`, `promotion_event`, and the trace of step 3 as `rationale`.
+6. `audit.list` with `event_type` `knowledge.corrections.apply`, then `run.grade`
+   (reviewer): who called each, by request id.
+7. `memory.search` for "What is an active account?" (any): the first result has
    `governed: true`. `memory.definitions.list` (reviewer): `verdict` is `governed`.
-7. `run.get` on run 2 (any): `grade` is `pass`.
-8. `run.reliance` on each run (any): the item of `definition/active-account` reads
+8. `run.get` on run 2 (any): `grade` is `pass`.
+9. `run.reliance` on each run (any): the item of `definition/active-account` reads
    `reported` and lists one revision. Its highest version is the one the run's stage
    names.
-9. `memory.search` for the same question with `scope: "shared"` and `min_body_chars: 1`
-   (any): `term_leg` is `off`, and the hit of `definition/active-account` carries the
-   `version` the correction's promotion wrote, the one run 2's stage and the `copy` of
-   the `publication` stage name. The version is a number above 2^53: read it with a
-   client that keeps integers whole, such as Python.
-10. `knowledge.reports.get` with the `report_id` of `ids` (reviewer or reporter): `state`
+10. `memory.search` for the same question with `scope: "shared"` and `min_body_chars: 1`
+    (any): `term_leg` is `off`, and the hit of `definition/active-account` carries the
+    `version` the accept's promotion wrote, the one run 2's stage and the `copy` of
+    the `publication` stage name. The version is a number above 2^53: read it with a
+    client that keeps integers whole, such as Python.
+11. `knowledge.reports.get` with the `report_id` of `ids` (reviewer or reporter): `state`
     is `resolved`, `target_version_text` is the version the `report` stage names and
     `resolution_revision` the one the `publication` stage names. `knowledge.reports.list`
     with `target_key` `definition/active-account` (reviewer): that one report.
 
 ## The result document
 
-| Field             | Holds                                                                                                                                                                                                                                                                                         |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`            | `deterministic`: every role is scripted                                                                                                                                                                                                                                                       |
-| `status`          | `passed`, `failed`, `not_ready` or `unavailable`; `running` in a file whose run did not reach its end                                                                                                                                                                                         |
-| `qualified`       | True when the run passed and every gating coverage entry is exercised; `null` for a run of another case than `correction`, whose entries alone gate                                                                                                                                           |
-| `case`            | The case the run ran: `correction` unless `--case` named another                                                                                                                                                                                                                              |
-| `stages_selected` | The opt-in stages the run selected; an empty list                                                                                                                                                                                                                                             |
-| `run`             | The run's id and marker, the base URL without any `user:password@`, the org, the two namespaces and the three subjects; in a case that creates collections, their names as `collections`                                                                                                      |
-| `stages`          | Each stage's status and request ids; a `revision` where the stage read one; for `report` the `handoff`, the target and the report id the reviewer hands the curator; for `setup` and `publication` the `copy` the promotion wrote; for the two runs `served` and the `revision` Loom recorded |
-| `runs`            | Per run: the report, the control question, `returned`, `client_reported`, `graded`                                                                                                                                                                                                            |
-| `links`           | Problem, correction, source, review, published revision, later run and outcome: a typed `ref`, `held_by` and the `read` that shows it                                                                                                                                                         |
-| `observations`    | What a reader is served while a candidate awaits review; values of this path, not required behaviour                                                                                                                                                                                          |
-| `coverage`        | What this run exercised, and for each entry it did not, the flag that runs it or the word for what is not built                                                                                                                                                                               |
-| `checks`          | Every check, with its stage and a detail; a refusal, a grade, the search during review and the audited promotion name their request id                                                                                                                                                        |
-| `ids`             | The source document's `doc_id`, the two promotion events and the report's id                                                                                                                                                                                                                  |
-| `cleanup`         | `not_run`, `completed` or `failed`; after a cleanup also `erasures` and `remains`                                                                                                                                                                                                             |
+| Field             | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `mode`            | `deterministic`: every role is scripted                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `status`          | `passed`, `failed`, `not_ready` or `unavailable`; `running` in a file whose run did not reach its end                                                                                                                                                                                                                                                                                                                                            |
+| `qualified`       | True when the run passed and every gating coverage entry is exercised; `null` for a run of another case than `correction`, whose entries alone gate                                                                                                                                                                                                                                                                                              |
+| `case`            | The case the run ran: `correction` unless `--case` named another                                                                                                                                                                                                                                                                                                                                                                                 |
+| `stages_selected` | The opt-in stages the run selected; an empty list                                                                                                                                                                                                                                                                                                                                                                                                |
+| `run`             | The run's id and marker, the base URL without any `user:password@`, the org, the two namespaces and the three subjects; in a case that creates collections, their names as `collections`                                                                                                                                                                                                                                                         |
+| `stages`          | Each stage's status and request ids; a `revision` where the stage read one; for `report` the `handoff`, the target and the report id the reviewer hands the curator; for `investigation` and `publication` the `correction`, its id with the plan's hash and state, and for `review` the two attempts as `corrections`; for `setup` and `publication` the `copy` the promotion wrote; for the two runs `served` and the `revision` Loom recorded |
+| `runs`            | Per run: the report, the control question, `returned`, `client_reported`, `graded`                                                                                                                                                                                                                                                                                                                                                               |
+| `links`           | Problem, correction, source, review, published revision, later run and outcome: a typed `ref`, `held_by` and the `read` that shows it                                                                                                                                                                                                                                                                                                            |
+| `observations`    | Empty: a correction writes no row before its plan is accepted, so the run has no review window to observe                                                                                                                                                                                                                                                                                                                                        |
+| `coverage`        | What this run exercised, and for each entry it did not, the flag that runs it or the word for what is not built                                                                                                                                                                                                                                                                                                                                  |
+| `checks`          | Every check, with its stage and a detail; a refusal, a grade, the search during review and the audited accept name their request id                                                                                                                                                                                                                                                                                                              |
+| `ids`             | The source document's `doc_id`, the two promotion events, the report's id and, as `correction_ids`, the rejected attempt's id and the applied one's                                                                                                                                                                                                                                                                                              |
+| `cleanup`         | `not_run`, `completed` or `failed`; after a cleanup also `erasures` and `remains`                                                                                                                                                                                                                                                                                                                                                                |
 
 A revision is the source row's `version_text` and `content_sha256` from one
 `memory.get`, with `read` saying which. The version is a decimal string: as a number it
@@ -332,8 +354,9 @@ means that it holds no count, not zero
 | Entry                                                                                                | Exercised by        | Needs                                                                                                                                                                 |
 | ---------------------------------------------------------------------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `run_1`, `report`, `investigation`, `review`, `publication`, `run_2`, `evidence`, `control_question` | `--case correction` |                                                                                                                                                                       |
-| `revision_receipts`, `repeated_report`                                                               | `--case correction` |                                                                                                                                                                       |
-| `curation_pass`, `interrupted_pass_retry`, `stale_source_refusal`, `duplicate_publication_guard`     | nothing yet         | `curation_pass`: a curation pass                                                                                                                                      |
+| `revision_receipts`, `repeated_report`, `curation_pass`, `interrupted_pass_retry`                    | `--case correction` |                                                                                                                                                                       |
+| `stale_source_refusal`                                                                               | nothing yet         | `source_edit_before_accept`: an edit of the source document between the plan's close and its accept, which must store the plan `stale`                                |
+| `duplicate_publication_guard`                                                                        | nothing yet         | `second_accept`: a second accept of a plan that is applied, which must publish nothing                                                                                |
 | `real_agent_run`                                                                                     | nothing yet         | `agent_runner`: an agent runner; does not gate                                                                                                                        |
 | `mcp_path`                                                                                           | nothing yet         | `mcp_client`: an MCP client; does not gate                                                                                                                            |
 | `skills`                                                                                             | nothing yet         | `skill_stage`: a stage that uses [packaged skills](../features/skills.md); does not gate                                                                              |
@@ -349,6 +372,12 @@ names the flag that runs it, such as `--case correction` in a run of another cas
 the word for what is not built, the first word of the table's `Needs` cell. The example
 does not register a database source, so `source_schema_check` names one. Only the
 entries of the case `correction` gate `qualified`.
+
+`curation_pass` is the investigation as a recorded correction, and
+`interrupted_pass_retry` the open of the same inputs by a new client after the
+curator's stopped. The two entries that keep `qualified` false are refusals of the
+accept the run does not provoke: it edits no source document, and it accepts each plan
+once.
 
 `two_source_report` is a report whose two parts are cited from two collections, with a
 third collection that adds nothing. `audience` is a reply whose audience changes
@@ -401,21 +430,38 @@ with no residue, 1 when one did not or a namespace the run registered is absent,
 
 What remains, as the result's `remains` lists it: the registry rows of both
 namespaces, the admin grants their registration wrote, the reviewer's provisioned
-namespace with its grant, the audit rows, and the erasure ledger rows.
+namespace with its grant, the audit rows, and the erasure ledger rows. The run's
+corrections go with the team namespace
+([erasure](../architecture/corrections.md#erasure)).
 
 ## What the agent host runs
 
 Loom holds the knowledge, its review state and each run's evidence. The loop around
 them runs in the agent host. In the example a script plays every part.
 
-| Part                               | The host                                                                                           | Loom                                                                                                                                         |
-| ---------------------------------- | -------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| The reporting agent, on a schedule | Starts each run, labels its reads with it, reports what it relied on                               | `run.begin`, `run.complete` with `memories_used` ([runs](../features/runs.md))                                                               |
-| The report of a problem            | Files it against the revision the agent read, with the run as evidence; maintainers work the queue | `knowledge.reports.submit`, `knowledge.reports.list`, `knowledge.reports.update` ([knowledge reports](../architecture/knowledge-reports.md)) |
-| The sweep that finds work          | Lists failed and ungraded runs, and questions no source answered                                   | `run.list` with `grade`; [`knowledge.gaps.list`](../features/knowledge.md#knowledge-gaps) where it is on                                     |
-| The curator                        | Reads the reported revision and the source document, writes the candidate                          | `memory.set` with `if_match_sha256` and `source_resource_id`                                                                                 |
-| The evaluator                      | Decides each grade and names itself in `source`                                                    | `run.grade` records the grade and its caller, and judges nothing                                                                             |
-| The display of what an answer used | Shows the keys a run reported and, where listed, those its search returned                         | `run.get`: `memories_used`, `recalled_keys`; `run.reliance`: the versions served                                                             |
+| Part                               | The host                                                                                                                                                          | Loom                                                                                                                                                                                     |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The reporting agent, on a schedule | Starts each run, labels its reads with it, reports what it relied on                                                                                              | `run.begin`, `run.complete` with `memories_used` ([runs](../features/runs.md))                                                                                                           |
+| The report of a problem            | Files it against the revision the agent read, with the run as evidence; maintainers work the queue                                                                | `knowledge.reports.submit`, `knowledge.reports.list`, `knowledge.reports.update` ([knowledge reports](../architecture/knowledge-reports.md))                                             |
+| The sweep that finds work          | Lists failed and ungraded runs, and questions no source answered                                                                                                  | `run.list` with `grade`; [`knowledge.gaps.list`](../features/knowledge.md#knowledge-gaps) where it is on                                                                                 |
+| The curator                        | Reads the reported revision and the source document, records what it inspected and proposes the text with its citation; after a stop, opens the same inputs again | `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close` with a change plan ([corrections](../architecture/corrections.md))                       |
+| The reviewer                       | Reads the plan and accepts the hash of that read                                                                                                                  | `knowledge.corrections.get`, `knowledge.corrections.apply`, which writes the row as the reviewer's and promotes it ([accepting a plan](../architecture/corrections.md#accepting-a-plan)) |
+| The evaluator                      | Decides each grade and names itself in `source`                                                                                                                   | `run.grade` records the grade and its caller, and judges nothing                                                                                                                         |
+| The display of what an answer used | Shows the keys a run reported and, where listed, those its search returned                                                                                        | `run.get`: `memories_used`, `recalled_keys`; `run.reliance`: the versions served                                                                                                         |
+
+The correction calls of the curator and the reviewer can be made without the script.
+
+On each surface:
+
+| Operation                                                                                | MCP                                                  | SDK                                                  | CLI                                          | Dashboard                                         |
+| ---------------------------------------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------- | -------------------------------------------- | ------------------------------------------------- |
+| `knowledge.corrections.open` with `inputs`                                               | `loom_op`                                            | `agent.client.knowledge.corrections_open(...)`       | `loom call knowledge.corrections.open`       | none: a host's own step                           |
+| `knowledge.corrections.checkpoint` with `correction_id`, `stage`, `outcome`, `inspected` | `loom_op`                                            | `agent.client.knowledge.corrections_checkpoint(...)` | `loom call knowledge.corrections.checkpoint` | none: a host's own step                           |
+| `knowledge.corrections.close` with `correction_id`, `result`, `reason`, `plan`           | `loom_op`                                            | `agent.client.knowledge.corrections_close(...)`      | `loom call knowledge.corrections.close`      | none: a host's own step                           |
+| `knowledge.corrections.get` with `correction_id`                                         | `loom_op`                                            | `agent.client.knowledge.corrections_get(...)`        | `loom corrections show`                      | Review queue, Corrections (`/admin/review_queue`) |
+| `knowledge.corrections.list`                                                             | `loom_op`                                            | `agent.client.knowledge.corrections_list(...)`       | `loom corrections list`                      | Review queue, Corrections (`/admin/review_queue`) |
+| `knowledge.corrections.cancel` with `correction_id`, `reason`                            | `loom_op`                                            | `agent.client.knowledge.corrections_cancel(...)`     | `loom corrections cancel --apply`            | Review queue, Corrections (`/admin/review_queue`) |
+| `knowledge.corrections.apply` with `correction_id`, `approved_sha256`                    | none: a session that read a plan does not publish it | `agent.client.knowledge.corrections_apply(...)`      | `loom corrections accept --apply`            | Review queue, Corrections (`/admin/review_queue`) |
 
 ## Limits
 
@@ -424,22 +470,40 @@ them runs in the agent host. In the example a script plays every part.
   active team row without a proposal. Where the namespace's `review_policy` is
   `independent`, this holds for a person only: a service account's `memory.set` of a
   new shared key is stored as a proposal, and its write over a shared fact is refused.
-- **A service account can publish.** Loom requires `admin` for `memory.promote`, not a
-  person, and not someone other than the author. Proposal acceptance requires both.
-- **Review has a gap.** While a candidate awaits review the approved definition is not
-  served as governed, and the candidate is an ordinary row every reader of the
-  namespace can read. The result records both under `observations`.
+- **A service account can publish with `memory.promote`.** Loom requires `admin` for
+  `memory.promote`, not a person, and not someone other than the author. The accept of
+  a plan and the acceptance of a proposal require both.
+- **The plan names no report.** A plan's item can name the reports it resolves, which
+  the accept then resolves ([reports](../architecture/corrections.md#reports)). The
+  example's plan names none: the reviewer resolves the report with
+  `knowledge.reports.update` after the accept.
 - **Another form of the term is a silent miss.** A term matches at word edges, and a
   word in capitals only as written. A query that names another form is answered with
   `term_leg` `complete` and no governed hit. `governed` is on a hit only when true.
-- **After a 409 on a promotion, read the text again.** Never send `current_sha256` back
-  unseen: it names text the approver has not read.
-- **A `memory.promote` that gets no usable answer is settled by reads**, never by
-  sending it again: no response, a 5xx, or a 2xx whose body is not the server's JSON.
-  The example reads the definitions list, the source row and the lineage until they
-  show the promotion. Only the lineage names it, by its rationale: the row held the
-  approved hash before. Any other write that ends this way fails the run and is not
-  sent again.
+- **After a 409 on an accept, read the plan again.** Never send `current_sha256` back
+  unseen: it names a plan the approver has not read.
+- **A publication that gets no usable answer is settled by reads**, never by sending it
+  again: no response, a 5xx, or a 2xx whose body is not the server's JSON. After the
+  first `memory.promote` the example reads the definitions list, the source row and
+  the lineage until they show the promotion. Only the lineage names it, by its
+  rationale: the row held the approved hash before. After a
+  `knowledge.corrections.apply` it reads the correction and the definition until the
+  plan is `applied` and the row holds the accepted text. When the wait is spent the
+  run ends `failed` and names the plan's state and whether the row holds that text.
+  The same accept sent a second time publishes nothing twice: it goes on from the
+  outcomes the first one stored, and answers 409 `PRECONDITION_FAILED` with those
+  outcomes once the plan is `applied`
+  ([retries](../architecture/corrections.md#retries)); the example does not send it.
+  Any other write that ends this way fails the run and is not sent again.
+- **The correction ops need a build that serves them, on every replica.** A deployment
+  without one of the seven `knowledge.corrections.*` ops ends the run `unavailable` in
+  preflight, before any write. A close that answers 422 with the reason
+  `type_not_supported` ends it `unavailable` at `investigation`: the deployment takes
+  no plan item for a definition, and no request field shows that in preflight. While a
+  live replica runs a schema below the migration that adds the corrections table, the
+  correction writes answer 503 with `retry_after_s: 30`, and a run that reaches the
+  `investigation` stage ends `failed` there. Run the example once the rolling upgrade
+  is done ([rolling upgrades](../architecture/corrections.md#rolling-upgrades)).
 - **`grade_source` is text the caller sent.** The audit row says who graded.
 - **The report stage needs every replica on the reports migration.** While a live
   replica runs a schema below the migration that adds the reports table,
@@ -472,7 +536,7 @@ them runs in the agent host. In the example a script plays every part.
   A reviewer signed in through an identity provider, and a token pinned to one user,
   are not covered by the example's tests.
 - **Preview ops.** The example calls these ops that the [status page](../reference/status.md) lists as preview:
-  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `run.reliance`, `run.grade`, `audit.list`, `erasure.status`, `erasure.list`, and in the case `two-source` `collection.create`, `collection.list`, `collection.delete`
+  - marked `experimental`: `memory.definitions.list`, `memory.promote`, `memory.lineage`, `memory.proposals`, `memory.proposal_decide`, `knowledge.upsert`, `knowledge.reports.submit`, `knowledge.reports.get`, `knowledge.reports.update`, `knowledge.corrections.open`, `knowledge.corrections.checkpoint`, `knowledge.corrections.close`, `knowledge.corrections.get`, `knowledge.corrections.list`, `knowledge.corrections.cancel`, `knowledge.corrections.apply`, `run.reliance`, `run.grade`, `audit.list`, `erasure.status`, `erasure.list`, and in the case `two-source` `collection.create`, `collection.list`, `collection.delete`
 
 ## Related
 
