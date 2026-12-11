@@ -802,9 +802,10 @@ time, each with one org, and placement already bounds them. The cell's own row i
 `loom.cell_self` holds an accepted fingerprint, `current`, and during a change a second,
 `next`. These rows and the cell heartbeat (`loom.cell_heartbeats`) hold no memory content
 and are classified so for erasure. The heartbeat is keyed by the process's `instance_id`.
-A server writes it alongside its `loom.instances` row; a workers child writes only the cell
-heartbeat. With `LOOM_CELL` set, the child writes its first cell heartbeat after reading its
-cell state and before starting supervised work, then refreshes it every
+Under the Postgres authority a server writes it alongside its `loom.instances` row; a
+ClickHouse-only process writes none, since no cell runs there. A workers child writes only
+the cell heartbeat. With `LOOM_CELL` set, the child writes its first cell heartbeat after
+reading its cell state and before starting supervised work, then refreshes it every
 `LOOM_INSTANCE_HEARTBEAT_SECONDS`: a failed first write refuses boot, a missed later write
 is logged and retried on the next interval, and the loop stops before guarded retirement.
 The `loom cell` commands read only the heartbeats of processes with a `loom.instances` row,
@@ -922,12 +923,12 @@ cells.
 
 A process's cell heartbeat reports, beside the `LOOM_CELL` it runs with, its tenancy mode:
 the state its last read of the state rows makes (`open`, `recording`, `enforced` or
-`partial`, a later cell's `recording` read as `enforced`), and `''` only before a read lands
-or in a process that never reads them. Its `fingerprint` JSON holds the fingerprint's
-version and fields, and beside them keys that no fingerprint compares: they are never in
-`loom.cell_self`, the directory's fingerprints or a placement body, and a KeeperMap row
-needs no column for them (`server.core.instances.cell_row`). Their presence proves the build
-that reports them; there is no generation key.
+`partial`, a later cell's `recording` read as `enforced`), and `''` only before its first
+read lands. Its `fingerprint` JSON holds the fingerprint's version and fields, and beside
+them keys that no fingerprint compares: they are never in `loom.cell_self`, the
+directory's fingerprints or a placement body, and a KeeperMap row needs no column for them
+(`server.core.instances.cell_row`). Their presence proves the build that reports them;
+there is no generation key.
 
 - `participant_id`: this process's provider participant UUID, for joining its actual
   process lifecycle. A workers child publishes a cell heartbeat but no instance row.
@@ -1962,8 +1963,10 @@ It refuses, before any write, naming each:
   rerun passes once the process rereads them), several `keys_fp` values, or none live; a
   booting process (no cell row yet, no mode or `open` from a read before prepare, `marked`
   null, or `router` null where `serves` is true in `recording` or `enforced`) is waited on
-  within `--wait`; in `recording` a stopped process with `LOOM_CELL` unset or another
-  cell, or stopped before reporting one, refuses too;
+  within `--wait`, and a live process with no cell row is refused at the deadline as
+  booting or as one under the ClickHouse authority, which writes none; in `recording` a
+  stopped process with `LOOM_CELL` unset or another cell, or with no cell row, refuses
+  too;
 - the ClickHouse writer check and the scan's table list (`server/cli/cell_writers.py`,
   `server/cli/cell_scan.py`), and a settings profile or quota that caps what attach's user
   reads.
@@ -2046,16 +2049,18 @@ Then, in order (the step numbers are the ones the rest of this page uses):
   refuses, naming each, and each backend of another database holding the horizon. A prepared
   transaction, or a row of the cell's database whose state is hidden, refuses at once. Then
   the cheap checks (the writer check, `missing`, the Postgres checks, the heartbeats with
-  every stopped process with `LOOM_CELL` unset or another cell, or stopped before reporting
-  one, aged out, the standbys); the rescan of every source in full, Postgres before
-  ClickHouse (the outbox and delivery tables move rows to ClickHouse), and the queue and
-  drain tables and the tables a view reads before the others (`cell_scan.MOVE_SOURCES`);
+  every stopped process with `LOOM_CELL` unset or another cell, or with no cell row, aged
+  out, the standbys); the rescan of every source in full, Postgres before ClickHouse (the
+  outbox and delivery tables move rows to ClickHouse), and the queue and drain tables and
+  the tables a view reads before the others (`cell_scan.MOVE_SOURCES`);
   the tenancy rows; the placements, in `attach/place` batches; the writer, trigger,
   Postgres and standby checks again; and the final checks, under a floor of their own (the
   largest of what `--wait` left, `instances.boot_allowance_s()`, and one mode refresh plus
   one beat): the heartbeats, read through the rescan every half of the time the leader
   keeps a stopped row (`instances.PRUNE_AFTER_S`), refusing any process that ran with
-  `LOOM_CELL` unset or another cell during it, or stopped during it before reporting one;
+  `LOOM_CELL` unset or another cell during it, or with no cell row and is no longer live
+  at the last read (stopped, killed or swept: a process under the ClickHouse authority
+  writes no cell row);
   every live server process reporting `enforced` after its next mode refresh
   (`LOOM_TENANCY_MODE_CACHE_S`), one still reporting `recording` at the end of the floor
   refusing; `loom.cell_self` equal to the directory's fingerprints; one `keys_fp` equal to

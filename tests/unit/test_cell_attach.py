@@ -104,7 +104,7 @@ def test_a_stopped_unset_process_refuses_or_is_waited_on_as_asked() -> None:
         [],
         {
             "a": "runs with LOOM_CELL unset and stopped",
-            "b": "stopped before reporting its LOOM_CELL",
+            "b": beats.STOPPED_NO_ROW,
         },
     )
 
@@ -276,7 +276,7 @@ async def test_settle_refuses_at_the_end_of_wait_naming_what_it_waited_on(clock:
     with pytest.raises(Refused) as e:
         await beats.settle(read, lambda f: _judge(f, "wait"), apg.Wait(3, clock))
     assert [str(r) for r in e.value.refusals] == [
-        "process a: still booting at the end of --wait",
+        f"process a: {beats.NO_CELL_ROW.format(until='--wait')}",
         "process b: runs with LOOM_CELL unset and stopped, and not aged out within --wait",
     ]
 
@@ -284,15 +284,24 @@ async def test_settle_refuses_at_the_end_of_wait_naming_what_it_waited_on(clock:
 @pytest.mark.asyncio
 async def test_settle_names_its_deadline_in_a_booting_refusal(clock: _Clock) -> None:
     async def read() -> list[beats.Beat]:
-        return [_beat("a", cell_name=None), _beat("b", mode="open", value=_value(router=None))]
+        return [
+            _beat("a", cell_name=None),
+            _beat("b", mode="open", value=_value(router=None)),
+            _beat("c", value=_value(router=None)),
+        ]
 
     with pytest.raises(Refused) as e:
         await beats.settle(read, _judge, apg.Wait(0, clock), until="the final checks")
+    # A process with no cell row may run under the ClickHouse authority; one whose row has
+    # no router yet is booting.
     assert [str(r) for r in e.value.refusals] == [
-        "process a: still booting at the end of the final checks",
+        "process a: reports no cell row at the end of the final checks: still booting, or it "
+        "runs under the ClickHouse authority, which writes none (a cell needs "
+        "LOOM_STORAGE_AUTHORITY=postgres on every process)",
         "process b: still reports cell state 'open', a read from before prepare, at the end "
         "of the final checks: check its log for 'cell state: read failed' or 'cell heartbeat "
         "failed' and that its LOOM_PG_DSN is this cell's Postgres",
+        "process c: still booting at the end of the final checks",
     ]
 
 
@@ -446,6 +455,33 @@ async def test_the_watch_refuses_every_unset_process_it_saw(
     rounds.append([])
     await watch.read_once()
     assert watch.refusals()[-1].subject == "heartbeats"
+
+
+@pytest.mark.asyncio
+async def test_the_watch_refuses_a_process_seen_without_a_cell_row_once_it_is_gone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A process under the ClickHouse authority writes no cell row: seen live during the
+    rescan, then gone without a stop beat (killed) and swept, it is still refused. One
+    still live is left to the final checks' judgment, and one later seen with the cell's
+    row was booting."""
+    rounds = [
+        [_beat("a", cell_name=None), _beat("b", cell_name=None), _beat("c", cell_name=None)],
+        [_beat("b", cell_name=None), _beat("c")],
+    ]
+
+    async def read_beats(_ch: Any, *, since: str | None = None) -> list[beats.Beat]:
+        return rounds.pop(0)
+
+    monkeypatch.setattr(beats, "read_beats", read_beats)
+    watch = beats.Watch(None, "2026-01-01 00:00:00.000", "first", _Clock())
+    await watch.read_once()
+    assert watch.refusals() == []
+    await watch.read_once()
+    assert [str(r) for r in watch.refusals()] == [
+        "process a: ran during the rescan with no cell row (last beat 2026-01-01 00:00:00.000): "
+        "it stopped while booting, or runs under the ClickHouse authority, which writes none"
+    ]
 
 
 def test_the_watch_refuses_up_front_with_a_very_long_heartbeat(
@@ -870,7 +906,7 @@ async def test_the_mode_commit_refuses_past_wait_and_skips_a_try_while_booting(
             expected_fp=(CURRENT, NEXT),
         )
     assert [str(r) for r in error.value.refusals] == [
-        "process a: still booting at the end of --wait",
+        f"process a: {beats.NO_CELL_ROW.format(until='--wait')}",
         f"process b: {beats.STALE_OPEN.format(until='--wait')}",
     ]
     assert not any("LOCK TABLE" in s for s in conn.executed)

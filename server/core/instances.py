@@ -19,13 +19,14 @@ The table is KeeperMap, one key per process that the leader sweeps an hour after
 it stops beating, except the newest key of each schema version, kept for good so
 `read_below` can tell when an older build last ran.
 
-Each beat also writes the process's `loom.cell_heartbeats` row (its `LOOM_CELL`,
-tenancy mode, fingerprint and the keys beside it, `cell_row`), the values the `loom cell`
-commands (prepare, attach, update) compare across a cell's live processes
-(docs/architecture/cells.md); the leader sweeps its old keys as it sweeps the instances'.
-A workers child, which writes no instance row, runs only that cell heartbeat in its own
-loop (`start_cell_heartbeat`); the commands pick heartbeats by instance row, so none reads
-the child's yet.
+Under the Postgres authority each beat also writes the process's `loom.cell_heartbeats`
+row (its `LOOM_CELL`, tenancy mode, fingerprint and the keys beside it, `cell_row`), the
+values the `loom cell` commands (prepare, attach, update) compare across a cell's live
+processes (docs/architecture/cells.md). Under the ClickHouse authority no cell can run and
+no process writes one. The leader sweeps the table's old keys in both, as it sweeps the
+instances'. A workers child, which writes no instance row, runs only that cell heartbeat in
+its own loop (`start_cell_heartbeat`, with `LOOM_CELL` set); the commands pick heartbeats by
+instance row, so none reads the child's yet.
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ from decimal import Decimal
 from functools import cache
 from typing import Any
 
-from server.core import cell, cell_router, deployment_config, org_registry, readiness
+from server.core import cell, cell_router, deployment_config, org_registry, pg, readiness
 from server.core.ch import heartbeat_slot, query_tag, set_query_tag
 from server.settings import settings
 
@@ -372,6 +373,9 @@ async def _prune(ch: Any) -> None:
         )
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("instance row sweep failed: %s", e)
+    # The cell table's sweep runs under the ClickHouse authority too: an older build
+    # there still writes cell beats during a rolling upgrade (tests/unit/test_instances.py
+    # pins it in its drift and leader test).
     try:
         await ch.execute(
             "ALTER TABLE loom.cell_heartbeats DELETE "
@@ -382,10 +386,10 @@ async def _prune(ch: Any) -> None:
 
 
 async def tick(ch: Any, *, leader: bool) -> None:
-    """One beat: write the row and the cell row, read the live ones, read what `on_beat`
-    reads (the workers lease), compare this process with the published configuration
-    and, on the leader, publish this one when the deployment has moved to it and sweep
-    old keys. Never raises."""
+    """One beat: write the row, and under the Postgres authority the cell row, read the
+    live ones, read what `on_beat` reads (the workers lease), compare this process with
+    the published configuration and, on the leader, publish this one when the deployment
+    has moved to it and sweep old keys. Never raises."""
     live: list[dict[str, Any]] | None = None
     try:
         with heartbeat_slot():
@@ -398,11 +402,14 @@ async def tick(ch: Any, *, leader: bool) -> None:
             await _on_beat(ch)
         except Exception as e:  # noqa: BLE001 — a missed read must not stop the loop
             log.warning("instance beat read failed: %s: %s", type(e).__name__, e)
-    try:
-        with heartbeat_slot():
-            await cell_beat(ch)
-    except Exception as e:  # noqa: BLE001 — a missed cell beat must not stop the loop
-        log.warning("cell heartbeat failed: %s: %s", type(e).__name__, e)
+    # Only the `loom cell` commands read the cell row, and a cell needs the Postgres
+    # authority: a ClickHouse-only process writes none.
+    if pg.enabled():
+        try:
+            with heartbeat_slot():
+                await cell_beat(ch)
+        except Exception as e:  # noqa: BLE001 — a missed cell beat must not stop the loop
+            log.warning("cell heartbeat failed: %s: %s", type(e).__name__, e)
     await deployment_config.check(ch)
     if leader and live is not None:
         await deployment_config.publish(ch, live=live, published_by=_label)
