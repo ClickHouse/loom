@@ -743,6 +743,21 @@ async def test_a_lost_delete_answer_is_settled_by_the_list_and_never_resent(
         assert read(path)["cleanup"] == "completed" and not server.state["collections"]
 
 
+async def test_remains_names_no_ledger_row_when_no_erasure_holds_an_id(
+    kf: ModuleType, server: ScriptedLoom, tmp_path: Path
+) -> None:
+    path = tmp_path / "result.json"
+    _, result = await run_case(kf, path)
+    first = named(result)[0]
+    # The first delete ran and its answer was lost; the second is refused, which ends the pass.
+    server.script[(CLEANUP, DELETE, 1)] = lost
+    server.script[(CLEANUP, DELETE, 2)] = coded(403, "AUTH_INSUFFICIENT")
+    assert await clean(kf, server, path) == 1
+    remains = read(path)["remains"]
+    assert remains[0] == f"the names of the deleted collections {first}: never used again"
+    assert not any("ledger" in line for line in remains)
+
+
 @pytest.mark.parametrize("status", ["failed", "in_progress"])
 async def test_a_failed_or_unfinished_collection_erasure_ends_cleanup_failed_with_its_id(
     kf: ModuleType,

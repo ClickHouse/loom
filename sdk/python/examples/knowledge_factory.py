@@ -752,7 +752,7 @@ class Factory:
         """`poll` within the visibility wait, and say so when the wait is spent."""
         value, waited, seen = await poll(read, done, VISIBILITY_READS, VISIBILITY_POLL_S)
         if not seen:
-            say(f"  {self.stage}: a read did not show the expected write within {waited} ms")
+            say(f"  {self.stage}: a call did not show the expected write within {waited} ms")
         return value, waited, seen
 
     async def shown(self, read: Callable[[], Awaitable[Any]], done: Callable[[Any], bool]) -> Any:

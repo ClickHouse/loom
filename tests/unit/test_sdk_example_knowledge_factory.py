@@ -1290,7 +1290,7 @@ async def test_a_read_that_never_shows_the_write_is_not_visible_in_time(
     run_2 = result["runs"]["run_2"]
     searched = [c for c in server.ops("memory.search") if c["run"] == run_2["run_id"]]
     assert len(searched) == kf.VISIBILITY_READS and run_2["report"] is None
-    assert "a read did not show the expected write" in capsys.readouterr().err
+    assert "a call did not show the expected write" in capsys.readouterr().err
 
 
 async def test_negative_checks_confirm_visibility_first(
