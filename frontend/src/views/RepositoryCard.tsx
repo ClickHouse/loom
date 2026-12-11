@@ -22,7 +22,7 @@
  * Five words on both facets: Open · Join · Request access · Withdraw request · Leave. A
  * branch name is never in a button's label; it is in a menu item or the table.
  */
-import { lazy, memo, Suspense, useId, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useId, useState, type ReactNode } from "react";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
@@ -61,7 +61,7 @@ import {
 } from "../lib/repositoryCard";
 import { RecordSourceDetails } from "./TrackerSources";
 import { RepoDocsList } from "./RepoDocs";
-import { RepoMarkdownDocuments } from "./RepoMarkdownDocuments";
+import { RepoMarkdownDocuments, sameOption, type StoredOption } from "./RepoMarkdownDocuments";
 import { oneOf } from "../lib/oneOf";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCallOn } from "../lib/canCall";
@@ -950,9 +950,15 @@ export const RepositoryCard = memo(function RepositoryCard({
   const docsNs = card.code?.branches.find((b) => b.docs_namespace)?.docs_namespace ?? "";
   const docs = docsNs ? (card.code?.branches.find((b) => b.namespace === docsNs) ?? null) : null;
   const whoami = useStore((s) => s.whoami);
-  // Whether the Markdown files are documents, once a save here said so: the row serves the
-  // option from a cached status and follows later.
-  const [filesOn, setFilesOn] = useState<boolean | null>(null);
+  // The Markdown files option a save here stored, until the row says the same: the row serves
+  // the option from a cached status and follows later, and the section's own state goes when
+  // the card folds.
+  const [stored, setStored] = useState<StoredOption | null>(null);
+  const row = docs?.documents ?? null;
+  useEffect(() => {
+    if (stored && row && sameOption(stored, row)) setStored(null);
+  }, [stored, row]);
+  const documents = row && stored ? { ...row, ...stored } : row;
   const settings = card.maintained || (!!code.onSetAccess && !!card.code?.branches.some((b) => b.my_role === "admin"));
 
   return (
@@ -1014,18 +1020,18 @@ export const RepositoryCard = memo(function RepositoryCard({
                   repo={card.repo}
                   writable={canCallOn("knowledge.add", docs, whoami)}
                   busy={anyBusy}
-                  filesAreDocuments={filesOn ?? docs.documents?.enabled === true}
+                  filesAreDocuments={documents?.enabled === true}
                 />
-                {docs.documents && (
+                {documents && (
                   <RepoMarkdownDocuments
                     org={docs.org}
                     namespace={docs.namespace}
                     repo={card.repo}
-                    entry={docs.documents}
+                    entry={documents}
                     editable={canCallOn("code.repo.set_documents", docs, whoami)}
                     busy={anyBusy}
-                    onSaved={(enabled) => {
-                      setFilesOn(enabled);
+                    onSaved={(answer) => {
+                      setStored(answer);
                       code.onDocumentsChanged?.();
                     }}
                   />

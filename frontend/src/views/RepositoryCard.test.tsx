@@ -1332,6 +1332,46 @@ describe("RepositoryCard — Markdown files as documents", () => {
     expect(setCodeRepoDocuments).not.toHaveBeenCalled();
   });
 
+  it("turning it off saves with the hidden fields left as stored", async () => {
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ enabled: false }));
+    const { section } = mountWith(ON);
+    const paths = within(section()).getByLabelText("Paths");
+    await user.clear(paths);
+    await user.click(paths);
+    await user.paste(Array.from({ length: 21 }, (_, i) => `docs/${i}/*.md`).join("\n"));
+    await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
+    // Off hides the fields: what they held neither blocks the save nor is sent.
+    expect(within(section()).queryByLabelText("Paths")).toBeNull();
+    const save = within(section()).getByRole("button", { name: "Save" });
+    expect(save).toBeEnabled();
+    await user.click(save);
+    expect(setCodeRepoDocuments).toHaveBeenCalledExactlyOnceWith("dev", "code-clickhouse", {
+      enabled: false,
+      paths: ["docs/**/*.md"],
+      link_template: "https://example.com/blob/{commit}/{path}",
+    });
+  });
+
+  it("a folded card opens again on the option a save stored", async () => {
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({}));
+    // The row keeps saying off: the listing serves the option from a cached status.
+    const { section } = mountWith(OFF);
+    await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled());
+    const fold = screen.getByRole("button", { name: "ClickHouse/ClickHouse" });
+    await user.click(fold);
+    expect(screen.queryByRole("region", { name: "Markdown files as documents" })).toBeNull();
+    await user.click(fold);
+    expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
+    expect(within(section()).getByLabelText("Paths")).toHaveValue("docs/**/*.md");
+    expect(
+      await screen.findByText("Markdown files of this repository are searched as documents and are not listed here."),
+    ).toBeInTheDocument();
+  });
+
   it("turning it off asks for confirmation", async () => {
     const user = userEvent.setup();
     vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ enabled: false }));

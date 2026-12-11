@@ -36,11 +36,20 @@ interface Option {
   link_template: string;
 }
 
-const optionOf = (o: Pick<CodeRepoDocuments, "enabled" | "paths" | "link_template">): Option => ({
+/** The option as the op stores it. */
+export type StoredOption = Pick<CodeRepoDocuments, "enabled" | "paths" | "link_template">;
+
+const optionOf = (o: StoredOption): Option => ({
   enabled: o.enabled,
   paths: o.paths.join("\n"),
   link_template: o.link_template,
 });
+
+export function sameOption(a: StoredOption, b: StoredOption): boolean {
+  const x = optionOf(a);
+  const y = optionOf(b);
+  return x.enabled === y.enabled && x.paths === y.paths && x.link_template === y.link_template;
+}
 
 /** "1,234 files are documents, at commit 0123456789ab", then the files left out. */
 function PassLine({ entry }: { entry: CodeRepoDocuments }) {
@@ -74,11 +83,12 @@ export function RepoMarkdownDocuments({
   editable: boolean;
   /** Another write of the card is out. */
   busy: boolean;
-  /** The option was stored: whether it is on now. */
-  onSaved: (enabled: boolean) => void;
+  /** The option was stored: the op's answer. */
+  onSaved: (stored: StoredOption) => void;
 }) {
   // The stored option. The repositories listing serves it from a cached status, so after a
-  // save the form keeps the op's answer instead of the row.
+  // save the form keeps the op's answer instead of the row, and the card hands the answer
+  // back in `entry` when it opens again.
   const [saved, setSaved] = useState<Option>(() => optionOf(entry));
   const [draft, setDraft] = useState<Option>(saved);
   const [saving, setSaving] = useState(false);
@@ -87,11 +97,13 @@ export function RepoMarkdownDocuments({
   const id = useId();
   if (absent) return null;
 
-  const paths = draft.paths
+  // The fields show only while the switch is on; off, the stored paths and template stand.
+  const fields = draft.enabled ? draft : saved;
+  const paths = fields.paths
     .split("\n")
     .map((p) => p.trim())
     .filter(Boolean);
-  const link = draft.link_template.trim();
+  const link = fields.link_template.trim();
   const tooMany = paths.length > MAX_PATHS ? `At most ${MAX_PATHS} paths; this is ${paths.length}.` : "";
   const dirty = draft.enabled !== saved.enabled || paths.join("\n") !== saved.paths || link !== saved.link_template;
   const off = busy || saving;
@@ -125,7 +137,7 @@ export function RepoMarkdownDocuments({
           : `The next ingest pass of ${repo} removes the documents made from its files`,
         "ok",
       );
-      onSaved(next.enabled);
+      onSaved({ enabled: out.enabled, paths: out.paths, link_template: out.link_template });
     } catch (e) {
       if (isOpAbsent(e)) setAbsent(true);
       else setError(humanizeError(e));
