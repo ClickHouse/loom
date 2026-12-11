@@ -3486,18 +3486,6 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_search_match_contains.py` and
      `tests/unit/test_sdk_knowledge_date_filters.py` check N's side; the mixed-version
      gate does not check this rule.
-187. **A skill draft built from memories** (`from_memories`, `name` and `description`
-     on `skill.check`, and `draft` and `evidence` on its answer; no migration, nothing
-     stored): N-1 reads none of the three fields. `skill.check` changes no state, so
-     N-1 serves the call as a check of the files sent, which are none, names the three
-     fields in `ignored_args` and answers no `draft`. `loom skill save --from-memory`
-     reads `ignored_args` before anything else of the answer: it prints "this server
-     does not render drafts yet", exits 2 and sends no save, so the check of an empty
-     folder is never saved as a draft. A caller of the op does the same check. A draft
-     N built is saved by `skill.save` as any folder is, and rule 157 covers its
-     evidence. A rollback needs no step.
-     `tests/unit/test_sdk_skill_from_memory.py` checks the command against an answer
-     that names the field, and the mixed-version gate does not check this rule.
 
 187. **Captured provenance and the captured conflict policy** (migration 186:
      `capture_origin` and `capture_sha256` on `loom.memory` and `loom.memory_versions`,
@@ -3526,6 +3514,19 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_conflict_resolver.py` and
      `tests/integration/test_conflict_resolver_ch.py` check N's side, and the
      mixed-version gate does not check this rule.
+
+188. **A skill draft built from memories** (`from_memories`, `name` and `description`
+     on `skill.check`, and `draft` and `evidence` on its answer; no migration, nothing
+     stored): N-1 reads none of the three fields. `skill.check` changes no state, so
+     N-1 serves the call as a check of the files sent, which are none, names the three
+     fields in `ignored_args` and answers no `draft`. `loom skill save --from-memory`
+     reads `ignored_args` before anything else of the answer: it prints "this server
+     does not render drafts yet", exits 2 and sends no save, so the check of an empty
+     folder is never saved as a draft. A caller of the op does the same check. A draft
+     N built is saved by `skill.save` as any folder is, and rule 157 covers its
+     evidence. A rollback needs no step.
+     `tests/unit/test_sdk_skill_from_memory.py` checks the command against an answer
+     that names the field, and the mixed-version gate does not check this rule.
 
 ## What checks them
 
