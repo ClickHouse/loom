@@ -16,6 +16,7 @@ import pytest
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app import namespace as h
+from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.memory import store
 from server.memory.app import provenance
 from server.memory.domain import review_policy as rp
@@ -26,6 +27,7 @@ from server.memory.domain.suite_gate import SuiteAnswer
 from server.memory.store import pg_memory, pg_publish, review_gate
 from server.memory.store.rows import identity_key
 from tests.unit.test_memory_verify import _row, _token
+from tests.unit.test_namespace_register_preserve import _CH, _existing
 
 ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 9, 28, 12, 0, 0)
@@ -570,3 +572,60 @@ async def test_a_person_on_a_ready_fleet_turns_the_policy_on(
     assert asked == [rp.REVIEW_POLICY_MIGRATION]
     assert current_budget_shape() == "review_policy"
     note_budget_shape("")
+
+
+class _Registry(_CH):
+    """The registry row's store, noting each insert and the settings it was sent with."""
+
+    def __init__(self, stored: dict[str, Any], order: list[Any]) -> None:
+        super().__init__(stored)
+        self.order = order
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], settings: Any = None) -> None:
+        self.order.append(("insert", table, rows[0]["review_policy"], settings))
+
+
+@pytest.mark.asyncio
+async def test_a_turn_on_whose_audit_row_is_not_written_still_moves_the_policy_generation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed audit write ends the register after the rule is stored and
+    before the organisation's policy generation moves (a Postgres commit that read the
+    rule off would stay admissible), or when the generation moves before the rule is
+    stored (a commit could then hold the new generation and still read the rule off)."""
+    from server.observability import audit
+
+    order: list[Any] = []
+    ch = _Registry(_existing(owner_email="o@x", tags=[AUTO_REGISTER_TAG]), order)
+
+    async def admitted(before: str, after: str, _ch: Any) -> str:
+        return ALICE
+
+    async def unwritten(*_a: Any, **_k: Any) -> str:
+        order.append("audit")
+        raise ConnectionError("the audit log does not answer")
+
+    async def changed(org: str, *_a: Any, **_k: Any) -> None:
+        order.append(("generation", org))
+
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    monkeypatch.setattr(h, "resolve_subject", lambda *_a, **_k: "o@x")
+    monkeypatch.setattr(h, "admit_review_policy_change", admitted)
+    monkeypatch.setattr(audit, "emit_strict", unwritten)
+    monkeypatch.setattr(h.grant_cache, "changed", changed)
+    out = await h.handle_namespace_register(
+        NamespaceRegisterInput(
+            org="o",
+            namespace="n",
+            owner_email="o@x",
+            tags=[AUTO_REGISTER_TAG],
+            review_policy="independent",
+        )
+    )
+    assert out.review_policy == "independent"
+    committed = {"async_insert": 0, "wait_for_async_insert": 1}
+    assert order == [
+        ("insert", "loom.namespaces", "independent", committed),
+        "audit",
+        ("generation", "o"),
+    ]
