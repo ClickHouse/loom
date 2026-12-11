@@ -28,7 +28,8 @@ RUN = frozenset(
 # What differs between two runs, by case. The default loop adds hashes, versions, the
 # revision a report was resolved with and waits; the hits of its review window are an
 # observation of the ordinary legs, which depend on the embedder. The two-source case
-# adds the names of the collections a run created.
+# adds the names of the collections a run created, the ids of its two runs and each
+# document revision.
 VOLATILE = {
     "correction": RUN
     | {
@@ -43,7 +44,7 @@ VOLATILE = {
         "waited_ms",
         "window_hits",
     },
-    "two-source": RUN | {"collections"},
+    "two-source": RUN | {"collections", "run_id", "revision"},
 }
 # A list of names or ids, compared by its length.
 COUNTED = frozenset({"promotion_events", "collections"})
