@@ -59,7 +59,9 @@ class Drill:
     async def waiting(self, task: asyncio.Task, application: str) -> int:
         async with asyncio.timeout(8):
             while True:
-                assert not task.done(), "restore acknowledged before standby flush"
+                if task.done():
+                    task.result()  # a run that failed raises its own error
+                    pytest.fail("restore acknowledged before standby flush")
                 # A commit seen waiting before the pause may still be acknowledged.
                 paused = self.paused
                 pid = await self.observer.fetchval(
