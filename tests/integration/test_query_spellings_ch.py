@@ -296,18 +296,15 @@ def test_a_common_word_does_not_read_the_namespace(ch_client, ns):
 
 
 def test_a_common_identifier_word_reads_a_bounded_slice(ch_client, ns):
-    # FINAL merges overlapping parts in two streams, each reading a few
-    # granules of every part before the LIMIT sees a row: on three 4096-row
-    # parts that alone is a third of the namespace, on 12,288-row parts it
-    # leaves the bound room for the slice.
+    n, every, part_rows = 36_000, 10, 12_288
     _fill(
         ch_client,
         ns,
-        36_000,
+        n,
         "the kafka consumer lag",
-        every=10,
+        every=every,
         other="the JSON parser fails",
-        part_rows=12_288,
+        part_rows=part_rows,
     )
     _insert(ch_client, ns, [(f"p{i}", "open the json file", "u", "s", 1) for i in range(10)])
     q, tag = _q(ns), f"spelling-{uuid.uuid4().hex}"
@@ -319,7 +316,13 @@ def test_a_common_identifier_word_reads_a_bounded_slice(ch_client, ns):
         == pick_spellings(["json"], _full_counts(ch_client, q, ["json"]))
         == {"json": "JSON"}
     )
-    assert sum(r for r, _ in _read(ch_client, tag)) < 36_000 // 3
+    # The ceiling is what a tenfold slice reads on its own, 640 rows of JSON at one row in
+    # `every`, so that slice fails whatever FINAL reads ahead. The lookup reads the granules
+    # holding its 64 rows and FINAL's two streams read ahead under three granules of each
+    # overlapping part, well under it. The cap is pinned, not imported: a larger COUNT_CAP
+    # must not raise the ceiling.
+    cap = 64
+    assert sum(r for r, _ in _read(ch_client, tag)) < 10 * cap * every
 
 
 def test_identifier_parts_do_not_widen_the_gate(ch_client, ns):
