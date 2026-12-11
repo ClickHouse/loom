@@ -3610,6 +3610,27 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      row N-1 wrote, and the mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).
 
+193. **An empty user or session is the default one** (no migration): N reads
+     `user_id: ""` or `session_id: ""` as `'-'` on the ops built on the shared identity
+     model (`memory.set`, `memory.get`, `memory.list`, `memory.delete`, `memory.restore`,
+     `memory.touch` and `memory.history` among them), on `memory.promote`, and on
+     `memory.copy_to` for `from_user_id` and `from_session_id`. N-1 stores and addresses
+     the empty string as sent. Until the rollout ends the two answer apart for a caller
+     that sends `""`: a write through N-1 is stored under the empty string and a write
+     through N under `'-'`, and each build looks under its own spelling. A row stored
+     under the empty string stays as it is, and
+     `SELECT org, namespace, agent, memory_key FROM loom.memory FINAL WHERE tombstoned_at IS NULL AND (user_id = '' OR session_id = '')`
+     lists the live ones. For a request that sends `""`, those ops on N do not address a
+     row under an empty user. Under an empty session alone `memory.get` and
+     `memory.delete` still reach the row, since they look the key up under any agent and
+     session of the same user, and the other ops do not. `memory.search`,
+     `memory.update`, `memory.amend` and the ops addressed by id address such a row on
+     both builds. After a rollback N-1 addresses the empty string again, and a row N
+     stored for such a request is read by a request that leaves the field out.
+     `tests/unit/test_update_identity_sentinels.py` checks N's side,
+     `tests/integration/test_identity_sentinels.py` checks the rows stored under the
+     empty string, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -4,15 +4,18 @@ rows, memory.update with `user_id` / `session_id` "-" (or `agent: "*"`) resolves
 the key across the namespace, a startup context.pack reads every user's rows, and
 run.begin mints an id of its own. A named value still narrows, except a context.pack's
 session: it names the session that reads, and narrows the pack's memories only under
-`read_scope: own_session`."""
+`read_scope: own_session`. An empty `user_id` addresses "-", not a row stored under
+the empty string."""
 
 from __future__ import annotations
 
 import sys
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,8 +25,16 @@ sys.path.insert(0, str(ROOT))
 
 from tests.integration._eventually import eventually  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
+from tests.integration.past_time_scenarios._harness import insert_version  # noqa: E402
 
 ORG = unique_org("id-sentinel")
+# What an operator runs to list the rows stored under an empty user or session, narrowed
+# to one namespace.
+_LIVE_UNDER_EMPTY = (
+    "SELECT memory_key FROM loom.memory FINAL WHERE tombstoned_at IS NULL"
+    " AND (user_id = '' OR session_id = '') AND org = {org:String}"
+    " AND namespace = {ns:String} ORDER BY memory_key"
+)
 
 
 @pytest.mark.asyncio
@@ -111,6 +122,46 @@ async def test_update_with_the_identity_sentinels_resolves_the_key_across_identi
     # and kept its author.
     assert own["memory_id"] == other["memory_id"] == got["memory_id"]
     assert got["agent"] == "w" and got["version"] == other["new_version"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_stored_under_an_empty_user_is_not_the_one_an_empty_user_addresses(
+    control_plane_url: str, mint_test_token, ch_client: Any
+) -> None:
+    """No op stores an empty `user_id` or `session_id`, so the two rows are inserted
+    straight into the store. A get, a list and a delete that send `user_id: ""` address
+    "-": each answers as for a missing row and the row stays live, where the op
+    addressed by id reads it. Under an empty session alone a get still reads the row:
+    it looks the key up under any session of the same user."""
+    ns = f"es-{uuid.uuid4().hex[:6]}"
+    who = {"org": ORG, "namespace": ns, "agent": "w"}
+    fact, hour = "Deploys go out on Tuesday.", "Deploys start at nine."
+    row_id = str(uuid.uuid4())
+    at = datetime.now(UTC) - timedelta(minutes=5)
+    insert_version(ch_client, who, "deploy:day", fact, at, user_id="", memory_id=row_id)
+    insert_version(ch_client, who, "deploy:hour", hour, at, session_id="")
+    headers = {"Authorization": f"Bearer {mint_test_token(org=ORG)}"}
+    async with httpx.AsyncClient(base_url=control_plane_url, headers=headers, timeout=30) as c:
+
+        async def op(name: str, **body: Any) -> dict[str, Any]:
+            r = await c.post(f"/v1/{name}", json=body)
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        got = await op("memory.get", **who, memory_key="deploy:day", user_id="")
+        listed = await op("memory.list", **who, user_id="")
+        deleted = await op("memory.delete", **who, memory_key="deploy:day", user_id="")
+        by_id = await op("memory.get_by_id", org=ORG, memory_id=row_id)
+        by_session = await op("memory.get", **who, memory_key="deploy:hour", session_id="")
+
+    assert got["found"] is False, got
+    assert listed["entries"] == [], listed
+    assert (deleted["tombstoned"], deleted["found"]) == (False, False), deleted
+    live = ch_client.query(_LIVE_UNDER_EMPTY, parameters={"org": ORG, "ns": ns}).result_rows
+    assert [key for (key,) in live] == ["deploy:day", "deploy:hour"]
+    assert (by_id["found"], by_id["value"], by_id["user_id"]) == (True, fact, ""), by_id
+    assert (by_session["found"], by_session["value"]) == (True, hour), by_session
+    assert by_session["session_id"] == "", by_session
 
 
 @pytest.mark.asyncio

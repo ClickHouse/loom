@@ -71,6 +71,12 @@ def test_every_op_on_the_shared_identity_model_reads_an_empty_one_as_absent() ->
     assert not plain, plain
 
 
+def test_an_empty_run_id_is_kept() -> None:
+    """The rule covers the user and the session only: the run ops read an empty
+    `run_id` as sent."""
+    assert _Identity(**_SCOPE, run_id="").run_id == ""
+
+
 async def _resolution_params(**identity: str) -> dict[str, Any]:
     seen: list[dict[str, Any]] = []
 
