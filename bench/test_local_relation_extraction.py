@@ -271,6 +271,20 @@ def test_only_denied_relations_count_as_wrong_edges_by_wording(monkeypatch) -> N
     assert "| spans | " + " | ".join(["1"] * len(lre.NEGATION_FORMS)) + " |" in report
 
 
+def test_relation_false_positives_get_a_cue_free_column_when_the_dataset_has_one(
+    monkeypatch,
+) -> None:
+    cue_free = next(n for n in lre.load_notes(lre.TYPED_FIXTURE) if n.category == lre.CUE_FREE)
+    monkeypatch.setattr(lre, "build_arm", lambda name, notes, args: _DenyingArm(notes))
+    result = lre.run_arm("spans", [GOLD, cue_free], argparse.Namespace())
+    assert result["by_category"][lre.CUE_FREE]["relation_false_positives"] == 1
+    report = lre.render_report([result])
+    assert "| arm | " + " | ".join((*lre.CATEGORIES, lre.CUE_FREE)) + " |" in report
+    assert "| spans | 1 | - | - | - | - | - | 1 |" in report
+    plain = lre.render_report([lre.run_arm("spans", [GOLD], argparse.Namespace())])
+    assert "| arm | " + " | ".join(lre.CATEGORIES) + " |\n" in plain
+
+
 def test_a_denied_relation_counts_whatever_type_its_endpoints_are_given() -> None:
     note = next(n for n in lre.generate() if n.denied)
     denied = note.denied[0]
@@ -739,7 +753,7 @@ def test_loom_arms_in_one_invocation_write_and_read_namespaces_of_their_own() ->
     sent: list[tuple[str, str]] = []
     registered: list[dict[str, object]] = []
 
-    def server(op: str, body: dict[str, object]) -> dict[str, object]:
+    def server(op: str, body: dict[str, object], attempts: int = 1) -> dict[str, object]:
         sent.append((op, str(body["namespace"])))
         if op == "namespace.register":
             registered.append(body)
@@ -1056,10 +1070,11 @@ def test_the_typed_arm_s_verbs_are_the_declared_relations_as_the_triple_writer_s
 
 
 def test_a_stored_verb_of_each_reversed_wording_is_read_reversed() -> None:
-    reversed_wordings = ("owns", "maintains", "is_the_owner_of", "is_a_dependency_of", "backs")
-    assert {_stored_verb(w) for w in (*reversed_wordings, "is_called_by")} <= lre._REVERSED_VERBS
+    reversed_wordings = ("owns", "maintains", "owner_of", "is_the_owner_of", "backs")
+    dependency = ("is_a_dependency_of", "is_dependency_of", "is_called_by")
+    assert {_stored_verb(w) for w in (*reversed_wordings, *dependency)} <= lre.reversed_verbs()
     forward = ("is_owned_by", "belongs_to", "depends_on", "writes_to", "needs", "calls")
-    assert not {_stored_verb(w) for w in forward} & lre._REVERSED_VERBS
+    assert not {_stored_verb(w) for w in forward} & lre.reversed_verbs()
 
 
 TYPED_NOTE = lre.Note(
@@ -1162,6 +1177,24 @@ def test_the_edge_test_reads_every_verb_in_the_labelled_direction() -> None:
     assert invented["edge_fp"] == 1, "its labels relate the two in no way"
 
 
+def test_a_declared_verb_on_a_denied_or_undeclared_pair_is_a_wrong_edge_for_either_arm() -> None:
+    corpus = lre.load_notes(lre.TYPED_FIXTURE)
+    denied = next(n for n in corpus if n.negation == "no longer depends")
+    shared = next(n for n in corpus if n.text.endswith("share a dashboard."))
+    for note in (denied, shared):
+        labels = lre.labels_of([note])
+        head, tail = (note.text[e.start : e.end] for e in note.entities[:2])
+        # The untyped arm reads no type, the typed arm types both: one count of the edge.
+        untyped = lre.typed_counts(labels, {}, [[head, "depend_on", tail]])
+        typed_as = {lre.name_key(head): "service", lre.name_key(tail): "service"}
+        typed = lre.typed_counts(labels, typed_as, [[head, "depend_on", tail]])
+        edge = ("edge_tp", "edge_fp", "edge_fn")
+        assert [untyped[k] for k in edge] == [typed[k] for k in edge] == [0, 1, 0], note.text
+        # A declared verb read reversed is the same wrong edge.
+        backed = lre.typed_counts(labels, {}, [[tail, "back", head]])
+        assert backed["edge_fp"] == 1, note.text
+
+
 def test_one_namespace_scores_a_polysemous_name_against_the_type_most_spans_carry() -> None:
     def note(text: str, span: lre.Entity, cue_free: bool) -> lre.Note:
         return lre.Note("x", lre.CUE_FREE, text, (span,), (), cue_free=(span,) if cue_free else ())
@@ -1181,11 +1214,16 @@ def _pooled(
     cued_wrong: int = 0,
     edges_missed: int = 0,
     aa_edges_missed: int = 0,
+    suffix_right: int = 0,
+    aa_cue_free_wrong: int = 0,
+    spans_missed: int = 0,
 ) -> dict[str, dict[str, Counter]]:
     """Per-note counts of 40 notes: loom-typed types every cue-free entity right but the
-    first `cue_free_wrong`, every cued one but the first `cued_wrong`, and finds every
-    edge but the first `edges_missed`; the suffix rule types no cue-free entity; the A/A
-    partner is loom-typed again, missing the last `aa_edges_missed` edges."""
+    first `cue_free_wrong`, every cued one but the first `cued_wrong`, finds every edge
+    but the first `edges_missed` and both spans but on the first `spans_missed`; the
+    suffix rule types the first `suffix_right` cue-free entities right and no other; the
+    A/A partner is loom-typed again, missing the last `aa_edges_missed` edges and typing
+    `aa_cue_free_wrong` more cue-free entities wrong."""
     wrong = Counter(cue_free_fn=1, cue_free_fp=1)
 
     def counts(i: int, cf_wrong: int, missed: set[int]) -> Counter:
@@ -1193,7 +1231,8 @@ def _pooled(
             cued_tp=int(i >= cued_wrong),
             cued_fn=int(i < cued_wrong),
             cued_fp=int(i < cued_wrong),
-            span_tp=2,
+            span_tp=2 - int(i < spans_missed),
+            span_fn=int(i < spans_missed),
             relation_tp=1,
             edge_tp=int(i not in missed),
             edge_fn=int(i in missed),
@@ -1201,13 +1240,19 @@ def _pooled(
             null_left=null_left,
         )
 
-    typed = {f"n{i}": counts(i, cue_free_wrong, set(range(edges_missed))) for i in range(40)}
+    ids = [f"n{i}" for i in range(40)]
+    typed = {n: counts(i, cue_free_wrong, set(range(edges_missed))) for i, n in enumerate(ids)}
     partner = set(range(40 - aa_edges_missed, 40)) | set(range(edges_missed))
+    aa_wrong = cue_free_wrong + aa_cue_free_wrong
+    right = counts(40, 0, set())
     return {
         "loom-typed": typed,
-        "loom-typed-aa": {f"n{i}": counts(i, cue_free_wrong, partner) for i in range(40)},
-        "suffix": {n: wrong + counts(40, 0, set()) - Counter(cue_free_tp=1) for n in typed},
-        "loom-extract": {n: Counter(span_tp=2, relation_tp=1, edge_tp=1) for n in typed},
+        "loom-typed-aa": {n: counts(i, aa_wrong, partner) for i, n in enumerate(ids)},
+        "suffix": {
+            n: right if i < suffix_right else right + wrong - Counter(cue_free_tp=1)
+            for i, n in enumerate(ids)
+        },
+        "loom-extract": {n: Counter(span_tp=2, relation_tp=1, edge_tp=1) for n in ids},
     }
 
 
@@ -1226,6 +1271,45 @@ def test_the_decision_rule_ships_only_when_every_criterion_clears_its_bound() ->
     no_aa = {k: v for k, v in _pooled().items() if k != "loom-typed-aa"}
     decision = lre.decide(no_aa, resamples=200)
     assert (decision["a"]["pass"], decision["d"]["pass"], decision["ship"]) == (None, None, None)
+
+
+def test_a_typed_arm_that_ties_the_suffix_rule_fails_a_whatever_its_own_f1() -> None:
+    tie = lre.decide(_pooled(suffix_right=40), resamples=200)
+    assert tie["a"]["cue_free_f1"]["lb"] == 1.0 >= lre.CUE_FREE_FLOOR
+    assert tie["a"]["minus_suffix"]["mean"] == 0.0 and tie["a"]["aa_band"] == 0.0
+    assert (tie["a"]["pass"], tie["ship"]) == (False, False)
+
+
+def test_a_cue_free_gain_inside_a_non_zero_a_a_band_fails_a() -> None:
+    # The suffix rule is right on 30 of 40 cue-free entities: a gain of 0.25 whose lower
+    # bound clears 0 and passes while the A/A pair agree.
+    assert lre.decide(_pooled(suffix_right=30), resamples=1000)["a"]["pass"] is True
+    # The A/A partner types 10 cue-free entities wrong: its band swallows the gain.
+    noisy = lre.decide(_pooled(suffix_right=30, aa_cue_free_wrong=10), resamples=1000)["a"]
+    assert noisy["aa_band"] > noisy["minus_suffix"]["lb"] > 0
+    assert noisy["cue_free_f1"]["lb"] == 1.0 and noisy["pass"] is False
+
+
+def test_spans_lost_beyond_their_a_a_band_fail_d_while_the_edges_hold() -> None:
+    lost = lre.decide(_pooled(spans_missed=3), resamples=500)["d"]
+    assert lost["span_aa_band"] == 0.0 and lost["span_minus_untyped"]["lb"] < 0
+    assert lost["edge_minus_untyped"]["lb"] >= -lost["edge_aa_band"]
+    assert lost["pass"] is False
+
+
+def test_a_criterion_with_no_counts_in_an_arm_is_unresolved_not_zero() -> None:
+    # No note holds a cue-free label: cue-free F1 is 0/0 in every arm.
+    pooled = {
+        arm: {
+            n: Counter({k: v for k, v in c.items() if not k.startswith("cue_free")})
+            for n, c in per_note.items()
+        }
+        for arm, per_note in _pooled().items()
+    }
+    decision = lre.decide(pooled, resamples=200)
+    a = decision["a"]
+    assert (a["pass"], a["cue_free_f1"], a["minus_suffix"], a["aa_band"]) == (None,) * 4
+    assert [decision[k]["pass"] for k in "bcd"] == [True] * 3 and decision["ship"] is None
 
 
 def test_the_all_entity_floor_is_read_on_the_lower_bound_not_the_point() -> None:
@@ -1389,7 +1473,7 @@ def test_the_typed_arm_registers_its_ontology_before_each_namespace_s_first_writ
     assert [(b["kind"], b["name"], b["status"]) for b in registered] == [
         (e["args"]["kind"], e["args"]["name"], "accepted") for e in lre.ONTOLOGY
     ]
-    assert server.attempts["namespace.register_ontology"] == {lre.ONTOLOGY_ATTEMPTS}
+    assert server.attempts["namespace.register_ontology"] == {lre.RETRY_ATTEMPTS}
     assert arm.extra["loom_entities"] == {"n": {"checkout-api": "service", "ledger-db": ""}}
     assert arm.extra["loom_calls"]["n"] == {
         "tokens_in": 1200,
@@ -1403,14 +1487,14 @@ def test_the_typed_arm_registers_its_ontology_before_each_namespace_s_first_writ
 def test_a_refused_ontology_registration_is_retried_then_skips_its_note_not_the_run(
     loom: _FakeLoom,
 ) -> None:
-    loom.refuse["namespace.register_ontology"] = lre.ONTOLOGY_ATTEMPTS - 1
+    loom.refuse["namespace.register_ontology"] = lre.RETRY_ATTEMPTS - 1
     result = lre.run_arm("loom-typed", [GOLD], _loom_args())
     assert result["coverage"] == 1.0 and result["skipped"] == []
     sent = [op for op, _ in loom.calls].count("namespace.register_ontology")
-    assert sent == len(lre.ONTOLOGY) + lre.ONTOLOGY_ATTEMPTS - 1
+    assert sent == len(lre.ONTOLOGY) + lre.RETRY_ATTEMPTS - 1
     # Refused past its budget, the registration skips the note, and the arm goes on.
     loom.calls.clear()
-    loom.refuse["namespace.register_ontology"] = lre.ONTOLOGY_ATTEMPTS
+    loom.refuse["namespace.register_ontology"] = lre.RETRY_ATTEMPTS
     second = lre.Note("m", "plain", OWNED.text, OWNED.entities, OWNED.relations)
     result = lre.run_arm("loom-typed", [GOLD, second], _loom_args(loom_run="again"))
     assert result["coverage"] == 0.5 and [s.split(":")[0] for s in result["skipped"]] == ["n"]
@@ -1509,7 +1593,9 @@ def test_the_typed_summary_reports_baselines_treatment_and_a_void_run(
     results[1]["loom_entities"] = {k: dict.fromkeys(v, "") for k, v in stored.items()}
     void = lre.typed_summary(notes, results, resamples=50)
     assert void is not None and void["void"] and void["decision"]["ship"] is None
-    assert "Decision: void" in lre.render_typed(void)
+    assert "a" not in void["decision"], "a void result reads no bound"
+    rendered = lre.render_typed(void)
+    assert "Decision: void" in rendered and "(a)" not in rendered and "Run health" in rendered
     # A rescore recomputes the summary from the entities the file stores.
     rescored, copied = lre.rescore({"arms": results}, notes)
     assert copied == [] and rescored["typed"]["arms"] == void["arms"]
@@ -1584,6 +1670,46 @@ def test_degraded_entity_types_or_skipped_notes_withhold_the_decision(
     summary = lre.typed_summary(notes, results, resamples=50)
     assert summary is not None
     assert summary["decision"]["withheld"] == ["loom-extract repeat 0 skipped 1 of 6 notes"]
+    assert summary["decision"] == {"ship": None, "withheld": summary["decision"]["withheld"]}
+    assert "(a)" not in lre.render_typed(summary), "a withheld decision reads no bound"
+    # A note that failed after its write keeps its call: it is counted once, as skipped.
+    results, notes = _typed_runs(monkeypatch, {first: {"memory.set_from_messages": unread}})
+    results[1]["skipped"] = [f"{first}: ReadTimeout"]
+    summary = lre.typed_summary(notes, results, resamples=50)
+    assert summary is not None
+    typed = summary["health"][1]
+    assert (typed["notes"], typed["skipped"], typed["types_degraded"]) == (6, 1, 0)
+
+
+def test_a_missing_run_withholds_the_decision(monkeypatch: pytest.MonkeyPatch) -> None:
+    results, notes = _typed_runs(monkeypatch)
+    for r in results:
+        r["repeat"] = 0
+    again, _ = _typed_runs(monkeypatch)
+    for r in again:
+        r["repeat"] = 1
+    # The second typed repeat never reached its server.
+    unavailable = {"arm": "loom-typed", "available": False, "reason": "connect refused"}
+    runs = [*results, again[0], unavailable | {"repeat": 1, "coverage": 0.0}]
+    summary = lre.typed_summary(notes, runs, resamples=50)
+    assert summary is not None and not summary["void"]
+    assert summary["decision"] == {
+        "ship": None,
+        "withheld": ["loom-typed repeat 1 did not run: connect refused"],
+    }
+    rendered = lre.render_typed(summary)
+    assert "Decision: unresolved: loom-typed repeat 1 did not run" in rendered
+    assert "(a)" not in rendered and "loom-extract repeat 1: 0 of 6 notes skipped" in rendered
+    # A file written before its last arm ended holds fewer runs of one arm.
+    summary = lre.typed_summary(notes, [*results, again[0]], resamples=50)
+    assert summary is not None
+    assert summary["decision"]["withheld"] == [
+        "the arms ran unequally: loom-extract 2, loom-typed 1"
+    ]
+    # Every typed run missing: the decision is still withheld, not left out.
+    summary = lre.typed_summary(notes, [results[0], unavailable], resamples=50)
+    assert summary is not None and summary["decision"]["ship"] is None
+    assert summary["decision"]["withheld"] == ["loom-typed repeat 0 did not run: connect refused"]
 
 
 def _draft(name: str, kind: str, members: list[str]) -> dict[str, object]:
