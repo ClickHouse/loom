@@ -212,6 +212,8 @@ to rehearse recovery of a deployment.
 Export the namespace into a directory in the repository that should review it. The
 export is read-only. A later export overwrites concept files whose text changed and
 leaves an unchanged file alone, so the pull request diff is the memory that changed.
+It does not remove the file of a key that left the namespace. Delete that file in the
+branch when the review should show the deletion. See [Import](#import).
 
 ```console
 $ loom export-okf --namespace local --out memory-bundle

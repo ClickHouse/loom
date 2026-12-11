@@ -97,8 +97,8 @@ combined either.
 A `.md` file is alternating `# user` and `# assistant` sections (also `# system` and
 `# tool`). A `.json` file is an array of `{role, content}`. A `.jsonl` file is a Claude
 Code or Codex session. `--dry-run` counts turns and names the thread. Without
-`--thread-id` the thread id is `ingest-` plus 16 hex characters of the file path, so
-moving the file starts a new thread.
+`--thread-id` the thread id is `ingest-` plus the first 16 hex characters of a hash
+of the resolved file path, so moving the file starts a new thread.
 
 ```console
 $ loom ingest-transcript --file notes.md --namespace local --dry-run
@@ -156,6 +156,13 @@ Ranking and the excerpt length are in
   and no cap.
 - **The default thread list is 30 days.** Widen `window_days` to see an older export.
   `conversation.get` and `conversation.search` still find those turns.
+- **Conversation retention drops a turn that is already too old.** The default is no
+  limit: [`LOOM_RETENTION_CONVERSATIONS_DAYS`](../reference/configuration.md#retention)
+  is 0, and a namespace `retention_days` of 0 inherits it. When either is positive, a
+  turn whose timestamp is older than that many days is not stored. A zip import uses
+  `conversation.import`, which answers `stored: false`, `reason: "deleted"`, and counts
+  that turn in its skipped number. A `--project` import drops those sessions first and
+  prints how many were past retention.
 - **A repeated import skips turns it already stored.** It does not refresh a turn whose
   text you edited in the file. Delete the thread first
   ([`conversation.delete`](../reference/operations/conversation.md#conversationdelete),
