@@ -2066,7 +2066,7 @@ fixtures.
 Reproduce, on a ClickHouse started for the run, with a server from source with background
 workers off and the fake providers. The fixtures are registered as bench namespaces: a
 server that runs the `namespace_gc` worker erases one left without a write for
-`namespace_gc_idle_hours` (24 by default), and it is then built again. `--build` refuses a
+`LOOM_NAMESPACE_GC_IDLE_HOURS` (24 by default), and it is then built again. `--build` refuses a
 ClickHouse that holds another organization's memory; the large fixtures take `--fixture
 hub-large --fixture relations-large`, and a run adds its fixtures to the file `--out`
 names. The committed file is one machine's run: to hold a change to the bar, run on `main`

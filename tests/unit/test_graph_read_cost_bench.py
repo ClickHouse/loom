@@ -119,8 +119,8 @@ def test_a_tenth_of_the_rows_are_tombstoned_and_a_tenth_revised() -> None:
     # The revision states its row's facts again: both values are linked.
     linked = {(r["memory_id"], r["content_sha256"]) for r in built["loom.entity_edge_rows"]}
     assert len(linked) == SMALL.rows + SMALL.rows // 10
-    # No entity loses every row to one state: each of these two has one tombstoned and
-    # one revised.
+    # No entity the reads name loses every row to one state: each of these two has one
+    # tombstoned and one revised.
     states = [grc.row_shape(i, SMALL.entities) for i in range(SMALL.rows)]
     for entity in (grc.entity(0), grc.entity(7)):
         mine = [s for s in states if s.first == entity]
