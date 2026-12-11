@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from server.code.app.index.ingest_chunks import _chunks_for
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.domain.calibration_probes import (
     Unit,
@@ -459,6 +460,63 @@ def test_without_doc_removes_every_line_of_a_multi_line_doc() -> None:
     assert _positive(unit) == (
         'a.ts · x\ntotal()\n---\nexport function total(): string {\n  return "x";\n}'
     )
+
+
+def _lane_chunks(path: str, source: str, cap: int = 6000):
+    """The chunks the ingest writes for a lane file, and its symbols."""
+    parsed, error = parse_for_ingest(path, source.encode())
+    assert parsed is not None and not error
+    chunks, _, _ = _chunks_for(parsed, path, source.encode(), cap)
+    return parsed, chunks
+
+
+def _lane_unit(path: str, source: str, name: str = "total") -> tuple[Unit, list[int]]:
+    """The unit a probe reads for a lane function: the text its first chunk is embedded
+    from, the doc the symbol carries, and the rows that chunk reports for it."""
+    parsed, chunks = _lane_chunks(path, source)
+    symbol = next(s for s in parsed.symbols if s.name == name and s.kind == "function")
+    chunk = next(c for c in chunks if c.symbol_ids and c.symbol_ids[0] == symbol.id)
+    text = f"{path} · x\n{name}()\n---\n{chunk.content}"
+    return Unit(path, text, symbol.doc_comment, name, tuple(chunk.doc_lines)), chunk.doc_lines
+
+
+_RUBY_DOC = f"  # {_SUM}\n  # The counts come from the page header.\n"
+
+
+def test_a_lane_chunk_reports_the_comment_run_it_attached_as_the_doc_rows() -> None:
+    # A Ruby method's comment run stands indented in the source, so the stored doc cannot
+    # match the chunk's text. The chunk that attached the run says which rows it is.
+    source = f"class Pages\n{_RUBY_DOC}  def total\n    123 + 456\n  end\nend\n"
+    unit, rows = _lane_unit("a.rb", source)
+    assert rows == [1, 2]
+    assert _positive(unit) == "a.rb · x\ntotal()\n---\n  def total\n    123 + 456\n  end"
+
+
+def test_a_lane_chunk_without_a_comment_run_reports_no_doc_rows() -> None:
+    source = "class Pages\n  def total\n    123 + 456\n  end\nend\n"
+    _, rows = _lane_unit("a.rb", source)
+    assert rows == []
+
+
+def test_a_lane_unit_is_refused_when_its_body_repeats_the_doc() -> None:
+    # The rows say which lines are the doc; a string in the body that reads it again is
+    # still not told apart from it, so the unit is not a probe.
+    source = f'class Pages\n{_RUBY_DOC}  def total\n    "{_SUM}"\n  end\nend\n'
+    unit, rows = _lane_unit("a.rb", source)
+    assert rows == [1, 2]
+    assert _positive(unit) is None
+
+
+def test_an_oversized_lane_unit_reports_the_doc_rows_on_its_first_piece_only() -> None:
+    body = "".join(f"    value_{n} = {n} + {n}\n" for n in range(40))
+    source = f"class Pages\n{_RUBY_DOC}  def total\n{body}  end\nend\n"
+    parsed, chunks = _lane_chunks("a.rb", source, cap=300)
+    symbol = next(s for s in parsed.symbols if s.name == "total" and s.kind == "function")
+    pieces = [c for c in chunks if c.symbol_ids and c.symbol_ids[0] == symbol.id]
+    assert len(pieces) > 2
+    assert pieces[0].doc_lines == [1, 2]
+    assert all(piece.doc_lines == [] for piece in pieces[1:])
+    assert pieces[0].content.startswith(_RUBY_DOC)
 
 
 def _unit(path: str, n: int) -> Unit:

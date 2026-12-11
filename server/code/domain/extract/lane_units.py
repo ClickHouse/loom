@@ -31,7 +31,12 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from server.code.domain.extract.chunker import Chunk, _assign_ordinals, _split_oversized
+from server.code.domain.extract.chunker import (
+    Chunk,
+    _assign_ordinals,
+    _doc_rows,
+    _split_oversized,
+)
 from server.code.domain.extract.edges_treesitter import REPO_WIDE_CONFIDENCE, Edge
 from server.code.domain.extract.lang_sql_model import STATEMENT_KIND
 from server.code.domain.extract.treesitter import ParsedFile, Symbol
@@ -194,7 +199,10 @@ def _unit_chunks(
             if len(content) <= max_chars
             else _split_oversized(content, header, start, max_chars, leader=leader)
         )
-        for piece, s_ln, e_ln in pieces:
+        # the comment run this chunk attached above the unit is the unit's doc: the record
+        # a calibration probe reads, so it never has to guess a comment from the text
+        run = (start, top.start_line - 1) if top.doc_comment.strip() else (0, 0)
+        for index, (piece, s_ln, e_ln) in enumerate(pieces):
             chunks.append(
                 Chunk(
                     path=pf.path,
@@ -204,6 +212,7 @@ def _unit_chunks(
                     end_line=e_ln,
                     content=piece,
                     symbol_ids=ids,
+                    doc_lines=_doc_rows("", s_ln, e_ln, span=run, continuation=index > 0),
                 )
             )
     return chunks
