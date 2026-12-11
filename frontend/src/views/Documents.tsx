@@ -439,7 +439,7 @@ export function Documents() {
     return () => clearTimeout(t);
   }, [rangeKey]);
   const [readFrom, readTo] = readRange.split("/");
-  const rangeRead = readRange !== "/";
+  const readIsRanged = readRange !== "/";
   const rangeSent = {
     ...(readFrom ? { since: dayBound(readFrom) } : {}),
     ...(readTo ? { until: dayBound(readTo, true) } : {}),
@@ -577,8 +577,9 @@ export function Documents() {
   const [loadErrorFor, setLoadErrorFor] = useState("");
   // A Load more in flight: a new read stops it.
   const moreRead = useRef<AbortController | null>(null);
-  // The place (`place`) whose list returned a document on this visit: a later filtered, failed
-  // or rescoped read there keeps the passages (an unfiltered empty one is an empty library).
+  // The place (`place`) whose list returned a document on this visit, or was read inside a
+  // date range: a later filtered, failed or rescoped read there keeps the passages (an
+  // unfiltered empty one is an empty library).
   const [listedScope, setListedScope] = useState("");
   const listedFor = useRef("");
   const load = (signal: AbortSignal, live: () => boolean) => {
@@ -636,7 +637,7 @@ export function Documents() {
           }
           // One that names a bound of the range lists documents of any date: the range is
           // dropped, which these rows match.
-          if (rangeRead && r.rangeIgnored) dropIgnoredRange();
+          if (readIsRanged && r.rangeIgnored) dropIgnoredRange();
           setLoadError(null);
           setRows(r.rows);
           setRowsScope(scope);
@@ -647,7 +648,7 @@ export function Documents() {
           // narrows a later read. An unfiltered read that returned none: it holds none. A
           // range comes with the address, so the first read of a place can be inside one:
           // one that returned none says nothing of the library, and its passages are offered.
-          if (r.rows?.length || rangeRead) setListedScope(at);
+          if (r.rows?.length || readIsRanged) setListedScope(at);
           else if (!tags.length) setListedScope("");
           // A collection that answers again earns a fresh re-read if it is refused later.
           reReadFor.current = "";
@@ -760,7 +761,7 @@ export function Documents() {
       if (scopeRef.current !== scope) return;
       // A server a release behind read this page without the range: its documents are of
       // any date, so none is added and the list starts again without the range.
-      if (rangeRead && r.rangeIgnored) {
+      if (readIsRanged && r.rangeIgnored) {
         dropIgnoredRange();
         return;
       }
@@ -1160,9 +1161,9 @@ export function Documents() {
     [listNav],
   );
   const passagesBox = useRef<HTMLDivElement | null>(null);
-  // Finding a passage: once the place's list has returned a document on this visit, and
-  // through a later filtered or failed read (it searches the whole namespace). A new place
-  // folds it.
+  // Finding a passage: once the place's list has returned a document or been read inside a
+  // date range on this visit, and through a later filtered or failed read (it searches the
+  // whole namespace). A new place folds it.
   const canFindPassages = !emptyLibrary && listedScope === place;
   // Taken away (a new place, or the library emptied), the panel comes back folded.
   useEffect(() => {
