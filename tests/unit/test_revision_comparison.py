@@ -552,6 +552,9 @@ def test_the_cost_counts_sum_to_the_sides_runs() -> None:
         MEMORY, ((1,), (2,)), rows, (0, 0), costs=[RunsCost(1, 9, 41, 1.2500004)]
     )
     assert _cost(partial.baseline) == (1.25, 41, 9, 3)
+    # More runs of known cost than the side counts: a run entered between the reads.
+    entered = rc.comparison(MEMORY, ((1,), (2,)), rows, (0, 0), costs=[RunsCost(2, 5, 9, 1)])
+    assert _cost(entered.compared) == (None, 0, 0, 4)
 
 
 # ------------------------------------------------------------------ the suites
@@ -1120,17 +1123,22 @@ def test_a_role_that_could_not_be_verified_reads_no_set_and_marks_the_request() 
     """`sets_for_contents`. Fails when an administrator whose role could not be verified
     is answered without the result sets and the request is left looking like a caller's
     refusal: the answer has the form a lower role gets."""
-    from server.auth import authz
+    from server.auth import authz, fail_closed
+    from server.core import request_work
     from server.knowledge.app import suite_results as sr
 
     reads = AsyncMock(return_value=[_group("metrics", 4, H1)])
+
+    async def unverified() -> bool:
+        request_work.begin()
+        assert await sr.sets_for_contents("o", "n", KEY, {H1}) is None
+        return fail_closed.answered_unverified()
+
     with (
         patch.object(authz, "row_reach", AsyncMock(return_value=None)),
-        patch.object(authz, "note_answered_unverified") as noted,
         patch.object(sr.repo, "newest_counts", reads),
     ):
-        assert asyncio.run(sr.sets_for_contents("o", "n", KEY, {H1})) is None
-    noted.assert_called_once_with()
+        assert asyncio.run(unverified()) is True
     reads.assert_not_awaited()
 
 

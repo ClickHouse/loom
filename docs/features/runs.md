@@ -794,9 +794,11 @@ A run of the same session that was served neither revision is not seen by the
 comparison, so a known cost can include turns such a run made inside the window.
 
 The cost is read by a statement of its own, after the one that counts a side's runs. A
-run whose receipt is recorded between the two can add its turns and cost to a side that
-does not count it yet; `runs_with_cost` never exceeds `runs`, and the next call counts
-the run.
+run whose receipt is recorded between the two is in the cost read and not yet in `runs`.
+When the cost read then holds more runs than the side counts, the side's cost is unknown
+on that call. Otherwise the run's turns and cost are in the side's figures, and it is
+counted under `runs_with_cost` in place of a run whose cost is unknown. The next call
+counts the run.
 
 **What it leaves out.** The figure is agent execution only. `cost_not_included` names
 the work it does not cover (`capture`, `extraction`, `curation`, `embedding`, `indexing`
@@ -820,7 +822,8 @@ listed, and `suites_truncated` says when more exist. An empty list means no set 
 `suites_note` says how sets are matched on every answer that carries `suites`: by the
 content hash the read record stored for the revision, so a set recorded under another
 hash of the same value is not shown, and a revision whose hash the record does not hold
-has no sets.
+has no sets. An administrator whose role could not be verified on a call is answered as
+any other caller.
 
 To any other caller, for a document or a skill, and on an answer that is not found,
 `suites` is null, `suites_note` is empty and no sentence mentions suites: the answer

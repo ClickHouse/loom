@@ -227,12 +227,12 @@ _NO_RUNS = ComparedRuns(
 
 def _cost(runs: int, known: RunsCost | None) -> Cost:
     """A side's cost from its `runs` and the cost read's row for it, None when no run
-    of the side has a known cost."""
-    # The two reads are two statements: a run opened between them is not in `runs`.
-    with_cost = min(known.runs, runs) if known else 0
-    if known is None or not with_cost:
+    of the side has a known cost or the row holds more runs than the side."""
+    # The two reads are two statements: a row of more runs than the side holds a run
+    # that entered between them, so its turns and amount are not the side's.
+    if known is None or not 0 < known.runs <= runs:
         return Cost(None, 0, 0, runs)
-    return Cost(round(known.cost, 6), known.turns, with_cost, runs - with_cost)
+    return Cost(round(known.cost, 6), known.turns, known.runs, runs - known.runs)
 
 
 def _side(
