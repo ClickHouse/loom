@@ -105,7 +105,8 @@ def world(monkeypatch):
     monkeypatch.setattr(settings, "assistant_provider", "fake")
     monkeypatch.setattr(settings, "assistant_model", "")
     monkeypatch.setattr(settings, "assistant_price_model", "")
-    # An answer counts against the org's held share only when it has one.
+    # hold() counts nothing under a held cap of 0; pin one so the give-back checks see a
+    # slot taken.
     monkeypatch.setattr(settings, "tenant_max_concurrent_held", 256)
     monkeypatch.setattr(runtime, "check_authorized", authorized)
     monkeypatch.setattr(runtime, "CachedGate", Gate)
@@ -617,14 +618,14 @@ def test_an_admission_cancelled_after_the_org_slot_frees_it_and_writes_its_row(
         "headers": [(k.lower().encode(), v.encode()) for k, v in HEADERS.items()],
     }
 
-    async def admitted() -> None:
+    async def run_admitted() -> None:
         # As the middleware admits it: a held process slot around the route.
         with admission.admitted(admission.Admission()) as adm:
             adm.take(admission.HELD)
             await routes.chat_completions(Request(scope, receive))
 
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(admitted())
+        asyncio.run(run_admitted())
     assert held == [1] and tenant_slots._HELD.get(ORG, 0) == 0
     (row,) = rows
     assert row["error_code"] == "HTTP_499"
