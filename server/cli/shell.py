@@ -150,24 +150,57 @@ def _filter_not_applied(args: argparse.Namespace, data: dict[str, Any]) -> bool:
 
 
 def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None:
-    """The hits of the addressed namespace, numbered, each with its excerpt."""
+    """The hits of the addressed namespace, numbered, each with its excerpt. Under a
+    definition whose guidance carries a dispute object, one item per other claim: data
+    with its own writer, under a lead that prefers no claim, its body on one line. A
+    claim that is itself a hit is printed once: its excerpt starts with the lead. A
+    disputed definition whose dispute object is incomplete says so: once for the
+    definitions that share a key with it, after the last of them printed, and after the
+    read that lists every claim when no line named it yet."""
+    from server.memory.domain.context_layout import (
+        dispute_item_line,
+        place_dispute_items,
+        unshown_note,
+        unshown_notes,
+    )
+
     if results:
         print(f"  {len(results)} hit(s) for {args.query!r}:")
     else:
         print(f"  (no hits in {_one_line(args.namespace)})")
-    for i, h in enumerate(results, 1):
+    disputes = [
+        (
+            str(h.get("memory_key") or "")
+            if (h.get("namespace") or args.namespace) == args.namespace
+            else "",
+            (h.get("use_guidance") or {}).get("definition_dispute"),
+        )
+        for h in results
+    ]
+    leads, under = place_dispute_items(disputes)
+    read_named = False
+    rows = zip(results, leads, under, unshown_notes(disputes), strict=True)
+    for i, (h, lead, claims, noted) in enumerate(rows, 1):
         src = h.get("source", "fact")
         src_tag = "" if src == "fact" else f"[{src}] "
         key = h.get("memory_key", "")
         excerpt = (h.get("content_excerpt") or "").replace("\n", " ")[:160]
         sim = h.get("similarity", 0.0)
         print(f"  {i:2d}. {src_tag}{key}  (sim={sim:.3f})")
-        print(f"      {excerpt}")
+        lines = [f"{lead + ' ' if lead else ''}{excerpt}"]
+        for claim in claims:
+            lines.append(_one_line(dispute_item_line(claim, body_chars=160, read=not read_named)))
+            read_named = True
+        if noted:
+            lines[-1] += unshown_note(read=not read_named)
+            read_named = True
+        for line in lines:
+            print(f"      {line}")
 
 
 def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:
-    """One hit of the `--json-agent` envelope."""
-    return {
+    """One hit of the `--json-agent` envelope, with its use guidance as served."""
+    hit = {
         "memory_key": h.get("memory_key"),
         "content": h.get("content_excerpt"),
         "similarity": h.get("similarity"),
@@ -175,6 +208,9 @@ def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:
         "temporal_anchor": h.get("temporal_anchor", ""),
         "namespace": h.get("namespace", ""),
     }
+    if h.get("use_guidance") is not None:
+        hit["use_guidance"] = h["use_guidance"]
+    return hit
 
 
 def _one_line(text: object) -> str:

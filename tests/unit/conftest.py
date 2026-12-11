@@ -686,6 +686,18 @@ def _code_registry_read() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _tier_health_unheld() -> Iterator[None]:
+    """A process remembers the tier records it holds and the fleet counts it read; each
+    test starts as a fresh process, so a record one test wrote is not skipped in the
+    next test's store."""
+    from server.code.app.index import tier_health
+
+    tier_health.reset_for_tests()
+    yield
+    tier_health.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
     """A vector copy re-reads its keys' heads after its insert
     (`retire_copies_under_unembedded_heads`); unit fakes answer statements by
@@ -1157,6 +1169,24 @@ def _provider_clients_left_as_found() -> Iterator[None]:
         )
 
 
+@pytest.fixture(autouse=True)
+def _provider_keys_left_empty() -> Iterator[None]:
+    """Start and end every test with no saved provider keys installed.
+
+    Loading a model configuration (`provider_runtime.load_active_configuration`)
+    installs the keys saved with it, and `provider_key` answers from the installed
+    keys before it reads the environment, so keys a test leaves installed are the
+    keys of every later test in the process. The process starts with none, so there
+    is nothing to save and put back. Installed keys are product state, so they are
+    dropped here rather than failing the test that installed them.
+    """
+    from server.core.provider_keys import install_provider_keys
+
+    install_provider_keys({})
+    yield
+    install_provider_keys({})
+
+
 def _is_repo_file(path: str, *, tests: bool) -> bool:
     """Whether `path` is a repository file outside a dot directory such as .venv, and,
     unless `tests`, outside tests/ (whose fakes are the doubles)."""
@@ -1319,6 +1349,19 @@ def _degradation_notes_left_as_found() -> Iterator[None]:
     token = _notes.set(None)
     yield
     _notes.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def _request_work_left_as_found() -> Iterator[None]:
+    """Start every test with no request work bag, and put back what was there: a sync
+    test that binds one (`request_work.begin()`, an assistant answer's row) binds the
+    main thread's, and every later test's `request_work.age_s()` then counts from that
+    bag, so a `context.pack` deadline is spent before its test starts."""
+    from server.core.request_work import _current
+
+    token = _current.set(None)
+    yield
+    _current.reset(token)
 
 
 @pytest.fixture(autouse=True)
@@ -1740,6 +1783,7 @@ def memory_insert_keeper(monkeypatch):
     Business-domain ClickHouse fakes need no Keeper SQL implementation. Tests of
     contention and failure can change this store or replace the fence explicitly.
     """
+    from server.memory.app import working_memory
     from server.memory.store import refusals, write_fence
     from tests.unit.claims_fake import FakeLockTable
 
@@ -1747,6 +1791,8 @@ def memory_insert_keeper(monkeypatch):
     monkeypatch.setattr(write_fence, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(refusals, "_lease_client", lambda ch: keeper)
     monkeypatch.setattr(refusals, "_admission_wait_s", lambda: 0.0)
+    monkeypatch.setattr(working_memory, "_lease_client", lambda ch: keeper)
+    monkeypatch.setattr(working_memory, "_admission_wait_s", lambda: 0.0)
     # Domain tests fail fast on deliberate contention; waiting has explicit coverage.
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
     return keeper

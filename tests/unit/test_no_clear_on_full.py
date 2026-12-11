@@ -1,7 +1,8 @@
 """Request-path caches are bounded `TtlCache`s that drop one entry at a time.
 
-Four walks of server/, extractor/ and source_worker/, each with an allowlist that only
-shrinks: a site not listed fails, and so does a listed one that no longer matches.
+Four walks of server/, extractor/ and source_worker/, each with an allowlist: a cache is
+converted, never listed, and a map that is no cache is listed with why it stays small. A
+site not listed fails, and so does a listed one that no longer matches.
 
 1. Clear-on-full: an `if` or `while` whose test calls `len(E)` and whose body calls
    `E.clear()`. A full cache that empties itself sends every key's next request to its
@@ -110,6 +111,7 @@ UNBOUNDED: dict[str, str] = {
     "server/code/app/index/pass_fetch.py::_FETCHED_THIS_PASS": "in-flight: emptied at each pass's start",
     "server/code/app/index/pass_fetch.py::_PR_HEADS_FETCHED_AT": _PER_MIRROR,
     "server/code/app/index/pass_fetch.py::_UNPINNED": _PER_MIRROR,
+    "server/code/app/index/tier_health.py::_HELD": "per-mirror: a not-due tier of an entry this host indexes, dropped when the entry is forgotten",
     "server/code/app/index/pr_overlay.py::_RUNNING": _IN_FLIGHT,
     "server/code/app/index/registry.py::_DONE": _FOLLOW_UP_KEYED,
     "server/code/app/index/registry.py::_SYNCED": _FOLLOW_UP_KEYED,
@@ -141,6 +143,10 @@ UNBOUNDED: dict[str, str] = {
     "server/core/grant_cache.py::_seen": "per-org: a change count per (org, kind), never dropped",
     "server/core/grant_cache.py::_warned": _CODE_KEYED,
     "server/core/namespace_write_marks.py::_pending": _OWED,
+    "server/core/org_quota.py::_limits": "per-org: an org's own limits, rebuilt from each override snapshot",
+    "server/core/org_quota.py::_measures": "per-org: an org's last count, dropped when a pass counts no live head",
+    "server/core/org_quota.py::_tally": "per-org: an org's admitted heads per unit, dropped when a count covers them",
+    "server/core/org_quota.py::_unusable": _CODE_KEYED,
     "server/core/readiness.py::_CHECKS": _CODE_KEYED,
     "server/core/rmt_carry.py::_TABLES": _CODE_KEYED,
     "server/core/rmt_carry.py::_WARNED": _CODE_KEYED,
@@ -152,7 +158,6 @@ UNBOUNDED: dict[str, str] = {
     "server/core/settings_overrides.py::_assigned": _CODE_KEYED,
     "server/core/settings_overrides.py::_started_with": _CODE_KEYED,
     "server/core/settings_overrides.py::_warned": _CODE_KEYED,
-    "server/core/tenant_slots.py::_IN_FLIGHT": _PER_ORG,
     "server/core/tenant_slots.py::_VECTOR_SCANS": _PER_ORG,
     "server/core/tenant_slots.py::_inflight_overrides": _CODE_KEYED,
     "server/core/tenant_slots.py::_unusable": _CODE_KEYED,
@@ -171,6 +176,7 @@ UNBOUNDED: dict[str, str] = {
     "server/identity/app/namespace_kinds.py::_cache": _PER_ORG,
     "server/identity/app/restricted_access.py::_TASKS": _IN_FLIGHT,
     "server/identity/app/retention_stamp.py::_INFLIGHT": _IN_FLIGHT,
+    "server/identity/workers/org_usage_recount.py::_passed_over": "per-org: an org's recount that timed out, dropped when its retry is due",
     "server/insights/app/analysis.py::_running": _PER_ORG,
     "server/insights/app/incidents.py::_cache": _FOLLOW_UP_KEYED,
     "server/insights/app/mentor.py::_profile_shown": _FOLLOW_UP_KEYED,
@@ -220,6 +226,7 @@ UNBOUNDED: dict[str, str] = {
     "server/observability/metrics_gauges.py::_worker_partial_failures": _CODE_KEYED,
     "server/observability/metrics_gauges.py::_repair_walk_started": _CODE_KEYED,
     "server/observability/provider_health.py::_state": _CODE_KEYED,
+    "server/observability/usage_meter.py::_totals": "per-org: a total per (org, day, meter), dropped after its day once flushed",
     "server/settings/_loaded.py::LOADING": _CODE_KEYED,
     "server/storage/frontend_assets.py::_CACHE": "code-keyed: dashboard bundle paths, bounded by _CACHE_MAX_BYTES",
     "server/storage/retention_state.py::_published_at": _CODE_KEYED,
@@ -243,6 +250,7 @@ HAND_WRITTEN_LRU: dict[str, str] = {
     "server/core/ratelimit.py::buckets": "limiter: per-key state of a rate limiter",
     "server/router/limits.py::self._calls": "limiter: per-key state of a rate limiter",
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
+    "server/core/org_quota.py::_hints": "per-org: the orgs seen at a limit; a dropped one is refused at its commit instead",
     "server/memory/app/code_link_pass.py::self": "a parsed-file map built per link pass",
     "server/code/app/blame.py::_WIDE": _FOLLOW_UP,
     "server/code/app/index/corpus_stats.py::_DF": _FOLLOW_UP,

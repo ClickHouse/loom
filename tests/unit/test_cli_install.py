@@ -175,7 +175,7 @@ def test_claude_code_capture_writes_env_preserving_settings(
     assert d["theme"] == "dark"  # unrelated settings preserved
     # The plugin's hooks follow its `server_url`, so the printed install names the endpoint.
     assert (
-        'claude plugin install loom@loom --config "server_url=https://hosted.example/mcp'
+        'claude plugin install clickhouse-loom@loom --config "server_url=https://hosted.example/mcp'
         '?toolset=coding&schema_profile=plugin"' in capsys.readouterr().out
     )
 

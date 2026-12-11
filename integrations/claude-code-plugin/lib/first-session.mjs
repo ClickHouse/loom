@@ -226,7 +226,7 @@ export function renderFirstSessionNotice(result, serverUrl) {
     case "unavailable":
       return (
         `Loom: no credential, and ${base} does not offer self-signup. Tell the user once: get a token at ` +
-        `${base}/ (Settings → Tokens), then \`claude plugin install loom@loom --config token=…\` or save it to ~/.loom/token.`
+        `${base}/ (Settings → Tokens), then \`claude plugin install clickhouse-loom@loom --config token=…\` or save it to ~/.loom/token.`
       );
     case "rate_limited":
       return `Loom: no credential; ${base} rate-limited sign-up for this address — the next session retries.`;

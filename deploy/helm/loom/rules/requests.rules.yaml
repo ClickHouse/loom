@@ -1,0 +1,75 @@
+# Request faults, over the request ledger's counters. LoomServerFaultRatio's ratio is the
+# server-fault SLO expression docs/operations/monitoring.md states, with the job matcher
+# added (tests/unit/test_alert_rules.py compares the two).
+groups:
+  - name: loom-requests
+    rules:
+      - alert: LoomServerFaultRatio
+        expr: |
+          (
+            (sum(rate(loom_requests_total{job="__JOB__",loom_status_class="server"}[10m])) or vector(0))
+            + (sum(rate(loom_auth_refusals_total{job="__JOB__",
+                  reason="unavailable", loom_surface="op", loom_transport=~"http|mcp"}[10m])) or vector(0))
+            + (sum(rate(loom_process_refusals_total{job="__JOB__",
+                  loom_surface="op", loom_error_code!="PROCESS_STOPPING"}[10m])) or vector(0))
+          )
+          /
+          (
+            (sum(rate(loom_requests_total{job="__JOB__",loom_status_class=~".+"}[10m])) or vector(0))
+            + (sum(rate(loom_auth_refusals_total{job="__JOB__",
+                  reason="unavailable", loom_surface="op", loom_transport=~"http|mcp"}[10m])) or vector(0))
+            + (sum(rate(loom_process_refusals_total{job="__JOB__",
+                  loom_surface="op", loom_error_code!="PROCESS_STOPPING"}[10m])) or vector(0))
+          )
+          > 0.05
+          and
+          (
+            (sum(rate(loom_requests_total{job="__JOB__",loom_status_class="server"}[10m])) or vector(0))
+            + (sum(rate(loom_auth_refusals_total{job="__JOB__",
+                  reason="unavailable", loom_surface="op", loom_transport=~"http|mcp"}[10m])) or vector(0))
+            + (sum(rate(loom_process_refusals_total{job="__JOB__",
+                  loom_surface="op", loom_error_code!="PROCESS_STOPPING"}[10m])) or vector(0))
+          ) * 600 >= 5
+        for: 10m
+        labels:
+          severity: critical
+          job: __JOB__
+        annotations:
+          summary: "More than 5% of requests failed on the server over 10 minutes"
+          description: "At least 5 requests in the last 10 minutes ended in a server fault, a refusal by an unloaded revocation list or a process refusal. GET /v1/health names the failing dependency."
+          runbook_url: __RUNBOOK_URL__#loomserverfaultratio
+      # One pod's own ClickHouse path: its BACKEND_UNAVAILABLE share is high and four
+      # times the other pods' share, which a ClickHouse outage raises on every pod. The
+      # pod is the host of `instance` (host:pid): a pod's web workers share its path, so
+      # they rise together and count as one.
+      - alert: LoomInstanceBackendUnavailable
+        expr: |
+          sum by (pod) (label_replace(rate(loom_request_errors_total{job="__JOB__",loom_error_code="BACKEND_UNAVAILABLE"}[10m]), "pod", "$1", "instance", "(.+):[0-9]+"))
+            / sum by (pod) (label_replace(rate(loom_requests_total{job="__JOB__",loom_status_class=~".+"}[10m]), "pod", "$1", "instance", "(.+):[0-9]+"))
+            > 0.2
+          and
+          sum by (pod) (label_replace(increase(loom_request_errors_total{job="__JOB__",loom_error_code="BACKEND_UNAVAILABLE"}[10m]), "pod", "$1", "instance", "(.+):[0-9]+")) >= 5
+          and
+          sum by (pod) (label_replace(rate(loom_request_errors_total{job="__JOB__",loom_error_code="BACKEND_UNAVAILABLE"}[10m]), "pod", "$1", "instance", "(.+):[0-9]+"))
+            / sum by (pod) (label_replace(rate(loom_requests_total{job="__JOB__",loom_status_class=~".+"}[10m]), "pod", "$1", "instance", "(.+):[0-9]+"))
+            > 4 * (
+              (
+                sum(rate(loom_request_errors_total{job="__JOB__",loom_error_code="BACKEND_UNAVAILABLE"}[10m]))
+                - on () group_right
+                sum by (pod) (label_replace(rate(loom_request_errors_total{job="__JOB__",loom_error_code="BACKEND_UNAVAILABLE"}[10m]), "pod", "$1", "instance", "(.+):[0-9]+"))
+              )
+              /
+              (
+                sum(rate(loom_requests_total{job="__JOB__",loom_status_class=~".+"}[10m]))
+                - on () group_right
+                sum by (pod) (label_replace(rate(loom_requests_total{job="__JOB__",loom_status_class=~".+"}[10m]), "pod", "$1", "instance", "(.+):[0-9]+"))
+              )
+            )
+        for: 10m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $labels.pod }} answers BACKEND_UNAVAILABLE far more often than the other pods"
+          description: "Over 20% of this pod's requests answer 503 BACKEND_UNAVAILABLE, four times the other pods' share: its own path to ClickHouse is broken, not ClickHouse."
+          runbook_url: __RUNBOOK_URL__#loominstancebackendunavailable

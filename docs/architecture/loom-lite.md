@@ -32,8 +32,8 @@ chDB connection with its own session) and runs on a worker thread, so the event 
 never waits on the engine. At most `LOOM_CH_POOL_MAXSIZE` statements (32 when it is 0), plus the
 streaming and heartbeat slots, run at once. The migration runner, the preflight and the
 OTel exporters use the synchronous client directly (`server.core.chdb.sync_client`).
-Lite ships no operator tools, so a migration that changes a table's sort or partition key
-copies the table's rows at boot, which a server never does
+No operator runs the table rebuild tool before a Lite boot, so a migration that changes a
+table's sort or partition key copies the table's rows at boot, which a server never does
 ([migrations](../development/migrations.md#changing-a-sort-key-or-a-partition-key)). The
 copy is one `INSERT ... SELECT` inside the boot migration, so the server serves only once
 it is done. It takes time in proportion to the table, which for `loom.code_chunks` is the
@@ -110,7 +110,8 @@ them once, from it:
   names `LOOM_JWT_SECRET`. The server signs with it and seals the provider keys saved in
   the dashboard with it, so the keys stay with the data they decrypt. The key is written
   and synced under a temporary name, then linked into place, so it is never seen partial
-  and never replaced; one shorter than 32 bytes stops the start, naming the backup.
+  and never replaced; one shorter than 32 bytes stops the start, naming the backup
+  ([backing up Lite](../operations/backup-and-recovery.md#loom-lite)).
 - With a local embedder, it fetches the model before the server starts
   (`python -m server.embedding.local_models fetch`), so the first write does not wait
   on a download. A model already on disk is not fetched again.
@@ -154,18 +155,31 @@ names it as `LOOM_ENV_FILE`, and `loom lite` reads no start-directory `.env`) an
 settings file each win over them, and the model settings saved in the dashboard and the
 live settings changed under Admin → Settings win over all of those.
 
-| Setting                          | Value                        | Why                                                     |
-| -------------------------------- | ---------------------------- | ------------------------------------------------------- |
-| `LOOM_AUTH_REQUIRED`             | `false`                      | one user, no sign-in; the server binds `127.0.0.1`      |
-| `LOOM_SELF_SIGNUP`               | `open`                       | with sign-in on, people sign up in the dashboard        |
-| `LOOM_EMBEDDING_MODEL`           | `local`                      | fastembed on the CPU, no API key                        |
-| `LOOM_LOCAL_EMBEDDING_MODEL_DIR` | `~/.loom/models`             | one copy of a model for every directory                 |
-| `LOOM_BACKGROUND_WORKERS`        | `on`                         | the one process runs the workers                        |
-| `LOOM_SHUTDOWN_READY_DELAY_S`    | `0`                          | no load balancer to drain                               |
-| `LOOM_ASSISTANT_ENABLED`         | `true`                       | Ask AI, free on the machine's own model server          |
-| `LOOM_ASSISTANT_PROVIDER`        | `local`                      | Ollama's address, the `LOOM_LOCAL_LLM_BASE_URL` default |
-| `LOOM_ASSISTANT_MODEL`           | `qwen3:8b`                   | calls tools and cites on a laptop                       |
-| `LOOM_CODE_REPOS_ROOT`           | `<data>/var/code_repos/self` | not wherever `loom lite` was started                    |
+| Setting                                       | Value                        | Why                                                                  |
+| --------------------------------------------- | ---------------------------- | -------------------------------------------------------------------- |
+| `LOOM_AUTH_REQUIRED`                          | `false`                      | one user, no sign-in; the server binds `127.0.0.1`                   |
+| `LOOM_SELF_SIGNUP`                            | `open`                       | with sign-in on, people sign up in the dashboard                     |
+| `LOOM_EMBEDDING_MODEL`                        | `local`                      | fastembed on the CPU, no API key                                     |
+| `LOOM_LOCAL_EMBEDDING_MODEL_DIR`              | `~/.loom/models`             | one copy of a model for every directory                              |
+| `LOOM_BACKGROUND_WORKERS`                     | `on`                         | the one process runs the workers                                     |
+| `LOOM_SHUTDOWN_READY_DELAY_S`                 | `0`                          | no load balancer to drain                                            |
+| `LOOM_ASSISTANT_ENABLED`                      | `true`                       | Ask AI, free on the machine's own model server                       |
+| `LOOM_ASSISTANT_PROVIDER`                     | `local`                      | Ollama's address, the `LOOM_LOCAL_LLM_BASE_URL` default              |
+| `LOOM_ASSISTANT_MODEL`                        | `qwen3:8b`                   | calls tools and cites on a laptop                                    |
+| `LOOM_CODE_REPOS_ROOT`                        | `<data>/var/code_repos/self` | not wherever `loom lite` was started                                 |
+| `LOOM_COPY_RULE_RUNS_BEHIND_INTERVAL_SECONDS` | `900`                        | requests share the one process: a copy rule backlog waits 15 minutes |
+| `LOOM_CODE_SCIP_*_ENABLED`                    | `false`                      | Lite installs no SCIP producer: no compiler tier runs (below)        |
+
+The five compiler-tier switches are `LOOM_CODE_SCIP_DELTA_ENABLED`,
+`LOOM_CODE_SCIP_FULL_ENABLED`, `LOOM_CODE_SCIP_TS_DELTA_ENABLED`,
+`LOOM_CODE_SCIP_PY_DELTA_ENABLED` and `LOOM_CODE_SCIP_GO_DELTA_ENABLED`. A producer
+found on a host short of memory would re-run its whole job every pass (scip-python holds
+about 15 GB). An install upgraded from a release that ran a tier stops running it, and
+its compiler rows go stale as files change: set the tier's switch (for C++ both
+`LOOM_CODE_SCIP_DELTA_ENABLED` and `LOOM_CODE_SCIP_FULL_ENABLED`) to `true` where its
+indexer is installed and the host has the memory. `code.index_status` names the switch
+of each tier the tree calls for that is off, unless `LOOM_CODE_SCIP_APPLY_ENABLED` is on:
+it can feed a tier from SCIP uploaded through `code.scip_ingest`.
 
 The code plane's other working directories (`LOOM_CODE_SCIP_CHECKOUT_DIR`,
 `LOOM_CODE_SCIP_LOCK_DIR`, `LOOM_CODE_SCIP_GO_MODCACHE`) move under `<data>/var/` too
@@ -236,11 +250,11 @@ a large picture is reported not complete, as on an image built without OCR, and
 ## Repositories
 
 A repository is added from the dashboard or with `code.repo.add` as on a server, and
-every repository job (the clone, each fetch, the compiler tiers' builds) runs in the
-repository-job sandbox: bubblewrap on Linux, a Seatbelt profile on macOS, which needs
-nothing installed. What the macOS profile does not give that bubblewrap does (a memory
-limit, a per-job process count, ending a process that left the job's process group, ssh
-remotes) is listed under
+every repository job (the clone, each fetch and, with a compiler tier turned on, its
+build) runs in the repository-job sandbox: bubblewrap on Linux, a Seatbelt profile on
+macOS, which needs nothing installed. What the macOS profile does not give that
+bubblewrap does (a memory limit, a per-job process count, ending a process that left
+the job's process group, ssh remotes) is listed under
 [repository-job sandbox](../operations/code-index-operations.md#repository-job-sandbox).
 A Linux host without bubblewrap refuses the add, as a server does, and still indexes
 the repositories `LOOM_CODE_REPOS_JSON` lists.

@@ -2292,6 +2292,34 @@ export interface ConflictsAllowlistRemoveOutput {
   removed: boolean;
 }
 
+export interface ConflictsResolverAcceptItem {
+  memory_id: string;
+  peer_id: string;
+  memory_sha256: string;
+  peer_sha256: string;
+}
+
+export interface ConflictsBulkAcceptInput {
+  org: string;
+  namespace: string;
+  items: ConflictsResolverAcceptItem[];
+}
+
+export interface ConflictBulkResult {
+  memory_id: string;
+  peer_id: string;
+  status: "resolved" | "stale" | "failed";
+  reason?: string;
+}
+
+export interface ConflictsBulkAcceptOutput {
+  results: ConflictBulkResult[];
+  requested: number;
+  resolved: number;
+  stale: number;
+  failed: number;
+}
+
 export interface ConflictsListInput {
   org: string;
   namespace: string;
@@ -2314,6 +2342,19 @@ export interface ConflictRow {
   conflict_with: string[];
   content_sha256?: string;
   sensitivity?: string;
+  capture_origin?: string;
+}
+
+export interface ConflictBacklog {
+  pending_judgement?: ConflictSourceCounts;
+  resolver_judged?: ConflictSourceCounts;
+  cosine_only?: ConflictSourceCounts;
+}
+
+export interface ConflictSourceCounts {
+  plugin_captured?: number;
+  caller_written?: number;
+  unknown?: number;
 }
 
 export interface ConflictsListOutput {
@@ -2321,6 +2362,7 @@ export interface ConflictsListOutput {
   next_before_version?: number | null;
   total?: number | null;
   proposals?: number | null;
+  backlog?: ConflictBacklog | null;
   keys?: string[] | null;
 }
 
@@ -3096,11 +3138,12 @@ export interface CuratorProposals {
   unavailable?: string;
 }
 
-export interface CuratorFindings {
+export interface CuratorFlagged {
   items?: CuratorFinding[];
   unavailable?: string;
   partial?: CuratorCode | null;
   citing_unavailable?: string;
+  reports?: CuratorReports | null;
 }
 
 export interface CuratorFinding {
@@ -3127,6 +3170,29 @@ export interface TuneApply {
 export interface CuratorCode {
   code: string;
   title: string;
+}
+
+export interface CuratorReports {
+  missing?: number;
+  incorrect?: number;
+  outdated?: number;
+  oldest_at?: string | null;
+  documents?: CuratorReportedDocument[];
+  not_listed?: number;
+  unavailable?: string;
+}
+
+export interface CuratorReportedDocument {
+  source_uri: string;
+  count: number;
+  ref: string;
+}
+
+export interface CuratorFindings {
+  items?: CuratorFinding[];
+  unavailable?: string;
+  partial?: CuratorCode | null;
+  citing_unavailable?: string;
 }
 
 export interface CuratorPrimer {
@@ -3234,7 +3300,7 @@ export interface CuratorStatusOutput {
   last_pass?: CuratorLastPass | null;
   setup?: CuratorSetup[];
   proposals?: CuratorProposals | null;
-  flagged?: CuratorFindings | null;
+  flagged?: CuratorFlagged | null;
   stale?: CuratorFindings | null;
   primer?: CuratorPrimer | null;
   pin?: CuratorFindings | null;
@@ -5870,6 +5936,8 @@ export interface KnowledgeSearchInput {
   search_mode?: "hybrid" | "semantic" | "lexical";
   order?: "relevance" | "recent";
   cursor?: string | null;
+  match?: "any" | "all";
+  contains?: string | null;
   lexical_weight?: number;
   narrow_spans?: boolean;
   collapse_sections?: boolean;
@@ -6098,6 +6166,10 @@ export interface KnowledgeSourceSync {
   copies_delete_at?: string;
   /** How many live copies of an assigned source are withheld now, as a count of documents: present while `copies_withheld_at` has passed and `copies_delete_at` has n */
   copies_withheld?: number | null;
+  /** Seconds between the last two turns of an assigned source that ended without an error; until the first turn of its second pass over the source, the seconds betwe */
+  verified_gap_seconds?: number;
+  /** `withhold` when the source's turns arrive less often than the bound past which its copies are withheld, `delete` when less often than the bound past which they  */
+  outside_bound?: string;
   next_due_at?: string;
   documents_seen?: number;
   changed?: number;
@@ -6258,7 +6330,7 @@ export interface KnowledgeSourceLiveDocument {
 }
 
 export interface KnowledgeSourceLiveOutput {
-  /** `ok` carries the document; any other value is why none was returned: `overloaded` and `timeout` may be retried. */
+  /** `ok` carries the document; any other value is why none was returned: `overloaded` and `timeout` may be retried. `denied` is also the answer to a client that sen */
   status: "ok" | "denied" | "reconnect" | "overloaded" | "timeout" | "unavailable" | "unsupported";
   /** The document when `status` is `ok`. */
   document?: KnowledgeSourceLiveDocument | null;
@@ -6649,7 +6721,7 @@ export interface WorkerAccountChoice {
 }
 
 export interface KnowledgeSourceWorkerAccountsOutput {
-  /** `ok` carries the page; `denied` when the caller cannot read this collection's worker setup; `unavailable` when the deployment provisions no source workers. */
+  /** `ok` carries the page; `denied` when the caller cannot read this collection's worker setup; `unavailable` when the deployment provisions no source workers. `den */
   status: "ok" | "denied" | "unavailable";
   /** Approved, still provisioned profiles, by worker and digest. */
   profiles?: WorkerAccountChoice[];
@@ -6879,7 +6951,7 @@ export interface WorkerProfileChoice {
 }
 
 export interface KnowledgeSourceWorkerProfilesOutput {
-  /** `ok` carries the page; `denied` when the caller cannot set up this collection; `unavailable` when the deployment provisions no source workers. */
+  /** `ok` carries the page; `denied` when the caller cannot set up this collection; `unavailable` when the deployment provisions no source workers. `denied` is also  */
   status: "ok" | "denied" | "unavailable";
   /** Provisioned profiles and approvals of removed ones, by worker and digest. */
   profiles?: WorkerProfileChoice[];
@@ -7836,6 +7908,9 @@ export interface MemoryAutoRetirement {
   judge_confidence?: number | null;
   judge_model?: string;
   judge_prompt_version?: string;
+  applied_policy?: string;
+  winner_capture_origin?: string;
+  retired_capture_origin?: string;
 }
 
 export interface MemoryAutoRetirementsOutput {
@@ -8817,6 +8892,7 @@ export interface MemoryForFileInput {
   token_budget?: number;
   include_conflicted?: boolean;
   extra_namespaces?: string[];
+  include_taken_up?: boolean;
 }
 
 export interface MemoryForFileHit {
@@ -8859,6 +8935,7 @@ export interface MemoryForFileOutput {
   truncated?: boolean;
   printed?: MemoryForFilePrintedRow[];
   stale_dropped?: number;
+  namespaces_skipped?: string[];
 }
 
 export interface MemoryGetInput {
@@ -9751,6 +9828,7 @@ export interface MemoryProposal {
   graded_passes?: number;
   graded_fails?: number;
   last_graded_at?: string;
+  graded_set_aside?: number;
   used_count?: number;
   harm_count?: number;
   ready?: "" | "accept" | "reject";
@@ -10844,6 +10922,7 @@ export interface MentorBriefOutput {
   sessions: number;
   usage?: Record<string, number>;
   planes?: MentorPlane[];
+  conflict_backlog?: Record<string, Record<string, number>>;
   hints?: MentorHint[];
   adoption?: MentorAdoption[];
   usage_evidence?: UsageRung[];
@@ -11076,6 +11155,8 @@ export interface NamespaceGetOutput {
   rerank_endpoint?: string | null;
   classify_endpoint?: string | null;
   default_conflict_policy?: string | null;
+  captured_conflict_policy?: string | null;
+  captured_conflict_confidence?: number | null;
   proposal_policy?: ProposalPolicy | null;
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
   curator_mode?: string | null;
@@ -11402,6 +11483,8 @@ export interface NamespaceRegisterInput {
   classify_prompt_template?: string | null;
   tag_registry?: NamespaceTypeConfig[];
   default_conflict_policy?: "auto_reinforce" | "manual_review" | "newest_wins" | "append_only" | null;
+  captured_conflict_policy?: "manual_review" | "resolver_update";
+  captured_conflict_confidence?: number;
   proposal_policy?: ProposalPolicy | null;
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
   /** `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's */
@@ -11642,6 +11725,7 @@ export interface NamespaceSummaryOutput {
   recent_recalls: number;
   distinct_agents: number;
   last_activity_at: string | null;
+  served_7d?: number | null;
 }
 
 export interface NamespaceTaxonomyInput {
@@ -12742,6 +12826,84 @@ export interface RunBeginOutput {
   status?: "active" | "completed" | "failed" | "cancelled";
   started_at: string;
   next?: string;
+}
+
+export interface RunCompareRevisionsTaskSet {
+  agent?: string[];
+  environment?: string[];
+  model?: string[];
+  consumer?: string[];
+}
+
+export interface RunCompareRevisionsInput {
+  org: string;
+  namespace: string;
+  kind?: "memory" | "document" | "skill";
+  key: string;
+  baseline: string;
+  compared: string;
+  task_set?: RunCompareRevisionsTaskSet;
+  run_namespaces?: string[];
+  since?: string | null;
+  until?: string | null;
+}
+
+export interface RunCompareRevisionsSide {
+  versions: string[];
+  runs: number;
+  grades: Record<string, number>;
+  pass_share?: number | null;
+  pass_share_interval?: RunCompareRevisionsInterval | null;
+  reported?: number | null;
+  retrieved_only?: number | null;
+  reliance_unknown?: number | null;
+  duration_ms_p50?: number | null;
+  duration_ms_p90?: number | null;
+  runs_without_duration?: number;
+  values: RunCompareRevisionsSideValues;
+  runs_examined: number;
+  runs_elsewhere?: number;
+  runs_ambiguous?: number;
+  session_runs?: number;
+}
+
+export interface RunCompareRevisionsInterval {
+  low: number;
+  high: number;
+}
+
+export interface RunCompareRevisionsSideValues {
+  agent: RunCompareRevisionsValues;
+  environment: RunCompareRevisionsValues;
+  model: RunCompareRevisionsValues;
+  consumer: RunCompareRevisionsValues;
+}
+
+export interface RunCompareRevisionsValues {
+  top?: RunCompareRevisionsValue[];
+  other?: number;
+}
+
+export interface RunCompareRevisionsValue {
+  value: string;
+  runs: number;
+}
+
+export interface RunCompareRevisionsOutput {
+  found: boolean;
+  kind: string;
+  key: string;
+  since: string;
+  until: string;
+  baseline?: RunCompareRevisionsSide | null;
+  compared?: RunCompareRevisionsSide | null;
+  missing?: string[];
+  truncated?: boolean;
+  served_both?: number;
+  outside_task_set?: number;
+  differs?: string[];
+  statement: string;
+  note?: string;
 }
 
 export interface RunReflection {
@@ -14708,6 +14870,7 @@ export type OpName =
   | "collection.move"
   | "conflicts.allowlist_list"
   | "conflicts.allowlist_remove"
+  | "conflicts.bulk_accept"
   | "conflicts.list"
   | "conflicts.propose_revision"
   | "conflicts.resolve"
@@ -15031,6 +15194,7 @@ export type OpName =
   | "profile_schema.get"
   | "profile_schema.set"
   | "run.begin"
+  | "run.compare_revisions"
   | "run.complete"
   | "run.get"
   | "run.grade"
@@ -15179,6 +15343,7 @@ export interface OpMap {
   "collection.move": { input: CollectionMoveInput; output: CollectionMoveOutput };
   "conflicts.allowlist_list": { input: ConflictsAllowlistListInput; output: ConflictsAllowlistListOutput };
   "conflicts.allowlist_remove": { input: ConflictsAllowlistRemoveInput; output: ConflictsAllowlistRemoveOutput };
+  "conflicts.bulk_accept": { input: ConflictsBulkAcceptInput; output: ConflictsBulkAcceptOutput };
   "conflicts.list": { input: ConflictsListInput; output: ConflictsListOutput };
   "conflicts.propose_revision": { input: ConflictsProposeRevisionInput; output: ConflictsProposeRevisionOutput };
   "conflicts.resolve": { input: ConflictsResolveInput; output: ConflictsResolveOutput };
@@ -15502,6 +15667,7 @@ export interface OpMap {
   "profile_schema.get": { input: ProfileSchemaInput; output: ProfileSchemaOutput };
   "profile_schema.set": { input: ProfileSchemaSetInput; output: ProfileSchemaOutput };
   "run.begin": { input: RunBeginInput; output: RunBeginOutput };
+  "run.compare_revisions": { input: RunCompareRevisionsInput; output: RunCompareRevisionsOutput };
   "run.complete": { input: RunCompleteInput; output: RunCompleteOutput };
   "run.get": { input: RunGetInput; output: RunGetOutput };
   "run.grade": { input: RunGradeInput; output: RunGradeOutput };
@@ -15650,6 +15816,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "conflicts.bulk_accept", group: "conflicts", method: "bulkAccept", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "conflicts.list", group: "conflicts", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "conflicts.propose_revision", group: "conflicts", method: "proposeRevision", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "conflicts.resolve", group: "conflicts", method: "resolve", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 500, audit: true, readOnly: false },
@@ -15973,6 +16140,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "profile_schema.get", group: "profile_schema", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: true },
   { name: "profile_schema.set", group: "profile_schema", method: "set", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "run.begin", group: "run", method: "begin", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 150, audit: true, readOnly: false },
+  { name: "run.compare_revisions", group: "run", method: "compareRevisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "run.complete", group: "run", method: "complete", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.get", group: "run", method: "get", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.grade", group: "run", method: "grade", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
@@ -16042,16 +16210,16 @@ export const OPS: readonly OpSpec[] = [
   { name: "webhook.list", group: "webhook", method: "list", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "webhook.register", group: "webhook", method: "register", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "webhook.remove", group: "webhook", method: "remove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "working_memory.append", group: "working_memory", method: "append", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false },
-  { name: "working_memory.delete", group: "working_memory", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: false },
+  { name: "working_memory.append", group: "working_memory", method: "append", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false },
+  { name: "working_memory.delete", group: "working_memory", method: "delete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false },
   { name: "working_memory.get", group: "working_memory", method: "get", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "working_memory.render", group: "working_memory", method: "render", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 60, audit: false, readOnly: true },
-  { name: "working_memory.replace", group: "working_memory", method: "replace", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: false },
-  { name: "working_memory.set", group: "working_memory", method: "set", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 40, audit: false, readOnly: false },
+  { name: "working_memory.replace", group: "working_memory", method: "replace", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 160, audit: false, readOnly: false },
+  { name: "working_memory.set", group: "working_memory", method: "set", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 160, audit: false, readOnly: false },
 ] as const;
 
 export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 468;
+export const GENERATED_OP_COUNT = 470;

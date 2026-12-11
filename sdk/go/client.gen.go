@@ -659,6 +659,12 @@ type CollectionMoveInput = wire.CollectionMoveInput
 // CollectionMoveOutput is the response from collection.move.
 type CollectionMoveOutput = wire.CollectionMoveOutput
 
+// ConflictBacklog is a model used by Loom operations.
+type ConflictBacklog = wire.ConflictBacklog
+
+// ConflictBulkResult is a model used by Loom operations.
+type ConflictBulkResult = wire.ConflictBulkResult
+
 // ConflictCandidateMemory is a model used by Loom operations.
 type ConflictCandidateMemory = wire.ConflictCandidateMemory
 
@@ -667,6 +673,9 @@ type ConflictRevisionSuggestion = wire.ConflictRevisionSuggestion
 
 // ConflictRow is a model used by Loom operations.
 type ConflictRow = wire.ConflictRow
+
+// ConflictSourceCounts is a model used by Loom operations.
+type ConflictSourceCounts = wire.ConflictSourceCounts
 
 // ConflictsAllowlistListInput is the request to conflicts.allowlist_list.
 type ConflictsAllowlistListInput = wire.ConflictsAllowlistListInput
@@ -679,6 +688,12 @@ type ConflictsAllowlistRemoveInput = wire.ConflictsAllowlistRemoveInput
 
 // ConflictsAllowlistRemoveOutput is the response from conflicts.allowlist_remove.
 type ConflictsAllowlistRemoveOutput = wire.ConflictsAllowlistRemoveOutput
+
+// ConflictsBulkAcceptInput is the request to conflicts.bulk_accept.
+type ConflictsBulkAcceptInput = wire.ConflictsBulkAcceptInput
+
+// ConflictsBulkAcceptOutput is the response from conflicts.bulk_accept.
+type ConflictsBulkAcceptOutput = wire.ConflictsBulkAcceptOutput
 
 // ConflictsListInput is the request to conflicts.list.
 type ConflictsListInput = wire.ConflictsListInput
@@ -697,6 +712,9 @@ type ConflictsResolveInput = wire.ConflictsResolveInput
 
 // ConflictsResolveOutput is the response from conflicts.resolve.
 type ConflictsResolveOutput = wire.ConflictsResolveOutput
+
+// ConflictsResolverAcceptItem is a model used by Loom operations.
+type ConflictsResolverAcceptItem = wire.ConflictsResolverAcceptItem
 
 // ConnectedAgent is a model used by Loom operations.
 type ConnectedAgent = wire.ConnectedAgent
@@ -1001,6 +1019,9 @@ type CuratorFinding = wire.CuratorFinding
 // CuratorFindings is a model used by Loom operations.
 type CuratorFindings = wire.CuratorFindings
 
+// CuratorFlagged is a model used by Loom operations.
+type CuratorFlagged = wire.CuratorFlagged
+
 // CuratorLastPass is a model used by Loom operations.
 type CuratorLastPass = wire.CuratorLastPass
 
@@ -1030,6 +1051,12 @@ type CuratorProposals = wire.CuratorProposals
 
 // CuratorQuestionCount is a model used by Loom operations.
 type CuratorQuestionCount = wire.CuratorQuestionCount
+
+// CuratorReportedDocument is a model used by Loom operations.
+type CuratorReportedDocument = wire.CuratorReportedDocument
+
+// CuratorReports is a model used by Loom operations.
+type CuratorReports = wire.CuratorReports
 
 // CuratorRequest is a model used by Loom operations.
 type CuratorRequest = wire.CuratorRequest
@@ -3512,6 +3539,30 @@ type RunBeginInput = wire.RunBeginInput
 // RunBeginOutput is the response from run.begin.
 type RunBeginOutput = wire.RunBeginOutput
 
+// RunCompareRevisionsInput is the request to run.compare_revisions.
+type RunCompareRevisionsInput = wire.RunCompareRevisionsInput
+
+// RunCompareRevisionsInterval is a model used by Loom operations.
+type RunCompareRevisionsInterval = wire.RunCompareRevisionsInterval
+
+// RunCompareRevisionsOutput is the response from run.compare_revisions.
+type RunCompareRevisionsOutput = wire.RunCompareRevisionsOutput
+
+// RunCompareRevisionsSide is a model used by Loom operations.
+type RunCompareRevisionsSide = wire.RunCompareRevisionsSide
+
+// RunCompareRevisionsSideValues is a model used by Loom operations.
+type RunCompareRevisionsSideValues = wire.RunCompareRevisionsSideValues
+
+// RunCompareRevisionsTaskSet is a model used by Loom operations.
+type RunCompareRevisionsTaskSet = wire.RunCompareRevisionsTaskSet
+
+// RunCompareRevisionsValue is a model used by Loom operations.
+type RunCompareRevisionsValue = wire.RunCompareRevisionsValue
+
+// RunCompareRevisionsValues is a model used by Loom operations.
+type RunCompareRevisionsValues = wire.RunCompareRevisionsValues
+
 // RunCompleteInput is the request to run.complete.
 type RunCompleteInput = wire.RunCompleteInput
 
@@ -5686,6 +5737,17 @@ func (s ConflictsService) AllowlistRemove(ctx context.Context, in ConflictsAllow
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[ConflictsAllowlistRemoveOutput](s.client, ctx, "conflicts.allowlist_remove", in)
+}
+
+// BulkAccept calls conflicts.bulk_accept.
+func (s ConflictsService) BulkAccept(ctx context.Context, in ConflictsBulkAcceptInput) (*ConflictsBulkAcceptOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[ConflictsBulkAcceptOutput](s.client, ctx, "conflicts.bulk_accept", in)
 }
 
 // List calls conflicts.list.
@@ -9980,6 +10042,17 @@ func (s RunService) Begin(ctx context.Context, goal string, opts ...Option[RunBe
 	return callOperation[RunBeginOutput](s.client, ctx, "run.begin", in)
 }
 
+// CompareRevisions calls run.compare_revisions.
+func (s RunService) CompareRevisions(ctx context.Context, in RunCompareRevisionsInput) (*RunCompareRevisionsOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunCompareRevisionsOutput](s.client, ctx, "run.compare_revisions", in)
+}
+
 // Complete calls run.complete.
 func (s RunService) Complete(ctx context.Context, in RunCompleteInput) (*RunCompleteOutput, error) {
 	if in.Namespace == "" {
@@ -11110,6 +11183,7 @@ var operationPolicies = map[string]operationPolicy{
 	"collection.move":                    {idempotent: true, readOnly: false},
 	"conflicts.allowlist_list":           {idempotent: true, readOnly: true},
 	"conflicts.allowlist_remove":         {idempotent: true, readOnly: false},
+	"conflicts.bulk_accept":              {idempotent: true, readOnly: false},
 	"conflicts.list":                     {idempotent: true, readOnly: true},
 	"conflicts.propose_revision":         {idempotent: true, readOnly: true},
 	"conflicts.resolve":                  {idempotent: true, readOnly: false},
@@ -11433,6 +11507,7 @@ var operationPolicies = map[string]operationPolicy{
 	"profile_schema.get":                 {idempotent: true, readOnly: true},
 	"profile_schema.set":                 {idempotent: true, readOnly: false},
 	"run.begin":                          {idempotent: true, readOnly: false},
+	"run.compare_revisions":              {idempotent: true, readOnly: true},
 	"run.complete":                       {idempotent: false, readOnly: false},
 	"run.get":                            {idempotent: true, readOnly: true},
 	"run.grade":                          {idempotent: true, readOnly: false},

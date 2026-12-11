@@ -331,7 +331,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/memory/store/webhooks.py": {("mark_dead", "INSERT INTO", "{ATTEMPTS}"): 1},
     "server/storage/retention_overrides.py": {
         ("compute_alters", "ALTER TABLE", "{target.table}"): 1,
-        ("current_ttl_matches", "ALTER TABLE", "{table}"): 1,
+        ("installed_ttl", "ALTER TABLE", "{table}"): 1,
         ("apply", "ALTER TABLE", "{target.table}"): 1,
     },
 }

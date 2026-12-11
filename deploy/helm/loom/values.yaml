@@ -15,6 +15,12 @@ fullnameOverride: ""
 
 replicaCount: 3
 
+# The OTel service.name of every Loom pod of the release (LOOM_OTEL_SERVICE_NAME, set
+# here only); "" = <fullname>.<release namespace>. Prometheus's OTLP receiver exports the
+# pods under the job loom/<this name>, and the alert rules select that job, so each
+# release's rules read only its own series.
+otelServiceName: ""
+
 # Public URL clients reach Loom on (LOOM_PUBLIC_BASE_URL). Required: a pod that
 # listens on every interface refuses to start without it.
 publicBaseUrl: ""
@@ -184,7 +190,9 @@ resources:
 probes:
   startup:
     # A first boot can run the migrations, or wait on another pod's
-    # migration lease, and clone the git mirrors: up to 15 minutes.
+    # migration lease, and clone the git mirrors: up to 15 minutes. The
+    # readings alert rules wait out the same budget after a release first
+    # exports before a missing reading fires.
     periodSeconds: 10
     failureThreshold: 90
   readiness:
@@ -203,15 +211,48 @@ podDisruptionBudget:
   enabled: true
   maxUnavailable: 1
 
-# Alert rules for the Prometheus Operator (a PrometheusRule), for a deployment that
-# exports Loom's metrics over OTLP into Prometheus. Off by default: the chart
-# installs no CRD. The code-tier thresholds are the LOOM_CODE_TIER_FAILING_* settings;
-# the audit verifier alert fires past four hours of lag.
+# Alert rules for the Prometheus Operator (a PrometheusRule `<fullname>-alerts`), for a
+# deployment that exports Loom's metrics over OTLP into Prometheus: the groups of
+# rules/*.rules.yaml, the postgres and delivery ones only with postgres.host. Off by
+# default: the chart installs no CRD. The values below are starting thresholds; each
+# one derived from settings states its formula, so change it with them. The code-tier
+# values set fleet floors, and when one entry counts as failing is the
+# LOOM_CODE_TIER_FAILING_* settings. Runbooks: docs/operations/alerts.md.
 alerts:
   prometheusRule:
     enabled: false
     # Extra labels the Prometheus instance selects rules by (e.g. release: prometheus).
     labels: {}
+    # The page each rule's runbook_url links into, at the alert's own section.
+    runbookUrl: https://loom.clickhouse.com/docs/operations/alerts
+    # Seconds the oldest memory delivery may wait (LoomDeliveryBehind): twice
+    # LOOM_PG_REQUEST_LEASE_SECONDS plus LOOM_PG_DELIVERY_IDLE_INTERVAL_SECONDS, 2 x 5 + 10.
+    deliveryOldestPendingSeconds: 20
+    # Seconds with no delivery backlog reading from any process (LoomBacklogNotRead):
+    # three LOOM_OTEL_METRICS_EXPORT_INTERVAL_S periods, 3 x 60.
+    backlogNotReadSeconds: 180
+    # Seconds since a retention sweep's last rescan, or its last backlog reading
+    # (LoomSweepRescanStale, LoomSweepReadingsStopped): twice LOOM_PG_SWEEP_RESCAN_SECONDS,
+    # 2 x 600.
+    sweepRescanAlertSeconds: 1200
+    # The age past which a retention sweep's backlog, held for 15 minutes, fires
+    # LoomSweepBehind: a caught-up sweep reads about one pass and its interval.
+    sweepBehindSeconds: 900
+    # The code-index fleet rules fire only above these floors: at least
+    # codeTierMinEntries entries, and failing entries in at least
+    # min(codeTierFailingMinOrgs, the orgs running the tier) orgs.
+    codeTierMinEntries: 5
+    codeTierFailingMinOrgs: 3
+    # Shares of a tier's entries: failing (operator-side or shared causes), the rise of
+    # those over an hour, those also far behind, and of the measured entries those
+    # behind; entries with no known lag over all the tier's entries.
+    codeTierFailingRatio: 0.05
+    codeTierFailingRiseRatio: 0.02
+    codeTierFailingErrorRatio: 0.02
+    codeTierBehindRatio: 0.05
+    codeTierUnmeasuredRatio: 0.05
+    # Share of the followed code namespaces whose memory links newly trail their head.
+    codeLinksBehindRiseRatio: 0.02
 
 autoscaling:
   # Rate-limit shares resize by themselves as pods come and go.

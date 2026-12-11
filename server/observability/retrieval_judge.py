@@ -398,7 +398,6 @@ async def _judge_one(item: dict[str, Any]) -> None:
         _m.record_judged_relevance(
             relevance=relevance,
             verdict=verdict,
-            namespace=item["namespace"],
             scheme=JUDGE_SCHEME,
         )
     except Exception:  # noqa: BLE001 — the metric is additive to the score

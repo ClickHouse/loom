@@ -177,7 +177,7 @@ that keeps failing is in [Troubleshooting](../operations/troubleshooting.md).
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Worker**          | The registry name. It appears in `workers.status`, in `worker.<name>` query tags and in the `DEGRADED` log line.                                                                                                                                                                       |
 | **What it does**    | The first sentence of the worker module's docstring.                                                                                                                                                                                                                                   |
-| **Switched on by**  | The environment variable of the row's `enabled` field (plus `also_requires`), or "always on".                                                                                                                                                                                          |
+| **Switched on by**  | The environment variable of the row's `enabled` field (plus `also_requires`), or "always on", followed by the one mode the row runs under (`runs_under`), when it has one: outside it the worker is not started.                                                                       |
 | **Default**         | That setting's value as it loads with a real LLM provider and nothing else set (a validator resolves some: the conflict resolver is off with the fake provider). A deployment's `.env` can differ; the stock stack is described in the [quickstart](../getting-started/quickstart.md). |
 | **Cadence setting** | The interval's environment variable, or `fixed` when the registry supplies a constant.                                                                                                                                                                                                 |
 | **Default (s)**     | The default or fixed interval in seconds.                                                                                                                                                                                                                                              |
@@ -192,15 +192,17 @@ sections.
 ## Tests that pin the worker set
 
 - `tests/unit/test_worker_registry_snapshot.py` builds the supervised list under
-  three settings profiles (every switch at its default, every `*_enabled` flag
-  on, and a production profile of switches) and compares every `WorkerSpec`
+  four settings profiles (every switch at its default, every `*_enabled` flag
+  on, and a production profile of switches, each under the ClickHouse authority,
+  and every flag on again on a Postgres cell) and compares every `WorkerSpec`
   field (order, cadence, deadline, idle interval, first-pass hook, the pass
   callable) with `tests/unit/snapshots/worker_registry.json`. Regenerate it only
   for an intended change:
   `LOOM_UPDATE_WORKER_SNAPSHOT=1 python -m pytest tests/unit/test_worker_registry_snapshot.py`.
 - `tests/unit/test_worker_registry_parity.py` switches every `*_enabled` flag
-  on and asserts that `worker_meta()` (what `workers.status` renders) and
-  `enabled_workers()` (what the supervisor runs) name the same set.
+  on under the ClickHouse authority and on a Postgres cell, and asserts that the
+  two sets `enabled_workers()` (what the supervisor runs) builds together name
+  every worker `worker_meta()` (what `workers.status` renders) lists.
 
 [Adding a worker](../development/adding-a-worker.md) covers writing a pass and
 adding its row.
@@ -248,8 +250,8 @@ adding its row.
 | `keeper_sweep` | Delete the KeeperMap keys a process died holding (`server.core.leases.DEAD_KEYS`): leases and claims an hour past their expiry, and graph projection slots a day old. | always on |  | `LOOM_KEEPER_SWEEP_INTERVAL_SECONDS` | 3600.0 |
 | `knowledge_gaps` | Once a day, group each namespace's recent misses into the gaps `knowledge.gaps.list` serves. | `LOOM_KNOWLEDGE_GAPS_ENABLED` | False | `LOOM_KNOWLEDGE_GAPS_INTERVAL_SECONDS` | 86400 |
 | `knowledge_ingest` | Runs ingestion jobs (`server/knowledge/app/ingest_run.py`). | `LOOM_KNOWLEDGE_INGEST_ENABLED` | True | `LOOM_KNOWLEDGE_INGEST_INTERVAL_SECONDS` | 0 |
-| `knowledge_pg_delivery` | Knowledge delivery worker: publishes the knowledge documents a request committed to the Postgres authority but did not publish to ClickHouse (`server.knowledge.app.pg_delivery`). | `LOOM_PG_DELIVERY_ENABLED` | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
-| `knowledge_pg_retention_sweep` | Postgres retention worker for the knowledge plane: deletes erased documents' ids past LOOM_PG_ERASURE_EVIDENCE_HOURS, settled deliveries past the insert bound, and the ingestion jobs no run has saved… | always on |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
+| `knowledge_pg_delivery` | Knowledge delivery worker: publishes the knowledge documents a request committed to the Postgres authority but did not publish to ClickHouse (`server.knowledge.app.pg_delivery`). | `LOOM_PG_DELIVERY_ENABLED` under the Postgres memory authority | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
+| `knowledge_pg_retention_sweep` | Postgres retention worker for the knowledge plane: deletes erased documents' ids past LOOM_PG_ERASURE_EVIDENCE_HOURS, settled deliveries past the insert bound, and the ingestion jobs no run has saved… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `knowledge_source_push` | Renew bounded Drive channel sets; ordinary source polling remains independent. | `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` | False | `LOOM_KNOWLEDGE_SOURCE_PUSH_INTERVAL_SECONDS` | 300 |
 | `knowledge_source_requests` | Starts the sync turn of each document source a sync request waits on (`server.knowledge.app.source_requests`). | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | fixed | 60 |
 | `knowledge_source_retire` | Finish queued source deletions, and queue the copies of an assigned source nobody verified within the copy age bound, even when source syncing or authentication is off. | always on |  | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | 900 |
@@ -264,14 +266,14 @@ adding its row.
 | `namespace_reminder` | The reminder worker: once an hour, one pass over the namespaces that named a reminder inbox (`server.memory.app.reminders`). | always on |  | fixed | 3600 |
 | `oauth_signin_state_sweep` | Sign-in state that changes once, kept in ClickHouse Keeper. | always on |  | `LOOM_OAUTH_SIGNIN_STATE_SWEEP_INTERVAL_SECONDS` | 300 |
 | `observe_extract` | Deferred-extraction worker for the ambient-capture (observe) plane. | `LOOM_OBSERVE_EXTRACT_ENABLED` | False | `LOOM_OBSERVE_EXTRACT_INTERVAL_SECONDS` | 300 |
-| `org_backfill` | org_backfill — registers in the router's org directory the orgs placed on this cell before it, and makes the cell's org registry required (docs/architecture/cells.md, "The org directory"). | always on |  | fixed | 60 |
-| `org_directory_sync` | org_directory_sync — a cell's copy of its orgs' rows in the router's org directory (docs/architecture/cells.md, "The org directory"). | always on |  | fixed | 2 |
-| `org_usage_measure` | org_usage_measure — counts every org's live memories and live knowledge sources into loom.org_usage, with the ClickHouse authority and only while some org limit is set (`server.core.org_quota`… | always on |  | `LOOM_ORG_USAGE_MEASURE_INTERVAL_S` | 300 |
-| `org_usage_recount` | org_usage_recount — counts each org's live memories and live knowledge sources under the Postgres authority and corrects its usage counters (`server.core.usage_counts`… | always on |  | fixed | 60 |
+| `org_backfill` | org_backfill — registers in the router's org directory the orgs placed on this cell before it, and makes the cell's org registry required (docs/architecture/cells.md, "The org directory"). | always on with LOOM_CELL set |  | fixed | 60 |
+| `org_directory_sync` | org_directory_sync — a cell's copy of its orgs' rows in the router's org directory (docs/architecture/cells.md, "The org directory"). | always on with LOOM_CELL set |  | fixed | 2 |
+| `org_usage_measure` | org_usage_measure — counts every org's live memories and live knowledge sources into loom.org_usage, with the ClickHouse authority and only while some org limit is set (`server.core.org_quota`… | always on under the ClickHouse memory authority |  | `LOOM_ORG_USAGE_MEASURE_INTERVAL_S` | 300 |
+| `org_usage_recount` | org_usage_recount — counts each org's live memories and live knowledge sources under the Postgres authority and corrects its usage counters (`server.core.usage_counts`… | always on under the Postgres memory authority |  | fixed | 60 |
 | `orphan_vector_reconcile` | Orphan-vector reconcile worker. | `LOOM_ORPHAN_VECTOR_RECONCILE_ENABLED` | True | `LOOM_ORPHAN_VECTOR_RECONCILE_INTERVAL_SECONDS` | 600 |
-| `pg_delivery` | Postgres delivery worker: publishes committed revisions a request did not. | `LOOM_PG_DELIVERY_ENABLED` | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
-| `pg_payload_clear` | Postgres payload clearing: drops the payload (`row`) of a memory revision once every ClickHouse backup a restore may use holds it. | `LOOM_PG_PAYLOAD_CLEAR_ENABLED` | False | `LOOM_PG_PAYLOAD_CLEAR_INTERVAL_SECONDS` | 60 |
-| `pg_retention_sweep` | Postgres retention worker for the memory plane: deletes idempotency keys past their retention, erased memories' ids past LOOM_PG_ERASURE_EVIDENCE_HOURS, and settled deliveries past the insert bound… | always on |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
+| `pg_delivery` | Postgres delivery worker: publishes committed revisions a request did not. | `LOOM_PG_DELIVERY_ENABLED` under the Postgres memory authority | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
+| `pg_payload_clear` | Postgres payload clearing: drops the payload (`row`) of a memory revision once every ClickHouse backup a restore may use holds it. | `LOOM_PG_PAYLOAD_CLEAR_ENABLED` under the Postgres memory authority | False | `LOOM_PG_PAYLOAD_CLEAR_INTERVAL_SECONDS` | 60 |
+| `pg_retention_sweep` | Postgres retention worker for the memory plane: deletes idempotency keys past their retention, erased memories' ids past LOOM_PG_ERASURE_EVIDENCE_HOURS, and settled deliveries past the insert bound… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `profile_consolidation` | Profile-consolidation worker. | `LOOM_PROFILE_CONSOLIDATION_ENABLED` | False | `LOOM_PROFILE_CONSOLIDATION_INTERVAL_SECONDS` | 21600 |
 | `projection_repair` | Projection repair worker. | `LOOM_PROJECTION_REPAIR_ENABLED` | True | `LOOM_PROJECTION_REPAIR_INTERVAL_SECONDS` | 300 |
 | `query_history` | Opt-in query groups become private drafts; the supervisor persists source rotation. | `LOOM_KNOWLEDGE_QUERY_HISTORY_ENABLED` | False | `LOOM_KNOWLEDGE_QUERY_HISTORY_INTERVAL_SECONDS` | 3600 |
@@ -289,6 +291,7 @@ adding its row.
 | `tracker_links` | Daily issue–PR link recovery: for every issue opened in the last `LOOM_TRACKER_LINKS_ISSUE_DAYS` of each configured tracker namespace, rank the merged trunk PRs of the window after it by BM25F over… | `LOOM_TRACKER_LINKS_ENABLED` | True | `LOOM_TRACKER_LINKS_INTERVAL_SECONDS` | 86400.0 |
 | `tracker_test_daily` | The per-test daily roll-up of the public CI history. | `LOOM_TRACKER_TEST_DAILY_ENABLED` | True | `LOOM_TRACKER_TEST_DAILY_INTERVAL_SECONDS` | 1800 |
 | `usage_fold` | Usage fold-back worker. | `LOOM_USAGE_FOLD_ENABLED` | True | `LOOM_USAGE_FOLD_INTERVAL_SECONDS` | 300 |
+| `usage_reconcile` | Usage reconcile walk: under the Postgres memory authority, raises the counter rows the usage fold passed short of their totals. | `LOOM_USAGE_FOLD_ENABLED` under the Postgres memory authority | True | fixed | 300 |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: workers -->

@@ -113,6 +113,7 @@ OpName = Literal[
     "collection.move",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
+    "conflicts.bulk_accept",
     "conflicts.list",
     "conflicts.propose_revision",
     "conflicts.resolve",
@@ -436,6 +437,7 @@ OpName = Literal[
     "profile_schema.get",
     "profile_schema.set",
     "run.begin",
+    "run.compare_revisions",
     "run.complete",
     "run.get",
     "run.grade",
@@ -584,6 +586,7 @@ OP_NAMES: tuple[str, ...] = (
     "collection.move",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
+    "conflicts.bulk_accept",
     "conflicts.list",
     "conflicts.propose_revision",
     "conflicts.resolve",
@@ -907,6 +910,7 @@ OP_NAMES: tuple[str, ...] = (
     "profile_schema.get",
     "profile_schema.set",
     "run.begin",
+    "run.compare_revisions",
     "run.complete",
     "run.get",
     "run.grade",
@@ -1823,6 +1827,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         80,
+        True,
+        False,
+    ),
+    "conflicts.bulk_accept": OpSpec(
+        "conflicts.bulk_accept",
+        "ConflictsBulkAcceptInput",
+        "ConflictsBulkAcceptBody",
+        "ConflictsBulkAcceptOutput",
+        True,
+        "admin",
+        "experimental",
+        5000,
         True,
         False,
     ),
@@ -5709,6 +5725,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
     ),
+    "run.compare_revisions": OpSpec(
+        "run.compare_revisions",
+        "RunCompareRevisionsInput",
+        "RunCompareRevisionsBody",
+        "RunCompareRevisionsOutput",
+        True,
+        "viewer",
+        "experimental",
+        800,
+        False,
+        True,
+    ),
     "run.complete": OpSpec(
         "run.complete",
         "RunCompleteInput",
@@ -6545,7 +6573,7 @@ OPS: dict[str, OpSpec] = {
         False,
         "writer",
         "experimental",
-        80,
+        160,
         False,
         False,
     ),
@@ -6557,7 +6585,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        40,
+        160,
         False,
         False,
     ),
@@ -6593,7 +6621,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "experimental",
-        80,
+        160,
         False,
         False,
     ),
@@ -6605,7 +6633,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "stable",
-        40,
+        160,
         False,
         False,
     ),
@@ -10061,6 +10089,40 @@ class ConflictsAllowlistRemoveOutput(TypedDict, total=False):
     removed: Required[bool]
 
 
+class ConflictsBulkAcceptInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    items: Required[list["ConflictsResolverAcceptItem"]]
+
+
+class ConflictsResolverAcceptItem(TypedDict, total=False):
+    memory_id: Required[str]
+    peer_id: Required[str]
+    memory_sha256: Required[str]
+    peer_sha256: Required[str]
+
+
+class ConflictsBulkAcceptBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    items: Required[list["ConflictsResolverAcceptItem"]]
+
+
+class ConflictsBulkAcceptOutput(TypedDict, total=False):
+    results: Required[list["ConflictBulkResult"]]
+    requested: Required[int]
+    resolved: Required[int]
+    stale: Required[int]
+    failed: Required[int]
+
+
+class ConflictBulkResult(TypedDict, total=False):
+    memory_id: Required[str]
+    peer_id: Required[str]
+    status: Required[Literal["resolved", "stale", "failed"]]
+    reason: NotRequired[str]
+
+
 class ConflictsListInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -10088,6 +10150,7 @@ class ConflictsListOutput(TypedDict, total=False):
     next_before_version: NotRequired[Optional[int]]
     total: NotRequired[Optional[int]]
     proposals: NotRequired[Optional[int]]
+    backlog: NotRequired[Optional["ConflictBacklog"]]
     keys: NotRequired[Optional[list[str]]]
 
 
@@ -10102,6 +10165,23 @@ class ConflictRow(TypedDict, total=False):
     conflict_with: Required[list[str]]
     content_sha256: NotRequired[str]
     sensitivity: NotRequired[str]
+    capture_origin: NotRequired[str]
+
+
+class ConflictBacklog(TypedDict, total=False):
+    "Conflicted rows split by resolver state and conservative provenance."
+
+    pending_judgement: NotRequired["ConflictSourceCounts"]
+    resolver_judged: NotRequired["ConflictSourceCounts"]
+    cosine_only: NotRequired["ConflictSourceCounts"]
+
+
+class ConflictSourceCounts(TypedDict, total=False):
+    "Conflicted row counts for one resolver state, not pair counts."
+
+    plugin_captured: NotRequired[int]
+    caller_written: NotRequired[int]
+    unknown: NotRequired[int]
 
 
 class ConflictsProposeRevisionInput(TypedDict, total=False):
@@ -11369,7 +11449,7 @@ class CuratorStatusOutput(TypedDict, total=False):
     last_pass: NotRequired[Optional["CuratorLastPass"]]
     setup: NotRequired[list["CuratorSetup"]]
     proposals: NotRequired[Optional["CuratorProposals"]]
-    flagged: NotRequired[Optional["CuratorFindings"]]
+    flagged: NotRequired[Optional["CuratorFlagged"]]
     stale: NotRequired[Optional["CuratorFindings"]]
     primer: NotRequired[Optional["CuratorPrimer"]]
     pin: NotRequired[Optional["CuratorFindings"]]
@@ -11427,13 +11507,14 @@ class CuratorProposals(TypedDict, total=False):
     unavailable: NotRequired[str]
 
 
-class CuratorFindings(TypedDict, total=False):
-    "One section's findings, or why it has none to show."
+class CuratorFlagged(TypedDict, total=False):
+    "The `flagged` section: its findings, and the namespace's open problem reports."
 
     items: NotRequired[list["CuratorFinding"]]
     unavailable: NotRequired[str]
     partial: NotRequired[Optional["CuratorCode"]]
     citing_unavailable: NotRequired[str]
+    reports: NotRequired[Optional["CuratorReports"]]
 
 
 class CuratorFinding(TypedDict, total=False):
@@ -11466,6 +11547,35 @@ class CuratorCode(TypedDict, total=False):
 
     code: Required[str]
     title: Required[str]
+
+
+class CuratorReports(TypedDict, total=False):
+    "The namespace's open problem reports in counts, and the documents they are about."
+
+    missing: NotRequired[int]
+    incorrect: NotRequired[int]
+    outdated: NotRequired[int]
+    oldest_at: NotRequired[Optional[str]]
+    documents: NotRequired[list["CuratorReportedDocument"]]
+    not_listed: NotRequired[int]
+    unavailable: NotRequired[str]
+
+
+class CuratorReportedDocument(TypedDict, total=False):
+    "A document of the namespace with an open `incorrect` or `outdated` report."
+
+    source_uri: Required[str]
+    count: Required[int]
+    ref: Required[str]
+
+
+class CuratorFindings(TypedDict, total=False):
+    "One section's findings, or why it has none to show."
+
+    items: NotRequired[list["CuratorFinding"]]
+    unavailable: NotRequired[str]
+    partial: NotRequired[Optional["CuratorCode"]]
+    citing_unavailable: NotRequired[str]
 
 
 class CuratorPrimer(TypedDict, total=False):
@@ -15179,6 +15289,8 @@ class KnowledgeSearchInput(TypedDict, total=False):
     search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
     order: NotRequired[Literal["relevance", "recent"]]
     cursor: NotRequired[Optional[str]]
+    match: NotRequired[Literal["any", "all"]]
+    contains: NotRequired[Optional[str]]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     collapse_sections: NotRequired[bool]
@@ -15215,6 +15327,8 @@ class KnowledgeSearchBody(TypedDict, total=False):
     search_mode: NotRequired[Literal["hybrid", "semantic", "lexical"]]
     order: NotRequired[Literal["relevance", "recent"]]
     cursor: NotRequired[Optional[str]]
+    match: NotRequired[Literal["any", "all"]]
+    contains: NotRequired[Optional[str]]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     collapse_sections: NotRequired[bool]
@@ -15502,6 +15616,8 @@ class KnowledgeSourceSync(TypedDict, total=False):
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
     copies_withheld: NotRequired[Optional[int]]
+    verified_gap_seconds: NotRequired[int]
+    outside_bound: NotRequired[str]
     next_due_at: NotRequired[str]
     documents_seen: NotRequired[int]
     changed: NotRequired[int]
@@ -17731,6 +17847,9 @@ class MemoryAutoRetirement(TypedDict, total=False):
     judge_confidence: NotRequired[Optional[float]]
     judge_model: NotRequired[str]
     judge_prompt_version: NotRequired[str]
+    applied_policy: NotRequired[str]
+    winner_capture_origin: NotRequired[str]
+    retired_capture_origin: NotRequired[str]
 
 
 class MemoryBacklinksInput(TypedDict, total=False):
@@ -19127,6 +19246,7 @@ class MemoryForFileInput(TypedDict, total=False):
     token_budget: NotRequired[int]
     include_conflicted: NotRequired[bool]
     extra_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
 
 
 class MemoryForFileBody(TypedDict, total=False):
@@ -19138,6 +19258,7 @@ class MemoryForFileBody(TypedDict, total=False):
     token_budget: NotRequired[int]
     include_conflicted: NotRequired[bool]
     extra_namespaces: NotRequired[list[str]]
+    include_taken_up: NotRequired[bool]
 
 
 class MemoryForFileOutput(TypedDict, total=False):
@@ -19149,6 +19270,7 @@ class MemoryForFileOutput(TypedDict, total=False):
     truncated: NotRequired[bool]
     printed: NotRequired[list["MemoryForFilePrintedRow"]]
     stale_dropped: NotRequired[int]
+    namespaces_skipped: NotRequired[list[str]]
 
 
 class MemoryForFileHit(TypedDict, total=False):
@@ -20499,6 +20621,7 @@ class MemoryProposal(TypedDict, total=False):
     graded_passes: NotRequired[int]
     graded_fails: NotRequired[int]
     last_graded_at: NotRequired[str]
+    graded_set_aside: NotRequired[int]
     used_count: NotRequired[int]
     harm_count: NotRequired[int]
     ready: NotRequired[Literal["", "accept", "reject"]]
@@ -22176,6 +22299,7 @@ class MentorBriefOutput(TypedDict, total=False):
     sessions: Required[int]
     usage: NotRequired[dict[str, int]]
     planes: NotRequired[list["MentorPlane"]]
+    conflict_backlog: NotRequired[dict[str, dict[str, int]]]
     hints: NotRequired[list["MentorHint"]]
     adoption: NotRequired[list["MentorAdoption"]]
     usage_evidence: NotRequired[list["UsageRung"]]
@@ -22489,6 +22613,8 @@ class NamespaceGetOutput(TypedDict, total=False):
     rerank_endpoint: NotRequired[Optional[str]]
     classify_endpoint: NotRequired[Optional[str]]
     default_conflict_policy: NotRequired[Optional[str]]
+    captured_conflict_policy: NotRequired[Optional[str]]
+    captured_conflict_confidence: NotRequired[Optional[float]]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[str]]
@@ -22889,6 +23015,8 @@ class NamespaceRegisterInput(TypedDict, total=False):
     default_conflict_policy: NotRequired[
         Optional[Literal["auto_reinforce", "manual_review", "newest_wins", "append_only"]]
     ]
+    captured_conflict_policy: NotRequired[Literal["manual_review", "resolver_update"]]
+    captured_conflict_confidence: NotRequired[float]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
@@ -22966,6 +23094,8 @@ class NamespaceRegisterBody(TypedDict, total=False):
     default_conflict_policy: NotRequired[
         Optional[Literal["auto_reinforce", "manual_review", "newest_wins", "append_only"]]
     ]
+    captured_conflict_policy: NotRequired[Literal["manual_review", "resolver_update"]]
+    captured_conflict_confidence: NotRequired[float]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
@@ -23281,6 +23411,7 @@ class NamespaceSummaryOutput(TypedDict, total=False):
     recent_recalls: Required[int]
     distinct_agents: Required[int]
     last_activity_at: Required[Optional[str]]
+    served_7d: NotRequired[Optional[int]]
 
 
 class NamespaceTypeCount(TypedDict, total=False):
@@ -24853,6 +24984,103 @@ class RunBeginOutput(TypedDict, total=False):
     status: NotRequired[Literal["active", "completed", "failed", "cancelled"]]
     started_at: Required[str]
     next: NotRequired[str]
+
+
+class RunCompareRevisionsInput(TypedDict, total=False):
+    "Two revisions of one memory, document or skill compared by the runs each was"
+
+    org: Required[str]
+    namespace: Required[str]
+    kind: NotRequired[Literal["memory", "document", "skill"]]
+    key: Required[str]
+    baseline: Required[str]
+    compared: Required[str]
+    task_set: NotRequired["RunCompareRevisionsTaskSet"]
+    run_namespaces: NotRequired[list[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+
+
+class RunCompareRevisionsTaskSet(TypedDict, total=False):
+    "The runs a comparison counts, by what their run rows hold. Each field lists up"
+
+    agent: NotRequired[list[str]]
+    environment: NotRequired[list[str]]
+    model: NotRequired[list[str]]
+    consumer: NotRequired[list[str]]
+
+
+class RunCompareRevisionsBody(TypedDict, total=False):
+    "Two revisions of one memory, document or skill compared by the runs each was"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    kind: NotRequired[Literal["memory", "document", "skill"]]
+    key: Required[str]
+    baseline: Required[str]
+    compared: Required[str]
+    task_set: NotRequired["RunCompareRevisionsTaskSet"]
+    run_namespaces: NotRequired[list[str]]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+
+
+class RunCompareRevisionsOutput(TypedDict, total=False):
+    found: Required[bool]
+    kind: Required[str]
+    key: Required[str]
+    since: Required[str]
+    until: Required[str]
+    baseline: NotRequired[Optional["RunCompareRevisionsSide"]]
+    compared: NotRequired[Optional["RunCompareRevisionsSide"]]
+    missing: NotRequired[list[str]]
+    truncated: NotRequired[bool]
+    served_both: NotRequired[int]
+    outside_task_set: NotRequired[int]
+    differs: NotRequired[list[str]]
+    statement: Required[str]
+    note: NotRequired[str]
+
+
+class RunCompareRevisionsSide(TypedDict, total=False):
+    versions: Required[list[str]]
+    runs: Required[int]
+    grades: Required[dict[str, int]]
+    pass_share: NotRequired[Optional[float]]
+    pass_share_interval: NotRequired[Optional["RunCompareRevisionsInterval"]]
+    reported: NotRequired[Optional[int]]
+    retrieved_only: NotRequired[Optional[int]]
+    reliance_unknown: NotRequired[Optional[int]]
+    duration_ms_p50: NotRequired[Optional[int]]
+    duration_ms_p90: NotRequired[Optional[int]]
+    runs_without_duration: NotRequired[int]
+    values: Required["RunCompareRevisionsSideValues"]
+    runs_examined: Required[int]
+    runs_elsewhere: NotRequired[int]
+    runs_ambiguous: NotRequired[int]
+    session_runs: NotRequired[int]
+
+
+class RunCompareRevisionsInterval(TypedDict, total=False):
+    low: Required[float]
+    high: Required[float]
+
+
+class RunCompareRevisionsSideValues(TypedDict, total=False):
+    agent: Required["RunCompareRevisionsValues"]
+    environment: Required["RunCompareRevisionsValues"]
+    model: Required["RunCompareRevisionsValues"]
+    consumer: Required["RunCompareRevisionsValues"]
+
+
+class RunCompareRevisionsValues(TypedDict, total=False):
+    top: NotRequired[list["RunCompareRevisionsValue"]]
+    other: NotRequired[int]
+
+
+class RunCompareRevisionsValue(TypedDict, total=False):
+    value: Required[str]
+    runs: Required[int]
 
 
 class RunCompleteInput(TypedDict, total=False):

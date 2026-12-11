@@ -209,7 +209,7 @@ def _handler_failed(
     failure = server_failure(e) if refused is None else None
     if failure is not None:
         status = failure["status"]
-        failure = handler_failure_detail(classified(failure, status), status, op.idempotent)
+        failure = classified(handler_failure_detail(failure, status, op.idempotent), status)
     if refused is not None:
         refused = flag_response(refused)
         log.info("mcp.refused %s request_id=%s: %s", op.name, request_id, refused.get("code"))

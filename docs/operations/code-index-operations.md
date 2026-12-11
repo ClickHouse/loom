@@ -548,11 +548,15 @@ dashboard keeps the producer it was added with and has no `scip_extra_producers`
 note says that selecting the tiers means removing the repository, which purges its index,
 and adding it again with no producer. Each tier works in its own tree: the named producer
 (C/C++ when the entry names none) in `scip_checkout_dir`, every other one in
-`<scip_checkout_dir>.<producer>`.
+`<scip_checkout_dir>.<producer>`. On Loom Lite a tier that is switched off is noted with
+the variable that turns it on, with or without a watermark, unless `code_scip_apply` runs:
+each upload through `code.scip_ingest` moves the watermark of the tier it names, so a tier
+with no local job may still be fed.
 
-All the workers are enabled by default, and the Docker image carries every indexer:
-scip-python, scip-typescript, scip-go, and for C/C++ clang 22, lld, CMake, ninja and
-scip-clang. Upstream builds scip-clang for x86_64 Linux only, so the arm64 image has
+All the workers are enabled by default (Loom Lite starts with them off: its
+[defaults](../architecture/loom-lite.md#defaults)), and the Docker image carries every
+indexer: scip-python, scip-typescript, scip-go, and for C/C++ clang 22, lld, CMake, ninja
+and scip-clang. Upstream builds scip-clang for x86_64 Linux only, so the arm64 image has
 the rest of the C/C++ toolchain but no scip-clang: point `LOOM_CODE_SCIP_CLANG_PATH` at
 your own build, or the C/C++ tier records `scip-clang missing` as a skip. Each worker
 initializes a missing or empty working tree directory as a Git repository and fetches
@@ -1584,9 +1588,11 @@ has a gold question set; it is never run in CI, whose embedder is fake
   still write the namespace: a live entry lock or `code.refresh` lease on it, or a code
   worker's pass that may have begun before then (an enabled worker with no finished pass
   yet counts), until that pass's deadline; a worker status that cannot be read refuses
-  too. The recovery worker retries the erasure; once it has given up, repeat the request. This is
-  best effort: a statement already sent, or a writer of an older build, can still leave
-  rows, and `verify.residue` then fails the saga so it is repeated.
+  too. On Loom Lite only the code workers its one process runs count, since no other
+  process opens its data directory. The recovery worker retries the erasure; once it has
+  given up, repeat the request. This is best effort: a statement already sent, or a
+  writer of an older build, can still leave rows, and `verify.residue` then fails the
+  saga so it is repeated.
 
 ## When a tier fails
 
@@ -1647,11 +1653,20 @@ The record is read where each reader already looks:
   [restricted](../architecture/security.md#restricted-namespaces); a restricted one reads
   as "a restricted entry", as does one whose classification cannot be read. Any other
   caller reads no entry, since `/v1/health` answers without a token;
-- for push alerting, the `loom.code.tier_failing` and `loom.code.tier_lag_commits`
-  gauges carry each tier the `code_tier_failing` problem reports
-  ([telemetry](../features/observability/telemetry.md)), with an alert in
-  `deploy/dashboards/code_plane.json` and, for Prometheus, the chart's rule
-  ([alert rules](./kubernetes.md#alert-rules)).
+- for push alerting, the `loom.code.tiers_failing` gauge counts the entries the
+  `code_tier_failing` problem reports, by tier, kind, owner and severity, beside
+  `loom.code.tier_entries` ([telemetry](../features/observability/telemetry.md)), with an
+  alert in `deploy/dashboards/code_plane.json` and, for Prometheus, the chart's rules
+  ([alert rules](./kubernetes.md#alert-rules)). They fire on many entries across orgs
+  failing for a cause the operator owns or may own, never on one entry, and never on a
+  kind the tenant owns. The gauges count only the tiers whose worker is enabled, since
+  no other runner keeps a tier's entry count: a tier run from cron with its worker off,
+  or fetch and ingest under `code.refresh` alone, is in the problem, not in the gauges.
+
+On Loom Lite a compiler tier whose record's worker is switched off is left out of all of
+these: no other process opens its data directory, so the tier runs nowhere and its last
+record is not a live failure. Turning the tier back on shows the record until its next
+pass.
 
 The kinds (`_KINDS`) and their fixes (`fix_for`) are in
 [`server/code/domain/index/tier_health.py`](../../server/code/domain/index/tier_health.py).
@@ -1676,9 +1691,10 @@ the output to read.
 | branch force-pushed (watermark no longer an ancestor)                                                               | watermark reset to the new head, logged                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `loom code backfill` to re-derive                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | weekly graph stats fail                                                                                             | last week's ranks keep serving                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | the next weekly pass                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
-The code index's gauges (`loom.code.index_lag_commits`, `loom.code.stale_files`,
-`loom.code.tier_lag_seconds`, `loom.code.embed_backlog`, `loom.code.files_errored`) are
-catalogued in [telemetry](../features/observability/telemetry.md); what to alert on is in
+The code index's fleet gauges (`loom.code.tiers_behind`, `loom.code.tiers_failing`,
+`loom.code.entries_with_stale_files` and their denominators) are catalogued in
+[telemetry](../features/observability/telemetry.md); one entry's lag and errored files
+are in `code.status` and `code.coverage`; what to alert on is in
 [monitoring](./monitoring.md#what-to-alert-on), and the "Loom — Code Plane" dashboard is
 defined in `deploy/dashboards/code_plane.json`.
 

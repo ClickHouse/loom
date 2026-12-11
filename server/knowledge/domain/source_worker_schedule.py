@@ -86,6 +86,9 @@ class TurnState:
     turn_partial: bool = False
     last_full_at: str = ""
     verified_at: str = ""
+    # Whole seconds between the last two turns that ended without an error; 0 until the
+    # first turn of the source's second pass.
+    verified_gap_s: int = 0
     # When the source's copies were last queued for retirement because nobody had
     # verified it within the copy age bound.
     copies_expired_at: str = ""
@@ -115,6 +118,7 @@ def turn_state(detail: dict[str, Any]) -> TurnState:
         turn_partial=detail.get("turn_partial") is True,
         last_full_at=_text(detail.get("last_full_at")),
         verified_at=_text(detail.get("verified_at")),
+        verified_gap_s=_number(detail.get("verified_gap_s")),
         copies_expired_at=_text(detail.get("copies_expired_at")),
         failures=_number(detail.get("failures")),
         not_before=_text(detail.get("not_before")),
@@ -133,6 +137,13 @@ def interval_seconds(
     container asked only for what changed, the full interval for a container listed
     whole each time."""
     return sync_interval if selection == "selected" or changed_since else full_interval
+
+
+def gap_seconds(state: TurnState, *, interval: int) -> int:
+    """Seconds between the source's verified turns: the gap its last two left, and
+    until the first turn of its second pass `interval`, what its schedule gives
+    (`interval_seconds`)."""
+    return state.verified_gap_s if state.verified_gap_s > 0 else interval
 
 
 def needs_person(state: TurnState, version: int) -> bool:
@@ -308,6 +319,19 @@ def ended(
         wait = timedelta(seconds=backoff_seconds(interval, after["failures"]))
         after["not_before"] = (now + wait).replace(microsecond=0).isoformat()
     if not error:
+        # The gap is kept only between two stamps: a first verified turn writes no key,
+        # and a stamp ahead of `now` keeps 0.
+        verified = _time(state.verified_at)
+        if verified is not None:
+            gap = max(0, int((now.replace(microsecond=0) - verified).total_seconds()))
+            # A turn that goes on with a partial listing is the same pass over the
+            # source, due at once: it keeps the gap that pass began with when that is
+            # the longer, and writes none when the pass is the source's first, so the
+            # gap says how far apart the passes are.
+            if not state.turn_partial:
+                after["verified_gap_s"] = gap
+            elif state.verified_gap_s:
+                after["verified_gap_s"] = max(gap, state.verified_gap_s)
         after["verified_at"] = stamp
     if was_full:
         # A full listing that has not completed leaves none recorded, so every later
@@ -335,9 +359,10 @@ def cut_reason_of(state: TurnState) -> str:
 def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime) -> dict[str, Any]:
     """What every reader of the namespace sees of an assigned source's sync: the waiting
     request, the last turn's end, status and reason, which bound cut that turn short,
-    when the source was last verified and when its next turn is due ('' while a person
-    must act), when its copies were last retired for their age, and the turn's counts
-    and the copies it retired as the sync block names them."""
+    when the source was last verified, the seconds between its verified turns
+    (`gap_seconds`) and when its next turn is due ('' while a person must act), when its
+    copies were last retired for their age, and the turn's counts and the copies it
+    retired as the sync block names them."""
     state = turn_state(detail)
     counts = state.counts
     refused = {
@@ -351,6 +376,7 @@ def shown(detail: dict[str, Any], *, version: int, interval: int, now: datetime)
         "reason": state.reason,
         "cut_reason": cut_reason_of(state),
         "verified_at": state.verified_at,
+        "verified_gap_seconds": gap_seconds(state, interval=interval),
         "copies_expired_at": state.copies_expired_at,
         "next_due_at": ""
         if waiting
@@ -388,6 +414,7 @@ __all__ = [
     "ended",
     "expired_within",
     "full",
+    "gap_seconds",
     "interval_seconds",
     "needs_person",
     "outcome",

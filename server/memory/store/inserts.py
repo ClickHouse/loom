@@ -40,6 +40,7 @@ async def insert_memory_versions(
     publish_now: bool = True,
     policy: Mapping[tuple[str, str], int] | None = None,
     expected_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
+    guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     on_send: Callable[[], None] | None = None,
     on_inserted: Callable[[], None] | None = None,
     refuse_values: bool = False,
@@ -63,6 +64,9 @@ async def insert_memory_versions(
     if pg.enabled() and not published:
         from server.memory.store import pg_memory, pg_publish
 
+        if guard_heads:
+            raise RuntimeError("guard heads require insert_versions_over_heads")
+
         admission = pg_memory.Admission(generations=dict(policy)) if policy else None
         try:
             if publish_now:
@@ -82,10 +86,17 @@ async def insert_memory_versions(
     from server.memory.store import refusals
     from server.memory.store.write_fence import checked_write
 
+    checked_heads = dict(expected_heads or {})
+    checked_heads.update(guard_heads or {})
     guard = (
         refusals.publication(ch, rows, committed=True)
         if pg.enabled()
-        else checked_write(rows, expected_heads=expected_heads, ch=ch, refuse_values=refuse_values)
+        else checked_write(
+            rows,
+            expected_heads=checked_heads if expected_heads is not None or guard_heads else None,
+            ch=ch,
+            refuse_values=refuse_values,
+        )
     )
     async with guard:
         if on_send is not None:

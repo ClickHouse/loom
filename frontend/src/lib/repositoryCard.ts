@@ -1,5 +1,5 @@
 import type { CodeRepoSummary } from "../api";
-import { joinState, joinsThroughCreator, type JoinState } from "./joinActions";
+import { creatorJoins, joinState, joinsThroughCreator, type JoinState } from "./joinActions";
 import {
   freshnessOf,
   heldRole,
@@ -156,6 +156,9 @@ export interface RecordNamespace {
   scope: RecordScope;
   /** "Public" or "Private"; the namespace name when two share a scope. */
   label: string;
+  /** Closed to a delegated token where its creator's join admits it (`creatorJoins`), inside
+   *  the token's claim: outside it no grant reaches a tracker namespace (`authz.delegated_role`). */
+  creator: boolean;
 }
 
 /** The Tracker facet: the tracker namespace(s) whose `repos` name the repository. */
@@ -183,18 +186,22 @@ const SCOPE_LABEL: Record<RecordScope, string> = { public: "Public", private: "P
 export function buildRecordFacet(
   entries: ReadonlyArray<{ ns: TrackerSourceNamespace; source: TrackerSource }>,
   delegated = false,
+  claim?: readonly string[],
 ): RecordFacet {
   const byScope = new Map<RecordScope, number>();
   for (const e of entries) byScope.set(scopeOf(e.ns), (byScope.get(scopeOf(e.ns)) ?? 0) + 1);
   const namespaces: RecordNamespace[] = entries
     .map(({ ns, source }) => {
       const scope = scopeOf(ns);
+      const state = namespaceState(ns, delegated);
+      const claimed = !claim || claim.includes("*") || claim.includes(ns.namespace);
       return {
         ns,
         source,
-        state: namespaceState(ns, delegated),
+        state,
         scope,
         label: (byScope.get(scope) ?? 0) > 1 ? ns.namespace : SCOPE_LABEL[scope],
+        creator: state === "closed" && claimed && creatorJoins(ns.join_policy, ns.classification, delegated),
       };
     })
     // Public before private; then by name so the order is stable.
@@ -241,6 +248,8 @@ export function buildCards(
   repos: readonly CodeRepoSummary[],
   sources: readonly TrackerSource[],
   delegated = false,
+  /** whoami's `namespaces`: the token's claim. */
+  claim?: readonly string[],
 ): RepositoryCard[] {
   const codeBy = new Map<string, { repo: string; rows: CodeRepoSummary[] }>();
   for (const r of repos) {
@@ -274,7 +283,7 @@ export function buildCards(
     const repo = c?.repo ?? r?.repo;
     if (repo === undefined) continue;
     const code = c ? buildCodeFacet(c.repo, c.rows, delegated) : null;
-    const record = r ? buildRecordFacet(r.entries, delegated) : null;
+    const record = r ? buildRecordFacet(r.entries, delegated, claim) : null;
     const joinedCount = (code?.joinedCount ?? 0) + (record?.joined.length ?? 0);
     const pendingCount = (code?.pendingCount ?? 0) + (record?.pending.length ?? 0);
     const facets = [code ? code.restricted : null, record ? record.restricted : null].filter(

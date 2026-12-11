@@ -12,6 +12,12 @@ vi.mock("../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api")>()),
   searchKnowledge: vi.fn(),
 }));
+// The panel's read of the place's sources, for its live sources control: none here
+// (LibraryPassages.live.test.tsx holds the control's tests).
+vi.mock("../api/knowledgeSources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
+  listKnowledgeSources: async () => ({ sources: [], enabled: false }),
+}));
 import { type KnowledgeHit, searchKnowledge } from "../api";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";

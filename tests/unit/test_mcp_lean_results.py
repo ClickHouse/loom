@@ -63,7 +63,7 @@ PAYLOAD = {
             {
                 "memory_key": "chunk:c955:0",
                 "memory_type": "episodic",
-                "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_loom_loom__loom_search ...",
+                "content_excerpt": "[user @ 2026-09-18 18:42] [tool_use] tool=mcp__plugin_clickhouse-loom_loom__loom_search ...",
                 "distance": 0.594,
                 "similarity": 0.406,
                 "rank_score": 0.446,

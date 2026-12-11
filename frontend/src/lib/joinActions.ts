@@ -39,6 +39,16 @@ export function joinsThroughCreator(delegated: boolean, classification: string |
   return delegated && classification !== "restricted";
 }
 
+/** Where a delegated token is told its creator joins: its own join would admit nothing. A
+ *  closed rule admits no join at all, so its chip keeps the rule's own hint. */
+export function creatorJoins(
+  joinPolicy: string | undefined,
+  classification: string | undefined,
+  delegated: boolean,
+): boolean {
+  return joinPolicy !== "closed" && joinsThroughCreator(delegated, classification);
+}
+
 export function joinState(input: {
   member: boolean;
   pending: boolean;

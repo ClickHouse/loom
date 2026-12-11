@@ -293,6 +293,35 @@ def test_a_handler_5xx_is_retryable_only_for_an_idempotent_op(
     assert (r.status_code, detail["category"], detail["retryable"]) == (503, category, retryable)
 
 
+def test_a_refusal_that_names_retryable_keeps_it_on_an_op_that_is_not_idempotent(
+    probe: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write refused before it ran (a working-memory block's lease wait) says so."""
+    from server.core.errors import BackendUnavailableError
+    from server.transport import http as http_mod
+
+    async def _refused(_inp: Any) -> Any:
+        error = BackendUnavailableError("the block is busy")
+        error.extra["retryable"] = True
+        raise error
+
+    ops = [
+        dataclasses.replace(o, handler=_refused, idempotent=False)
+        if o.name == "test.refusal_probe"
+        else o
+        for o in http_mod.ALL_OPERATIONS
+    ]
+    monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
+    probe["http"] = TestClient(_app_with(http_mod))
+    r = _http(probe).post(
+        FLAT_PATH,
+        json={"org": "acme", "namespace": "team"},
+        headers={"Authorization": "Bearer alice"},
+    )
+    detail = r.json()["detail"]
+    assert (r.status_code, detail["category"], detail["retryable"]) == (503, "dependency", True)
+
+
 def test_an_overload_before_the_handler_stays_retryable_on_any_op(
     probe: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
@@ -720,3 +749,33 @@ def test_handler_failure_detail_keeps_a_503_retryable_only_on_an_idempotent_op(
         handler_failure_detail({"code": code, "message": "m"}, 503, idempotent), 503
     )
     assert detail["retryable"] is retryable
+
+
+@pytest.mark.parametrize("named", [None, True])
+def test_a_named_5xx_over_mcp_keeps_a_retryable_its_error_set(
+    named: bool | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On an op that is not idempotent a 503 is not retryable, unless the error itself
+    says it was raised before any write."""
+    from server.core.errors import BackendUnavailableError
+    from server.transport import mcp_outcome
+
+    monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: None)
+    error = BackendUnavailableError("the block is busy")
+    if named is not None:
+        error.extra["retryable"] = named
+    out = mcp_outcome._handler_failed(
+        error,
+        9,
+        "loom_working_memory_append",
+        SimpleNamespace(name="working_memory.append", idempotent=False),
+        {},
+        None,
+        None,
+        "rid",
+        "",
+        rl_ns=None,
+        elapsed_ms=1,
+    )
+    data = classify_tool_errors(out)["error"]["data"]
+    assert data["retryable"] is bool(named)

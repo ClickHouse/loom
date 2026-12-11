@@ -229,7 +229,7 @@ async def drain_loop(
     reads zero; returns each pass's figures, the wall seconds, and why the loop ended."""
     from server.workers import pass_context, registry, supervisor
 
-    spec = next(s for s in registry.enabled_workers() if s.name == "pg_delivery")
+    spec = registry.worker_spec("pg_delivery")
     deadline = spec.deadline_seconds()
     passes: list[dict[str, Any]] = []
     start = now()
@@ -449,7 +449,10 @@ def check_process() -> None:
     from server.settings import settings
 
     if settings.storage_authority != "postgres":
-        raise SystemExit("LOOM_STORAGE_AUTHORITY is not postgres: the worker would be idle")
+        raise SystemExit(
+            "LOOM_STORAGE_AUTHORITY is not postgres: "
+            "pg_delivery runs only under the Postgres authority"
+        )
     if not settings.pg_delivery_enabled:
         raise SystemExit("LOOM_PG_DELIVERY_ENABLED is off")
     model = get_embedder().model_name

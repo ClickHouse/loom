@@ -133,7 +133,7 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
 async def _remove_admin(name: str, version: int, subject: str, actor: str) -> dict[str, Any]:
     """Revoke `subject`'s org admin row of org `name`, which only the org's own cell holds,
     and end the tokens carrying org_admin in `name` that were issued to the subject before
-    it. A repeat answers the same."""
+    it, also when the revoke raised. A repeat answers the same."""
     row = await org_claims.directory_row(name)
     if row["version"] != version:
         raise PreconditionFailedError(
@@ -147,22 +147,36 @@ async def _remove_admin(name: str, version: int, subject: str, actor: str) -> di
             f"send the update to that cell{at}",
             reason="cell",
         )
-    revoked_at = await org_admins.revoke(name, subject)
+    try:
+        revoked_at = await org_admins.revoke(name, subject)
+    except Exception:
+        # The revoke may have landed though it raised, so its tokens end anyway; a row still
+        # live gives org_admin back at the next sign-in. The retry revokes it.
+        await _end_org_admin_tokens(name, subject, actor)
+        raise
     if revoked_at is None:
         raise NotFoundError(f"{subject!r} is not an org admin of org {name!r}")
-    # Sign-in writes org_admin into the token, and a password sign-in's token lives a year
-    # and never refreshes. A cutoff on the (org, subject) key ends only the tokens that
-    # carry org_admin in this org: one subject name in another org is another account.
+    await _end_org_admin_tokens(name, subject, actor)
+    return row
+
+
+async def _end_org_admin_tokens(org: str, subject: str, actor: str) -> None:
+    """Write the cutoff that ends the tokens carrying org_admin in `org` that were issued to
+    `subject` so far. Sign-in writes org_admin into the token, and a password sign-in's token
+    lives a year and never refreshes. One subject name in another org is another account.
+
+    Taken from the clock once the revoke returned, when every later read sees it: a token
+    whose role was read before that was issued before it (`login.roles_at_issue`). The
+    stored revocation time is earlier than that on both stores."""
     cutoff, _ = await revocation.record_cutoff(
-        revocation.org_admin_key(name, subject),
-        issued_before=subject_revocation.cutoff(revoked_at),
+        revocation.org_admin_key(org, subject),
+        issued_before=revocation.from_now_on(),
         reason="org admin removed",
         revoked_by=actor,
     )
     await subject_revocation.audit_revocation(
-        cutoff, token_id=subject, kind="org_admin", by=actor, org=name
+        cutoff, token_id=subject, kind="org_admin", by=actor, org=org
     )
-    return row
 
 
 async def handle_list(inp: OrgListInput) -> OrgListOutput:

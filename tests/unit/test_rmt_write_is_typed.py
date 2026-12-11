@@ -100,7 +100,7 @@ def _schema_columns(table: str) -> list[str]:
 def test_memory_persisted_cols_equal_the_schema_and_the_versions_mirror() -> None:
     memory = _schema_columns("loom.memory")
     versions = _schema_columns("loom.memory_versions")
-    assert len(memory) == 62
+    assert len(memory) == 64
     assert set(mr.MEMORY_PERSISTED_COLS) == set(memory), set(mr.MEMORY_PERSISTED_COLS) ^ set(memory)
     assert set(versions) == set(memory), set(versions) ^ set(memory)
     assert len(set(mr.MEMORY_PERSISTED_COLS)) == len(mr.MEMORY_PERSISTED_COLS)
@@ -351,6 +351,8 @@ def _every_column_row() -> mr.MemoryRow:
         entities=["e1"],
         status="conflicted",
         content_sha256="ab" * 32,
+        capture_origin="codex",
+        capture_sha256="ab" * 32,
         recall_count=3,
         last_recalled_at=t,
         value_json='{"x":1}',

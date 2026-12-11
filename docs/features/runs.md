@@ -668,6 +668,96 @@ report that opens no item answers `found: false` with no revision, empty `kind` 
 The named run namespaces are checked before the report is read, so a refusal does not
 depend on the report.
 
+## Comparing two revisions
+
+`run.compare_revisions` puts two revisions of one item side by side: for each, the runs
+that were served it and not the other, by grade, with the pass share and its
+uncertainty, the durations, and the agents, environments, models and consumers of those
+runs. It reads the record and the run rows `run.revision_runs` reads, takes the viewer
+role, writes nothing, and is refused to a narrowed token. It is experimental.
+
+```bash
+loom call run.compare_revisions namespace=team-metrics key=metric/active-users \
+  baseline=<version> compared=<version>
+loom call run.compare_revisions namespace=team-kb kind=document key=handbook/leave.md \
+  baseline=3 compared=4 task_set:='{"model":["m-large"]}'
+```
+
+```python
+answer = await agent.run.compare_revisions(
+    "metric/active-users", baseline, compared, task_set={"model": ["m-large"]}
+)
+print(answer["statement"])
+print(answer["note"])
+```
+
+**Naming a revision.** `baseline` and `compared` each hold one version of a revision, as
+decimal text: copy it from the `versions` of a `run.revision_runs` answer. A memory
+version is larger than a JSON number carries exactly, so a number is refused. A revision
+that `run.revision_runs` marks `comparable: false` has no version and cannot be named.
+
+**The task set.** `task_set` holds up to 20 exact values for each of `agent`,
+`environment`, `model` and `consumer`, as the run rows hold them. An empty list takes
+any value, and an empty string in a list takes the runs that recorded none. The filter
+applies to both sides. `run_namespaces`, `since` and `until` mean what they mean on
+`run.revision_runs`.
+
+**A side.** `baseline` and `compared` each hold the runs that were served that revision,
+were not served the other, have exactly one run row in the namespaces read and are
+inside the task set:
+
+| Field                                               | Meaning                                                                                                                                                                              |
+| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `versions`                                          | The revision's versions, as decimal text.                                                                                                                                            |
+| `runs`                                              | The runs of the side.                                                                                                                                                                |
+| `grades`                                            | Those runs under `pass`, `fail` and `ungraded`, which sum to `runs`. A grade is read when the call is made.                                                                          |
+| `pass_share`                                        | `pass` over `pass` plus `fail`, rounded to 4 places. An ungraded run is counted and takes no share; with no graded run the share is null, never 0.                                   |
+| `pass_share_interval`                               | `low` and `high`: the 95% Wilson interval of the share over the graded runs; null when none is graded.                                                                               |
+| `reported`, `retrieved_only`, `reliance_unknown`    | For a memory, the runs by reliance as `run.revision_runs` counts them; they sum to `runs`. Null for a document and a skill.                                                          |
+| `duration_ms_p50`, `duration_ms_p90`                | The 0.5 and 0.9 quantiles of the durations above 0, each a duration one of the runs holds (the one at position ⌊q × n⌋ of the n in ascending order, from 0). Null when none has one. |
+| `runs_without_duration`                             | The runs that hold no duration; they take no quantile.                                                                                                                               |
+| `values`                                            | For each of `agent`, `environment`, `model` and `consumer`: `top`, up to ten values with the runs of each, the most frequent first, and `other`, the runs with any other value.      |
+| `runs_examined`, `runs_elsewhere`, `runs_ambiguous` | The run labels served this revision and not the other; those with no row in the namespaces read; and those that rows of two namespaces hold, which take no grade.                    |
+| `session_runs`                                      | The MCP sessions that read the revision under the session's own run, which holds no grade.                                                                                           |
+
+Beside the sides the answer holds `served_both`, the run labels that were served both
+revisions; `outside_task_set`, the runs with one readable row that the task set left
+out; `differs`, the fields among `agent`, `environment`, `model` and `consumer` whose
+sets of values are not equal on the two sides (empty unless both hold a run); a
+`statement` that says the same counts in sentences; and a `note`.
+
+**The sums.** On each side `pass`, `fail` and `ungraded` sum to `runs`, and for a memory
+so do the three reliance counts. Over both sides, the `runs_examined` sum to the `runs`,
+plus `outside_task_set`, plus the `runs_elsewhere`, plus the `runs_ambiguous`.
+
+**What the interval is.** The interval is the range a pass share over that few graded
+runs is compatible with: 8 passes in 10 graded runs read 0.4902 to 0.9433. It describes
+one side. It is not a test of the difference between the sides, and two intervals that
+do not overlap do not show that one revision caused the other grades.
+
+**An association, not a cause.** The runs of the two sides differ in more than the
+revision they were served: they ran at other times, on other tasks, and often on other
+models. `differs` and `values` show the differences the run rows record, and the `note`
+says the limit on every answer. The answer has no field that ranks the sides.
+
+**What is in neither side.** A run that was served both revisions is counted under
+`served_both`, whatever its row holds. A run that was served neither is not seen at all.
+A run stored in a namespace the call did not read, erased or never opened is counted
+under `runs_elsewhere`: name its namespace in `run_namespaces` to compare it. An MCP
+session's own run counts under `session_runs`. An execution is counted from the run rows
+alone, so one that a procedure's ledger also records counts once.
+
+**Not found, and refusals.** A version no revision of the record holds answers
+`found: false` with null sides and `missing` naming `baseline`, `compared` or both,
+whether or not the item exists. `truncated` is true when the item has more than 512
+served pairs of version and content in the window: the oldest are not read, so a shorter
+window may hold a version that is missing. Two versions of one content are refused with
+422, and so is a version that two revisions hold: name another version of the revision.
+A named namespace the caller may not read refuses the whole call. The reads run under
+the caller-shaped caps: a record read past one answers 422 and says to send a shorter
+window, and the read of the run rows 422 and says to name fewer run namespaces or send
+a shorter window. A failed read fails the call.
+
 ## What each client records
 
 What a run holds depends on the client that opened it: how the run is opened, which
@@ -878,7 +968,9 @@ runs by `session_id` once its own check has run:
 
 Every memory in a graded run's `memories_used` is counted against the grade. Those
 counts are what `memory.proposals` shows beside each fact on trial (a
-`memory.set(proposed=true)` row). Pass counts mark a proposal ready for independent human review
+`memory.set(proposed=true)` row), for the runs that started at or after the proposal's
+current text was first written; the earlier ones are counted in `graded_set_aside`
+([proposals](memory/writing.md#proposals)). Pass counts mark a proposal ready for independent human review
 (`ready`); the listing's `advice` is `ready` with `accept` withheld while a recorded conflict, a
 harm report, unread usage counters or a `high` value blocks it, with the
 [reasons](memory/writing.md#proposals) beside it. When the namespace owner
@@ -1090,6 +1182,7 @@ for [every address](dashboard.md#a-pages-address-and-its-namespace).
 | `run.list`                                                             | viewer | One page of runs, filtered by `agent`, `session_id`, `status`, `grade`, `q` and `memory_activity` (`with` keeps runs that relied on or wrote a memory, `without` the hollow ones; filters apply before `limit`).                                                                                                                                                                       |
 | [`run.reliance`](../reference/operations/run.md#runreliance)           | viewer | What a run was served, at which revisions, and what its client reported relying on, with one state per item, in the run's namespace and in the `namespaces` the call names ([what a run read](#what-a-run-read)).                                                                                                                                                                      |
 | [`run.revision_runs`](../reference/operations/run.md#runrevision_runs) | viewer | The revisions of one item that were served in a window, with the reads, MCP sessions and readers of each and the runs that read it, by grade and by reliance ([what an item's revisions were served to](#what-an-items-revisions-were-served-to)). Experimental.                                                                                                                       |
+| `run.compare_revisions`                                                | viewer | Two revisions of one item compared by the runs each was served: the runs by grade, the pass share with its 95% Wilson interval, the durations and the values of the run rows ([comparing two revisions](#comparing-two-revisions)). Experimental.                                                                                                                                      |
 | `run.grade`                                                            | writer | Grade a closed run or a session's runs `pass` / `fail`.                                                                                                                                                                                                                                                                                                                                |
 | `run.retract_credit`                                                   | writer | Cancel the `used`, `evidence` and `harm` events of a run's labels, or of the caller's labels in a window (`since`, `until`), with compensating events; `dry_run` reports only. Idempotent.                                                                                                                                                                                             |
 
@@ -1197,6 +1290,9 @@ See [configuration: dedup and expiry](../reference/configuration.md#dedup-and-ex
   at most 50 runs a revision. Its read of the run rows grows with the run rows of the
   namespaces read; past the ceiling of a caller-shaped read it is refused with 422 and
   asks for fewer run namespaces or a shorter window.
+- `run.compare_revisions` compares two revisions a call, over the same window, pairs and
+  `run_namespaces` bounds. A task set takes at most 20 values of at most 256 characters
+  for each field, and a side lists at most ten values of each.
 
 ## Related
 

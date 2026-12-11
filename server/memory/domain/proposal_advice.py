@@ -33,6 +33,7 @@ REASON_TITLES: dict[str, str] = {
     "policy_unmet": "Evidence thresholds not met",
     "untested": "No graded run relied on it",
     "stale": f"Waiting {STALE_AFTER_DAYS} days, never used",
+    "proposal_changed": "Earlier runs set aside",
     "source_unavailable": "Source cannot be read",
     "same_text_pending": "Same text also proposed",
 }
@@ -61,11 +62,16 @@ def advise(
     checks_held: bool = False,
     source_unavailable: bool = False,
     same_text: bool = False,
+    set_aside: int = 0,
 ) -> tuple[Advice, list[Reason]]:
-    """The advice and its reasons for a proposal with these served fields. `usage_read`
-    is false when the usage counters could not be read: their zeros then say nothing, so
-    the row is neither advised `accept` nor called unused. `checks_held` is true when the
-    row's `checks` say the suite is required and the state is not `satisfied`.
+    """The advice and its reasons for a proposal with these served fields. The graded
+    counts are of the runs that started after the row's current text was written, so
+    `untested` says that no graded run relied on this text. `set_aside` is the row's
+    `graded_set_aside`, the graded runs that relied on the key under earlier text; above
+    0 it informs and blocks nothing. `usage_read` is false when the usage counters could
+    not be read: their zeros then say nothing, so the row is neither advised `accept` nor
+    called unused. `checks_held` is true when the row's `checks` say the suite is
+    required and the state is not `satisfied`.
     `source_unavailable` is true when the row's `source.state` is `unavailable`; it
     informs and blocks nothing, so a proposal whose source was removed keeps its advice.
     `same_text` is true when the row's `same_text_total` is above 0; it informs too.
@@ -83,6 +89,7 @@ def advise(
         "policy_unmet": graded and not ready,
         "untested": not graded,
         "stale": waited and usage_read and used_count == 0,
+        "proposal_changed": set_aside > 0,
         "source_unavailable": source_unavailable,
         "same_text_pending": same_text,
     }

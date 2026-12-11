@@ -132,7 +132,7 @@ describe("formatMcpConfig — Codex", () => {
     expect(pluginInstallLines("codex")).toBe(
       "codex plugin marketplace add ClickHouse/loom\ncodex plugin add loom@loom",
     );
-    expect(pluginInstallLines("claude-code")).toContain("claude plugin install loom@loom");
+    expect(pluginInstallLines("claude-code")).toContain("claude plugin install clickhouse-loom@loom");
     expect(pluginInstallLines("cursor")).toBeNull();
   });
 });

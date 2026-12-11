@@ -372,6 +372,91 @@ test("a row where the footer goes adds only the plugin's fixed guidance", () => 
 
 // --- the records a session holds --------------------------------------------
 
+// A row of a namespace the caller took up, and the footer of a block that holds one
+// (server/memory/app/for_file.py): the request names no such namespace.
+const TAKEN_LINE =
+  '- Team rule (namespace "team-pay", by lee, 3 days ago) [constraint]: Payments code never logs card data. ' +
+  "[id: rules/no-card-data]";
+const footerNaming = (where) =>
+  `- A team rule wrong or outdated? memory.delete(namespace=${where}, memory_key=<id>) removes it if you wrote ` +
+  "it or are a maintainer; otherwise write a corrected rule for the file and tell its author.";
+const guidanceNaming = (where) =>
+  `A team rule above that is wrong or outdated: memory.delete(namespace=${where}, memory_key=<its id>) ` +
+  "removes it if you wrote it or are a maintainer; otherwise write a corrected rule for the file and tell its author.";
+const TAKEN_BLOCK = [
+  "Loom: 1 memory anchored to src/pay.py — read before editing:",
+  TAKEN_LINE,
+  footerNaming("<the namespace its line names>"),
+].join("\n");
+
+test("sends the flag: every lookup asks for the rules of the namespaces the caller took up", async () => {
+  const bodies = [];
+  const post = async (_op, body) => {
+    bodies.push(body);
+    return { total: 0, rendered: "" };
+  };
+  const scope = { org: "o", namespace: "me", tags: ["project:x"] };
+  const entry = { indexed: true, primaryNamespace: "code-x", org: "o" };
+  await lookupFileContext({ scope, rel: "src/pay.py", tokenBudget: 300, entry: null, repoIds: [], post });
+  await lookupFileContext({ scope, rel: "src/pay.py", tokenBudget: 300, entry, repoIds: ["abc"], post });
+  assert.deepEqual(
+    bodies.map((b) => b.include_taken_up),
+    [true, true],
+  );
+  // The request names none of them: the server decides which the caller took up.
+  assert.deepEqual(
+    bodies.map((b) => b.extra_namespaces),
+    [undefined, ["code-x"]],
+  );
+});
+
+test("prints the namespace label: a taken-up row is inside the block as the server wrote it", () => {
+  const ctx = noIds(contextPayload(TAKEN_BLOCK, { rel: "src/pay.py" }).hookSpecificOutput.additionalContext);
+  const block = ctx.slice(0, ctx.indexOf("</loom-recalled-data>"));
+  assert.ok(block.includes(`\n${TAKEN_LINE}\n`), "the line, with its namespace and author");
+  assert.ok(block.includes(SHARED_NOTE), "a team row: the note names shared namespaces");
+});
+
+test("an answer from a server that ignores the flag renders as before", async () => {
+  const scope = { org: "o", namespace: "me", tags: ["project:x"] };
+  const line = "- Team rule (by alice, 2 days ago) [constraint]: keep the lock order [id: rules/a/lock]";
+  const rendered = ["Loom: 1 memory anchored to src/a.py — read before editing:", line, FOOTER].join("\n");
+  const answer = { total: 1, rendered, printed: [{ namespace: "code-x", memory_key: "rules/a/lock", line }] };
+  const ask = (res) =>
+    lookupFileContext({ scope, rel: "src/a.py", tokenBudget: 300, entry: null, repoIds: [], post: async () => res });
+  const ignored = await ask({ ...answer, ignored_args: ["include_taken_up"] });
+  assert.deepEqual(ignored, await ask(answer));
+  assert.deepEqual(ignored, { rendered, rows: [{ id: "code-x/rules/a/lock", line, binding: false }] });
+  const opts = { rel: "src/a.py", teamNamespace: "code-x" };
+  const ctx = contextPayload(ignored.rendered, opts).hookSpecificOutput.additionalContext;
+  assert.equal(afterBlock(ctx), `\n${REMOVAL_GUIDANCE}`, "the team namespace by its name");
+});
+
+test("the removal guidance points at the namespace a line names", () => {
+  const after = (footer, opts) =>
+    afterBlock(
+      contextPayload(`${TAKEN_BLOCK.split("\n").slice(0, 2).join("\n")}\n${footer}`, opts).hookSpecificOutput
+        .additionalContext,
+    );
+  const onLine = "<the namespace its line names>";
+  const either = '<the namespace its line names, else "code-x">';
+  // Only taken-up rows, in a checkout with no team namespace: the line's namespace.
+  assert.equal(after(footerNaming(onLine), { rel: "src/pay.py" }), `\n${guidanceNaming(onLine)}`);
+  // Both kinds of team row: the line's namespace, else the checkout's team namespace.
+  assert.equal(
+    after(footerNaming(either), { rel: "src/pay.py", teamNamespace: "code-x" }),
+    `\n${guidanceNaming(either)}`,
+  );
+  // Only taken-up rows, in a checkout that has a team namespace.
+  assert.equal(
+    after(footerNaming(onLine), { rel: "src/pay.py", teamNamespace: "code-x" }),
+    `\n${guidanceNaming(either)}`,
+  );
+  // Rows of the named team namespace alone: its name, as the server's footer has it.
+  assert.equal(after(FOOTER, { rel: "src/pay.py", teamNamespace: "code-x" }), `\n${REMOVAL_GUIDANCE}`);
+  assert.equal(after(FOOTER, { rel: "src/pay.py" }), "", "no namespace to name: no guidance");
+});
+
 test("holdsRecord: a record handed is held for a read, and before an edit within its window", () => {
   const key = seenKey(undefined, recordId("lessons", "order"));
   assert.equal(key, "lessons/order");

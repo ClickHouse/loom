@@ -528,6 +528,13 @@ What its members can then count on:
   member's namespaces the session runs, once the member has taken the namespace up
   ([below](#what-a-session-is-given-from-other-namespaces)). Pinning a row
   (`memory.pin`) is what puts it in front of every member.
+- **A file rule reaches a member before the edit.** A rule for the files it covers is a
+  `memory.set` with `files` and the `constraint` tag: `files=["src/payments/charge.py"]`,
+  `tags=["constraint"]`. A member who took the namespace up is given it by
+  `memory.for_file` with `include_taken_up`, which the coding plugins send before an edit
+  and after a read of a file the rule names. A rule that belongs to one repository also
+  carries that repository's `repo:<id>` tag, so it is not printed for a file of the same
+  path in another repository; a rule with no `repo:` tag holds for the path wherever it is.
 
 Two figures say whether the team uses it, and both need `viewer`. The writers and new
 memories of each week come from [`insights.query`](../reference/operations/insights.md#insightsquery)
@@ -654,6 +661,18 @@ member's own namespace starts with the team's standing rules without asking for 
   results, which stay as they are
   ([filters and scope](memory/search-and-ask.md#filters-and-scope)). A proposal nobody
   accepted is never answered there, whatever the request's `include_proposed`.
+- **What a file lookup adds when asked.** A `memory.for_file` with
+  `include_taken_up: true` also answers the accepted rows of the first three taken-up
+  namespaces whose `files` name the path, at most two of each, after its other rows and
+  on top of `top_k`. Each prints on one line that names its namespace and author,
+  outside the block's `token_budget`
+  ([how the block reads](../concepts/memory.md#tags-entities-and-files)); the namespaces
+  after the third are named in `namespaces_skipped`. Never answered: a proposal nobody
+  accepted, a duplicate or superseded row, a high-sensitivity row, and a row tagged for
+  a repository (`repo:<id>`) the request does not name. A token narrowed to one user or
+  session gets none. A printed row is recorded under its own namespace in the served
+  counters and the read receipts. Take-up is resolved for each request, so the rows of a
+  namespace stop once the caller's grant on it is revoked.
 - **What a pack adds when asked.** A `context.pack` with a `query` and
   `namespace_scope: "taken_up"` prints those hits in a `taken_up_memories` section after
   `memories`, one line each: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
@@ -680,7 +699,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                                                               |
 | [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, open reports, stale verifications, reviews, proposals, then skill drafts), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                            |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
-| `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, distinct agents, last activity.                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, memories served to agents in seven days (`served_7d`), distinct agents, last activity ([below](#memories-served-to-agents)).                                                                                                                                                                                                                                                                                                                       |
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                                                                       |
 | `namespace.audit`                                                                              | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn, more vector rows than the scan ceiling. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
 | `memory.inspect`                                                                               | One user, agent or session: its own rows apart from the rest of the namespace, its calls in a window, and the guide, categories and extraction policy that create its memories ([below](#inspecting-one-user-agent-or-session)).                                                                                                                                                                                                                                                                                   |
@@ -706,6 +725,20 @@ user) the memory and run counts and the observed agents, authors and subjects ar
 user's, documents and members are counted namespace-wide as `knowledge.*` and
 `grants.list` read them, and records (one per key, whoever wrote it last) and integrations
 are not counted.
+
+### Memories served to agents
+
+`namespace.summary`'s `recent_recalls` counts the `memory.search` calls addressed to the
+namespace. A namespace that reaches sessions through context packs is never searched: its
+guide and pinned memories are printed in the pack of each member's own namespace, so it
+shows served memories and no recall. `served_7d` is that figure: one for each memory an
+agent's read returned from the namespace on today and the six days before it (UTC),
+context packs included. A read by the dashboard or the assistant, a lookup by key and an
+evaluation read are not counted, and the figure does not follow `activity_seconds`. It
+names no reader and no memory. A namespace that served nothing answers 0; `null` means
+the read failed or passed its two-second limit, which the answer's `degraded` list names
+as `served_7d: unread`, and the other figures still answer. Each namespace row of the
+dashboard's Flow page shows the same number.
 
 Every `namespace.audit` and `namespace.validate` finding carries the same evidence fields,
 so the CLI, the dashboard and an MCP client read one shape:

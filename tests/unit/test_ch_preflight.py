@@ -807,7 +807,7 @@ def test_every_process_needs_what_the_workers_run() -> None:
     # Boot migrations off changes nothing: the workers and provider rebuilds run.
     with pytest.raises(preflight.PreflightError) as e:
         preflight.check(NoWorkerGrants(), need="server", migrates=False)
-    assert "is missing OPTIMIZE, TRUNCATE on loom.*" in str(e.value)
+    assert "is missing OPTIMIZE, TRUNCATE, SYSTEM REFRESH VIEW on loom.*" in str(e.value)
 
 
 class _NoTelemetryGrants(FakeCH):
@@ -881,32 +881,68 @@ async def test_boot_and_the_doctor_say_whether_this_process_migrates(
     assert seen == [boot_migrate, boot_migrate]
 
 
-def test_a_server_without_refresh_view_boots_with_a_warning() -> None:
-    class NoRefresh(FakeCH):
+class _NoRefresh(FakeCH):
+    """Every grant but SYSTEM REFRESH VIEW, alone or in the server list."""
+
+    def command(self, sql: str, **kwargs: Any) -> Any:
+        if sql.startswith("CHECK GRANT ") and "SYSTEM REFRESH VIEW" in sql:
+            return 0
+        return super().command(sql, **kwargs)
+
+
+def test_a_server_without_refresh_view_does_not_boot() -> None:
+    with pytest.raises(preflight.PreflightError) as e:
+        preflight.check(_NoRefresh(), need="server")
+    assert e.value.needs_admin
+    assert "is missing SYSTEM REFRESH VIEW on loom.*" in str(e.value)
+    assert "GRANT CURRENT GRANTS ON loom.* TO `loom`" in str(e.value)
+    preflight.check(_NoRefresh(), need="read")
+
+
+def test_the_missing_refresh_grant_names_the_physical_database(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.settings import settings
+
+    class NoRefreshOnCell(FakeCH):
         def command(self, sql: str, **kwargs: Any) -> Any:
-            if sql == f"CHECK GRANT {preflight.REFRESH_GRANT} ON loom.*":
+            if sql.startswith("CHECK GRANT ") and "SYSTEM REFRESH VIEW ON cell_7.*" in sql:
                 return 0
             return super().command(sql, **kwargs)
 
-    server = preflight.check(NoRefresh(), need="server")
-    assert server.no_refresh
-    assert "may not SYSTEM REFRESH VIEW on loom.*" in preflight.warnings(server)
-    assert not preflight.check(NoRefresh(), need="read").no_refresh
+    monkeypatch.setattr(settings, "ch_database", "cell_7")
+    with pytest.raises(preflight.PreflightError) as e:
+        preflight.check(NoRefreshOnCell(), need="server")
+    assert "is missing SYSTEM REFRESH VIEW on cell_7.*" in str(e.value)
+    assert "GRANT CURRENT GRANTS ON cell_7.* TO" in str(e.value)
 
 
-def test_ch_setup_says_a_missing_refresh_grant_and_how_to_give_it(
+async def test_boot_and_the_doctor_refuse_a_server_without_refresh_view(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server import boot
+    from server.cli import doctor
+
+    def ready(**kwargs: Any) -> preflight.Server:
+        return preflight.check(_NoRefresh(), need=kwargs["need"], migrates=kwargs["migrates"])
+
+    monkeypatch.setattr(preflight, "require_ready", ready)
+    with pytest.raises(RuntimeError, match="ClickHouse preflight: .*SYSTEM REFRESH VIEW"):
+        await boot.require_clickhouse_ready()
+    name, status, detail = doctor._doctor_preflight_check()
+    assert (name, status) == ("clickhouse_preflight", doctor.FAIL)
+    assert "is missing SYSTEM REFRESH VIEW on loom.*" in detail
+
+
+def test_ch_setup_says_a_missing_refresh_grant_and_prints_the_admin_sql(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    class NoRefresh(FakeCH):
-        def command(self, sql: str, **kwargs: Any) -> Any:
-            if sql == f"CHECK GRANT {preflight.REFRESH_GRANT} ON loom.*":
-                return 0
-            return super().command(sql, **kwargs)
-
     monkeypatch.setattr(ch_setup, "reader_objects", lambda ch, reader: "config")
     monkeypatch.setattr(ch_setup, "reader_status", lambda reader: (True, ""))
-    assert ch_setup._set_up(NoRefresh(), "loom_app", "loom_reader") == 0
-    assert "GRANT SYSTEM REFRESH VIEW ON loom.* TO `loom_app`" in capsys.readouterr().out
+    assert ch_setup._set_up(_NoRefresh(), "loom_app", "loom_reader") == 1
+    err = capsys.readouterr().err
+    assert err.startswith("✗ ") and "is missing SYSTEM REFRESH VIEW on loom.*" in err
+    assert "GRANT CURRENT GRANTS ON loom.* TO `loom_app`" in err
 
 
 def test_a_reader_rebuilt_for_new_caps_says_to_recreate_loom(

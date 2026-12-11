@@ -294,6 +294,11 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
 - **Restoring into a namespace needs its admin.** `namespace.restore` into an existing
   namespace, active or soft-deleted, needs an admin of it. A collection name (`col-…`, or
   `@me`) is refused, as `namespace.register` refuses one.
+- **Taking back a soft-deleted name needs its admin.** `code.repo.add`,
+  `code.repo.add_branch` and `tracker.source.add` register a soft-deleted namespace again
+  only for a caller the gate admits there at admin, as `namespace.register` does. On a
+  restricted name that is a token that names it, its own role at admin and a direct admin
+  grant; a sign-in names only active restricted namespaces, so it never takes one back.
 - **Service accounts inherit.** An `sa:` subject with no grant of its own on a namespace
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the
@@ -467,6 +472,17 @@ A delegated token is admitted by the person's grant, so that is the grant that m
   soft-deleted name again for the token where the token's own admin check passes: the
   person administers it and the token's claim reaches admin there, and on a restricted
   name the token also holds an admin grant of its own and a claim naming it.
+
+### Captured credentials
+
+`service_accounts.create` with `capture_origin` (`claude-code` or `codex`; the **Credential
+type** of the dashboard's **New token** form) mints a service-account token whose
+writes are stamped as that integration's captures, for the namespace's
+[captured conflict policy](../features/memory/conflicts-and-refusal.md#the-conflict-resolver).
+It names one namespace with the `writer` role, the caller administers that namespace, the
+server requires sign-in, and a captured token cannot issue another; a token it delegates
+carries no origin. A token whose `capture_origin` claim names another integration, or that
+is not a service account's, is refused.
 
 ### Personal-agent reader identity
 

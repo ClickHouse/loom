@@ -343,6 +343,7 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     # The fields only a source assigned to a worker subject fills stay empty.
     assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
+    assigned_only |= {"verified_gap_seconds", "outside_bound"}
     assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only)
     # A source that is not assigned is in none of the list's counts.

@@ -2,13 +2,14 @@
 LOOM_TENANT_MAX_CONCURRENT_REQUESTS and, unless the org has its own cap, never below
 LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS, and its held calls, capped at its share of
 LOOM_TENANT_MAX_CONCURRENT_HELD. The transports hold a slot from a call's early rate charge
-until it ends (`hold`); a route outside the op registry that does comparable work (an
-upload) holds one around its own. A slot is of the kind the request holds in the process
-pools (`server.core.admission`): a held call (a stream route, an assistant answer, a
-long-poll moved by `hold_long_poll`) counts against the held cap, so agents waiting on their
-inboxes never take their org's request slots. An org's own request cap, a `tenant.inflight`
-runtime override (/v1/admin/tenant_inflight.set), replaces the formula for that org on every
-process; its held cap stays the formula's.
+until it ends (`hold`); a call whose token names no org takes its slot once authorized. A
+route outside the op registry that does comparable work (an upload) holds one around its
+own. A slot is of the kind the request holds in the process pools (`server.core.admission`):
+a held call (a stream route, an assistant answer, a long-poll moved by `hold_long_poll`)
+counts against the held cap, so agents waiting on their inboxes never take their org's
+request slots. An org's own request cap, a `tenant.inflight` runtime override
+(/v1/admin/tenant_inflight.set), replaces the formula for that org on every process; its
+held cap stays the formula's.
 
 Each org's requests scanning memory vectors in this process, capped the same way at its
 share of LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS (`vector_scan`). A request holds one slot while
@@ -182,9 +183,11 @@ _SLOT: contextvars.ContextVar[_Slot | None] = contextvars.ContextVar(
 
 @contextmanager
 def hold(org: str | None) -> Iterator[None]:
-    """Hold one of `org`'s in-flight slots, released however the block ends, and start the
-    request's vector-scan count. RateLimitedError (429 RATE_LIMITED) when the org's
-    in-flight share is all in use."""
+    """Hold one of `org`'s slots until the block ends, however it ends. A held call
+    (`admission.HELD`) takes a held slot, any other request an in-flight one. A request
+    nested in an admitted one or with no org takes none, and a share whose cap is 0 counts
+    none. The request's vector-scan count starts in every case. RateLimitedError (429
+    RATE_LIMITED) when that share is all in use."""
     # Set back by value, not by token: a streamed answer may end the block in another
     # context than the one it started in.
     outer = _REQUEST_SCANS.get()

@@ -383,6 +383,18 @@ Latency, throughput and storage at scale.
   `make write-parity [BASE=<rev>] [AUTHORITY=clickhouse|postgres] [OUT=<file>]`
   (each authority in turn without `AUTHORITY`); `--noise-only`, `--keys`,
   `--versions-per-key` and `--calls-divisor` make a smaller run.
+- **`write_contention.py`** — namespace write contention: the mixed concurrent-write
+  profile over several server processes, with each insert into `loom.memory_embeddings`
+  slowed by a materialized view so a search-document send holds its heads (its KeeperMap
+  fence under the ClickHouse authority, the control) longer. Probes in each process time
+  how long memory commits hold their locks and why one rolled back, how long
+  search-document sends hold their fence and heads, and count each `memory.bulk_set`
+  call's passes through its verdicts; the report reads the probe and Postgres log lines of
+  the run's window, adds the lock waits past 200 ms and ClickHouse's memory refusals, and
+  judges the release gate, refusing a Postgres log it cannot read. Free with the fake
+  providers; `load`, `run` and `slow-send` refuse a ClickHouse holding memory of an org
+  the harness does not write to
+  ([results](../docs/benchmarks/results.md#namespace-write-contention)).
 - **`scale_load.py`** — memory at scale: loads synthetic memories straight into
   ClickHouse (`loom.memory`, `loom.memory_versions`, `loom.memory_embeddings`) and
   copies them into the Postgres authority's heads and revisions, in one namespace or
@@ -403,6 +415,19 @@ Latency, throughput and storage at scale.
   runs the fake 3,072-dimension embedder, and the run refuses a ClickHouse that holds
   another organization's rows
   ([results](../docs/benchmarks/results.md#documents-at-scale)).
+- **`graph_read_cost.py`** — what the graph reads cost: writes four namespaces
+  straight into ClickHouse with the row builders the write path uses (a hub entity in
+  100,000 of 1,000,000 co-occurrence pairs; 10,000,000 relations; both at a tenth of
+  the size; a tenth of the rows tombstoned and a tenth revised, every fact linked to
+  the row that states it), then sends `facts.list`, `facts.related`, `facts.traverse`,
+  `facts.path` and a graph-mode `memory.search` 50 times each through a server and
+  reports `read_rows` and `read_bytes` a call (`system.query_log`) and the request's
+  p50 and p95. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
+  `--build`, `--run` or `--erase`; `--fixture` keeps a command to the named fixtures,
+  and with `--baseline` a read over its bar exits 1. Free: the server runs the fake
+  providers, and `--build` refuses a ClickHouse that holds another organization's
+  memory
+  ([results](../docs/benchmarks/results.md#graph-read-cost)).
 - **`source_worker_copies.py`** — how many owner-only source worker copies one Loom
   process keeps served: sources set up through the worker setup operations, then fixed
   sync passes, recording per-copy and per-check latency, copies confirmed per pass,
