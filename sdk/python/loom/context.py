@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from loom.errors import LoomError
+
 if TYPE_CHECKING:
     from loom.agent import Agent
 
@@ -260,8 +262,9 @@ class ContextClient:
             writer attested at their current content. The memories, decisions
             and taken_up_memories sections are filtered; every other section is
             left out, named in `section_meta[<section>]["skipped"]` and in the
-            last line of `rendered`. Sent only when true: a server one release
-            behind names an unknown field in `ignored_args` and filters nothing.
+            last line of `rendered`. Sent only when true. Raises `LoomError`
+            when the server names the field in `ignored_args`: it built the pack
+            unfiltered.
 
         Sections are assembled best-effort server-side — a failing section
         degrades to empty rather than failing the pack.
@@ -293,6 +296,11 @@ class ContextClient:
         if reviewed_only:
             payload["reviewed_only"] = True
         result = await self._agent.transport.post("/v1/context.pack", payload)
+        if reviewed_only and "reviewed_only" in (result.get("ignored_args") or ()):
+            raise LoomError(
+                "this server does not filter context.pack by reviewed_only: "
+                "its pack holds rows nobody reviewed"
+            )
         return ContextPack(
             rendered=str(result.get("rendered") or ""),
             sections=dict(result.get("sections") or {}),

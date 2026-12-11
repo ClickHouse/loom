@@ -200,6 +200,7 @@ process.
   other than their writer verified; the last line of its `rendered` and its `section_meta`
   name the sections left out
   ([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
+  It raises `LoomError` when the server did not apply the filter.
 - **Any op by name.** `await bot.call("memory.move", {"from_key": "a", "to_key": "b"})`
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
   call), adds a fresh `Idempotency-Key` unless you pass `idempotency_key=`
