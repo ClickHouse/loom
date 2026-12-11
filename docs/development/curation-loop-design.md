@@ -52,7 +52,7 @@ A definition's value is a JSON object, which `memory.set` stores whole in `value
 | `aliases`    | Other names for the same thing (an abbreviation, an older name).                                             |
 | `body`       | The definition's text.                                                                                       |
 | `rests_on`   | What it is based on: for query history, the SQL and its tables and columns.                                  |
-| `applies_to` | The team or product it is for: an object of `team`, `product` or both, each a name of at most 64 characters. |
+| `applies_to` | What it is for: an object of `team`, `product`, the days `effective_from` and `effective_to`, plus a `note`. |
 
 Two definitions of one name that both declare a `team`, or both a `product`, with
 different values are alternatives, not a contradiction ([definitions that

@@ -4855,6 +4855,7 @@ type DefinitionClaim struct {
 	Aliases           *[]string                `json:"aliases,omitempty"`
 	Body              Optional[string]         `json:"body,omitempty"`
 	AppliesTo         *map[string]string       `json:"applies_to,omitempty"`
+	AppliesToInvalid  *bool                    `json:"applies_to_invalid,omitempty"`
 	Actor             *string                  `json:"actor,omitempty"`
 	SourceClass       *string                  `json:"source_class,omitempty"`
 	SourceResourceID  *string                  `json:"source_resource_id,omitempty"`

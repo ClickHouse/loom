@@ -18923,6 +18923,7 @@ class DefinitionClaim(TypedDict, total=False):
     aliases: NotRequired[list[str]]
     body: NotRequired[Optional[str]]
     applies_to: NotRequired[dict[str, str]]
+    applies_to_invalid: NotRequired[bool]
     actor: NotRequired[str]
     source_class: NotRequired[str]
     source_resource_id: NotRequired[str]

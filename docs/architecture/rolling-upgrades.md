@@ -3635,6 +3635,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      gate does not check this rule
      ([document sources](document-sources.md#rolling-upgrades)).
 
+194. **A definition's declared period and reason** (no migration; the `effective_from`,
+     `effective_to` and `note` keys of a definition value's `applies_to`): nothing is
+     gated. N-1 accepts only `team` and `product` in `applies_to`, so it reads a
+     definition that declares a period or a note as declaring nothing, its team and
+     product included. `memory.definitions.disputes` answered by an N-1 replica serves an
+     empty `applies_to` and no `applies_to_invalid` for that claim and the dispute as
+     `suspected`, and a search it answers marks the definition as disputed. The
+     dashboard dialog of N-1 saves `team` and `product` only, so a save made there drops
+     the period and the note. A dialog of N fed by an N-1 replica's answer shows no scope
+     for such a claim, and a save replaces the stored one. The keys are part of the
+     stored value: a rollback changes no data, and N's reading applies again once N
+     serves. `tests/unit/test_definition_disputes.py` checks N's reading, and the
+     mixed-version gate does not check this rule
+     ([definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ)).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

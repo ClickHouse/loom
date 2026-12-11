@@ -1037,7 +1037,7 @@ for every call, also when the kind is only counted. A read that fails puts the k
 `not_listed` with `cause: unavailable`, and the other kinds answer.
 
 A name leaves the kind when a writer revises one of its definitions so that their texts
-agree or each declares another team or product (`settle_op: memory.update_by_id`,
+agree or each declares another team, product or period (`settle_op: memory.update_by_id`,
 `settle_role: writer`), when an admin records that both apply, or when a definition is
 deleted or expires. An edit to either definition of a pair recorded as both applying
 lists the name again. A name held only by a definition labelled `high` is never compared,

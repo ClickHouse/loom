@@ -43,10 +43,15 @@ export async function listDefinitions(
   return post<DefinitionList>("/v1/memory.definitions.list", { org: id.org, namespace: id.namespace }, opts.signal);
 }
 
-/** The team and the product a definition says it applies to; a key it does not declare is absent. */
+/** What a definition says it applies to; a key it does not declare is absent. */
 export interface AppliesTo {
   team?: string;
   product?: string;
+  /** The first and the last day of the period it applies in, each `YYYY-MM-DD`, both inclusive. */
+  effective_from?: string;
+  effective_to?: string;
+  /** The reviewer's reason. It tells no two definitions apart. */
+  note?: string;
 }
 
 /** An open problem report on a claim's current text, as the server serves it to this
@@ -72,6 +77,9 @@ export interface DefinitionClaim {
   body: string | null;
   /** What the definition declares it applies to. Absent from a server that reads none. */
   applies_to?: AppliesTo;
+  /** The scope stored on the definition is one the server does not accept: it declares
+   *  nothing. Absent from a server one release behind. */
+  applies_to_invalid?: boolean;
   // A server one release behind sends none of the five below.
   /** Who wrote the current version: `human:<subject>` or `process:<subject>`. */
   actor?: string;
@@ -115,7 +123,7 @@ export interface DefinitionDispute {
   names: string[];
   /** Two or more, by key. */
   claims: DefinitionClaim[];
-  /** `alternatives` when the definitions that differ each declare another team or product;
+  /** `alternatives` when the definitions that differ each declare another team, product or period;
    *  `allowed` when an admin recorded that those which declare none both apply; `confirmed`
    *  when an admin recorded that they disagree; `suspected` otherwise. Absent from a server
    *  that tells none apart, and a state this build does not hold reads as `suspected`. */
@@ -208,7 +216,7 @@ export class NotADefinition extends Error {}
 
 /**
  * Declares what a definition applies to: reads its stored value, replaces `applies_to` in it
- * (removes it when both names are empty) and writes the value back under the claim's hash,
+ * (removes it when every entry is empty) and writes the value back under the claim's hash,
  * so a definition edited since the claim was read is refused with 409 PRECONDITION_FAILED.
  * The row's other fields go back with it (`rowFields`): only the scope changes.
  */

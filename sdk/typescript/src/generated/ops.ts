@@ -8655,6 +8655,7 @@ export interface DefinitionClaim {
   aliases?: string[];
   body?: string | null;
   applies_to?: Record<string, string>;
+  applies_to_invalid?: boolean;
   actor?: string;
   source_class?: string;
   source_resource_id?: string;

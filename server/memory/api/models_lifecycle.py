@@ -139,10 +139,10 @@ class MemoryDefinitionsDisputesInput(BaseModel):
     Each name comes with the definitions that disagree. Only live definitions saved for
     the whole namespace (agent, user and session `-`) under a `definition/` key are
     compared. A dispute whose `state` is `alternatives` holds definitions that declare
-    different teams or products in `applies_to`; one whose `state` is `allowed` holds
-    definitions an administrator recorded as both applying; one whose `state` is
-    `confirmed` holds definitions an administrator recorded as disagreeing, with nothing
-    settled. The read writes nothing."""
+    teams, products or periods that do not overlap in `applies_to`; one whose `state` is
+    `allowed` holds definitions an administrator recorded as both applying; one whose
+    `state` is `confirmed` holds definitions an administrator recorded as disagreeing,
+    with nothing settled. The read writes nothing."""
 
     org: str
     namespace: str
@@ -176,11 +176,16 @@ class DefinitionClaim(BaseModel):
     # The definition's `body`; None when it is not a string, and the definition is then
     # compared by its whole value.
     body: str | None = None
-    # The team or product the definition says it applies to: the `team` and `product` of
-    # its value's `applies_to`, as written, trimmed; a blank one is left out. Empty when it
-    # declares none, and when `applies_to` is not an object of those two keys with string
-    # values of at most 64 characters.
+    # What the definition says it applies to, from its value's `applies_to`: the `team`,
+    # the `product`, the period from `effective_from` to `effective_to` (days as
+    # `YYYY-MM-DD`, both inclusive, either end open) and the `note` that gives the reason,
+    # as written, trimmed; a blank one is left out. Two definitions are told apart by
+    # teams, products or periods that do not overlap, never by the note. Empty when it
+    # declares none, and when `applies_to_invalid` is true.
     applies_to: dict[str, str] = Field(default_factory=dict)
+    # True when the definition's `applies_to` is not one the read accepts: it then
+    # declares nothing and separates the definition from no other.
+    applies_to_invalid: bool = False
     # Who wrote the current version: `human:<subject>` or `process:<subject>`.
     actor: str = ""
     # How the current version's content entered memory, as the row stores it.
@@ -235,9 +240,10 @@ class DefinitionDispute(BaseModel):
     names: list[str]
     # Two or more, by key; the order prefers none.
     claims: list[DefinitionClaim]
-    # `alternatives` when every two claims whose texts differ both declare one `applies_to`
-    # key with different values (case and spacing folded): definitions for different teams
-    # or products, so ask which applies. `allowed` when every two claims whose texts differ
+    # `alternatives` when every two claims whose texts differ both declare a `team` or a
+    # `product` with different values (case and spacing folded), or both declare periods
+    # that share no day: definitions for teams, products or periods that do not overlap,
+    # so ask which applies. `allowed` when every two claims whose texts differ
     # are so separated or hold a current exception, and at least one pair holds one: an
     # administrator recorded that both apply, so show both. `confirmed` when every two
     # claims whose texts differ are so separated, hold a current exception or hold a

@@ -134,8 +134,9 @@ def _require_dispute(first: Claim, second: Claim, decision: Decision) -> None:
         )
     if decision == "confirm" and separated(first, second):
         raise ValidationError(
-            "the two definitions declare different values of one applies_to key: they "
-            "are alternatives, and there is no disagreement to confirm"
+            "the two definitions declare different teams or products, or periods that "
+            "share no day, in applies_to: they are alternatives, and there is no "
+            "disagreement to confirm"
         )
 
 
