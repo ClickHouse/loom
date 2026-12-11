@@ -171,6 +171,7 @@ async def test_a_burst_of_writes_is_answered_or_refused_and_none_waits_forever(
         }
 
     peak: dict[str, int] = {}
+    blocked: dict[str, int] = {}
     # The org's policy lock, which every write of the org takes shared before its commit:
     # while the test holds it, each process's first writes keep their pooled connections
     # waiting for it, and the rest of the burst finds the pool full. 50 writes over a few
@@ -190,19 +191,21 @@ async def test_a_burst_of_writes_is_answered_or_refused_and_none_waits_forever(
             for row in await pg_conn.fetch(_BACKENDS):
                 name = row["application_name"]
                 peak[name] = max(peak.get(name, 0), row["n"])
+                blocked[name] = max(blocked.get(name, 0), row["waiting"])
                 if row["waiting"] and not waited:
                     end, waited = time.monotonic() + min(1.0, lock_timeout_ms / 2000), True
             await asyncio.sleep(0.05)
-        assert waited, f"no write of the burst waited for the org's policy lock: {peak}"
     answers = await burst
     assert all(r.status_code == 200 for r, _ in answers), [r.text for r, _ in answers]
     refusals = [refused for _, refused in answers]
     # Writes past the pool were refused, and the ones holding it went through once the
     # lock was free: a full pool refuses the excess, never every request.
     assert sum(refusals) >= 1 and refusals.count(0) >= 1, refusals
-    # Every process stayed within its caps, and the burst did fill a pool.
+    # Every process stayed within its caps, and the burst filled a pool while the lock was
+    # held: as many of one process's backends waited for it as its pool has connections.
     assert peak and max(peak.values()) <= _most_per_process(server_pg_settings), peak
-    assert max(peak.values()) >= int(server_pg_settings["pg_pool_max_size"]), peak
+    pool = int(server_pg_settings["pg_pool_max_size"])
+    assert max(blocked.values(), default=0) >= pool, f"backends that waited: {blocked}"
 
 
 async def test_an_erasure_refused_for_a_busy_process_records_nothing(
@@ -235,10 +238,9 @@ async def test_an_erasure_refused_for_a_busy_process_records_nothing(
         )
         assert response.status_code == 200, response.text
         delivered += await _published_or_delivered(pg_conn, org)
-    # Published before the erasures start: an erasure waits out, on its long session, every
-    # publisher that may still send a delivery it removes (`pg.wait_out`). That is the
-    # write's own flush while it runs, and the insert bound past one this process had to
-    # deliver once the flush left it, which passes here instead.
+    # A delivery this process made stays settled, and an erasure that removes it waits out
+    # the insert bound on its long session (`pg.wait_out`); that wait passes here instead,
+    # at this process's bound, which CI gives the server too.
     if delivered:
         await asyncio.sleep(pg.insert_bound_s())
 
