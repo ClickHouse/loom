@@ -2824,6 +2824,11 @@ _COLUMNS = (
 )
 
 
+def _row_label(r: dict[str, Any]) -> str:
+    """An arm's row label, with its repeat when the run made several (`--repeats`)."""
+    return f"{r['arm']} r{r['repeat']}" if "repeat" in r else str(r["arm"])
+
+
 def render_report(results: list[dict[str, Any]]) -> str:
     lines = [
         "| " + " | ".join(title for title, _ in _COLUMNS) + " |",
@@ -2831,9 +2836,10 @@ def render_report(results: list[dict[str, Any]]) -> str:
     ]
     for r in results:
         if not r["available"]:
-            lines.append(f"| {r['arm']} | 0 | unavailable: {r['reason'][:120]} |")
+            lines.append(f"| {_row_label(r)} | 0 | unavailable: {r['reason'][:120]} |")
             continue
-        lines.append("| " + " | ".join(_cell(r.get(key)) for _, key in _COLUMNS) + " |")
+        cells = [_row_label(r), *(_cell(r.get(key)) for _, key in _COLUMNS[1:])]
+        lines.append("| " + " | ".join(cells) + " |")
     ran = [r for r in results if r["available"]]
     cue_free = any(CUE_FREE in r["by_category"] for r in ran)
     categories = (*CATEGORIES, CUE_FREE) if cue_free else CATEGORIES
@@ -2843,7 +2849,7 @@ def render_report(results: list[dict[str, Any]]) -> str:
         cells = [
             _cell(r["by_category"].get(c, {}).get("relation_false_positives")) for c in categories
         ]
-        lines.append(f"| {r['arm']} | " + " | ".join(cells) + " |")
+        lines.append(f"| {_row_label(r)} | " + " | ".join(cells) + " |")
     lines += ["", "Denied relations extracted (wrong graph edges), by wording:", ""]
     lines += [
         "| arm | " + " | ".join(NEGATION_FORMS) + " |",
@@ -2852,7 +2858,7 @@ def render_report(results: list[dict[str, Any]]) -> str:
     for r in results:
         if r["available"]:
             cells = [_cell(r["denied_relations_extracted"].get(f)) for f in NEGATION_FORMS]
-            lines.append(f"| {r['arm']} | " + " | ".join(cells) + " |")
+            lines.append(f"| {_row_label(r)} | " + " | ".join(cells) + " |")
     return "\n".join(lines)
 
 
@@ -2887,10 +2893,7 @@ def rescore_dataset(stored: dict[str, Any], given: Path | None) -> Path:
         )
     path = Path(named) if Path(named).is_absolute() else ROOT / named
     if not path.exists():
-        raise SystemExit(
-            f"the run file was scored against {named}, which is not here; "
-            "docs/benchmarks/results.md writes it before the rescore that reads it"
-        )
+        raise SystemExit(f"the run file was scored against {named}, which is not here")
     return path
 
 

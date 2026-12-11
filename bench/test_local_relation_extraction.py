@@ -283,6 +283,9 @@ def test_relation_false_positives_get_a_cue_free_column_when_the_dataset_has_one
     assert "| spans | 1 | - | - | - | - | - | 1 |" in report
     plain = lre.render_report([lre.run_arm("spans", [GOLD], argparse.Namespace())])
     assert "| arm | " + " | ".join(lre.CATEGORIES) + " |\n" in plain
+    # A run with repeats labels each row with its repeat.
+    again = lre.render_report([{**result, "repeat": 0}, {**result, "repeat": 2}])
+    assert "| spans r0 | 1 |" in again and "| spans r2 | 1 |" in again
 
 
 def test_a_denied_relation_counts_whatever_type_its_endpoints_are_given() -> None:
@@ -1003,6 +1006,11 @@ def test_a_committed_run_file_rescores_against_the_sample_it_names(
     expected, copied = lre.rescore(stored, lre.load_notes(tmp_path / "bench/out/sample60.jsonl"))
     assert json.loads(out.read_text()) == expected and not copied
     assert "copied unchanged" not in capsys.readouterr().out
+    # The docs write the sample before the rescore that reads it.
+    recipe = (lre.FIXTURE.parents[2] / "docs" / "benchmarks" / "results.md").read_text()
+    assert recipe.index("> bench/out/sample60.jsonl") < recipe.index(
+        "--rescore bench/results/local_relation_extraction_loom_extract.json"
+    )
 
 
 # --------------------------------------------------------------------------- typed corpus

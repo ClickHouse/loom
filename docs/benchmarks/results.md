@@ -2650,8 +2650,6 @@ version under `version`, the machine under `hardware`. `..._chat.json` holds eve
 ```bash
 # offline arms
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py --arms writer,rules
-# a run file's scores, or a retirement file's verdicts, again from the raw output it stores:
-# no model, no server; --out writes the result
 # the 60-note sample the loom-extract file was scored against (its Loom arm below reads it too)
 mkdir -p bench/out
 python3 - > bench/out/sample60.jsonl <<'SAMPLE'
@@ -2663,6 +2661,8 @@ for line in open("bench/fixtures/service_notes.jsonl"):
     if seen[category] <= 10:
         print(line, end="")
 SAMPLE
+# a run file's scores, or a retirement file's verdicts, again from the raw output it stores:
+# no model, no server; --out writes the result
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
     --rescore bench/results/local_relation_extraction_chat.json
 PYTHONPATH=$PWD .venv/bin/python bench/local_relation_extraction.py \
