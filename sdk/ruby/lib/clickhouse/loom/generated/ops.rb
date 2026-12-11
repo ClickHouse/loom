@@ -8,7 +8,7 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 472
+      OP_COUNT = 473
 
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
@@ -228,6 +228,7 @@ module ClickHouse
         "knowledge.source.worker_preview" => OpSpec.new("knowledge.source.worker_preview", "knowledge", "source_worker_preview", false, false, "writer", "experimental", %w[org namespace name worker_id profile_digest connection_id mode interval_seconds team_access selection replaces].freeze, %w[org namespace name worker_id profile_digest connection_id mode selection].freeze),
         "knowledge.source.worker_profiles" => OpSpec.new("knowledge.source.worker_profiles", "knowledge", "source_worker_profiles", true, false, "admin", "experimental", %w[org namespace limit after].freeze, %w[org namespace].freeze),
         "knowledge.source.worker_register" => OpSpec.new("knowledge.source.worker_register", "knowledge", "source_worker_register", false, false, "writer", "experimental", %w[org namespace name worker_id profile_digest connection_id mode interval_seconds team_access selection replaces fingerprint evidence].freeze, %w[org namespace name worker_id profile_digest connection_id mode selection fingerprint evidence].freeze),
+        "knowledge.source.worker_resources" => OpSpec.new("knowledge.source.worker_resources", "knowledge", "source_worker_resources", true, false, "writer", "experimental", %w[org namespace worker_id profile_digest connection_id query cursor].freeze, %w[org namespace worker_id profile_digest connection_id].freeze),
         "knowledge.source.worker_unlink" => OpSpec.new("knowledge.source.worker_unlink", "knowledge", "source_worker_unlink", true, false, "viewer", "experimental", %w[org namespace name reader].freeze, %w[org namespace name].freeze),
         "knowledge.suites.add_draft" => OpSpec.new("knowledge.suites.add_draft", "knowledge", "suites_add_draft", true, false, "writer", "experimental", %w[org namespace memory_key case].freeze, %w[org namespace memory_key case].freeze),
         "knowledge.suites.dismiss_drafts" => OpSpec.new("knowledge.suites.dismiss_drafts", "knowledge", "suites_dismiss_drafts", true, false, "admin", "experimental", %w[org namespace suite case_ids].freeze, %w[org namespace suite case_ids].freeze),
@@ -1993,6 +1994,13 @@ module ClickHouse
         # Required: org, namespace, name, worker_id, profile_digest, connection_id, mode, selection, fingerprint, evidence.
         def source_worker_register(body = nil, request_options: nil, **fields)
           call_op("knowledge.source.worker_register", body, fields, request_options)
+        end
+
+        # `knowledge.source.worker_resources` (writer, writes, Idempotency-Key, experimental).
+        # List or search the resources of the caller's own worker account; nothing is stored.
+        # Required: org, namespace, worker_id, profile_digest, connection_id.
+        def source_worker_resources(body = nil, request_options: nil, **fields)
+          call_op("knowledge.source.worker_resources", body, fields, request_options)
         end
 
         # `knowledge.source.worker_unlink` (viewer, writes, Idempotency-Key, experimental).

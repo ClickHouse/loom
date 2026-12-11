@@ -7055,6 +7055,41 @@ export interface KnowledgeSourceWorkerRegisterOutput {
   retiring?: number | null;
 }
 
+export interface KnowledgeSourceWorkerResourcesInput {
+  /** Organization that owns the collection. */
+  org: string;
+  /** Collection the account is linked in. */
+  namespace: string;
+  /** Worker of the approved profile. */
+  worker_id: string;
+  /** Digest of the approved profile. */
+  profile_digest: string;
+  /** Opaque ID of the caller's own worker account, as the accounts list names it. */
+  connection_id: string;
+  /** What to search the account for, at most 1000 characters with no control character; empty, the default, lists the account's resources instead. */
+  query?: string;
+  /** The previous answer's `next_cursor`, sent with the same query; omit for the first page. */
+  cursor?: string | null;
+}
+
+export interface WorkerResourceChoice {
+  /** The exact id a worker source's selection names. */
+  id: string;
+  /** The server's title for the resource. */
+  title: string;
+}
+
+export interface KnowledgeSourceWorkerResourcesOutput {
+  /** `ok` carries the page; `denied`: the caller cannot register a source here, or the connection is not the caller's own active account on that profile; `reconnect` */
+  status: "ok" | "denied" | "reconnect" | "unsupported" | "overloaded" | "timeout" | "unavailable";
+  /** The page's resources; empty unless `status` is `ok`. */
+  items?: WorkerResourceChoice[];
+  /** Send it as `cursor` for the next page; none on the last page the server offers. */
+  next_cursor?: string | null;
+  /** Whether this page is the last the server offers and holds every row of it. It describes this page only: the pages read together may still not be everything the  */
+  complete?: boolean;
+}
+
 export interface KnowledgeSourceWorkerUnlinkInput {
   /** Organization that owns the collection. */
   org: string;
@@ -15123,6 +15158,7 @@ export type OpName =
   | "knowledge.source.worker_preview"
   | "knowledge.source.worker_profiles"
   | "knowledge.source.worker_register"
+  | "knowledge.source.worker_resources"
   | "knowledge.source.worker_unlink"
   | "knowledge.suites.add_draft"
   | "knowledge.suites.dismiss_drafts"
@@ -15598,6 +15634,7 @@ export interface OpMap {
   "knowledge.source.worker_preview": { input: KnowledgeSourceWorkerPreviewInput; output: KnowledgeSourceWorkerPreviewOutput };
   "knowledge.source.worker_profiles": { input: KnowledgeSourceWorkerProfilesInput; output: KnowledgeSourceWorkerProfilesOutput };
   "knowledge.source.worker_register": { input: KnowledgeSourceWorkerRegisterInput; output: KnowledgeSourceWorkerRegisterOutput };
+  "knowledge.source.worker_resources": { input: KnowledgeSourceWorkerResourcesInput; output: KnowledgeSourceWorkerResourcesOutput };
   "knowledge.source.worker_unlink": { input: KnowledgeSourceWorkerUnlinkInput; output: KnowledgeSourceWorkerUnlinkOutput };
   "knowledge.suites.add_draft": { input: KnowledgeSuitesAddDraftInput; output: KnowledgeSuitesAddDraftOutput };
   "knowledge.suites.dismiss_drafts": { input: KnowledgeSuitesDismissDraftsInput; output: KnowledgeSuitesDismissDraftsOutput };
@@ -16073,6 +16110,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker_preview", group: "knowledge", method: "sourceWorkerPreview", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: false, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.source.worker_profiles", group: "knowledge", method: "sourceWorkerProfiles", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.source.worker_register", group: "knowledge", method: "sourceWorkerRegister", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
+  { name: "knowledge.source.worker_resources", group: "knowledge", method: "sourceWorkerResources", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: false },
   { name: "knowledge.source.worker_unlink", group: "knowledge", method: "sourceWorkerUnlink", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.suites.add_draft", group: "knowledge", method: "suitesAddDraft", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.suites.dismiss_drafts", group: "knowledge", method: "suitesDismissDrafts", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
@@ -16335,4 +16373,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 472;
+export const GENERATED_OP_COUNT = 473;

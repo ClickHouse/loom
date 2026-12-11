@@ -1231,6 +1231,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use stored document search for indexed copies. Send it alone, not in a "
         "JSON-RPC batch."
     ),
+    "knowledge.source.worker_resources": (
+        "List or search the resources of your own account on an approved source worker, in "
+        "a protected session: ids and titles only. Nothing is imported or stored; a worker "
+        "source is registered from the ids you choose (knowledge.source.worker_preview). "
+        "Send it alone, not in a JSON-RPC batch."
+    ),
     "knowledge.get": (
         "WHAT: Fetch one whole document by `source_uri` (the latest version; "
         "`include_superseded=true` reads a soft-deleted one).\n"

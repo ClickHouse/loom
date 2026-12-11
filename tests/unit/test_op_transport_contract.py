@@ -135,6 +135,12 @@ _BODIES: dict[str, dict[str, Any]] = {
         "connection_id": "00000000-0000-4000-8000-000000000004",
         "connection_generation": "1",
     },
+    # A listing names the caller's own account on a profile.
+    "knowledge.source.worker_resources": {
+        "worker_id": "00000000-0000-4000-8000-000000000003",
+        "profile_digest": "a" * 64,
+        "connection_id": "00000000-0000-4000-8000-000000000004",
+    },
     # A worker source has a registry name and names its exact resources.
     "knowledge.source.worker_preview": {
         "name": "probe",
