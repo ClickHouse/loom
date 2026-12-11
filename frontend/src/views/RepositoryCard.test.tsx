@@ -1273,7 +1273,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const out = mount([branch({ my_status: "member", my_role, docs_namespace: "code-clickhouse", documents })], []);
     return { ...out, section: () => screen.getByRole("region", { name: "Markdown files as documents" }) };
   }
-  const stored = (over: Partial<CodeRepoDocuments>) => ({ org: "dev", namespace: "code-clickhouse", ...ON, ...over });
+  const stored = (over: Partial<CodeRepoDocuments>) => ({ org: "dev", ...ON, ...over });
 
   it("saving sends enabled, paths and the link template", async () => {
     const user = userEvent.setup();
