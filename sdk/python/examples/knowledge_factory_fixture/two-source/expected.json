@@ -1,0 +1,327 @@
+{
+  "result": {
+    "mode": "deterministic",
+    "status": "passed",
+    "qualified": null,
+    "case": "two-source",
+    "stages_selected": [],
+    "run": {
+      "id": "<id>",
+      "marker": "<marker>",
+      "base_url": "<base_url>",
+      "org": "<org>",
+      "team_namespace": "<team_namespace>",
+      "reporter_namespace": "<reporter_namespace>",
+      "subjects": {
+        "reviewer": "kf-reviewer",
+        "curator": "sa:kf-curator",
+        "reporter": "sa:kf-reporter"
+      },
+      "collections": ["<collections>", "<collections>", "<collections>"]
+    },
+    "stages": [
+      {
+        "stage": "preflight",
+        "status": "passed",
+        "misses": []
+      },
+      {
+        "stage": "setup",
+        "status": "passed",
+        "sources": [
+          {
+            "name": "metrics-glossary",
+            "namespace": "<namespace>",
+            "doc_id": "<doc_id>",
+            "revision": 1
+          },
+          {
+            "name": "reporting-procedures",
+            "namespace": "<namespace>",
+            "doc_id": "<doc_id>",
+            "revision": 1
+          },
+          {
+            "name": "hr-private",
+            "namespace": "<namespace>",
+            "doc_id": "<doc_id>",
+            "revision": 1
+          }
+        ]
+      }
+    ],
+    "runs": {},
+    "links": [],
+    "observations": {},
+    "coverage": {
+      "run_1": {
+        "kind": "stage",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "--case correction"
+      },
+      "report": {
+        "kind": "stage",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "--case correction"
+      },
+      "investigation": {
+        "kind": "stage",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "--case correction"
+      },
+      "review": {
+        "kind": "stage",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "--case correction"
+      },
+      "publication": {
+        "kind": "stage",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "--case correction"
+      },
+      "run_2": {
+        "kind": "stage",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "--case correction"
+      },
+      "evidence": {
+        "kind": "stage",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "--case correction"
+      },
+      "control_question": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "--case correction"
+      },
+      "curation_pass": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "curation_pass"
+      },
+      "revision_receipts": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "--case correction"
+      },
+      "repeated_report": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "--case correction"
+      },
+      "interrupted_pass_retry": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "curation_pass"
+      },
+      "stale_source_refusal": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "curation_pass"
+      },
+      "duplicate_publication_guard": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": true,
+        "needs": "curation_pass"
+      },
+      "real_agent_run": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "agent_runner"
+      },
+      "mcp_path": {
+        "kind": "criterion",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "mcp_client"
+      },
+      "skills": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "skill_stage"
+      },
+      "stewardship": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "stewardship_stage"
+      },
+      "source_schema_check": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "registered_database_source"
+      },
+      "required_suite": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "required_suite_stage"
+      },
+      "audience": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "two_source_case"
+      },
+      "disputes": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "dispute_case"
+      },
+      "use_guidance": {
+        "kind": "extension",
+        "exercised": false,
+        "gates_qualified": false,
+        "needs": "use_guidance_stage"
+      }
+    },
+    "checks": [
+      {
+        "name": "curator_definitions_list_refused",
+        "stage": "preflight",
+        "passed": true,
+        "detail": "403 AUTH_INSUFFICIENT",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "reporter_definitions_list_refused",
+        "stage": "preflight",
+        "passed": true,
+        "detail": "403 AUTH_INSUFFICIENT",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "preflight_found_no_miss",
+        "stage": "preflight",
+        "passed": true,
+        "detail": "0 miss(es)",
+        "request_id": ""
+      },
+      {
+        "name": "reporter_namespace_registered_with_the_marker",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reporter_holds_the_only_grant_on_its_namespace",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "curator_reporter_namespace_refused",
+        "stage": "setup",
+        "passed": true,
+        "detail": "403 AUTH_INSUFFICIENT",
+        "request_id": "<request_id>"
+      },
+      {
+        "name": "reviewer_namespace_registered_with_the_marker",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "metrics_glossary_collection_created_with_the_marker",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "metrics_glossary_document_loaded",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "metrics_glossary_reader_granted_viewer",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reporting_procedures_collection_created_with_the_marker",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reporting_procedures_document_loaded",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reporting_procedures_reader_granted_viewer",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "hr_private_collection_created_with_the_marker",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "hr_private_document_loaded",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "hr_private_reader_granted_viewer",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reader_lists_the_three_collections",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      },
+      {
+        "name": "reader_reads_each_document",
+        "stage": "setup",
+        "passed": true,
+        "detail": "",
+        "request_id": ""
+      }
+    ],
+    "ids": {},
+    "cleanup": "not_run"
+  }
+}
