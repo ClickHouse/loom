@@ -6592,6 +6592,7 @@ export interface KnowledgeSourceWorkerTurn {
   full: boolean;
   checkpoint?: string;
   remaining_documents?: number;
+  excluded?: string[];
 }
 
 export interface KnowledgeSourceWorkerItem {
@@ -7171,6 +7172,8 @@ export interface KnowledgeSuitesGetOutput {
   revision?: number;
   memory_keys?: string[];
   memory_key_prefixes?: string[];
+  source_uris?: string[];
+  source_uri_prefixes?: string[];
   cases?: SuiteCase[];
   written_by?: string;
   written_at?: string | null;
@@ -7188,6 +7191,8 @@ export interface SuiteHead {
   revision: number;
   memory_keys: string[];
   memory_key_prefixes: string[];
+  source_uris?: string[];
+  source_uri_prefixes?: string[];
   case_counts: Record<string, number>;
   written_by: string;
   written_at: string; // date-time
@@ -7206,6 +7211,8 @@ export interface KnowledgeSuitesPublishInput {
   expected_revision: number;
   memory_keys: string[];
   memory_key_prefixes: string[];
+  source_uris?: string[] | null;
+  source_uri_prefixes?: string[] | null;
   cases: SuiteCase[];
   required?: boolean | null;
 }

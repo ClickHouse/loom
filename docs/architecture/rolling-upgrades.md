@@ -3556,7 +3556,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `loom.code_index_state` keyed `knowledge_source_exclusions:<source name>`): N-1
      does not read the row. An excluded document a worker uploads through an N-1
      replica is stored, and the next `knowledge.source.worker.claim` an N replica
-     answers retires that copy before the turn starts. An N-1 replica that removes a
+     answers retires that copy before the turn starts. A claim an N-1 replica answers
+     carries no `excluded`, so the worker skips nothing in that turn and each upload is
+     answered by the replica it reaches; a worker one release behind ignores the field
+     and uploads. An N-1 sync worker stores a listed document of a source it reads
+     itself, and N's turns leave that copy: `knowledge.source.exclude` with the address
+     in `add` retires it. An N-1 replica that removes a
      source leaves its row, which names the removed source's id and is read by no later
      source of the name. `knowledge.source.exclude` is not found on an N-1 replica: call
      it on an N replica. A `remove` made while a turn that a request started runs is
@@ -3582,7 +3587,30 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      The fleet gate protects the roll forward only. `tests/integration/test_review_policy.py` writes a row without the
      column and reads it as off, and the mixed-version gate does not check this rule.
 
-192. **A walk over pairs reads row links** (`loom.entity_edge_rows`,
+192. **A suite's document selection** (migration `189_knowledge_suite_documents.sql`,
+     the columns `source_uris`, `source_uri_prefixes` and `documents_stated` of
+     `loom.knowledge_suites`, and `target_kind` of `loom.knowledge_suite_results`). N
+     stores the document addresses a suite covers on a revision that states them
+     (`documents_stated = 1`) and reads the selection as
+     `argMaxIf((source_uris, source_uri_prefixes), revision, documents_stated >= 0)`.
+     N-1 neither reads nor names the columns: a revision it publishes holds their
+     defaults (`documents_stated = -1`), so every read on N keeps the selection of the
+     newest revision that states one, and a publish through N-1 drops no document. N-1
+     ignores `source_uris` and `source_uri_prefixes` in a request and names them in
+     `ignored_args`, which a client reads as its signal that the selection was not
+     taken. So `knowledge.suites.publish` with an entry in either list answers 503
+     `OVERLOADED` with `retry_after_s: 30` until every live replica of every deployment
+     on the store runs the migration (`DOCUMENTS_MIGRATION`, `machines.fleet_at`), and
+     while the fleet cannot be read. A publish that omits both fields, or sends both
+     empty, is not held by this gate. After a rollback N-1 serves no document selection
+     and reads a suite of documents only as covering nothing; the stored selection
+     applies again once N serves. `target_kind` is `'memory'` on every row: no build
+     writes another value or reads the column. `tests/unit/test_knowledge_suites.py`
+     checks the gate, the constant against the migration's file name and the read of a
+     row N-1 wrote, and the mixed-version gate does not check this rule
+     ([regression suites](regression-suites.md#rolling-upgrades)).
+
+193. **A walk over pairs reads row links** (`loom.entity_edge_rows`,
      `loom.entity_edge_memories`, `loom.memory_versions`, `loom.memory`; no migration):
      N's `facts.traverse` without `labeled` or `relations`, and its `facts.path` over
      pairs, follow a pair only while a live row links it at the value the row holds

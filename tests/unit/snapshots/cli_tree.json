@@ -5245,7 +5245,7 @@
             "exclude": {
              "prog": "loom knowledge source exclude",
              "usage": null,
-             "description": "Keep documents of this source out of search: each copy is retired, and the turns of a source assigned to a worker subject store the document no more. --id is a document's address, its source_uri as knowledge.source.inspect and a search hit show it. With --remove the documents return at the next full turn (knowledge.source.exclude).",
+             "description": "Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as knowledge.source.inspect and a search hit show it. With --remove the documents return at the next full turn (knowledge.source.exclude).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -7665,7 +7665,7 @@
             },
             {
              "dest": "exclude",
-             "help": "Keep documents of this source out of search: each copy is retired, and the turns of a source assigned to a worker subject store the document no more. --id is a document's address, its source_uri as knowledge.source.inspect and a search hit show it. With --remove the documents return at the next full turn (knowledge.source.exclude).",
+             "help": "Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as knowledge.source.inspect and a search hit show it. With --remove the documents return at the next full turn (knowledge.source.exclude).",
              "metavar": "exclude"
             },
             {

@@ -7942,6 +7942,7 @@ type KnowledgeSourceWorkerTurn struct {
 	Full               bool                         `json:"full"`
 	Checkpoint         *string                      `json:"checkpoint,omitempty"`
 	RemainingDocuments *int64                       `json:"remaining_documents,omitempty"`
+	Excluded           *[]string                    `json:"excluded,omitempty"`
 }
 
 // KnowledgeSourceWorkerUnlinkInput is the request to knowledge.source.worker_unlink.
@@ -8002,6 +8003,8 @@ type KnowledgeSuitesGetOutput struct {
 	Revision          *int64             `json:"revision,omitempty"`
 	MemoryKeys        *[]string          `json:"memory_keys,omitempty"`
 	MemoryKeyPrefixes *[]string          `json:"memory_key_prefixes,omitempty"`
+	SourceUris        *[]string          `json:"source_uris,omitempty"`
+	SourceURIPrefixes *[]string          `json:"source_uri_prefixes,omitempty"`
 	Cases             *[]SuiteCase       `json:"cases,omitempty"`
 	WrittenBy         *string            `json:"written_by,omitempty"`
 	WrittenAt         Optional[string]   `json:"written_at,omitempty"`
@@ -8026,14 +8029,16 @@ type KnowledgeSuitesListOutput struct {
 
 // KnowledgeSuitesPublishInput is the request to knowledge.suites.publish.
 type KnowledgeSuitesPublishInput struct {
-	Org               string         `json:"org"`
-	Namespace         string         `json:"namespace"`
-	Suite             string         `json:"suite"`
-	ExpectedRevision  int64          `json:"expected_revision"`
-	MemoryKeys        []string       `json:"memory_keys"`
-	MemoryKeyPrefixes []string       `json:"memory_key_prefixes"`
-	Cases             []SuiteCase    `json:"cases"`
-	Required          Optional[bool] `json:"required,omitempty"`
+	Org               string             `json:"org"`
+	Namespace         string             `json:"namespace"`
+	Suite             string             `json:"suite"`
+	ExpectedRevision  int64              `json:"expected_revision"`
+	MemoryKeys        []string           `json:"memory_keys"`
+	MemoryKeyPrefixes []string           `json:"memory_key_prefixes"`
+	SourceUris        Optional[[]string] `json:"source_uris,omitempty"`
+	SourceURIPrefixes Optional[[]string] `json:"source_uri_prefixes,omitempty"`
+	Cases             []SuiteCase        `json:"cases"`
+	Required          Optional[bool]     `json:"required,omitempty"`
 }
 
 // KnowledgeSuitesPublishOutput is the response from knowledge.suites.publish.
@@ -15939,6 +15944,8 @@ type SuiteHead struct {
 	Revision          int64            `json:"revision"`
 	MemoryKeys        []string         `json:"memory_keys"`
 	MemoryKeyPrefixes []string         `json:"memory_key_prefixes"`
+	SourceUris        *[]string        `json:"source_uris,omitempty"`
+	SourceURIPrefixes *[]string        `json:"source_uri_prefixes,omitempty"`
 	CaseCounts        map[string]int64 `json:"case_counts"`
 	WrittenBy         string           `json:"written_by"`
 	WrittenAt         string           `json:"written_at"`
