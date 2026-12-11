@@ -126,7 +126,18 @@ class _Space:
         proposal, or the listing of what the namespace serves names it."""
         got = self.get(key, **more)
         assert got["found"] is False or got["status"] == "proposed", got
-        listed = self.call("memory.list", {"agent": AGENT, **more}, "alice")
+
+        def _listed() -> dict[str, Any] | None:
+            # Under the Postgres authority the listing answers once earlier commits
+            # reached ClickHouse.
+            r = self.post("memory.list", {"agent": AGENT, **more}, "alice")
+            if r.status_code == 503 and r.json()["detail"]["code"] == "PROJECTION_BEHIND":
+                return None
+            assert r.status_code == 200, f"memory.list: {r.status_code} {r.text[:400]}"
+            answer: dict[str, Any] = r.json()
+            return answer
+
+        listed = wait_until(_listed, max_wait=15, description="the listing of the namespace")
         assert key not in {entry["memory_key"] for entry in listed["entries"]}, key
 
     def serves(self, key: str, value: Any, **more: Any) -> dict[str, Any]:
@@ -189,6 +200,17 @@ def _stored_keys(ch_client: Any, org: str) -> set[str]:
         parameters={"org": org},
     ).result_rows
     return {str(r[0]) for r in rows}
+
+
+def _holds(ch_client: Any, org: str, keys: set[str]) -> None:
+    """ClickHouse holds exactly `keys` for the org. Under the Postgres authority a row
+    reaches ClickHouse after its write answers, so the read waits for the last of them;
+    a key stored beyond `keys` never leaves and fails the wait."""
+    wait_until(
+        lambda: _stored_keys(ch_client, org) == keys,
+        max_wait=15,
+        description=f"ClickHouse to hold {sorted(keys)} and nothing else",
+    )
 
 
 # --------------------------------------------------------------------- the refusal
@@ -947,7 +969,7 @@ def test_a_service_accounts_move_is_refused_and_the_fact_stays_served(
     _review_required(space.post("memory.move", {**move, "keep_redirect": keep_redirect}, "bot"))
     space.landed()
     assert space.get("facts/owned") == owned
-    assert _stored_keys(ch_client, space.org) == {"facts/owned", "notes/private"}
+    _holds(ch_client, space.org, {"facts/owned", "notes/private"})
     # A person's move is served as before.
     moved = space.call("memory.move", {**move, "keep_redirect": keep_redirect}, "alice")
     assert moved["to_key"] == "facts/renamed", moved
@@ -1001,7 +1023,7 @@ def test_a_dry_run_reports_the_same_outcome(space: _Space, ch_client: Any) -> No
     assert dry["version"] == 0 and dry["noop"] is True, dry
     _over_fact(space.set("facts/owned", "revised by a bot", "bot", dry_run=True))
     space.landed()
-    assert _stored_keys(ch_client, space.org) == {"facts/owned", "notes/private"}
+    _holds(ch_client, space.org, {"facts/owned", "notes/private"})
     assert space.call("memory.proposals", {}, "alice")["proposals"] == []
 
 
@@ -1093,7 +1115,10 @@ async def test_a_covered_set_issues_exactly_one_rule_read(
     set_query_tag("")
     assert out.status == "proposed" and out.advisories == [review_policy.SET_ADVISORY]
     await connected.execute("SYSTEM FLUSH LOGS query_log")
-    assert await _count(connected, tag, "loom.memory") > 0, "the write logged no statement"
+    # Under the Postgres authority the write reads and commits its key there, and no
+    # ClickHouse statement of the request names the memory table.
+    if not pg.enabled():
+        assert await _count(connected, tag, "loom.memory") > 0, "the write logged no statement"
     assert await _count(connected, tag, RULE_READ) == 1
 
 
