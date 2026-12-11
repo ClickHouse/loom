@@ -80,10 +80,8 @@ def check_case(case: Case, label: str) -> None:
         )
 
 
-def check_document(
-    expected_revision: int, keys: Sequence[str], prefixes: Sequence[str], cases: Sequence[Case]
-) -> None:
-    """Refuse a document no revision may hold, naming the case id and the field."""
+def check_cases(cases: Sequence[Case]) -> None:
+    """Refuse cases no revision may hold, naming the case id and the field."""
     seen: set[str] = set()
     for case in cases:
         case_id = case["case_id"]
@@ -91,14 +89,21 @@ def check_document(
             raise ValidationError(f"case {case_id!r}: `case_id` appears twice in `cases`")
         seen.add(case_id)
         check_case(case, f"case {case_id!r}")
-    covers = bool(keys or prefixes)
+
+
+def check_coverage(expected_revision: int, covers: bool, cases: Sequence[Case]) -> None:
+    """Refuse a revision whose selections and cases do not fit. `covers` says whether a
+    key, a key prefix, a document address or an address prefix is in force after the
+    publish: a new suite covers something, and a suite that covers something holds a
+    case."""
     if not covers and expected_revision == 0:
         raise ValidationError(
-            "a new suite covers a memory key: `memory_keys` and `memory_key_prefixes` are "
-            "both empty"
+            "a new suite covers a memory key or a document: every selection is empty"
         )
     if covers and not cases:
-        raise ValidationError("a suite that covers a memory key holds a case: `cases` is empty")
+        raise ValidationError(
+            "a suite that covers a memory key or a document holds a case: `cases` is empty"
+        )
 
 
 def _pair(origin: dict[str, Any]) -> tuple[str, str]:
@@ -214,7 +219,9 @@ def kind_counts(kinds: Iterable[str]) -> dict[str, int]:
 @dataclass(frozen=True)
 class Coverage:
     """Which suite covers a memory key, over the current revisions of a namespace's
-    suites: the exact keys, the prefixes, and the prefixes' distinct lengths."""
+    suites: the exact keys, the prefixes, and the prefixes' distinct lengths. Document
+    addresses are a second space matched the same way: a coverage holds keys or
+    addresses, never both."""
 
     keys: dict[str, str]
     prefixes: dict[str, str]
@@ -235,7 +242,8 @@ class Coverage:
 
 
 def coverage(heads: Iterable[tuple[str, Sequence[str], Sequence[str]]]) -> Coverage:
-    """The coverage of `(suite, memory_keys, memory_key_prefixes)` heads."""
+    """The coverage of `(suite, memory_keys, memory_key_prefixes)` heads, or of
+    `(suite, source_uris, source_uri_prefixes)` heads for documents."""
     keys: dict[str, str] = {}
     prefixes: dict[str, str] = {}
     for suite, memory_keys, memory_key_prefixes in heads:
