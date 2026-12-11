@@ -3,8 +3,8 @@
 This guide runs Loom on Kubernetes over two managed services: ClickHouse Cloud for
 projections, vectors, history and analytics, and ClickHouse Managed Postgres as the memory
 authority. It covers the services, the chart's `postgres` values, the checks after the
-install, a cell of a multi-org deployment, rotating the Postgres password and the CA, and
-the SQL surface user. The chart itself is in [Kubernetes](kubernetes.md), the authority in
+install, a multi-org deployment, rotating the Postgres password and the CA, and the SQL
+surface user. The chart itself is in [Kubernetes](kubernetes.md), the authority in
 [Postgres memory authority](postgres.md).
 
 The overlay `deploy/helm/loom/values-clickhouse-cloud.yaml` layers on the EKS one. It is for
