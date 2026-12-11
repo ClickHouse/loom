@@ -628,8 +628,9 @@ def test_a_cancel_writes_the_next_version_inside_the_fence(
     store: _Store, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The row keeps its time to the millisecond: the cancel comes a second after the
-    # open, so its version shows a later time however fast the two calls run.
-    clock = [datetime(2030, 1, 1, 12, 0, 0)]
+    # open, so its version shows a later time however fast the two calls run, and the
+    # clock's sub-millisecond part shows the cut.
+    clock = [datetime(2030, 1, 1, 12, 0, 0, 123456)]
     monkeypatch.setattr(corrections_app, "naive_utc_now", lambda: clock[0])
     _as(monkeypatch, "alice")
     opened = _open().correction
@@ -874,7 +875,7 @@ def test_a_stage_is_the_next_version_with_the_server_s_cost_source(
 ) -> None:
     # As in the cancel's test: the stage comes a second after the open, so its version
     # shows a later time to the millisecond the row keeps.
-    clock = [datetime(2030, 1, 1, 12, 0, 0)]
+    clock = [datetime(2030, 1, 1, 12, 0, 0, 123456)]
     monkeypatch.setattr(corrections_app, "naive_utc_now", lambda: clock[0])
     _as(monkeypatch, "alice")
     cid = _open(inputs=[RUN], limits={"max_usd": 5}).correction.correction_id
