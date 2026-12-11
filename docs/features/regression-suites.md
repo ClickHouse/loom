@@ -275,9 +275,7 @@ document lists, the notice says that the suite was created without its documents
 A suite's own page shows its keys, its prefixes, its document addresses, its address
 prefixes and its cases, and edits them: add or remove a key, a prefix or an address,
 add a case, open a case to change it, or remove one. The page sends the two document
-lists only when one of them changed. A suite that is required cannot select documents:
-Publish is unavailable and says to turn the requirement off or remove the documents.
-When a server a release behind did not take a document selection, the page says so
+lists only when one of them changed. When a server a release behind did not take a document selection, the page says so
 after the publish. A suite that such a server served comes without its document lists,
 and Publish is unavailable for a document change made on it. A case
 made in the page has no origin, and an edited case keeps the origin it was stored with.
@@ -307,11 +305,11 @@ changes to it, names the cases that were changed on both sides, and publishes on
 [Maintain a suite from a file](#maintain-a-suite-from-a-file) is shown in the server's
 words and the changes are kept.
 
-The switch **Require passing results for new text under these keys** on the suite's
-page sets [the requirement](#require-passing-results). It is one more unpublished change
-and goes out with **Publish**, whose confirmation adds that every write of new text
-under the suite's keys is refused until results are recorded for the revision being
-published. Under the switch the page says what the requirement holds and what it
+The switch **Require passing results for new text under these keys and documents** on
+the suite's page sets [the requirement](#require-passing-results). It is one more
+unpublished change and goes out with **Publish**, whose confirmation adds that every
+write of new text under the suite's keys and documents is refused until results are
+recorded for the revision being published. Under the switch the page says what the requirement holds and what it
 does not check. After the publish the page compares the answer's `required` with what
 it sent and says so when a server a release behind did not take it. The list of suites
 says **Required** beside the name of a suite that is.
@@ -617,9 +615,9 @@ The requirement is part of the revision:
 - `knowledge.suites.get` with `revision` set answers the requirement in force at that
   revision.
 
-Turning the requirement on, turning it off, and removing a key, a prefix or a case from
-a required suite each write an audit row, `knowledge.suites.requirement`, before the
-revision. A publish whose row cannot be written answers 503 and publishes nothing.
+Turning the requirement on, turning it off, and removing a key, a prefix, a document
+address, an address prefix or a case from a required suite each write an audit row,
+`knowledge.suites.requirement`, before the revision. A publish whose row cannot be written answers 503 and publishes nothing.
 
 Every other write of new text under a covered key meets the same condition: `memory.set`
 without `proposed`, `memory.pin` with a new value, `memory.update`,
@@ -673,13 +671,70 @@ under that hash and send the same promotion again; a definition draft refused in
 review queue stays pending and is approved again the same way. A promotion of the text
 the shared row already holds is not held, and neither is a demotion.
 
+### A document
+
+A required suite that selects documents holds every write of new text under a covered
+address the same way. A document's hash covers its title and text. A write is held
+unless the suite's state for that hash is `satisfied` at its current revision, and a
+write that stores no new text is never held: the same title and text again, a tag, a
+description or a permission change, a delete.
+
+| Write                                        | When a required suite holds its text                                                                       |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `knowledge.upsert`, `knowledge.add`          | 409 `CHECKS_REQUIRED`; nothing is stored, the original included                                            |
+| `knowledge.update_metadata` with a new title | 409; the title stays. A description or tag edit passes                                                     |
+| `knowledge.restore`                          | 409; the document stays deleted                                                                            |
+| `knowledge.bulk_add`                         | The held entries are listed in `skipped_checks_required` and the others are written                        |
+| `knowledge.move`                             | 409 for the whole call when the suite of the namespace the documents go to holds one of them               |
+| `knowledge.ingest`                           | The job fails with the error code `checks_required`; `knowledge.ingest_status` has the sentence            |
+| A source's sync                              | The file is listed on the source's status until results exist ([knowledge](knowledge.md#syncing-a-source)) |
+| A learning candidate promoted to knowledge   | 409 from `learnings.review`; the candidate stays pending                                                   |
+
+The refusal names the address in place of a key, and the hash is always served:
+
+```json
+{
+  "detail": {
+    "code": "CHECKS_REQUIRED",
+    "message": "'https://docs.example.com/policies/refunds' is held by required regression suite 'finance' (revision 3, missing): an administrator of the namespace records passing results for content hash 51c0a7e2… with knowledge.suites.submit_results (source_uri), then send the same write again.",
+    "held": [
+      {
+        "source_uri": "https://docs.example.com/policies/refunds",
+        "suite": "finance",
+        "revision": 3,
+        "state": "missing",
+        "passed": 0,
+        "failed": 0,
+        "unavailable": 0,
+        "content_sha256": "51c0a7e2…"
+      }
+    ],
+    "held_total": 1
+  }
+}
+```
+
+There are two ways through:
+
+- A pipeline that holds an administrator's token sends the write, reads
+  `content_sha256` from the refusal, runs the suite against the text it sent, records
+  the outcomes with `knowledge.suites.submit_results` (`source_uri` and that hash) and
+  sends the same write again.
+- A writer hands the address and the hash to an administrator of the namespace, who
+  records the results, and then sends the same write again.
+
+Limits: a held revision is refused, not stored as a draft, so the caller keeps the text
+until results exist. A move is refused whole and names every held document. A source
+assigned to a worker counts a held document as failed in its turn, and its status lists
+no held file; the hash is in the refusal the worker's upload gets.
+
 What a required suite does not hold:
 
-- A write under a key outside the suite's selection. Select by a prefix that puts the
+- A write under a key or an address outside the suite's selection. Select by a prefix that puts the
   topic first in the key, such as `metric/net_revenue/`, so a new key for the topic is
   covered.
-- A key the suite stops covering. Retiring the suite, or removing the key or its prefix,
-  frees the key, and the audit row names what was removed.
+- A key or an address the suite stops covering. Retiring the suite, or removing the key,
+  the address or its prefix, frees it, and the audit row names what was removed.
 
 `required: true` answers 503 until every server runs a release that checks it
 ([rule 102](../architecture/rolling-upgrades.md#the-rules)). There is nothing to turn off
@@ -689,7 +744,11 @@ newer build serves. A server on a release that checks only the acceptance writes
 covered key unchecked; a suite required on it holds direct writes once the server is
 upgraded, with no act by its administrator
 ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), the rule on every
-memory write under a required regression suite).
+memory write under a required regression suite). A server a release behind this one
+refuses to publish a required suite that selects documents and writes a covered
+document unchecked; upgrade every server, and the source workers, before requiring a
+suite over documents
+([rule 197](../architecture/rolling-upgrades.md#the-rules)).
 
 ## What others can see
 
@@ -705,7 +764,8 @@ recorded with its memory key, the id the server issued, its kind, the length and
 hash of the case and the number of origin entries, and each dismissal with the suite's name
 and the ids of the drafts, never a draft's text. A change to a suite's requirement is
 recorded with the suite's name, the two revisions, the requirement before and after, the
-keys and prefixes removed and the number of cases removed, and an acceptance of a
+keys, prefixes, document addresses and address prefixes removed and the number of cases
+removed, and an acceptance of a
 covered key with the suite's name, its revision and the state the acceptance read.
 
 Every reader of the namespace also sees, on each pending proposal `memory.proposals`

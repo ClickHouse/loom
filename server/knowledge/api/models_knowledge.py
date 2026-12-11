@@ -545,6 +545,26 @@ class _KnowledgeBulkEntryResult(BaseModel):
     chunks_created: int
 
 
+class DocumentChecksHeld(BaseModel):
+    """A document text a required regression suite holds: what the 409
+    `CHECKS_REQUIRED` of a single document write lists for the address."""
+
+    source_uri: str
+    # The required suite that covers the address, and its current revision.
+    suite: str
+    revision: int
+    # The state of the text under that revision; '' for a token narrowed below the
+    # namespace, which also reads no counts (null).
+    state: str = ""
+    # The deciding result set's cases by outcome.
+    passed: int | None = None
+    failed: int | None = None
+    unavailable: int | None = None
+    # The hash of the document's title and text, to record results under with
+    # knowledge.suites.submit_results (`source_uri`); the same write is then stored.
+    content_sha256: str = ""
+
+
 class KnowledgeBulkAddOutput(BaseModel):
     # One result per entry written, in input order: its `source_uri`, new `doc_id` and
     # chunk count.
@@ -552,6 +572,11 @@ class KnowledgeBulkAddOutput(BaseModel):
     # With `replace`: the `source_uri` of each entry skipped because its live document
     # already matches it, in input order. Empty without `replace`.
     unchanged: list[str] = Field(default_factory=list)
+    # The entries not written because a required regression suite holds their text, in
+    # input order; the other entries are written. Once an administrator of the
+    # namespace records passing results for an entry's `content_sha256`, the same entry
+    # is written.
+    skipped_checks_required: list[DocumentChecksHeld] = Field(default_factory=list)
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.

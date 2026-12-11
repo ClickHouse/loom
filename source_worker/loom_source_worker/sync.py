@@ -78,8 +78,11 @@ _TURN_ERRORS = frozenset(
         "internal",
     }
 )
-# A put the server refused for the one document it carries.
-_ONE_PUT = frozenset({"SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
+# A put the server refused for the one document it carries: the address is taken, the
+# document is invalid, or a required regression suite holds its text until results for
+# it are recorded. The document is counted failed, the turn goes on, and it is sent
+# again next turn.
+_ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
 # A put longer than the server, or a limiter in front of it, takes in one request.
 _PUT_TOO_LARGE = "PAYLOAD_TOO_LARGE"
 

@@ -4939,6 +4939,18 @@ type DigestRow struct {
 	Version     *int64           `json:"version,omitempty"`
 }
 
+// DocumentChecksHeld is a model used by Loom operations.
+type DocumentChecksHeld struct {
+	SourceURI     string          `json:"source_uri"`
+	Suite         string          `json:"suite"`
+	Revision      int64           `json:"revision"`
+	State         *string         `json:"state,omitempty"`
+	Passed        Optional[int64] `json:"passed,omitempty"`
+	Failed        Optional[int64] `json:"failed,omitempty"`
+	Unavailable   Optional[int64] `json:"unavailable,omitempty"`
+	ContentSHA256 *string         `json:"content_sha256,omitempty"`
+}
+
 // DocumentChunks is a model used by Loom operations.
 type DocumentChunks struct {
 	Live        int64     `json:"live"`
@@ -6268,14 +6280,15 @@ type KnowledgeBulkAddInput struct {
 
 // KnowledgeBulkAddOutput is the response from knowledge.bulk_add.
 type KnowledgeBulkAddOutput struct {
-	IgnoredArgs    *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean     *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored       *bool                      `json:"mirrored,omitempty"`
-	Degraded       *[]string                  `json:"degraded,omitempty"`
-	Written        []KnowledgeBulkEntryResult `json:"written"`
-	Unchanged      *[]string                  `json:"unchanged,omitempty"`
-	EmbeddingModel string                     `json:"embedding_model"`
-	EmbeddingDim   int64                      `json:"embedding_dim"`
+	IgnoredArgs           *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                      `json:"mirrored,omitempty"`
+	Degraded              *[]string                  `json:"degraded,omitempty"`
+	Written               []KnowledgeBulkEntryResult `json:"written"`
+	Unchanged             *[]string                  `json:"unchanged,omitempty"`
+	SkippedChecksRequired *[]DocumentChecksHeld      `json:"skipped_checks_required,omitempty"`
+	EmbeddingModel        string                     `json:"embedding_model"`
+	EmbeddingDim          int64                      `json:"embedding_dim"`
 }
 
 // KnowledgeBulkDeleteInput is the request to knowledge.bulk_delete.
@@ -7623,36 +7636,38 @@ type KnowledgeSourceRotateOutput struct {
 
 // KnowledgeSourceSync is a model used by Loom operations.
 type KnowledgeSourceSync struct {
-	RequestedAt        *string           `json:"requested_at,omitempty"`
-	LastSyncedAt       *string           `json:"last_synced_at,omitempty"`
-	Status             *string           `json:"status,omitempty"`
-	Reason             *string           `json:"reason,omitempty"`
-	VerifiedAt         *string           `json:"verified_at,omitempty"`
-	CopiesExpiredAt    *string           `json:"copies_expired_at,omitempty"`
-	LastFullAt         *string           `json:"last_full_at,omitempty"`
-	AbsentHeld         *int64            `json:"absent_held,omitempty"`
-	Copies             *int64            `json:"copies,omitempty"`
-	Silent             *bool             `json:"silent,omitempty"`
-	CopiesWithheldAt   *string           `json:"copies_withheld_at,omitempty"`
-	CopiesDeleteAt     *string           `json:"copies_delete_at,omitempty"`
-	CopiesWithheld     Optional[int64]   `json:"copies_withheld,omitempty"`
-	VerifiedGapSeconds *int64            `json:"verified_gap_seconds,omitempty"`
-	OutsideBound       *string           `json:"outside_bound,omitempty"`
-	NextDueAt          *string           `json:"next_due_at,omitempty"`
-	DocumentsSeen      *int64            `json:"documents_seen,omitempty"`
-	Changed            *int64            `json:"changed,omitempty"`
-	Removed            *int64            `json:"removed,omitempty"`
-	Unconverted        *int64            `json:"unconverted,omitempty"`
-	UnconvertedReasons *map[string]int64 `json:"unconverted_reasons,omitempty"`
-	Skipped            *int64            `json:"skipped,omitempty"`
-	Error              *string           `json:"error,omitempty"`
-	CutReason          *string           `json:"cut_reason,omitempty"`
-	PendingExtract     *int64            `json:"pending_extract,omitempty"`
-	LastExtractedAt    *string           `json:"last_extracted_at,omitempty"`
-	Extracted          *int64            `json:"extracted,omitempty"`
-	FlaggedPinned      *int64            `json:"flagged_pinned,omitempty"`
-	Unextracted        *int64            `json:"unextracted,omitempty"`
-	ExtractError       *string           `json:"extract_error,omitempty"`
+	RequestedAt        *string               `json:"requested_at,omitempty"`
+	LastSyncedAt       *string               `json:"last_synced_at,omitempty"`
+	Status             *string               `json:"status,omitempty"`
+	Reason             *string               `json:"reason,omitempty"`
+	VerifiedAt         *string               `json:"verified_at,omitempty"`
+	CopiesExpiredAt    *string               `json:"copies_expired_at,omitempty"`
+	LastFullAt         *string               `json:"last_full_at,omitempty"`
+	AbsentHeld         *int64                `json:"absent_held,omitempty"`
+	Copies             *int64                `json:"copies,omitempty"`
+	Silent             *bool                 `json:"silent,omitempty"`
+	CopiesWithheldAt   *string               `json:"copies_withheld_at,omitempty"`
+	CopiesDeleteAt     *string               `json:"copies_delete_at,omitempty"`
+	CopiesWithheld     Optional[int64]       `json:"copies_withheld,omitempty"`
+	VerifiedGapSeconds *int64                `json:"verified_gap_seconds,omitempty"`
+	OutsideBound       *string               `json:"outside_bound,omitempty"`
+	NextDueAt          *string               `json:"next_due_at,omitempty"`
+	DocumentsSeen      *int64                `json:"documents_seen,omitempty"`
+	Changed            *int64                `json:"changed,omitempty"`
+	Removed            *int64                `json:"removed,omitempty"`
+	Unconverted        *int64                `json:"unconverted,omitempty"`
+	UnconvertedReasons *map[string]int64     `json:"unconverted_reasons,omitempty"`
+	Skipped            *int64                `json:"skipped,omitempty"`
+	Error              *string               `json:"error,omitempty"`
+	ChecksHeld         *[]DocumentChecksHeld `json:"checks_held,omitempty"`
+	ChecksHeldTotal    *int64                `json:"checks_held_total,omitempty"`
+	CutReason          *string               `json:"cut_reason,omitempty"`
+	PendingExtract     *int64                `json:"pending_extract,omitempty"`
+	LastExtractedAt    *string               `json:"last_extracted_at,omitempty"`
+	Extracted          *int64                `json:"extracted,omitempty"`
+	FlaggedPinned      *int64                `json:"flagged_pinned,omitempty"`
+	Unextracted        *int64                `json:"unextracted,omitempty"`
+	ExtractError       *string               `json:"extract_error,omitempty"`
 }
 
 // KnowledgeSourceSyncNowInput is the request to knowledge.source.sync_now.

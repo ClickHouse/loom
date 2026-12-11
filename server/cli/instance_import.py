@@ -1563,7 +1563,10 @@ async def _documents(run: _Run) -> None:
     """Each document through `knowledge.upsert`, with its original: chunked and embedded
     by the target's embedder. A source_uri the target namespace serves or has served is
     left as it is, whether an earlier run wrote it or the target's owners did, before the
-    run or during it: each is read just before its write."""
+    run or during it: each is read just before its write. A document a required
+    regression suite of the target holds is left out and counted
+    `documents_checks_required`, and the import goes on."""
+    from server.core.errors import ChecksRequiredError
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
@@ -1583,26 +1586,31 @@ async def _documents(run: _Run) -> None:
         if doc.get("blob_path") and not doc.get("blob_erased_at"):
             data = await in_thread(run.bundle.original, doc["blob_path"])  # a read and a hash
             original = base64.b64encode(data).decode()
-        # PublicationPending: committed, and the delivery worker publishes it.
-        with _for(d), contextlib.suppress(PublicationPending):
-            await handle_knowledge_upsert(
-                KnowledgeUpsertInput(
-                    org=d.target_org,
-                    namespace=d.target,
-                    source_uri=doc["source_uri"],
-                    content=doc["content"],
-                    title=doc.get("title") or "",
-                    description=doc.get("description") or "",
-                    tags=doc.get("tags") or [],
-                    metadata=json.loads(doc.get("metadata") or "{}"),
-                    original_bytes_b64=original,
-                    original_filename=doc.get("original_filename") or "",
-                    blob_content_type=doc.get("blob_content_type") or "",
-                    agent="" if doc.get("agent") in (None, "-") else doc["agent"],
-                    session_id="" if doc.get("session_id") in (None, "-") else doc["session_id"],
-                    source_class="imported",
-                )
-            )
+        request = KnowledgeUpsertInput(
+            org=d.target_org,
+            namespace=d.target,
+            source_uri=doc["source_uri"],
+            content=doc["content"],
+            title=doc.get("title") or "",
+            description=doc.get("description") or "",
+            tags=doc.get("tags") or [],
+            metadata=json.loads(doc.get("metadata") or "{}"),
+            original_bytes_b64=original,
+            original_filename=doc.get("original_filename") or "",
+            blob_content_type=doc.get("blob_content_type") or "",
+            agent="" if doc.get("agent") in (None, "-") else doc["agent"],
+            session_id="" if doc.get("session_id") in (None, "-") else doc["session_id"],
+            source_class="imported",
+        )
+        try:
+            # PublicationPending: committed, and the delivery worker publishes it.
+            with _for(d), contextlib.suppress(PublicationPending):
+                await handle_knowledge_upsert(request)
+        except ChecksRequiredError:
+            # Held by a required regression suite of the target until it has passing
+            # results: nothing of it was stored.
+            run.count(d, "documents_checks_required")
+            continue
         run.count(d, "documents")
 
 

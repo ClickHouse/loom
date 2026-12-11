@@ -14,8 +14,9 @@ from typing import Any
 
 import pytest
 
-from server.core.hashing import sha256_value
+from server.core.hashing import sha256_document_text, sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from tests.unit.document_admission import admitting
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("LOOM_CH_HOST"),
@@ -271,24 +272,21 @@ async def test_documents_and_chunks_roundtrip(
     uri = "itest://doc1"
     now = datetime.now(UTC).replace(tzinfo=None)
 
-    await documents_repo.insert_one(
-        {
-            "org": org,
-            "namespace": ns,
-            "source_uri": uri,
-            "doc_id": str(uuid.uuid4()),
-            "title": "T",
-            "content": "C",
-            "tags": ["itest"],
-            "metadata": "{}",
-            "version": 1,
-            "superseded_at": None,
-            "ingested_at": now,
-        },
-        over=0,
-        sources_added=1,
-        ch=ch,
-    )
+    row = {
+        "org": org,
+        "namespace": ns,
+        "source_uri": uri,
+        "doc_id": str(uuid.uuid4()),
+        "title": "T",
+        "content": "C",
+        "tags": ["itest"],
+        "metadata": "{}",
+        "version": 1,
+        "superseded_at": None,
+        "ingested_at": now,
+        "content_sha256": sha256_document_text("T\nC"),
+    }
+    await documents_repo.insert_one(row, admission=admitting(row), over=0, sources_added=1, ch=ch)
 
     await knowledge_repo.insert_chunks(
         [

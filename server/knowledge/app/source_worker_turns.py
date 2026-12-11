@@ -86,7 +86,13 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerStoredOutput,
     KnowledgeSourceWorkerTurn,
 )
-from server.knowledge.app import copy_freshness, source_exclusions, source_retirements, writes
+from server.knowledge.app import (
+    copy_freshness,
+    document_gate,
+    source_exclusions,
+    source_retirements,
+    writes,
+)
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.domain import convert
@@ -945,9 +951,13 @@ async def _keeps_chunks(
         version=documents_repo.version_past(live.version),
         metadata=json.dumps(kept, sort_keys=True),
     )
+    # The row holds the copy's title and text, so the read admits it.
+    admission = await document_gate.admit(src.org, src.namespace, [(uri, digest)])
     async with _commit_guard(turn):
         with contextlib.suppress(PublicationPending):  # committed; the worker publishes it
-            await documents_repo.insert_one(row, over=live.version, sources_added=0)
+            await documents_repo.insert_one(
+                row, admission=admission, over=live.version, sources_added=0
+            )
     return True
 
 

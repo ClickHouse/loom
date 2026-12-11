@@ -690,14 +690,10 @@ def test_publish_get_and_list_carry_documents(
     assert _stored(ch_client, org, ns)[-1][3:6] == ([RUNBOOK], [PAGES], 1)
     assert _ok(url, admin, "knowledge.suites.publish", {**base, **other})["written"]
 
-    # A required suite takes no document selection.
+    # A required suite keeps its document selection.
     required = _document(cases, 4, required=True)
-    held_back = _post(url, admin, "knowledge.suites.publish", {**base, **required})
-    assert (
-        held_back.status_code == 422
-        and "a required suite cannot select documents" in held_back.text
-    )
-    assert len(_stored(ch_client, org, ns)) == 4
+    assert _ok(url, admin, "knowledge.suites.publish", {**base, **required})["revision"] == 5
+    assert _stored(ch_client, org, ns)[-1][3:6] == ([RUNBOOK], [PAGES], 1)
 
     audit = _ok(url, admin, "audit.list", {**base, "limit": 100})
     assert "docs.example.com" not in str(audit["rows"])
@@ -715,6 +711,7 @@ def test_publish_get_and_list_carry_documents(
         ("billing", 1, 2, 1),
         ("billing", 2, None, None),
         ("billing", 4, 1, None),
+        ("billing", 5, None, None),
         ("policies", 1, 1, None),
     ]
 

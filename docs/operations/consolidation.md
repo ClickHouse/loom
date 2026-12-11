@@ -315,7 +315,10 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   left as it is, read just before its write, and of two namespaces merged into one, the
   first in the bundle brings an address both hold. Under the Postgres authority a
   document that commits but whose publication is owed counts as written, and the run
-  goes on.
+  goes on. A document whose address a
+  [required regression suite](../architecture/regression-suites.md#every-write-of-a-document)
+  of the target covers is not written until the suite holds passing results for its
+  text: the receipt counts it as `documents_checks_required`, and the run goes on.
 - **Accounts.** A password account lands as a claimable one under its handle; a new
   handle for one may not start with `u-`, the prefix of single sign-on's names. A single
   sign-on account lands as the bullet below says.

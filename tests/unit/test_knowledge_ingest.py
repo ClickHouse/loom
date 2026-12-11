@@ -2539,3 +2539,47 @@ def test_under_postgres_an_expired_job_is_not_projected_back_or_run(
     world.jobs = [r for r in world.jobs if r["ingestion_id"] != job_id]  # the TTL dropped it
     assert asyncio.run(ingest_run.take_and_run(held)) is None
     assert world.jobs == [] and world.held[job_id]["row"]["state"] == "pending"
+
+
+def test_an_ingest_job_held_by_a_suite_fails_before_chunking(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A required regression suite holds the job's text: the job fails `checks_required`
+    with the refusal's sentence, before a chunk is cut, the artifact stored or anything
+    embedded. The same upload publishes once the suite holds passing results."""
+    from server.knowledge.app import suite_checks
+
+    state = {"state": "missing"}
+    asked: list[tuple[str, str]] = []
+
+    async def for_documents(org: str, ns: str, contents: Any, **kw: Any) -> dict[Any, Any]:
+        asked.extend(contents)
+        return {
+            pair: suite_checks.Checks("billing", 2, state["state"], 0, 0, 0, True)  # type: ignore[arg-type]
+            for pair in contents
+        }
+
+    async def no_head(org: str, ns: str, uris: list[str], **kw: Any) -> dict[str, Any]:
+        return {}
+
+    def cut(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("a held text was chunked")
+
+    monkeypatch.setattr(suite_checks, "for_documents", for_documents)
+    monkeypatch.setattr(ingest_run.documents_repo, "document_heads", no_head)
+    with monkeypatch.context() as held:
+        held.setattr(ingest_run, "chunk_artifact", cut)
+        job_id = _ingest(world, _upload(world))
+        assert _run(world, job_id) == "failed"
+    job = world.job(job_id)
+    assert job is not None and job["error_code"] == "checks_required"
+    [(uri, sha)] = asked
+    assert uri == "repo://retention.sql" and sha in job["error_message"]
+    assert "'billing'" in job["error_message"]
+    assert world.documents == [] and world.chunks == [] and world.embedded == []
+    assert "artifact" not in world.log
+
+    state["state"] = "satisfied"
+    again = _ingest(world, _upload(world))
+    assert _run(world, again) == "ready"
+    assert [d["content_sha256"] for d in world.documents] == [sha]
