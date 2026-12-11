@@ -72,6 +72,9 @@ def _wire(
         async def flush(self) -> None:
             return None
 
+        def raise_held(self) -> None:
+            return None
+
     async def round_files(
         reads: Any,
         org: str,

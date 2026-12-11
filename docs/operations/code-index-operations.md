@@ -1662,13 +1662,14 @@ pass applies them again (`batches_held` in the pass's outcome). An insert the se
 not answer leaves the fence to expire (`lease_writes: fences left to expire` in the
 log): for that lifetime the namespace's Go batches wait, and the fast tier holds the
 entry for the pass, as it does for a held model call, with its watermark unmoved and no
-tier failure. A file an earlier batch of the upload applied, whose row the fast tier
-wrote again since (it indexed the upload's commit after that batch, or healed the file),
-is marked as well and reads stale until its module's next batch. So is a changed file
-that its module's batch leaves out, such as one a build constraint now excludes, which
-keeps its compiler rows: it reads stale until a delta applies it or the file is deleted.
-The mark ends when a delta applies the file, so a module whose dependency cannot be
-fetched keeps those files marked until an upload builds it.
+tier failure (`loom code backfill` stops at the batch, its cursor kept). A file an
+earlier batch of the upload applied, whose row the fast tier wrote again since (it
+indexed the upload's commit after that batch, or healed the file), is marked as well and
+reads stale until its module's next batch. So is a changed file that its module's batch
+leaves out, such as one a build constraint now excludes, which keeps its compiler rows:
+it reads stale until a delta applies it or the file is deleted. The mark ends when a
+delta applies the file, so a module whose dependency cannot be fetched keeps those files
+marked until an upload builds it.
 Every pass writes the record its own modules give, whatever record it finds: a
 module that failed to build in that pass makes it `module`, since its cause is only in
 that pass's output; else a held run makes it `file_refused`, whose fix names the cap to

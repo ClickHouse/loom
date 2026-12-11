@@ -22,6 +22,7 @@ from server.cli import code_backfill_workers
 from server.cli._ch import connect_code_plane
 from server.cli.code_maintenance import _compact_after_bulk
 from server.cli.code_run import _identity, _local_entry, _note, _repo_cfg
+from server.code.app.index.pass_stream import INGEST_HOLDS
 from server.core.background import gather_or_cancel
 from server.llm import customer
 
@@ -924,7 +925,7 @@ async def _held_batch(
                 embedding_model=embedding_model,
                 reuse_from=reuse_from,
             )
-    except customer.HOLDS as e:
+    except INGEST_HOLDS as e:
         return str(e)
     return ""
 
@@ -988,8 +989,9 @@ async def _backfill_batch_rounds(
                         *(one(reads, p, sources[p]) for p in rnd if p in sources)
                     )
                     # Written here so a failure is printed and counted. `__aexit__` then
-                    # finds nothing buffered; after a hold or a cancellation it is the
-                    # only write, and its failure ends the command.
+                    # finds nothing buffered, and raises a hold a write of the round met
+                    # (`GoRowsHeld`: the batch is held); after a hold or a cancellation it
+                    # is the only write, and its failure ends the command.
                     try:
                         await reads.flush()
                     except Exception as e:  # noqa: BLE001 — counted below; the run reports it

@@ -145,9 +145,8 @@ class RoundReads:
         # started it, so only this count says how much the round lost.
         self.unwritten: dict[str, int] = {}
         # The hold that ended a flush (`GoRowsHeld`: a Go file row's fence was held). Its
-        # rows are dropped and the round has not landed, so every later flush, the
-        # owner's last one too, raises it once it has written what it holds, whichever
-        # file's handler caught the first: the owner then holds the entry for the pass.
+        # rows are dropped and the round has not landed, whichever file's handler caught
+        # it, so the owner raises it as the round ends (`raise_held`).
         self._held: GoRowsHeld | None = None
         # A flush in progress still counts as buffered: its paths are not yet
         # durable, so a concurrent reader (the dependents' tasks) waits on the
@@ -217,9 +216,20 @@ class RoundReads:
     async def __aenter__(self) -> RoundReads:
         return self
 
-    async def __aexit__(self, *exc: object) -> None:
-        """A round's owner writes what the round buffered, whether it finished or raised."""
+    async def __aexit__(self, exc_type: object, *exc: object) -> None:
+        """A round's owner writes what the round buffered, whether it finished or raised;
+        a round that finished then raises a hold one of its flushes met (`raise_held`)."""
         await self.flush()
+        if exc_type is None:
+            self.raise_held()
+
+    def raise_held(self) -> None:
+        """Raise the hold that ended a flush of this round, whose rows that flush dropped:
+        the round has not landed, and its owner holds the entry for the pass. Called as a
+        round ends without an error of its own, which, a cancellation included, goes on
+        through instead."""
+        if self._held is not None:
+            raise GoRowsHeld(f"a write of this round was held: {self._held}")
 
     async def flush(self) -> None:
         """Write the buffered rows, one INSERT per table in first-write order;
@@ -245,8 +255,6 @@ class RoundReads:
                     self.unwritten[table] = self.unwritten.get(table, 0) + len(rows)
             if pending:
                 self.flushes += 1
-            if self._held is not None:
-                raise GoRowsHeld(f"an earlier flush of this round was held: {self._held}")
 
     # -- what the round's model prefetch read ------------------------------------------
 

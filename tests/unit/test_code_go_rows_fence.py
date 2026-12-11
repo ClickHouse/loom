@@ -5,6 +5,7 @@ that watermark, however long ago it was built."""
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -211,36 +212,117 @@ def test_the_ingest_pass_holds_an_entry_whose_go_rows_fence_is_held(
     assert ("acme", "code-a") in result.unserved
 
 
-@pytest.mark.asyncio
-async def test_a_round_whose_flush_was_held_does_not_land(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A read in a later file of the round flushes the Go file's row while the fence is
-    held, and that file's own handler takes the hold: the round's last flush raises it
-    again, so the commit does not land without the Go file's row."""
-    from server.code.app.index.round_reads import RoundReads
+class _HeldRepo:
+    """Inserts a live Go file row only once `held` is off: a Go-rows fence is held."""
 
-    class _Repo:
-        def __init__(self) -> None:
-            self.held = True
-            self.written: list[str] = []
+    def __init__(self) -> None:
+        self.held = True
+        self.written: list[str] = []
 
-        async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
-            if self.held and any(store_base._is_live_go(r) for r in rows):
-                raise store_base.GoRowsHeld("the Go-rows fence is held")
-            self.written += [str(r["path"]) for r in rows]
+    async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+        if self.held and any(store_base._is_live_go(r) for r in rows):
+            raise store_base.GoRowsHeld("the Go-rows fence is held")
+        self.written += [str(r["path"]) for r in rows]
 
-        async def live_path_set(self, org: str, ns: str) -> set[str]:
-            return set()
+    async def live_path_set(self, org: str, ns: str) -> set[str]:
+        return set()
 
-    repo = _Repo()
-    reads = RoundReads(repo, "o", "n")
+
+async def _a_later_file_takes_the_hold(reads: Any) -> None:
+    """`p.py`'s chunk stage reads the live paths, which flushes `a/x.go`'s row while the
+    fence is held, and its own handler catches what the read raises."""
     await reads.insert_rows("code_files", [_row("a/x.go")])
-    try:  # `p.py`'s chunk stage reads the live paths, and catches what the read raises
+    try:
         await reads.live_path_set("o", "n")
     except Exception:  # noqa: BLE001 — the file's own handler
         pass
-    repo.held = False  # the fence expired before the round ended
-    await reads.insert_rows("code_files", [_row("lib/p.py")])
+
+
+@pytest.mark.asyncio
+async def test_a_round_whose_flush_was_held_does_not_land() -> None:
+    """The round's end raises the hold again, so the commit does not land without the Go
+    file's row, though the fence was free again for the round's last write."""
+    from server.code.app.index.round_reads import RoundReads
+
+    repo = _HeldRepo()
     with pytest.raises(store_base.GoRowsHeld):
-        await reads.flush()
+        async with RoundReads(repo, "o", "n") as reads:
+            await _a_later_file_takes_the_hold(reads)
+            repo.held = False  # the fence expired before the round ended
+            await reads.insert_rows("code_files", [_row("lib/p.py")])
     assert repo.written == ["lib/p.py"]
     assert reads.unwritten == {"code_files": 1}
+
+
+@pytest.mark.asyncio
+async def test_a_round_that_raises_after_a_held_write_raises_its_own_error() -> None:
+    """A cancellation (a pass's deadline, a shutdown) goes on through the round's end, not
+    turned into a hold the pass would take as no failure."""
+    from server.code.app.index.round_reads import RoundReads
+
+    with pytest.raises(asyncio.CancelledError):
+        async with RoundReads(_HeldRepo(), "o", "n") as reads:
+            await _a_later_file_takes_the_hold(reads)
+            raise asyncio.CancelledError
+
+
+@pytest.mark.asyncio
+async def test_a_cli_backfill_batch_a_held_write_ended_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The command stops at the batch, its cursor kept, as for a held model call."""
+    from server.cli import code_backfill
+
+    async def one(reads: Any, path: str, source: bytes) -> None:
+        await _a_later_file_takes_the_hold(reads)
+
+    async def source(path: str) -> tuple[str, bytes]:
+        return path, b"package a\n"
+
+    counters: dict[str, int] = {}
+    held = await code_backfill._held_batch(
+        _HeldRepo(),
+        "o",
+        "n",
+        ["a/x.go"],
+        source=source,
+        one=one,
+        denylist=None,
+        git_dir="repo.git",
+        head="a" * 40,
+        counters=counters,
+        embedding_model="",
+        reuse_from="",
+    )
+    assert "Go-rows fence is held" in held
+    assert code_backfill.unwritten(counters) == {"code_files": 1}
+
+
+@pytest.mark.asyncio
+async def test_an_oversize_go_file_whose_row_is_held_holds_the_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`read_capped` keeps going past a file whose oversize record failed, but a held
+    fence is the entry's, not the file's: the hold goes through."""
+    from server.code.app.index import ingest
+    from server.code.app.index.gitrepo import BlobTooLarge
+
+    async def too_large(*a: Any, **k: Any) -> bytes:
+        raise BlobTooLarge("a/big.go", 10, "b" * 40, 5, b"pack")
+
+    async def held(*a: Any, **k: Any) -> Any:
+        raise store_base.GoRowsHeld("the Go-rows fence is held")
+
+    monkeypatch.setattr(ingest, "record_oversize", held)
+    with pytest.raises(store_base.GoRowsHeld):
+        await ingest.read_capped(
+            too_large,
+            CodeRepo(_CH()),  # type: ignore[arg-type]
+            "o",
+            "n",
+            git_dir="repo.git",
+            path="a/big.go",
+            commit_sha="a" * 40,
+            embedding_model="",
+            denylist=None,
+        )

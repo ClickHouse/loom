@@ -249,6 +249,7 @@ async def _ingest_commit_files(
             )
         finally:
             await reads.flush()  # The round's buffered rows
+        reads.raise_held()
         result.read_hits += reads.hits
         result.read_misses += reads.misses
         done += len(round_entries)
