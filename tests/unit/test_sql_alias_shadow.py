@@ -12,7 +12,8 @@ green unit tests — the stub client cannot see what ClickHouse resolves.
 This test walks every string constant under server/ that looks like SQL
 and fails when an expression alias `AS name` (an alias whose left side is
 not the bare column `name`) co-occurs with `name` used as a filter operand
-in the same statement. Aliases that merely rename an aggregate over the
+at the same SELECT level and UNION side; a leading WITH counts on every side,
+as ClickHouse applies it to each. Aliases that merely rename an aggregate over the
 same column (`sum(x) AS x`) are exempt: the aggregate's inner identifier
 resolves to the column and the alias is never a filter operand.
 """
@@ -94,6 +95,7 @@ def _filter_operand(where: str, name: str) -> bool:
 
 
 _UNION = re.compile(r"\bUNION\s+(?:ALL|DISTINCT)\b", re.IGNORECASE)
+_OPENING_WITH = re.compile(r"\s*WITH\b.*?(?=\bSELECT\b)", re.IGNORECASE | re.DOTALL)
 
 
 def _statements(sql: str) -> list[str]:
@@ -108,8 +110,11 @@ def shadowed_aliases(sql: str) -> list[str]:
         if not _SQL_HINT.search(stmt):
             continue
         for level in _split_subqueries(stmt):
-            # Each side of a UNION resolves its WHERE against its own SELECT list.
-            for side in _UNION.split(level):
+            # Each side of a UNION resolves its WHERE against its own SELECT list, and
+            # against a WITH that opens the first side.
+            first, *rest = _UNION.split(level)
+            opening = _OPENING_WITH.match(first)
+            for side in [first, *(f"{opening.group(0)} {r}" if opening else r for r in rest)]:
                 if not re.search(r"\bSELECT\b", side, re.IGNORECASE):
                     continue
                 where = _where_clause(side)
@@ -148,7 +153,7 @@ def test_no_select_alias_shadows_a_filtered_column() -> None:
             for alias in shadowed_aliases(sql):
                 offenders.append(f"{path.relative_to(ROOT)}:{lineno}: alias `{alias}`")
     assert not offenders, (
-        "A SELECT alias shadows a column the same statement filters on; ClickHouse "
+        "A SELECT alias shadows a column the same SELECT filters on; ClickHouse "
         "resolves WHERE/HAVING against the alias and the filter silently matches "
         "nothing. Rename the alias (`AS mid`).\n" + "\n".join(offenders)
     )
@@ -182,6 +187,8 @@ def test_detector_reads_each_side_of_a_union_alone() -> None:
     )
     assert shadowed_aliases(sql) == []
     assert shadowed_aliases(sql.replace("org = {org", "scope = {org")) == ["scope"]
+    opened = "WITH 'x' AS scope SELECT v FROM t UNION ALL SELECT v FROM t WHERE scope = 'n'"
+    assert shadowed_aliases(opened) == ["scope"]
 
 
 def test_detector_accepts_the_renamed_alias_and_aggregates() -> None:

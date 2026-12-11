@@ -1256,6 +1256,7 @@ def test_namespaces_over_cap_is_one_statement_with_the_default_cap_fallback_and_
     )
     assert "(org, namespace) IN {pairs:Array(Tuple(String, String))}" in ch.queries[0]
     assert "toStartOfHour(now() - INTERVAL 1 DAY) AS since" in ch.queries[0]
+    assert "hour >= since" in ch.queries[0] and "ts >= since" in ch.queries[0]
 
 
 def test_namespaces_over_cap_is_uncapped_when_both_tiers_are_zero_and_fail_open(
