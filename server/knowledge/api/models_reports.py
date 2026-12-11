@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from server.core.naming import named
+from server.memory.api.models_common import IdentityName
 
 ReportKindWire = Literal["missing", "incorrect", "outdated"]
 ReportStateWire = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
@@ -32,8 +33,8 @@ class KnowledgeReportsSubmitInput(BaseModel):
     org: str
     namespace: str
     agent: str = "-"
-    user_id: str = "-"
-    session_id: str = "-"
+    user_id: IdentityName = "-"
+    session_id: IdentityName = "-"
     run_id: str = Field(
         default="",
         max_length=128,
