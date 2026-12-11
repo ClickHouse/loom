@@ -275,8 +275,7 @@ def build_errors() -> str:
             "",
         ]
     out += [
-        f"    # The Error subclass for each server code ({len(rows)} codes); a code not",
-        "    # listed raises Error itself.",
+        "    # The Error subclass for each server code; a code not listed raises Error itself.",
         "    ERROR_CLASSES = {",
         *[f"      {json.dumps(code)} => {name}," for code, name, _s, _d in rows],
         "    }.freeze",

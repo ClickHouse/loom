@@ -1,6 +1,6 @@
-"""Two changes that each add an operation regenerate an SDK op table against their own
-base. Git merges the two files with no conflict, and the merge is the file the
-generator writes for both operations."""
+"""Two changes that each add an operation (or an error code) regenerate an SDK file
+against their own base. Git merges the two files with no conflict, and the merge is
+the file the generator writes for both additions."""
 
 from __future__ import annotations
 
@@ -30,6 +30,21 @@ def _new_op(name: str, monkeypatch: pytest.MonkeyPatch) -> Operation:
     )
 
 
+def _merge(tmp_path: Path, base: str, ours: str, theirs: str) -> str:
+    """`ours` and `theirs` merged as git merges two branches cut from `base`."""
+    for name, text in (("base", base), ("ours", ours), ("theirs", theirs)):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    merged = subprocess.run(
+        ["git", "merge-file", "-p", "ours", "base", "theirs"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert merged.returncode == 0, merged.stderr
+    return merged.stdout
+
+
 @pytest.mark.parametrize(
     "build", [sdk_rb_gen.build_ops, sdk_ts_gen.build], ids=["ruby", "typescript"]
 )
@@ -46,14 +61,20 @@ def test_two_changes_that_each_add_an_op_merge_into_the_generated_table(
         monkeypatch.setattr(registry, "ALL_OPERATIONS", [*served, *added])
         return build()
 
-    for name, text in (("base", table()), ("ours", table(first)), ("theirs", table(second))):
-        (tmp_path / name).write_text(text, encoding="utf-8")
-    merged = subprocess.run(
-        ["git", "merge-file", "-p", "ours", "base", "theirs"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert merged.returncode == 0, merged.stderr
-    assert merged.stdout == table(first, second)
+    assert _merge(tmp_path, table(), table(first), table(second)) == table(first, second)
+
+
+def test_two_changes_that_each_add_an_error_code_merge_into_the_generated_classes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when errors.rb writes a line that every new code rewrites, such as a count.
+    first = ("FIRST_MERGE_PROBE", "FirstMergeProbe", 0, "")
+    second = ("SECOND_MERGE_PROBE", "SecondMergeProbe", 0, "")
+    served = sdk_rb_gen.error_codes()
+
+    def classes(*added: tuple[str, str, int, str]) -> str:
+        monkeypatch.setattr(sdk_rb_gen, "error_codes", lambda: sorted([*served, *added]))
+        return sdk_rb_gen.build_errors()
+
+    merged = _merge(tmp_path, classes(), classes(first), classes(second))
+    assert merged == classes(first, second)
