@@ -4,7 +4,9 @@ A case writes two definitions of "Active user" in a namespace of its own and rea
 promoted one through `memory.search`, `search.query`, `context.pack` and `memory.ask`,
 each asked for one hit, so the other claim is printed as an item and never as a hit.
 `observation` is what one answer says about the served definition: its mark, the other
-claims its dispute object carries, and the text the read printed.
+claims its dispute object carries, and the text the read printed. The case `alone`
+writes the promoted definition only: the control for what a reader is told and for the
+stored answer.
 
 `memory.ask` does not return the prompt its reader is given, so `run_cases` runs every
 case in an application this module owns: a subprocess that serves the application over
@@ -42,9 +44,13 @@ FORTY_FIVE_BODY = "Signed in during the last 45 days."
 # Words no id or hash can spell: a match in an answer is the row's own text.
 VAULT_WORDS = "quartz-heron"
 QUERY = "how many active user accounts do we have"
+# A question of a shape whose reader is told that the later-dated position is the
+# current one, unless its window holds definitions of one name.
+LATEST_QUERY = "what is the current status of the active user definition"
 # The agent every read is asked as.
 READER = "bot"
 CASES = (
+    "alone",
     "same_scope",
     "team_difference",
     "inaccessible",
@@ -63,17 +69,22 @@ _WAIT_S = 30.0
 _prompts: contextvars.ContextVar[list[tuple[str, str]] | None] = contextvars.ContextVar(
     "dispute_fixture_prompts", default=None
 )
-# Whether the model answers that ask with a sentence that cites its first memory.
+# Whether the model answers that ask with a sentence that cites the served definition.
 _cited: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "dispute_fixture_cited", default=False
 )
 
 
-def read_body(op: str) -> dict[str, Any]:
+def read_body(op: str, query: str = QUERY) -> dict[str, Any]:
     """What a case sends to `op`: the question, for one hit. The ask calls its model
     every time, so every ask has a prompt to record."""
     more = {"llm_cache": False} if op == "memory.ask" else {}
-    return {"agent": READER, "query": QUERY, "top_k": 1, **more}
+    return {"agent": READER, "query": query, "top_k": 1, **more}
+
+
+# An ask of the question that is allowed a stored answer, read from the excerpts
+# alone: an answer that opened its sources is never stored.
+_STORED = {**read_body("memory.ask"), "precedents": True, "depth": "excerpt"}
 
 
 def _served(op: str, out: dict[str, Any], ns: str) -> tuple[str, dict[str, Any], str]:
@@ -255,7 +266,7 @@ class _Space:
         self, op: str, token: str, body: dict[str, Any] | None = None, *, cited: bool = False
     ) -> dict[str, Any]:
         """One read and what it observed. With `cited`, the model's answer to an ask
-        cites the first memory of its window."""
+        cites the served definition by its key, as an answer that is stored does."""
         prompts: list[tuple[str, str]] = []
         _prompts.set(prompts)
         _cited.set(cited)
@@ -303,15 +314,40 @@ def _reads(state: str | None, other: dict[str, Any] | None = None) -> Callable[.
     return wanted
 
 
+async def _latest(space: _Space, wanted: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
+    """The ask of the latest-word question, repeated until `wanted` holds."""
+    body = read_body("memory.ask", LATEST_QUERY)
+    return await _until(lambda: space.read("memory.ask", space.reader, body), wanted)
+
+
+async def _alone(space: _Space) -> dict[str, Any]:
+    """One definition and no other claim: what the notes and the stored answer of a
+    disputed name are judged against."""
+    served = await space.serve(THIRTY)
+    seen = {"served": served, "reads": await space.reads(_reads(None))}
+    seen["latest"] = await _latest(space, _reads(None))
+    # The question, allowed a stored answer and given a model answer that cites its
+    # hit, until an ask is served the answer an earlier one stored.
+    stored = await _until(
+        lambda: space.read("memory.ask", space.reader, _STORED, cited=True),
+        lambda ask: ask.get("source") == "precedent",
+    )
+    seen["stored"] = stored.get("source")
+    return seen
+
+
 async def _same_scope(space: _Space) -> dict[str, Any]:
+    from server.memory.app import after_write
+
     served, other = await space.pair()
     seen = {"served": served, "other": other, "reads": await space.reads(_reads("suspected"))}
-    # The question twice, each ask allowed a stored answer and given a model answer
-    # that cites its hit, which is the kind of answer an ask stores.
-    stored = {"agent": READER, "query": QUERY, "top_k": 1, "precedents": True, "llm_cache": False}
-    asks = [await space.read("memory.ask", space.reader, stored, cited=True) for _ in range(2)]
-    seen["asked_twice"] = [ask.get("source") for ask in asks]
-    seen["cited_twice"] = [SERVED_KEY in json.loads(ask["answer"])["memory_keys"] for ask in asks]
+    seen["latest"] = await _latest(space, _reads("suspected", other))
+    # The question twice, as `_alone` asks it. What the first ask would store is
+    # written before the second is sent.
+    first = await space.read("memory.ask", space.reader, _STORED, cited=True)
+    await after_write.drain(_WAIT_S)
+    second = await space.read("memory.ask", space.reader, _STORED, cited=True)
+    seen["asked_twice"] = [first.get("source"), second.get("source")]
     return seen
 
 
@@ -405,6 +441,7 @@ async def _later_run(space: _Space) -> dict[str, Any]:
 
 
 _RUNS: dict[str, Callable[[_Space], Awaitable[dict[str, Any]]]] = {
+    "alone": _alone,
     "same_scope": _same_scope,
     "team_difference": _team_difference,
     "inaccessible": _inaccessible,
@@ -430,7 +467,7 @@ def _recording(original: Any) -> Any:
         prompts.append((system, user))
         if not _cited.get():
             return result
-        text = "The memory answers it [m1]."
+        text = f"The definition answers it [{SERVED_KEY}]."
         return replace(result, text=text, tokens_out=len(text) // 4)
 
     return complete
@@ -465,7 +502,7 @@ async def _main(payload: dict[str, Any]) -> None:
             recording = _recording(FakeLLMClient.complete)
             with patch.object(FakeLLMClient, "complete", recording):
                 # One case at a time: a mark has a fifth of a second to be read, which
-                # eight cases at once in one process do not leave it.
+                # the cases at once in one process do not leave it.
                 seen = {name: await _case(c, name, org) for name, org in payload["orgs"].items()}
     print(_DOCUMENT + json.dumps(seen, default=str), flush=True)
 

@@ -8,8 +8,8 @@ revision that is then current.
 The cases run once, in an application `dispute_fixture` owns, where the prompt an ask
 gives its reader is recorded; each test judges its own case from what that run
 observed. An ask is judged by its hit and that prompt, never by the text a model wrote.
-The last test reads through the running server while the other claim is edited and the
-pair is allowed and withdrawn."""
+The last test reads through the running server while the pair is allowed, the other
+claim is edited and the allow is withdrawn."""
 
 from __future__ import annotations
 
@@ -37,7 +37,8 @@ DEFINITIONS_NOTE, LATEST_WORD_NOTE = "DEFINITIONS OF ONE NAME:", "LATEST WORD:"
 
 @pytest.fixture(scope="module")
 def observed() -> dict[str, Any]:
-    """What each case observed, from one run of them all."""
+    """What each case observed, from one run of them all. The run is a second Loom
+    process on the store, so a test that takes it is marked `lite_zero_server_uuid`."""
     ch_target()
     return fixture.run_cases({name: unique_org("dispute-case") for name in fixture.CASES})
 
@@ -51,7 +52,8 @@ def _case(observed: dict[str, Any], name: str) -> dict[str, Any]:
 def _agreed(reads: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """The mark the four reads serve for the definition. Fails when a read failed,
     served another definition, could not read its mark, or disagrees with
-    `memory.search` on the mark, the dispute object or a field of the other claim."""
+    `memory.search` on the mark, the dispute object or a field of the other claim, or
+    when the ask recorded no reader prompt, which leaves nothing of it to judge."""
     marks = {}
     for op in READS:
         seen = reads[op]
@@ -60,6 +62,7 @@ def _agreed(reads: dict[str, dict[str, Any]]) -> dict[str, Any]:
         marks[op] = fixture.mark(seen)
     for op in READS:
         assert marks[op] == marks["memory.search"], (op, marks[op], marks["memory.search"])
+    assert reads["memory.ask"]["system"], "the ask recorded no reader prompt"
     return marks["memory.search"]
 
 
@@ -97,14 +100,16 @@ def _alone(reads: dict[str, dict[str, Any]]) -> None:
             assert word not in seen["text"], (op, word)
 
 
+@pytest.mark.lite_zero_server_uuid
 def test_same_scope_thirty_and_ninety_days_is_unresolved_on_every_read(
     observed: dict[str, Any],
 ) -> None:
     """Two definitions of one name with no declared scope. Fails when a read serves
     anything but `unresolved` and `suspected`, when the reads carry different other
     claims, when the pack, the search text or the reader's prompt does not print the
-    ninety-day claim as an item marked `DISPUTED with`, or when the reader is told
-    that a later date decides."""
+    ninety-day claim as an item marked `DISPUTED with`, or when the reader of a
+    question about the current status is told that a later date decides. One
+    definition with no other claim is the control: its reader is told so."""
     case = _case(observed, "same_scope")
     mark = _agreed(case["reads"])
     assert (mark["dispute"], mark["state"]) == ("unresolved", "suspected")
@@ -114,8 +119,18 @@ def test_same_scope_thirty_and_ninety_days_is_unresolved_on_every_read(
     ask = case["reads"]["memory.ask"]
     assert fixture.THIRTY["body"] in ask["text"] and fixture.NINETY["body"] in ask["text"]
     assert DEFINITIONS_NOTE in ask["system"] and LATEST_WORD_NOTE not in ask["system"]
+    latest = case["latest"]
+    assert (latest["served"], latest["dispute"]) == (fixture.SERVED_KEY, "unresolved")
+    assert DEFINITIONS_NOTE in latest["system"] and LATEST_WORD_NOTE not in latest["system"]
+    alone = _case(observed, "alone")
+    assert _agreed(alone["reads"])["dispute"] == "none"
+    _alone(alone["reads"])
+    latest = alone["latest"]
+    assert (latest["served"], latest["dispute"]) == (fixture.SERVED_KEY, "none")
+    assert LATEST_WORD_NOTE in latest["system"] and DEFINITIONS_NOTE not in latest["system"]
 
 
+@pytest.mark.lite_zero_server_uuid
 def test_a_team_specific_difference_is_not_called_disputed_and_both_are_served(
     observed: dict[str, Any],
 ) -> None:
@@ -138,6 +153,7 @@ def test_a_team_specific_difference_is_not_called_disputed_and_both_are_served(
     assert DEFINITIONS_NOTE in case["reads"]["memory.ask"]["system"]
 
 
+@pytest.mark.lite_zero_server_uuid
 def test_an_inaccessible_competing_claim_reads_as_absent(observed: dict[str, Any]) -> None:
     """The competing definition is labelled `high`, and the namespace's definitions
     count it as skipped before any read. Fails when a read serves anything but `none`
@@ -149,9 +165,9 @@ def test_an_inaccessible_competing_claim_reads_as_absent(observed: dict[str, Any
     assert (mark["dispute"], mark["object"]) == ("none", False)
     _alone(case["reads"])
     high = case["high"]
-    assert high["memory_id"] and high["version"]
+    assert high["memory_id"] and high["version"] and high["content_sha256"]
     secrets = [fixture.VAULT_WORDS, fixture.VAULT_KEY, "vault", high["memory_id"]]
-    secrets += [str(high["version"]), high["content_sha256"] or fixture.VAULT_WORDS]
+    secrets += [str(high["version"]), high["content_sha256"]]
     for op in READS:
         seen = case["reads"][op]
         for secret in secrets:
@@ -161,6 +177,7 @@ def test_an_inaccessible_competing_claim_reads_as_absent(observed: dict[str, Any
     assert DEFINITIONS_NOTE not in case["reads"]["memory.ask"]["system"]
 
 
+@pytest.mark.lite_zero_server_uuid
 def test_a_narrowed_token_gets_unknown_and_no_claim(observed: dict[str, Any]) -> None:
     """The dispute a whole-namespace reader is served, read with a token narrowed to
     one user. Fails when a read of that token fails, serves no hit, serves anything
@@ -181,6 +198,7 @@ def test_a_narrowed_token_gets_unknown_and_no_claim(observed: dict[str, Any]) ->
     assert DEFINITIONS_NOTE in case["narrowed"]["memory.ask"]["system"]
 
 
+@pytest.mark.lite_zero_server_uuid
 def test_ingesting_the_same_text_twice_changes_nothing(observed: dict[str, Any]) -> None:
     """Both definitions are written again with the same text, before and after the
     pair is allowed. Fails when the second write leaves a second dispute, another
@@ -220,6 +238,7 @@ def _decided_then_edited(case: dict[str, Any], dispute: str, state: str, lead: s
         assert fixture.NINETY["body"] not in case["edited"][op]["text"], op
 
 
+@pytest.mark.lite_zero_server_uuid
 def test_an_edit_reopens_an_allowed_pair(observed: dict[str, Any]) -> None:
     """`conflicts.resolve` allows the two texts, then the other claim is edited.
     Fails when a read after the allow serves anything but `none` and `allowed` under
@@ -228,6 +247,7 @@ def test_an_edit_reopens_an_allowed_pair(observed: dict[str, Any]) -> None:
     _decided_then_edited(_case(observed, "allow_then_edit"), "none", "allowed", "BOTH APPLY with")
 
 
+@pytest.mark.lite_zero_server_uuid
 def test_a_confirmed_disagreement_reads_unresolved_with_state_confirmed_until_an_edit(
     observed: dict[str, Any],
 ) -> None:
@@ -238,6 +258,7 @@ def test_a_confirmed_disagreement_reads_unresolved_with_state_confirmed_until_an
     _decided_then_edited(case, "unresolved", "confirmed", "DISPUTED with")
 
 
+@pytest.mark.lite_zero_server_uuid
 def test_a_later_run_receives_the_resolved_revision_and_no_dispute(
     observed: dict[str, Any],
 ) -> None:
@@ -275,25 +296,26 @@ def test_a_later_run_receives_the_resolved_revision_and_no_dispute(
     _printed(case["allowed"], "BOTH APPLY with", fixture.THIRTY["body"])
 
 
+@pytest.mark.lite_zero_server_uuid
 def test_a_question_about_a_disputed_name_is_never_answered_from_a_stored_answer(
     observed: dict[str, Any],
 ) -> None:
-    """The question is asked twice, each ask allowed a stored answer (`precedents`),
-    and the model's answer cites the served definition, which is the kind of answer an
-    ask stores. Fails when either ask is served a stored answer, or when the model's
-    answer was not taken as citing the definition."""
-    case = _case(observed, "same_scope")
-    assert case["cited_twice"] == [True, True]
-    assert case["asked_twice"] == ["synthesized", "synthesized"]
+    """The question is asked twice, each ask allowed a stored answer (`precedents`)
+    and given a model answer that cites its hit, and what the first ask stores is
+    written before the second is sent. Fails when either ask is served a stored
+    answer. One definition with no other claim is the control: asked the same way, it
+    is served a stored answer."""
+    assert _case(observed, "alone")["stored"] == "precedent"
+    assert _case(observed, "same_scope")["asked_twice"] == ["synthesized", "synthesized"]
 
 
-# ---- the reads while the other claim is edited and the pair is allowed and withdrawn
+# ---- the reads while the pair is allowed, the other claim is edited, the allow withdrawn
 
 ROUNDS = 5
 READERS_A_ROUND = 6
-# The readers that ask at once. A mark has a fifth of a second to be read, and a read
-# that misses it serves `unknown`, which carries nothing to judge: two at once beside the
-# writer leave it that time on a loaded machine.
+# The reads that are asked at once, the two a round waits for among them. A mark has a
+# fifth of a second to be read, and a read that misses it serves `unknown`, which carries
+# nothing to judge: two at once beside the writer leave it that time on a loaded machine.
 READERS_AT_ONCE = 2
 
 
@@ -306,13 +328,15 @@ async def _call(caller: Any, op: str, **body: Any) -> dict[str, Any]:
 async def test_the_cases_under_thirty_parallel_readers(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
-    """Five rounds: the other claim is rewritten, the pair is allowed on the two texts
-    as they then read, and the allow is withdrawn, while six readers spread over the
-    four reads ask for the definition, two at once. Fails when a read raises, when a dispute object
-    carries a version, hash and text that are not one revision as written, or one
-    superseded before the read was asked, when a read serves `allowed` beside a text
-    no allow was made on, when a read serves `none` with no object, when no read of the
-    rounds carried the claim, or when the reads after the last round do not all serve the last text as `suspected`."""
+    """Five rounds: the pair is allowed on the two texts as they then read, the allow
+    is held until a read serves it, the other claim is rewritten, and the allow is
+    withdrawn, while six readers spread over the four reads ask for the definition,
+    two at once. Fails when a read raises, when a dispute object carries a version,
+    hash and text that are not one revision as written, or one superseded before the
+    read was asked, when a read serves `allowed` beside a text no allow was yet made
+    on, as a read of the rewritten claim would, when a read serves `none` with no
+    object, when no read of a round serves its allow or its rewritten text, or when
+    the reads after the last round do not all serve the last text as `suspected`."""
     from loom import Agent
 
     org, ns = unique_org("dispute-readers"), f"mark-{uuid.uuid4().hex[:8]}"
@@ -343,44 +367,64 @@ async def test_the_cases_under_thirty_parallel_readers(
         await eventually(marked, max_wait=30, description="the definition reads disputed")
         written = {other["version"]: (other["content_sha256"], fixture.NINETY["body"])}
         allowed: set[str] = set()
-        seen: list[tuple[int, str, dict[str, Any]]] = []
+        # Each read, with the least version it may serve and the texts an allow had been
+        # made on when it was answered.
+        seen: list[tuple[int, str, dict[str, Any], frozenset[str]]] = []
 
-        async def decide(n: int) -> None:
-            body = f"Signed in during the last {91 + n} days."
-            row = await define(fixture.OTHER_KEY, {**fixture.NINETY, "body": body})
-            written[row["version"]] = (row["content_sha256"], body)
+        gate = asyncio.Semaphore(READERS_AT_ONCE)
+
+        async def judged(floor: int, op: str) -> dict[str, Any]:
+            async with gate:
+                got = await read(op)
+            seen.append((floor, op, got, frozenset(allowed)))
+            return got
+
+        async def decide(n: int, stands: dict[str, Any]) -> dict[str, Any]:
+            """Allow the claim as it stands, rewrite it and withdraw the allow: the
+            claim as rewritten, which no allow was made on."""
             # Noted before the call: a reader may be served the allow before it returns.
-            allowed.add(row["content_sha256"])
+            allowed.add(stands["content_sha256"])
             out = await _call(
                 admin,
                 "conflicts.resolve",
                 memory_id=served["memory_id"],
-                peer_id=row["memory_id"],
+                peer_id=stands["memory_id"],
                 decision="allow",
                 reason="both windows are reported",
                 approved_sha256=served["content_sha256"],
-                peer_approved_sha256=row["content_sha256"],
+                peer_approved_sha256=stands["content_sha256"],
             )
             assert out["resolved"] is True, out
+
+            async def allow_read() -> bool:
+                return (await judged(stands["version"], "memory.search"))["state"] == "allowed"
+
+            await eventually(allow_read, max_wait=30, description="a read serves the allow")
+            body = f"Signed in during the last {91 + n} days."
+            row = await define(fixture.OTHER_KEY, {**fixture.NINETY, "body": body})
+            written[row["version"]] = (row["content_sha256"], body)
+
+            async def rewrite_read() -> bool:
+                got = await judged(row["version"], "memory.search")
+                return [claim["version"] for claim in got["others"]] == [row["version"]]
+
+            # The allow still stands on the text the rewrite replaced.
+            await eventually(rewrite_read, max_wait=30, description="a read serves the rewrite")
             keys = {"memory_key_a": fixture.SERVED_KEY, "memory_key_b": fixture.OTHER_KEY}
             out = await _call(admin, "conflicts.allowlist_remove", **keys, reason="rethink")
             assert out["removed"] is True, out
-
-        gate = asyncio.Semaphore(READERS_AT_ONCE)
-
-        async def reader(floor: int, op: str) -> None:
-            async with gate:
-                seen.append((floor, op, await read(op)))
+            return row
 
         for n in range(ROUNDS):
             # Every write acknowledged before the round is the least a read of it serves.
             floor = max(written)
-            readers = [reader(floor, READS[i % len(READS)]) for i in range(READERS_A_ROUND)]
-            await asyncio.gather(decide(n), *readers)
-        assert len(seen) == ROUNDS * READERS_A_ROUND == 30 and len(written) == ROUNDS + 1
+            readers = [judged(floor, READS[i % len(READS)]) for i in range(READERS_A_ROUND)]
+            other, *_ = await asyncio.gather(decide(n, other), *readers)
+        # The thirty readers, and the two reads at least that each round waits for.
+        assert len(seen) >= ROUNDS * (READERS_A_ROUND + 2) == 40 and len(written) == ROUNDS + 1
 
         carried = allowed_reads = 0
-        for floor, op, got in seen:
+        for floor, op, got, allowed_then in seen:
             # A read that served another hit first, or none, carries no mark to judge.
             if got["served"] != fixture.SERVED_KEY:
                 continue
@@ -394,16 +438,17 @@ async def test_the_cases_under_thirty_parallel_readers(
                 if got["state"] == "allowed":
                     allowed_reads += 1
                     assert got["dispute"] == "none"
-                    assert claim["content_sha256"] in allowed, (op, claim["body"])
+                    assert claim["content_sha256"] in allowed_then, (op, claim["body"])
                 else:
                     assert (got["dispute"], got["state"]) == ("unresolved", "suspected"), op
-        served_reads = [got for _, _, got in seen if got["served"] == fixture.SERVED_KEY]
+        served_reads = [got for _, _, got, _ in seen if got["served"] == fixture.SERVED_KEY]
         unknown = sum(1 for got in served_reads if got["dispute"] == "unknown")
         print(
             f"\n{len(served_reads)} of {len(seen)} reads served the definition: {carried} carried"
             f" the claim, {allowed_reads} of them as allowed, and {unknown} read unknown"
         )
-        assert carried, "no read of the rounds carried the claim: nothing was judged"
+        # Each round waited for a read of its allow and for one of its rewritten text.
+        assert allowed_reads >= ROUNDS and carried >= 2 * ROUNDS, (allowed_reads, carried)
 
         last = max(written)
 
