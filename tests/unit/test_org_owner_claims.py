@@ -121,7 +121,7 @@ class _Directory:
             assert body["owner_claim_version"] == row["owner_claim_version"] + 1
             row["owner_claim_sha256"] = bytes.fromhex(body["owner_claim_sha256"])
             row["owner_claim_version"] = body["owner_claim_version"]
-            row["owner_claim_expires_at"] = self.now + timedelta(hours=1)
+            row["owner_claim_expires_at"] = self.now + timedelta(seconds=body["owner_claim_ttl_s"])
             row["claimed_at"] = None
         if "display_name" in body:
             row["display_name"] = body["display_name"]
@@ -318,6 +318,17 @@ async def test_an_org_with_no_claim_gets_one_only_by_reissue(directory: _Directo
     assert reissued.owner_claim and reissued.owner_claim_version == 1
     found = await directory.claimable("acme")
     assert found is not None and found.admits(reissued.owner_claim)
+
+
+async def test_a_created_or_reissued_claim_lives_org_owner_claim_ttl_hours(
+    directory: _Directory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "org_owner_claim_ttl_hours", 5)
+    row, _ = await org_claims.create("acme", "Acme", "admin", "admin")
+    assert row["owner_claim_expires_at"] == (directory.now + timedelta(hours=5)).isoformat()
+    monkeypatch.setattr(settings, "org_owner_claim_ttl_hours", 7)
+    row, _ = await org_claims.reissue("acme", row["version"], "admin")
+    assert row["owner_claim_expires_at"] == (directory.now + timedelta(hours=7)).isoformat()
 
 
 async def test_an_update_makes_exactly_one_change(directory: _Directory) -> None:
@@ -1544,6 +1555,10 @@ def test_the_domain_limit_skips_shared_mail_domains(
     for n in range(3):
         token = org_signup.link_token(f"g-{n}", f"g-{n}", f"p{n}@gmail.com")
         assert client.post("/org/signup/verify", data={"token": token}).status_code == 200
+    # A domain the list names, in any case and spacing, is passed over too.
+    monkeypatch.setattr(settings, "self_signup_shared_email_domains", "gmail.com, Corp.com")
+    token = org_signup.link_token("c-3", "c-3", "p3@corp.com")
+    assert client.post("/org/signup/verify", data={"token": token}).status_code == 200
 
 
 def test_under_sso_a_verified_link_for_an_email_with_an_account_creates_no_org(
