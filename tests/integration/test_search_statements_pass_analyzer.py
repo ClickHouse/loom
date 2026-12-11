@@ -1153,13 +1153,9 @@ async def test_facts_source_fanout_statements_pass_the_analyzer(ch_client) -> No
 
 
 def test_grep_wrong_abstain_statements_pass_the_analyzer(ch_client) -> None:
-    """The ledger read (scoped, and the behind-schema fallback),
-    the one-scan recount with aligned prefixes the gauge and
-    bench/code_grep_replay.py share, and the bench's per-call ledger read with
-    and without the newer columns, analyzer-checked with the real
-    parameter types."""
+    """bench/code_grep_replay.py's one-scan recount with aligned prefixes and its
+    per-call ledger read, analyzer-checked with the real parameter types."""
     from bench import code_grep_replay as bench
-    from server.observability import grep_replay_probe as gp
 
     captured: list[tuple[str, dict[str, Any]]] = []
 
@@ -1172,12 +1168,11 @@ def test_grep_wrong_abstain_statements_pass_the_analyzer(ch_client) -> None:
             captured.append((sql, dict(parameters or {})))
             return _Rows()
 
-    assert gp.wrong_abstains(_Sync(), hours=24) == []
-    assert gp.recount(_Sync(), "o", "n", [("Alias", ""), ("Alias", "src/")]) == {
+    assert bench.recount(_Sync(), "o", "n", [("Alias", ""), ("Alias", "src/")]) == {
         ("Alias", ""): 0,
         ("Alias", "src/"): 0,
     }
-    assert len(captured) == 2 and "multiSearchAllPositions" in captured[1][0]
+    assert len(captured) == 1 and "multiSearchAllPositions" in captured[0][0]
     captured.append(
         (
             bench.LEDGER_ROWS_SQL,
@@ -1295,26 +1290,17 @@ async def test_threads_and_category_read_statements_pass_the_analyzer(
 @pytest.mark.asyncio
 async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
     """The fold's identity read with the `used_cited`
-    sum joined beside it, the two `include_usage` point-reads, the agent-label
-    and retention gauge probes and the consumer tagging aggregate — each through
-    `EXPLAIN QUERY TREE` with its real parameter types."""
+    sum joined beside it, the two `include_usage` point-reads and the consumer
+    tagging aggregate — each through `EXPLAIN QUERY TREE` with its real parameter
+    types."""
     from server.insights.store import admin as admin_repo
     from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
     from server.memory.app.search import payload as mod
-    from server.memory.store.usage import AGENT_LABEL_EVENT_TYPES
     from server.memory.workers.usage_fold import IDENTITY_STATEMENT, _scope_params
-    from server.observability.otel_probes import (
-        _AGENT_LABELS_SQL,
-        _RETENTION_SQL,
-        RETENTION_STALE_DAYS,
-    )
 
     ids = ["6b47c9b7-0000-0000-0000-000000000001"]
     statements: list[tuple[str, dict[str, Any]]] = [
         (IDENTITY_STATEMENT, _scope_params([("o", "n", ids[0])])),
-        (_AGENT_LABELS_SQL, {"kinds": list(AGENT_LABEL_EVENT_TYPES)}),
-        # One org a statement, as the census sends it.
-        (_RETENTION_SQL, {"org": "o", "stale": RETENTION_STALE_DAYS}),
     ]
     ch = StubCH()
     ch.query_all_returns.append(
@@ -1349,7 +1335,7 @@ async def test_reliance_split_statements_pass_the_analyzer(ch_client) -> None:
     tagging = StubCH()
     await admin_repo.consumer_tagging(3600, 10, orgs=["o"], ch=tagging)  # type: ignore[arg-type]
     statements += tagging.query_all_calls
-    assert len(statements) == 7
+    assert len(statements) == 5
     for sql, params in statements:
         try:
             ch_client.query(f"EXPLAIN QUERY TREE {sql}", parameters=params)

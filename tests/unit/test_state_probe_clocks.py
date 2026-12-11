@@ -149,7 +149,6 @@ def test_invariants_statement_is_the_whole_table_half() -> None:
     for table in ("memory", "memory_embeddings", "entity_vectors"):
         assert src.count(f"FROM loom.{table} FINAL") == 1, table
     assert "split_intersecting_parts_ranges_into_layers_final = 0" in src
-    assert "split_intersecting_parts_ranges_into_layers_final = 0" in otel_probes._CODE_COUNTS_SQL
 
 
 def test_census_clocks_default_to_an_hour() -> None:
@@ -157,14 +156,10 @@ def test_census_clocks_default_to_an_hour() -> None:
 
     fields = ObservabilitySettings.model_fields
     assert fields["otel_invariants_probe_s"].default == 3600
-    assert fields["otel_code_counts_cache_s"].default == 3600
-    assert fields["otel_retention_census_s"].default == 3600
     # Under FINAL the length() -> size-subcolumn rewrite does not happen: the
     # censuses name the subcolumn, or they read every vector and every value.
     assert "embedding.size0" in otel_probes._invariants_sql(bounded=False)
     assert "length(embedding) >" not in otel_probes._invariants_sql(bounded=False)
-    assert "value.size < 25" in otel_probes._RETENTION_SQL
-    assert "split_intersecting_parts_ranges_into_layers_final = 0" in otel_probes._RETENTION_SQL
     assert fields["otel_census_scope"].default == "leader"
     # The invariant SQL still sits after the fast statement's last level so the
     # integrity tests' source slices keep covering both joins.
@@ -236,13 +231,7 @@ def test_census_scope_process_keeps_every_process_reading(monkeypatch: pytest.Mo
 def test_state_gauge_probes_wrap_the_censuses_and_not_the_fast_probe() -> None:
     probes = otel_probes._state_gauge_probes()
     assert probes["ch_probe"] is otel_probes._probe_state  # per-replica counters: every process
-    for name in (
-        "code_probe",
-        "retention_probe",
-        "agent_labels_probe",
-        "storage_probe",
-        "agent_trusts_probe",
-    ):
+    for name in ("code_probe", "storage_probe", "agent_trusts_probe"):
         assert getattr(probes[name], "__wrapped__", None) is not None, name
 
 

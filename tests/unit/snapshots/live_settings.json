@@ -397,6 +397,8 @@
  "org_registry_required",
  "org_reserved_names",
  "otel_invariants_orgs_per_pass",
+ "otel_trust_surge_agents",
+ "otel_trust_surge_window_s",
  "pg_acquire_wait_ms",
  "pg_erasure_page_rows",
  "pg_payload_restore_horizon_minutes",

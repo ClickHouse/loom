@@ -686,6 +686,18 @@ def _code_registry_read() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _tier_health_unheld() -> Iterator[None]:
+    """A process remembers the tier records it holds and the fleet counts it read; each
+    test starts as a fresh process, so a record one test wrote is not skipped in the
+    next test's store."""
+    from server.code.app.index import tier_health
+
+    tier_health.reset_for_tests()
+    yield
+    tier_health.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _no_copy_head_check(request: pytest.FixtureRequest) -> Iterator[None]:
     """A vector copy re-reads its keys' heads after its insert
     (`retire_copies_under_unembedded_heads`); unit fakes answer statements by

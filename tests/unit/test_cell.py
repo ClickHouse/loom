@@ -203,7 +203,7 @@ def test_refresh_reads_the_three_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     "over,fragment",
     [
         ({"cell": "EU_1"}, "is not 1 to 32"),
-        ({"storage_authority": "clickhouse"}, "LOOM_STORAGE_AUTHORITY=postgres"),
+        ({"storage_authority": "clickhouse"}, cell.NEEDS_POSTGRES),
         ({"mcp_auth_mode": "open"}, "authentication on every transport"),
         ({"public_base_url": ""}, "LOOM_PUBLIC_BASE_URL"),
     ],

@@ -30,18 +30,12 @@ log = logging.getLogger(__name__)
 # Usage event kinds. `used` is an AGENT's label — memory.outcome
 # outcome="used" or run.complete memories_used; `used_cited` is memory.ask's
 # own credit for the keys its synthesized answer cited, kept apart so the
-# ranking fold can weigh the two differently and the agent-label gauge can
-# leave the self-credit out. `acted` is the server's observation of reliance;
-# `harm` is an agent's negative label.
+# ranking fold can weigh the two differently. `acted` is the server's
+# observation of reliance; `harm` is an agent's negative label.
 USED_EVENT = "used"
 USED_CITED_EVENT = "used_cited"
 ACTED_EVENT = "acted"
 HARM_EVENT = "harm"
-# The kinds an agent (not the server, not memory.ask) wrote: what the
-# two-counter worth term may read, and what the daily gauge
-# counts. `recall`, `evidence` (also written by extraction and auto-promote),
-# `contradicted` and `used_cited` are server-sourced and excluded.
-AGENT_LABEL_EVENT_TYPES: tuple[str, ...] = (USED_EVENT, ACTED_EVENT, HARM_EVENT)
 
 # Bounded so an unresponsive CH can't grow memory unbounded; overflow flushes
 # (back-pressure, not drop). The flush loop drains on cancellation at shutdown.
