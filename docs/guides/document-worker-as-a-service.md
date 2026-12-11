@@ -407,7 +407,7 @@ Each listing statement orders the item's rows by `(updated_at, id)`, and each re
 finds one row by its id. A large table needs a sort key or a projection that serves
 both, such as `ORDER BY (container, updated_at, id)` with a projection ordered by
 `(container, id)`. Without one every statement scans the item's rows, and a statement
-that runs past 30 seconds ends the turn with `upstream_unavailable`.
+that takes 30 seconds ends the turn `failed` with `timeout` or `upstream_unavailable`.
 
 Create a ClickHouse user for the reader that can only read, with `SELECT` on the one
 table or view:
