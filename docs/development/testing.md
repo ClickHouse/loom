@@ -244,9 +244,9 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   by its count of test functions times the recorded seconds per test function, or one
   second each when nothing is recorded for the suite (`tests/_shards.py`). The committed
   weights list unit and integration files, so a file added since the last refresh is the
-  one dealt by its test count. CI splits the suite into six parts, each on its own stack,
+  one dealt by its test count. CI splits the suite into eight parts, each on its own stack,
   beside the isolation gates part; a failure in part k reproduces with
-  `LOOM_TEST_SHARD=k/6 make test-integration`. The Postgres storage profile runs in four
+  `LOOM_TEST_SHARD=k/8 make test-integration`. The Postgres storage profile runs in four
   parts the same way, dealt by `tests/shard_weights_postgres.json`
   (`LOOM_TEST_SHARD_WEIGHTS` names it), since its files take other seconds under the
   Postgres authority than in the integration parts. A part splits the files pytest is
@@ -263,7 +263,11 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   files' weights), and no entry for a file that no longer exists. The job runs after a failed part and
   does not run in a cancelled run. To refresh the weights, download the `shard-weights`
   artifact of a run on `main` in which every part finished and commit its files under
-  `tests/`.
+  `tests/`. When no recent run finished every integration part, merge run by run. For
+  each run, oldest first, run the command over the `junit-integration-k` reports of the
+  parts that finished, so each file takes the seconds of the newest run that measured it.
+  A part cancelled at its limit can leave a report that stops inside a file. Then run it
+  over the newest run's `junit-unit-k` reports, in its `coverage-unit-k` artifacts.
 - **Failure diagnostics.** A failing test's report carries its last 25 Loom requests
   (method, URL, status, `X-Request-Id`, latency) with JWTs, bearer tokens and secrets
   redacted, so the matching server log line can be found by request id.
