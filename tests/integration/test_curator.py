@@ -967,9 +967,13 @@ async def test_the_locate_reads_the_documents_the_definitions_name_and_no_other(
                 org.org, team, statuses=SERVED_STATUSES, limit=curator_store.SCAN_CAP + 1
             )
         ch_client.command("SYSTEM FLUSH LOGS query_log")
+        # The migrations ledger read is left out: once a minute the client makes it inside
+        # whichever statement finds its schema guard stale, under that statement's tag
+        # (`ch_schema_guard.pending_tables`).
         read = ch_client.query(
             "SELECT read_rows FROM system.query_log WHERE type = 'QueryFinish' "
-            "AND position(log_comment, {tag:String}) > 0",
+            "AND position(log_comment, {tag:String}) > 0 "
+            "AND NOT has(tables, 'loom._migrations')",
             parameters={"tag": tag},
         ).result_rows
         assert len(read) == 1, read
