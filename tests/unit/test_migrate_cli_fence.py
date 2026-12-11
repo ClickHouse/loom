@@ -397,10 +397,16 @@ def test_a_plain_run_reports_a_lost_lock_not_a_ctrl_c(fence, monkeypatch, capsys
     assert "lock was lost" in capsys.readouterr().err
 
 
-def test_the_discard_flag_with_nothing_applied_says_nothing_was_discarded(
-    monkeypatch, capsys
-) -> None:
+def test_the_discard_flag_with_nothing_pending_still_discards(monkeypatch) -> None:
+    """A rerun after a discard cut short finds every file applied: the flag still acts."""
     monkeypatch.setattr(migrate, "main", lambda argv, *, fence: 0)
+    calls: list = []
+
+    def fenced(apply, *, wait_s, discard_failed):
+        calls.append((apply(), discard_failed))
+        return 0
+
+    monkeypatch.setattr(_ch, "run_fenced_migrations", fenced)
     ns = argparse.Namespace(
         status=False,
         dry_run=False,
@@ -410,11 +416,12 @@ def test_the_discard_flag_with_nothing_applied_says_nothing_was_discarded(
         discard_failed_model_change=True,
     )
     assert serve._cmd_migrate(ns) == 0
-    assert "no model change was discarded" in capsys.readouterr().err
+    assert calls == [(0, True)]
 
 
-def test_a_failed_run_with_the_discard_flag_gives_no_discard_advice(monkeypatch, capsys) -> None:
+def test_a_failed_run_with_the_discard_flag_discards_nothing(monkeypatch) -> None:
     monkeypatch.setattr(migrate, "main", lambda argv, *, fence: 1)
+    monkeypatch.setattr(_ch, "run_fenced_migrations", Mock(side_effect=AssertionError))
     ns = argparse.Namespace(
         status=False,
         dry_run=False,
@@ -424,4 +431,3 @@ def test_a_failed_run_with_the_discard_flag_gives_no_discard_advice(monkeypatch,
         discard_failed_model_change=True,
     )
     assert serve._cmd_migrate(ns) == 1
-    assert "no model change was discarded" not in capsys.readouterr().err

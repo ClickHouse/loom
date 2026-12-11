@@ -103,7 +103,6 @@ def _migrate_argv(args: argparse.Namespace) -> list[str]:
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
     """Pending files apply under the provider fence (`run_fenced_migrations`)."""
-    import sys
 
     from server.cli._ch import run_fenced_migrations
     from server.core.schema.migrate import main as migrate_main
@@ -121,11 +120,8 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
 
     rc = migrate_main(_migrate_argv(args), fence=fence)
     if rc == 0 and args.discard_failed_model_change and not fenced:
-        print(
-            "  ! no files applied, so no model change was discarded: discard a failed one "
-            "in Admin > Models",
-            file=sys.stderr,
-        )
+        # No file was pending: the flag still discards (a rerun after a cut-short discard).
+        return fence(lambda: 0)
     return rc
 
 

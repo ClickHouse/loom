@@ -102,7 +102,9 @@ def child(command: list[str], env: dict[str, str]) -> subprocess.CompletedProces
             "error_kinds": sorted(set(kinds)),
             "clickhouse_codes": sorted(set(codes))[:8],
         }
-        raise AssertionError(f"Private fixture command {command[:1]} failed: {detail}")
+        # A CLI subcommand carries no credential; other arguments may.
+        name = command[:2] if command[0] == "server.cli" else command[:1]
+        raise AssertionError(f"Private fixture command {name} failed: {detail}")
     return result
 
 

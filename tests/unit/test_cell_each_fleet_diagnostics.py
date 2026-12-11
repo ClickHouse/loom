@@ -79,7 +79,7 @@ def test_failed_child_reports_only_allowed_metadata(monkeypatch):
     with pytest.raises(AssertionError) as caught:
         fleet.child(["server.cli", "migrate"], {})
     message = str(caught.value)
-    prefix = "Private fixture command ['server.cli'] failed: "
+    prefix = "Private fixture command ['server.cli', 'migrate'] failed: "
     assert message.startswith(prefix)
     assert ast.literal_eval(message.removeprefix(prefix)) == {
         "exit": 1,
