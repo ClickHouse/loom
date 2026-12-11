@@ -29,11 +29,13 @@ read, and [monitoring](monitoring.md#what-to-alert-on) the signals no rule cover
 - **Readings every process exports alike** (fleet counts, backlogs, sweep and database
   readings) are read with `max`, never `sum`; per-process readings (pools, descriptors)
   are read by `instance`, the process's `service.instance.id` (`host:pid`).
-- **A booting release stays quiet.** The startup probe's budget
-  (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default) is the
-  boot hold. LoomTelemetryAbsent waits it out, and a rule that fires on a missing reading
-  fires only while the release exports `loom.process.open_fds` and did one budget ago, so
-  a release that exports nothing pages once, as LoomTelemetryAbsent.
+- **A booting release stays quiet.** A process exports `loom.process.open_fds` within one
+  export period of starting, before its startup probe passes, so LoomTelemetryAbsent holds
+  15 minutes for a new release's pods to be scheduled, pull their image and export once. A
+  rule that fires on a missing reading fires only while the release exports
+  `loom.process.open_fds` and also exported it a startup probe's budget ago
+  (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default), so a
+  release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `clickhouse`, `process`, `workers`, `code-tiers`, `retention`,
   `org-usage` and `meter` always render; `postgres` and `delivery` render with
   `postgres.host`, under the Postgres memory authority. The thresholds are starting
@@ -91,10 +93,10 @@ hold the slots; otherwise the traffic is past the pool, and more web replicas sp
 ## LoomTelemetryAbsent
 
 No process of this release has exported `loom.process.open_fds` for 10 minutes, and the
-rule holds for the startup probe's budget. Every process exports it each period whatever
-its traffic, so the release is down, its OTLP export fails, or its pods export under
-another `service.name` than the rules select. A new release, or one whose job changed
-with `otelServiceName`, exports nothing while its pods boot.
+rule holds 15 minutes. Every process exports it each period whatever its traffic, so the
+release is down, its OTLP export fails, or its pods export under another `service.name` than
+the rules select. A new release, or one whose job changed with `otelServiceName`, exports
+nothing until its pods are scheduled, pull their image and export once.
 
 First step: the pods' state, then a pod's log for the OTLP exporter's errors and its
 `LOOM_OTEL_EXPORTER_OTLP_ENDPOINT`, and the job the receiver shows for its series.

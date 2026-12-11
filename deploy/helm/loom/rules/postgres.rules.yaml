@@ -50,8 +50,8 @@ groups:
           description: "Rows below the sweep's cursor go uncollected: its rescans fail, usually under a held vacuum horizon."
           runbook_url: __RUNBOOK_URL__#loomsweeprescanstale
       # The absence branch fires only while the release exports its own telemetry and
-      # did a startup probe's budget ago: a booting release has read nothing yet, and a
-      # release that exports nothing is LoomTelemetryAbsent's.
+      # also exported it a startup probe's budget ago: a booting release has read nothing
+      # yet, and a release that exports nothing is LoomTelemetryAbsent's.
       - alert: LoomSweepReadingsStopped
         expr: |
           min by (table) (loom_pg_sweep_reading_age_s_seconds{job="__JOB__"}) > __SWEEP_RESCAN_ALERT_SECONDS__

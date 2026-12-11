@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Render the chart's alert rules and check what the template computes: one
 PrometheusRule `<fullname>-alerts` with no placeholder left, the postgres and delivery
-groups only beside postgres.host, the chart values in the rules, the boot holds at the
-startup probe's budget, and every rule scoped to the Prometheus job the release's pods
-export under (`loom/` plus the LOOM_OTEL_SERVICE_NAME each configured pod carries). That
-name is refused anywhere but otelServiceName.
+groups only beside postgres.host, the chart values in the rules, the readings rules' boot
+guards at the startup probe's budget, and every rule scoped to the Prometheus job the
+release's pods export under (`loom/` plus the LOOM_OTEL_SERVICE_NAME each configured pod
+carries). That name is refused anywhere but otelServiceName.
 
     python -m scripts.gates.helm_alerts
 
@@ -28,8 +28,7 @@ POSTGRES = (
 )
 PLACEHOLDER = re.compile(r"__[A-Z0-9_]+__")
 JOB_MATCHER = re.compile(r'\bjob="([^"]*)"')
-BOOT_HELD = {
-    "LoomTelemetryAbsent",
+BOOT_GUARDED = {
     "LoomBacklogNotRead",
     "LoomSweepReadingsStopped",
     "LoomPostgresStatsReadingsStopped",
@@ -50,13 +49,13 @@ def placeholders(doc: dict[str, Any]) -> set[str]:
     return {p for r in rules(doc) for p in PLACEHOLDER.findall(str(r))}
 
 
-def boot_holds(found: list[dict[str, Any]]) -> dict[str, str]:
-    """LoomTelemetryAbsent's hold, and the offset of each readings rule's boot guard."""
-    holds = {r["alert"]: r["for"] for r in found if r["alert"] == "LoomTelemetryAbsent"}
+def boot_guards(found: list[dict[str, Any]]) -> dict[str, str]:
+    """The offset of each readings rule's boot guard."""
+    guards = {}
     for r in found:
-        if r["alert"] in BOOT_HELD - {"LoomTelemetryAbsent"}:
-            (holds[r["alert"]],) = BOOT_GUARD.findall(r["expr"])
-    return holds
+        if r["alert"] in BOOT_GUARDED:
+            (guards[r["alert"]],) = BOOT_GUARD.findall(r["expr"])
+    return guards
 
 
 def service_names(docs: list[dict[str, Any]]) -> set[str]:
@@ -112,10 +111,13 @@ def main() -> int:
     (failing,) = [r for r in custom if r["alert"] == "LoomCodeTiersFailing"]
     assert f"> {ratio}" in failing["expr"], failing["expr"]
 
-    # The boot holds are the startup probe's budget, 10 s x 90 by default.
-    assert boot_holds(rules(doc)) == dict.fromkeys(BOOT_HELD, "900s"), boot_holds(rules(doc))
+    # The boot guards are the startup probe's budget, 10 s x 90 by default.
+    assert boot_guards(rules(doc)) == dict.fromkeys(BOOT_GUARDED, "900s"), boot_guards(rules(doc))
     slow = rules(rule_doc(render(*sets(*ON, *POSTGRES, "probes.startup.failureThreshold=180"))))
-    assert boot_holds(slow) == dict.fromkeys(BOOT_HELD, "1800s"), boot_holds(slow)
+    assert boot_guards(slow) == dict.fromkeys(BOOT_GUARDED, "1800s"), boot_guards(slow)
+    # A process exports before its probes, so LoomTelemetryAbsent's hold stays fixed.
+    (absent,) = [r for r in slow if r["alert"] == "LoomTelemetryAbsent"]
+    assert absent["for"] == "15m", absent["for"]
 
     assert job() == "loom/loom.default"
     assert job("--set", "otelServiceName=loom-eu1") == "loom/loom-eu1"
