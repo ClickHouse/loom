@@ -2879,20 +2879,6 @@ full stop covers it.
      build that wrote it, during a rollout or a rollback. N's reader refuses a version it
      does not apply. No gate holds the rollout.
 
-151. **A Go module the tier moved past without building** (no migration): N's
-     `code_scip_go_delta` marks each changed file of it that holds compiler rows
-     (`scip_stale:go:<path>`, value `unbuilt:` and the run's base) before it moves
-     `scip_commit_go`, and a later run from that base that builds the module ends the
-     mark, also for a file whose change was reverted, which no apply names. N-1 reads
-     the mark as in force, as it reads any non-empty one, and empties it when it applies
-     the file. A base build older than rule 150 neither reads nor empties any mark, and
-     reads the file as it reads every Go file. Neither build's worker writes such a mark
-     or ends one: a file N marked whose change was reverted while the base build ran the
-     module's retry reads stale on N until a delta applies it, and a module the base
-     build moves past is not marked. A rollback leaves the marks, which read stale as
-     above. `tests/integration/test_code_scip_tier_watermark.py` checks N's writes
-     and ends; the mixed-version gate does not check this rule.
-
 151. **A conditional write, a pin and a `memory.delete_version` commit only over the head
      they read under the Postgres authority** (no migration, no setting): N holds a
      `memory.set` with `if_match_sha256`, and a pin that changes the value or adds the pin,
@@ -4191,6 +4177,20 @@ full stop covers it.
      "call loom_search" redirect, so MCP clients see the op only once every replica runs
      N. A rollback leaves the indexes, the table and its views in place, and N-1 keeps
      feeding them.
+
+213. **A Go module the tier moved past without building** (no migration): N's
+     `code_scip_go_delta` marks each changed file of it that holds compiler rows
+     (`scip_stale:go:<path>`, value `unbuilt:` and the run's base) before it moves
+     `scip_commit_go`, and a later run from that base that builds the module ends the
+     mark, also for a file whose change was reverted, which no apply names. N-1 reads
+     the mark as in force, as it reads any non-empty one, and empties it when it applies
+     the file. A base build older than rule 150 neither reads nor empties any mark, and
+     reads the file as it reads every Go file. Neither build's worker writes such a mark
+     or ends one: a file N marked whose change was reverted while the base build ran the
+     module's retry reads stale on N until a delta applies it, and a module the base
+     build moves past is not marked. A rollback leaves the marks, which read stale as
+     above. `tests/integration/test_code_scip_tier_watermark.py` checks N's writes
+     and ends; the mixed-version gate does not check this rule.
 
 ## What checks them
 
