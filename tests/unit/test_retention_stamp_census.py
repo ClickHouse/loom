@@ -59,6 +59,10 @@ COMPUTED_TARGETS = {
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"
     ),
+    ("server/memory/store/graph_relink.py", "_key_links_sql"): (
+        "a row-link table, outside namespace retention: each link written again with "
+        "its row's sort key in its own (org, namespace)"
+    ),
     ("server/memory/store/graph_projections.py", "<module>"): "graph projections",
     ("server/memory/store/webhooks.py", "mark_dead"): "webhook attempts",
 }

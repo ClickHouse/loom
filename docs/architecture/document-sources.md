@@ -408,21 +408,22 @@ none. The answer's `status` says what happened:
 Loom decides `unchanged` from the stored row: the hash the row builder would write for
 the upload's title and text, and a copy that has live chunks. The hash is of the title
 and the text joined by a line break, and it folds spacing, line breaks and compatibility
-characters (a ligature, a full-width letter), so an upload that differs from the copy in
-those alone counts as the same text, and the copy keeps the text it holds. A copy whose
-chunks never landed, or whose title or text differs in anything else, is written again
-whole. A copy at the upload's revision is left as it is, whatever the upload's tags. A
-copy at another revision is compared by its tags. With the upload's tags, in the
-upload's order, `put` writes one row of `loom.documents` over the version it read and
-nothing else: the row carries the copy's text, tags, author and document revision and
-takes the upload's `revision`, link and other metadata, and it keeps the
-`source_modified_at` the copy holds, or none, because the text did not change. No
-embedding call is made, no chunk row is written and no chunk version is retired, so the
-chunks, which hold the same text and tags, stay live under the new row, and the next
-`stored` lists the copy as searchable at the upload's revision. With other tags the copy
-is written again whole, so the chunks a tag filter reads carry the tags of the row. A
-listing that changes every revision and no text, such as a site deploy, therefore costs
-one document row a document.
+characters (a ligature, a full-width letter). A copy whose chunks never landed, or whose
+hash is another, is written again whole. A copy at the upload's revision is left as it
+is, whatever the upload's tags, and keeps the text it holds. A copy at another revision
+is compared by its title, text and tags as stored. With the upload's text and the title
+it would store, character for character, and the upload's tags, in the upload's order,
+`put` writes one row of `loom.documents` over the version it read and nothing else: the
+row carries the copy's text, tags, author and document revision and takes the upload's
+`revision`, link and other metadata, and it keeps the `source_modified_at` the copy
+holds, or none, because the text did not change. No embedding call is made, no chunk row
+is written and no chunk version is retired, so the chunks, which hold the same text and
+tags, stay live under the new row, and the next `stored` lists the copy as searchable at
+the upload's revision. With a title or a text that differs in what the hash folds, or
+with other tags, the copy is written again whole, so it holds the text as uploaded and
+the title as `put` stores it, and the chunks a tag filter reads carry the tags of the
+row. A listing that changes every revision and no text, such as a site deploy, therefore
+costs one document row a document.
 
 The cap is one count of the source's live copies before the write,
 with no lock between the two: puts of new documents in flight together can each count
