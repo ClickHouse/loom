@@ -1524,7 +1524,8 @@ class CodeSettings(BaseModel):
     # memory bound; one value over it fails the pass (code-index-operations.md).
     code_scip_delta_round_max_nodes: Annotated[int, LIVE] = Field(default=3_000_000, ge=1)
     # True fails the compiler-tier pass on a document that fails to parse or convert;
-    # false skips and logs it, and its file's compiler rows stay, marked stale.
+    # false skips and logs it, and its file's compiler rows stay, marked stale. Either
+    # way a document whose path is not UTF-8 is dropped with a warning.
     code_scip_stop_on_failed_document: bool = False
     # C++ full re-index: seeds an entry the delta has no watermark for, and
     # re-indexes each entry every `code_scip_full_every_hours` (heals deltas

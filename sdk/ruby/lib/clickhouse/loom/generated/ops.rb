@@ -8,8 +8,6 @@ module ClickHouse
     # Every served operation: its spec in OPS, and one method per op on the class
     # of its group (`client.memory.set(...)` is `memory.set`).
     module Generated
-      OP_COUNT = 473
-
       # The declared spec of every served op, by name; the HTTP path is /v1/<name>.
       OPS = {
         "admin.users" => OpSpec.new("admin.users", "admin", "users", true, false, "org_admin", "experimental", %w[org namespace include_service_accounts limit cursor].freeze, %w[org].freeze),
@@ -234,7 +232,7 @@ module ClickHouse
         "knowledge.suites.dismiss_drafts" => OpSpec.new("knowledge.suites.dismiss_drafts", "knowledge", "suites_dismiss_drafts", true, false, "admin", "experimental", %w[org namespace suite case_ids].freeze, %w[org namespace suite case_ids].freeze),
         "knowledge.suites.get" => OpSpec.new("knowledge.suites.get", "knowledge", "suites_get", true, false, "admin", "experimental", %w[org namespace suite revision].freeze, %w[org namespace suite].freeze),
         "knowledge.suites.list" => OpSpec.new("knowledge.suites.list", "knowledge", "suites_list", true, false, "admin", "experimental", %w[org namespace].freeze, %w[org namespace].freeze),
-        "knowledge.suites.publish" => OpSpec.new("knowledge.suites.publish", "knowledge", "suites_publish", true, false, "admin", "experimental", %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases required].freeze, %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases].freeze),
+        "knowledge.suites.publish" => OpSpec.new("knowledge.suites.publish", "knowledge", "suites_publish", true, false, "admin", "experimental", %w[org namespace suite expected_revision memory_keys memory_key_prefixes source_uris source_uri_prefixes cases required].freeze, %w[org namespace suite expected_revision memory_keys memory_key_prefixes cases].freeze),
         "knowledge.suites.results" => OpSpec.new("knowledge.suites.results", "knowledge", "suites_results", true, false, "admin", "experimental", %w[org namespace memory_key content_sha256].freeze, %w[org namespace memory_key content_sha256].freeze),
         "knowledge.suites.submit_results" => OpSpec.new("knowledge.suites.submit_results", "knowledge", "suites_submit_results", true, false, "admin", "experimental", %w[org namespace suite revision memory_key content_sha256 outcomes config].freeze, %w[org namespace suite revision memory_key content_sha256 outcomes config].freeze),
         "knowledge.synthesize" => OpSpec.new("knowledge.synthesize", "knowledge", "synthesize", true, false, "viewer", "experimental", %w[org namespace user_id source_uris datasets task window_chars max_answer_chars max_windows].freeze, %w[org namespace task].freeze),
@@ -486,6 +484,7 @@ module ClickHouse
         "working_memory.replace" => OpSpec.new("working_memory.replace", "working_memory", "replace", true, false, "writer", "experimental", %w[org namespace agent user_id session_id run_id block_key old new].freeze, %w[org namespace agent old].freeze),
         "working_memory.set" => OpSpec.new("working_memory.set", "working_memory", "set", true, false, "writer", "stable", %w[org namespace agent user_id session_id run_id block_key content char_limit].freeze, %w[org namespace agent].freeze),
       }.freeze
+      OP_COUNT = OPS.size
 
       # Each op whose answer carries the coverage block: the request fields that ask it
       # for another time, and the answer field that holds the block.
@@ -2037,7 +2036,7 @@ module ClickHouse
         end
 
         # `knowledge.suites.publish` (admin, writes, Idempotency-Key, experimental).
-        # Publish one frozen revision of a namespace's regression suite: the memory keys
+        # Publish one frozen revision of a namespace's regression suite: the memory keys,
         # Required: org, namespace, suite, expected_revision, memory_keys, memory_key_prefixes, cases.
         def suites_publish(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.publish", body, fields, request_options)

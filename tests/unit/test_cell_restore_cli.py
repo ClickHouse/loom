@@ -690,9 +690,12 @@ async def test_migrations_run_bounded_by_the_rest_of_the_wait(monkeypatch):
     async def migrate(conn):
         calls.append("migrate")
 
+    async def transaction(conn, work):
+        calls.append(work)
+
     monkeypatch.setattr(pg_migrate, "migrate_borrowed", migrate)
     monkeypatch.setattr(cell_restore.local, "schema_current", AsyncMock(return_value=True))
-    monkeypatch.setattr(cell_restore.local, "transaction", AsyncMock())
+    monkeypatch.setattr(cell_restore.local, "transaction", transaction)
     await cell_restore._migrate(Connection(), 12.5)
     assert calls == [
         "SET statement_timeout = 12500",
@@ -700,6 +703,8 @@ async def test_migrations_run_bounded_by_the_rest_of_the_wait(monkeypatch):
         "migrate",
         "RESET statement_timeout",
         "RESET client_connection_check_interval",
+        # A file a cancelled run left applied but unacknowledged is flushed here.
+        cell_restore.local.nothing,
     ]
 
 

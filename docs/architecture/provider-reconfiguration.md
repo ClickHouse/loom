@@ -90,10 +90,10 @@ participant row, and refuses while the holder renews, heartbeats or has a query
 running. Boot migrations never run under this key: a boot holds it only to check
 that no rebuild is unfinished, after enrolling, so a reconfiguration started while it
 migrates waits for it. A boot checks once before it enrolls too, so a refused boot leaves
-no participant behind. `loom
-migrate` makes the same check and holds the key until its files end instead of
-enrolling. A participant frozen for over 60 s may count as stopped;
-it re-enrolls with its next heartbeat and closes its gate on its next refresh.
+no participant behind. `loom migrate` makes the same check and holds the key until its
+files end instead of enrolling. A boot or `loom migrate` waiting on the key names its
+holder. A participant frozen for over 60 s may count as stopped; it re-enrolls with its
+next heartbeat and closes its gate on its next refresh.
 
 The first coordinator checkpoint freezes endpoint/model identity and valid
 configured prefix widths. Restarting does not adopt changed prefix settings.
@@ -319,9 +319,9 @@ pending; upgrades with pending migrations must wait for that transition to finis
 failed one included, so no migration writes rows into a table after its snapshot.
 `loom migrate --discard-failed-model-change` lets a transition that failed before
 publication through and discards it once the files applied, under the same lock: its
-copies, which predate the files, are dropped and never published.
-Retention DDL is
-admitted through the model-work gate and is skipped on a maintenance restart.
+copies, which predate the files, are dropped and never published. It runs the CLI write
+gate ([cells](cells.md)) before it takes the lock. Retention DDL is admitted through the
+model-work gate and is skipped on a maintenance restart.
 Apply a changed retention environment after the rebuild by restarting again.
 MCP idle-run sweeps do not start new summarization work during maintenance.
 

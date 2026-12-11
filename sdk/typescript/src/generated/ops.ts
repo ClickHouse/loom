@@ -6595,6 +6595,7 @@ export interface KnowledgeSourceWorkerTurn {
   full: boolean;
   checkpoint?: string;
   remaining_documents?: number;
+  excluded?: string[];
 }
 
 export interface KnowledgeSourceWorkerItem {
@@ -7174,6 +7175,8 @@ export interface KnowledgeSuitesGetOutput {
   revision?: number;
   memory_keys?: string[];
   memory_key_prefixes?: string[];
+  source_uris?: string[];
+  source_uri_prefixes?: string[];
   cases?: SuiteCase[];
   written_by?: string;
   written_at?: string | null;
@@ -7191,6 +7194,8 @@ export interface SuiteHead {
   revision: number;
   memory_keys: string[];
   memory_key_prefixes: string[];
+  source_uris?: string[];
+  source_uri_prefixes?: string[];
   case_counts: Record<string, number>;
   written_by: string;
   written_at: string; // date-time
@@ -7209,6 +7214,8 @@ export interface KnowledgeSuitesPublishInput {
   expected_revision: number;
   memory_keys: string[];
   memory_key_prefixes: string[];
+  source_uris?: string[] | null;
+  source_uri_prefixes?: string[] | null;
   cases: SuiteCase[];
   required?: boolean | null;
 }
@@ -8637,6 +8644,18 @@ export interface DefinitionClaim {
   aliases?: string[];
   body?: string | null;
   applies_to?: Record<string, string>;
+  actor?: string;
+  source_class?: string;
+  source_resource_id?: string;
+  reports?: DefinitionClaimReport[];
+  reports_incomplete?: boolean;
+}
+
+export interface DefinitionClaimReport {
+  report_id: string;
+  kind: string;
+  state: string;
+  updated_at: string; // date-time
 }
 
 export interface DefinitionException {
@@ -8663,6 +8682,7 @@ export interface MemoryDefinitionsDisputesOutput {
   skipped: number;
   capped: boolean;
   unread_names?: string[];
+  reports_unread?: boolean;
 }
 
 export interface MemoryDefinitionsListInput {
@@ -16387,4 +16407,4 @@ export const OP_BY_NAME: Readonly<Record<OpName, OpSpec>> = Object.fromEntries(
   OPS.map((o) => [o.name, o]),
 ) as Readonly<Record<OpName, OpSpec>>;
 
-export const GENERATED_OP_COUNT = 473;
+export const GENERATED_OP_COUNT = OPS.length;

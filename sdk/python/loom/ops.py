@@ -16155,6 +16155,7 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
     full: Required[bool]
     checkpoint: NotRequired[str]
     remaining_documents: NotRequired[int]
+    excluded: NotRequired[list[str]]
 
 
 class KnowledgeSourceWorkerItem(TypedDict, total=False):
@@ -16778,6 +16779,8 @@ class KnowledgeSuitesGetOutput(TypedDict, total=False):
     revision: NotRequired[int]
     memory_keys: NotRequired[list[str]]
     memory_key_prefixes: NotRequired[list[str]]
+    source_uris: NotRequired[list[str]]
+    source_uri_prefixes: NotRequired[list[str]]
     cases: NotRequired[list["SuiteCase"]]
     written_by: NotRequired[str]
     written_at: NotRequired[Optional[str]]
@@ -16820,6 +16823,8 @@ class SuiteHead(TypedDict, total=False):
     revision: Required[int]
     memory_keys: Required[list[str]]
     memory_key_prefixes: Required[list[str]]
+    source_uris: NotRequired[list[str]]
+    source_uri_prefixes: NotRequired[list[str]]
     case_counts: Required[dict[str, int]]
     written_by: Required[str]
     written_at: Required[str]  # date-time as ISO-8601 text
@@ -16828,7 +16833,7 @@ class SuiteHead(TypedDict, total=False):
 
 
 class KnowledgeSuitesPublishInput(TypedDict, total=False):
-    "Publish one frozen revision of a namespace's regression suite: the memory keys"
+    "Publish one frozen revision of a namespace's regression suite: the memory keys,"
 
     org: Required[str]
     namespace: Required[str]
@@ -16836,12 +16841,14 @@ class KnowledgeSuitesPublishInput(TypedDict, total=False):
     expected_revision: Required[int]
     memory_keys: Required[list[str]]
     memory_key_prefixes: Required[list[str]]
+    source_uris: NotRequired[Optional[list[str]]]
+    source_uri_prefixes: NotRequired[Optional[list[str]]]
     cases: Required[list["SuiteCase"]]
     required: NotRequired[Optional[bool]]
 
 
 class KnowledgeSuitesPublishBody(TypedDict, total=False):
-    "Publish one frozen revision of a namespace's regression suite: the memory keys"
+    "Publish one frozen revision of a namespace's regression suite: the memory keys,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -16849,6 +16856,8 @@ class KnowledgeSuitesPublishBody(TypedDict, total=False):
     expected_revision: Required[int]
     memory_keys: Required[list[str]]
     memory_key_prefixes: Required[list[str]]
+    source_uris: NotRequired[Optional[list[str]]]
+    source_uri_prefixes: NotRequired[Optional[list[str]]]
     cases: Required[list["SuiteCase"]]
     required: NotRequired[Optional[bool]]
 
@@ -18884,6 +18893,7 @@ class MemoryDefinitionsDisputesOutput(TypedDict, total=False):
     skipped: Required[int]
     capped: Required[bool]
     unread_names: NotRequired[list[str]]
+    reports_unread: NotRequired[bool]
 
 
 class DefinitionDispute(TypedDict, total=False):
@@ -18905,6 +18915,20 @@ class DefinitionClaim(TypedDict, total=False):
     aliases: NotRequired[list[str]]
     body: NotRequired[Optional[str]]
     applies_to: NotRequired[dict[str, str]]
+    actor: NotRequired[str]
+    source_class: NotRequired[str]
+    source_resource_id: NotRequired[str]
+    reports: NotRequired[list["DefinitionClaimReport"]]
+    reports_incomplete: NotRequired[bool]
+
+
+class DefinitionClaimReport(TypedDict, total=False):
+    "An open correction request on a claim: a report (`knowledge.reports.submit`) about"
+
+    report_id: Required[str]
+    kind: Required[str]
+    state: Required[str]
+    updated_at: Required[str]  # date-time as ISO-8601 text
 
 
 class DefinitionException(TypedDict, total=False):

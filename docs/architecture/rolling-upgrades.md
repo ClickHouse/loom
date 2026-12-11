@@ -2809,11 +2809,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      raised. A mark kept too long reads stale; one ended on a partial apply would hide the
      failure the mark exists for. A marked file that N-1 deletes is never applied by N
      again, so N's next apply of the tier empties its mark when the entry's mirror holds the
-     delta's commit and the commit holds no file at that path, its names read as the keys
-     the store writes them by — so a name that is not UTF-8 matches its `replace` spelling
-     and an existing file is never read as gone; a mirror that cannot be read, or lacks the
-     commit, keeps the mark. `tests/integration/test_code_scip_stale_mark.py` applies these
-     orders.
+     delta's commit and the commit holds no file at that path. A path holding a line break,
+     which `cat-file` cannot take, is read from the tree, whose names decode with `replace`,
+     so a name there that is not UTF-8 and decodes to that path keeps its mark. A mirror
+     that cannot be read, or lacks the commit, keeps the mark.
+     `tests/integration/test_code_scip_stale_mark.py` applies these orders.
 
      A kept delta file (`scip-full --apply-delta`) is read by the CLI that applies it: N-1's
      CLI applies a retained version-2 file as version 1, so a skipped file's partial entry
@@ -3557,7 +3557,12 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `loom.code_index_state` keyed `knowledge_source_exclusions:<source name>`): N-1
      does not read the row. An excluded document a worker uploads through an N-1
      replica is stored, and the next `knowledge.source.worker.claim` an N replica
-     answers retires that copy before the turn starts. An N-1 replica that removes a
+     answers retires that copy before the turn starts. A claim an N-1 replica answers
+     carries no `excluded`, so the worker skips nothing in that turn and each upload is
+     answered by the replica it reaches; a worker one release behind ignores the field
+     and uploads. An N-1 sync worker stores a listed document of a source it reads
+     itself, and N's turns leave that copy: `knowledge.source.exclude` with the address
+     in `add` retires it. An N-1 replica that removes a
      source leaves its row, which names the removed source's id and is read by no later
      source of the name. `knowledge.source.exclude` is not found on an N-1 replica: call
      it on an N replica. A `remove` made while a turn that a request started runs is
@@ -3583,7 +3588,30 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      The fleet gate protects the roll forward only. `tests/integration/test_review_policy.py` writes a row without the
      column and reads it as off, and the mixed-version gate does not check this rule.
 
-192. **Entity types** (`loom.entity_type_rows`, migration `189_entity_type_rows.sql`): N
+192. **A suite's document selection** (migration `189_knowledge_suite_documents.sql`,
+     the columns `source_uris`, `source_uri_prefixes` and `documents_stated` of
+     `loom.knowledge_suites`, and `target_kind` of `loom.knowledge_suite_results`). N
+     stores the document addresses a suite covers on a revision that states them
+     (`documents_stated = 1`) and reads the selection as
+     `argMaxIf((source_uris, source_uri_prefixes), revision, documents_stated >= 0)`.
+     N-1 neither reads nor names the columns: a revision it publishes holds their
+     defaults (`documents_stated = -1`), so every read on N keeps the selection of the
+     newest revision that states one, and a publish through N-1 drops no document. N-1
+     ignores `source_uris` and `source_uri_prefixes` in a request and names them in
+     `ignored_args`, which a client reads as its signal that the selection was not
+     taken. So `knowledge.suites.publish` with an entry in either list answers 503
+     `OVERLOADED` with `retry_after_s: 30` until every live replica of every deployment
+     on the store runs the migration (`DOCUMENTS_MIGRATION`, `machines.fleet_at`), and
+     while the fleet cannot be read. A publish that omits both fields, or sends both
+     empty, is not held by this gate. After a rollback N-1 serves no document selection
+     and reads a suite of documents only as covering nothing; the stored selection
+     applies again once N serves. `target_kind` is `'memory'` on every row: no build
+     writes another value or reads the column. `tests/unit/test_knowledge_suites.py`
+     checks the gate, the constant against the migration's file name and the read of a
+     row N-1 wrote, and the mixed-version gate does not check this rule
+     ([regression suites](regression-suites.md#rolling-upgrades)).
+
+193. **Entity types** (`loom.entity_type_rows`, migration `190_entity_type_rows.sql`): N
      types an entity only in a namespace whose ontology accepts entity types, and N-1
      neither writes nor reads these rows. N's reads count a type row only while its
      memory row holds the value that gave it (live, not deleted, not expired, not

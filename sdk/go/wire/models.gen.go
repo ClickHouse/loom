@@ -4846,14 +4846,27 @@ type DedupDuplicate struct {
 
 // DefinitionClaim is a model used by Loom operations.
 type DefinitionClaim struct {
-	MemoryKey     string             `json:"memory_key"`
-	MemoryID      string             `json:"memory_id"`
-	Version       int64              `json:"version"`
-	ContentSHA256 string             `json:"content_sha256"`
-	Term          string             `json:"term"`
-	Aliases       *[]string          `json:"aliases,omitempty"`
-	Body          Optional[string]   `json:"body,omitempty"`
-	AppliesTo     *map[string]string `json:"applies_to,omitempty"`
+	MemoryKey         string                   `json:"memory_key"`
+	MemoryID          string                   `json:"memory_id"`
+	Version           int64                    `json:"version"`
+	ContentSHA256     string                   `json:"content_sha256"`
+	Term              string                   `json:"term"`
+	Aliases           *[]string                `json:"aliases,omitempty"`
+	Body              Optional[string]         `json:"body,omitempty"`
+	AppliesTo         *map[string]string       `json:"applies_to,omitempty"`
+	Actor             *string                  `json:"actor,omitempty"`
+	SourceClass       *string                  `json:"source_class,omitempty"`
+	SourceResourceID  *string                  `json:"source_resource_id,omitempty"`
+	Reports           *[]DefinitionClaimReport `json:"reports,omitempty"`
+	ReportsIncomplete *bool                    `json:"reports_incomplete,omitempty"`
+}
+
+// DefinitionClaimReport is a model used by Loom operations.
+type DefinitionClaimReport struct {
+	ReportID  string `json:"report_id"`
+	Kind      string `json:"kind"`
+	State     string `json:"state"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 // DefinitionConfirmation is a model used by Loom operations.
@@ -7945,6 +7958,7 @@ type KnowledgeSourceWorkerTurn struct {
 	Full               bool                         `json:"full"`
 	Checkpoint         *string                      `json:"checkpoint,omitempty"`
 	RemainingDocuments *int64                       `json:"remaining_documents,omitempty"`
+	Excluded           *[]string                    `json:"excluded,omitempty"`
 }
 
 // KnowledgeSourceWorkerUnlinkInput is the request to knowledge.source.worker_unlink.
@@ -8005,6 +8019,8 @@ type KnowledgeSuitesGetOutput struct {
 	Revision          *int64             `json:"revision,omitempty"`
 	MemoryKeys        *[]string          `json:"memory_keys,omitempty"`
 	MemoryKeyPrefixes *[]string          `json:"memory_key_prefixes,omitempty"`
+	SourceUris        *[]string          `json:"source_uris,omitempty"`
+	SourceURIPrefixes *[]string          `json:"source_uri_prefixes,omitempty"`
 	Cases             *[]SuiteCase       `json:"cases,omitempty"`
 	WrittenBy         *string            `json:"written_by,omitempty"`
 	WrittenAt         Optional[string]   `json:"written_at,omitempty"`
@@ -8029,14 +8045,16 @@ type KnowledgeSuitesListOutput struct {
 
 // KnowledgeSuitesPublishInput is the request to knowledge.suites.publish.
 type KnowledgeSuitesPublishInput struct {
-	Org               string         `json:"org"`
-	Namespace         string         `json:"namespace"`
-	Suite             string         `json:"suite"`
-	ExpectedRevision  int64          `json:"expected_revision"`
-	MemoryKeys        []string       `json:"memory_keys"`
-	MemoryKeyPrefixes []string       `json:"memory_key_prefixes"`
-	Cases             []SuiteCase    `json:"cases"`
-	Required          Optional[bool] `json:"required,omitempty"`
+	Org               string             `json:"org"`
+	Namespace         string             `json:"namespace"`
+	Suite             string             `json:"suite"`
+	ExpectedRevision  int64              `json:"expected_revision"`
+	MemoryKeys        []string           `json:"memory_keys"`
+	MemoryKeyPrefixes []string           `json:"memory_key_prefixes"`
+	SourceUris        Optional[[]string] `json:"source_uris,omitempty"`
+	SourceURIPrefixes Optional[[]string] `json:"source_uri_prefixes,omitempty"`
+	Cases             []SuiteCase        `json:"cases"`
+	Required          Optional[bool]     `json:"required,omitempty"`
 }
 
 // KnowledgeSuitesPublishOutput is the response from knowledge.suites.publish.
@@ -9168,15 +9186,16 @@ type MemoryDefinitionsDisputesInput struct {
 
 // MemoryDefinitionsDisputesOutput is the response from memory.definitions.disputes.
 type MemoryDefinitionsDisputesOutput struct {
-	IgnoredArgs *[]string           `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string  `json:"did_you_mean,omitempty"`
-	Mirrored    *bool               `json:"mirrored,omitempty"`
-	Degraded    *[]string           `json:"degraded,omitempty"`
-	Disputes    []DefinitionDispute `json:"disputes"`
-	Compared    int64               `json:"compared"`
-	Skipped     int64               `json:"skipped"`
-	Capped      bool                `json:"capped"`
-	UnreadNames *[]string           `json:"unread_names,omitempty"`
+	IgnoredArgs   *[]string           `json:"ignored_args,omitempty"`
+	DidYouMean    *map[string]string  `json:"did_you_mean,omitempty"`
+	Mirrored      *bool               `json:"mirrored,omitempty"`
+	Degraded      *[]string           `json:"degraded,omitempty"`
+	Disputes      []DefinitionDispute `json:"disputes"`
+	Compared      int64               `json:"compared"`
+	Skipped       int64               `json:"skipped"`
+	Capped        bool                `json:"capped"`
+	UnreadNames   *[]string           `json:"unread_names,omitempty"`
+	ReportsUnread *bool               `json:"reports_unread,omitempty"`
 }
 
 // MemoryDefinitionsListInput is the request to memory.definitions.list.
@@ -15942,6 +15961,8 @@ type SuiteHead struct {
 	Revision          int64            `json:"revision"`
 	MemoryKeys        []string         `json:"memory_keys"`
 	MemoryKeyPrefixes []string         `json:"memory_key_prefixes"`
+	SourceUris        *[]string        `json:"source_uris,omitempty"`
+	SourceURIPrefixes *[]string        `json:"source_uri_prefixes,omitempty"`
 	CaseCounts        map[string]int64 `json:"case_counts"`
 	WrittenBy         string           `json:"written_by"`
 	WrittenAt         string           `json:"written_at"`

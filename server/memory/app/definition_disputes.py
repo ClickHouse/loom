@@ -9,6 +9,11 @@ work bound: their declared scopes, and the decisions recorded for them (that two
 apply, or that two disagree), which one more statement reads for the keys of the disputes
 it serves.
 
+The op's answer also lists, on each claim, the open correction requests the caller may
+read on its text (`server.knowledge.app.reports.open_requests_on_claims`): one statement
+after the disputes are built, so a request changes no state, order or count, and a
+failed read of them leaves the disputes as they are.
+
 A search's mark (`disputes_holding`) locates the heads at every call. It reads their
 names only when a head changed since the names this process kept were read (`_kept`),
 and, where ClickHouse is the memory authority, a claim only when the process has not
@@ -19,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections import OrderedDict
 from collections.abc import Set
 from dataclasses import dataclass, field
@@ -32,8 +38,10 @@ from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
+from server.knowledge.app.reports import open_requests_on_claims
 from server.memory.api.models_lifecycle import (
     DefinitionClaim,
+    DefinitionClaimReport,
     DefinitionConfirmation,
     DefinitionDispute,
     DefinitionException,
@@ -60,7 +68,10 @@ from server.memory.store import pg_memory
 from server.memory.store.definition_claims import definition_claims, definition_heads
 from server.memory.store.definition_exceptions import definition_exceptions
 from server.memory.store.rows import MemoryRow
+from server.observability import degradations
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 # Charged per located definition before its names, so a row with none still costs work.
 _ROW_CHARS = 32
@@ -89,7 +100,33 @@ async def handle_memory_definitions_disputes(
             raise ValidationError("term is empty once folded; pass a definition's term or an alias")
     await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW, stamps=False)
     with own_write_reads():
-        return await disputes(input.org, input.namespace, only)
+        out = await disputes(input.org, input.namespace, only)
+        # Inside the same block, so a request the caller just filed is listed.
+        await _attach_requests(input.org, input.namespace, out)
+    return out
+
+
+async def _attach_requests(org: str, namespace: str, out: MemoryDefinitionsDisputesOutput) -> None:
+    """Each served claim's open correction requests, as the report plane serves them to
+    this caller: one read for every claim of `out`, a key in two disputes asked once. No
+    dispute, no read. A read that failed lists none and says so in `reports_unread`."""
+    claims = {c.memory_key: c for d in out.disputes for c in d.claims}
+    if not claims:
+        return
+    try:
+        found = await open_requests_on_claims(
+            org, namespace, [(key, c.content_sha256) for key, c in claims.items()]
+        )
+    except Exception as e:  # a failed read of the reports must not fail the dispute read
+        log.warning("definition disputes: the correction requests were not read", exc_info=True)
+        degradations.partial("memory.definitions.disputes", "reports_unread", e)
+        out.reports_unread = True
+        return
+    for dispute in out.disputes:
+        for claim in dispute.claims:
+            rows, more = found.get(claim.memory_key, ((), False))
+            claim.reports = [DefinitionClaimReport(**row) for row in rows]
+            claim.reports_incomplete = more
 
 
 @dataclass(frozen=True)
@@ -548,6 +585,9 @@ def head_claim(head: MemoryRow, now: Any) -> Claim | None:
         invalid_at=head.invalid_at,
         expires_at=to_naive_utc(head.expires_at),
         valid_to=to_naive_utc(head.valid_to),
+        actor=head.actor,
+        source_class=head.source_class,
+        source_resource_id=head.source_resource_id,
         now=now,
     )
 
@@ -642,6 +682,9 @@ def _wire(
                 aliases=list(c.aliases),
                 body=c.body,
                 applies_to=dict(c.applies_to),
+                actor=c.actor,
+                source_class=c.source_class,
+                source_resource_id=c.source_resource_id,
             )
             for c in dispute.claims
         ],

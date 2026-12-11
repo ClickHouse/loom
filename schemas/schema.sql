@@ -2670,7 +2670,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_suite_results
     `baseline` Array(LowCardinality(String)),
     `config` Map(LowCardinality(String), String),
     `runner` String,
-    `recorded_at` DateTime64(3, 'UTC')
+    `recorded_at` DateTime64(3, 'UTC'),
+    `target_kind` LowCardinality(String) DEFAULT 'memory'
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, memory_key, suite, recorded_at)
@@ -2690,7 +2691,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_suites
     `cases` String,
     `written_by` String,
     `written_at` DateTime64(3, 'UTC'),
-    `required` Int8 DEFAULT -1
+    `required` Int8 DEFAULT -1,
+    `source_uris` Array(String) DEFAULT [],
+    `source_uri_prefixes` Array(String) DEFAULT [],
+    `documents_stated` Int8 DEFAULT -1
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, suite, revision)

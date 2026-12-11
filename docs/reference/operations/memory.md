@@ -778,6 +778,7 @@ Names whose current definitions differ; none is preferred, so show both or ask w
 | `skipped` | `int` | Live rows under `definition/` that were not compared: no valid term or aliases, names past the per-definition bound, labelled `high`, or one that changed before it was read. |
 | `capped` | `bool` | Definitions exist that were not reached: more than `memory_shared_definitions_max` of them, names past the request's bound, or one whose names row was gone when read. |
 | `unread_names` | `list[str]` | Folded names two or more compared definitions hold whose text was not read (the request's text bound); a call with `term` set to one reads it when its definitions fit the bound. |
+| `reports_unread` | `bool` | True when the correction requests could not be read: every claim's `reports` is then empty whatever is filed, and the disputes are served as they are. |
 
 ## `memory.definitions.list`
 

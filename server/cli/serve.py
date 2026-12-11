@@ -109,14 +109,14 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
     from server.settings import settings
 
     if args.discard_failed_model_change and (
-        args.status or args.dry_run or args.target is not None
+        args.status or args.dry_run or args.target is not None or args.migrations_dir
     ):
         import sys
 
         # A preview changes nothing, and the discard follows every file of this build.
         print(
             "  ✗ --discard-failed-model-change applies every pending file, then discards: "
-            "it goes without --status, --dry-run and --target",
+            "it goes without --status, --dry-run, --target and --migrations-dir",
             file=sys.stderr,
         )
         return 2

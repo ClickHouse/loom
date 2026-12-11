@@ -104,6 +104,8 @@ def _output(
 # one embedding at the codec's declared width, and the setup its table needs
 VECTOR = "[" + ",".join(["0.1"] * 3072) + "]"
 EMBEDDINGS = ("SET enable_quantized_codec = 1", ddl("memory_embeddings"))
+# loom.shared, the history of its rows and the view that fills it
+SHARED = (ddl("shared"), ddl("shared_versions"), view("shared_versions_mv"))
 
 
 class LocalCH:
