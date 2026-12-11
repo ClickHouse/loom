@@ -17,7 +17,7 @@ from typing import Any, Literal, NamedTuple, TypedDict, cast
 from pydantic import BaseModel, ConfigDict
 
 from server.core import org_quota
-from server.core.ch import sequential_reads
+from server.core.ch import sequential_reads, sequential_reads_active
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import hash_text, sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
@@ -226,6 +226,7 @@ async def get_many_by_uris(
     source_uris: list[str],
     *,
     include_superseded: bool = False,
+    confirm_headless: bool = False,
     ch: _CHClient | None = None,
 ) -> list[DocumentRow]:
     """Bulk read across N URIs in one round-trip. Empty list → no CH call.
@@ -236,8 +237,17 @@ async def get_many_by_uris(
     beside this one in a rolling upgrade, or after a rollback), which the source's next
     commit adopts (`pg_documents.commit`). A head that owes nothing while ClickHouse
     holds no row at its version, read where every write is, was erased by such a build:
-    it is dropped, not served."""
-    newest = await _newest(org, namespace, source_uris, include_superseded, ch)
+    it is dropped, not served.
+
+    With `confirm_headless`, a source that no head backs and that the read found live is
+    read again where every write is, in the statement that confirms the heads above:
+    what a read made without sequential consistency needs under this authority, where a
+    source with no head can only have moved toward deleted, absent or an earlier row
+    ClickHouse already holds. A stale deleted or absent answer is not read again: it
+    answers as missing, which grants nothing."""
+    newest = await _newest(
+        org, namespace, source_uris, include_superseded, ch, confirm_headless=confirm_headless
+    )
     return [
         _hydrate(r) for r in newest.values() if include_superseded or r.get("superseded_at") is None
     ]
@@ -289,6 +299,7 @@ async def _newest(
     include_superseded: bool,
     ch: _CHClient | None,
     columns: tuple[str, ...] = (),
+    confirm_headless: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Each source's newest row as `get_many_by_uris` finds it. With `columns` a row holds
     those columns alone (`source_uri` and `version` among them), and a head is never
@@ -314,11 +325,22 @@ async def _newest(
         for u, h in heads.items()
         if not h.owed and int(newest.get(u, {}).get("version", 0)) < int(h.row["version"])
     ]
-    if unbacked:
+    headless = []
+    if confirm_headless and not sequential_reads_active():
+        headless = [
+            u for u, r in newest.items() if u not in heads and r.get("superseded_at") is None
+        ]
+    if unbacked or headless:
         with sequential_reads():
             confirmed = {
-                r["source_uri"]: r for r in await _read(org, namespace, unbacked, True, ch, columns)
+                r["source_uri"]: r
+                for r in await _read(org, namespace, unbacked + headless, True, ch, columns)
             }
+        for uri in headless:
+            if uri in confirmed:
+                newest[uri] = confirmed[uri]
+            else:
+                newest.pop(uri)
         for uri in unbacked:
             got = confirmed.get(uri)
             if got is not None and int(got["version"]) >= int(heads[uri].row["version"]):
@@ -458,7 +480,12 @@ class RevisionHead(NamedTuple):
 
 
 async def revision_heads(
-    org: str, namespace: str, source_uris: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    source_uris: list[str],
+    *,
+    confirm_headless: bool = False,
+    ch: _CHClient | None = None,
 ) -> dict[str, RevisionHead]:
     """Each source's live document as a `RevisionHead`, read without its text; a source
     with no live document is absent.
@@ -467,31 +494,15 @@ async def revision_heads(
     ClickHouse row answers, as in `get_many_by_uris`, so a commit ClickHouse does not
     have yet counts. A head whose text Postgres keeps in base64 is measured larger than
     it is. A head that ClickHouse no longer backs is not dropped here: the text read
-    drops it."""
+    drops it. `confirm_headless` reads a live source no head backs again where every
+    write is, as in `get_many_by_uris`."""
     from server.core import pg
 
     if not source_uris:
         return {}
     ch = ch or _default_client()
     authority = pg.enabled()
-    # `content.size` is length(content) read from the size stream; FINAL skips that
-    # rewrite of length() and would read every document's text.
-    rows = await ch.query_all(
-        "SELECT source_uri, version, revision, content.size AS text_bytes,"
-        " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
-        " WHERE org = {org:String} AND namespace = {ns:String}"
-        " AND source_uri IN {uris:Array(String)}"
-        + ("" if authority else " AND superseded_at IS NULL")
-        + " LIMIT {n:UInt32}",
-        params={"org": org, "ns": namespace, "uris": source_uris, "n": len(source_uris)},
-    )
-    newest = {
-        str(r["source_uri"]): (
-            RevisionHead(int(r["revision"]), int(r["version"]), int(r["text_bytes"])),
-            bool(r["deleted"]),
-        )
-        for r in rows
-    }
+    newest = await _revision_rows(ch, org, namespace, source_uris, authority)
     if authority:
         from server.knowledge.store import pg_documents
 
@@ -505,7 +516,43 @@ async def revision_heads(
                     RevisionHead(head.revision, head.version, head.text_bytes),
                     head.deleted,
                 )
+        headless = []
+        if confirm_headless and not sequential_reads_active():
+            headless = [u for u, (_, deleted) in newest.items() if u not in heads and not deleted]
+        if headless:
+            with sequential_reads():
+                confirmed = await _revision_rows(ch, org, namespace, headless, authority)
+            for uri in headless:
+                if uri in confirmed:
+                    newest[uri] = confirmed[uri]
+                else:
+                    newest.pop(uri)
     return {uri: head for uri, (head, deleted) in newest.items() if not deleted}
+
+
+async def _revision_rows(
+    ch: _CHClient, org: str, namespace: str, uris: list[str], authority: bool
+) -> dict[str, tuple[RevisionHead, bool]]:
+    """Each source's latest loom.documents row as a `RevisionHead` and whether it is
+    deleted; under the ClickHouse authority live rows alone."""
+    # `content.size` is length(content) read from the size stream; FINAL skips that
+    # rewrite of length() and would read every document's text.
+    rows = await ch.query_all(
+        "SELECT source_uri, version, revision, content.size AS text_bytes,"
+        " superseded_at IS NOT NULL AS deleted FROM loom.documents FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND source_uri IN {uris:Array(String)}"
+        + ("" if authority else " AND superseded_at IS NULL")
+        + " LIMIT {n:UInt32}",
+        params={"org": org, "ns": namespace, "uris": uris, "n": len(uris)},
+    )
+    return {
+        str(r["source_uri"]): (
+            RevisionHead(int(r["revision"]), int(r["version"]), int(r["text_bytes"])),
+            bool(r["deleted"]),
+        )
+        for r in rows
+    }
 
 
 class DocumentHead(NamedTuple):

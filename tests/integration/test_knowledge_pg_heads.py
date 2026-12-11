@@ -401,6 +401,39 @@ async def test_a_source_written_before_its_namespace_had_heads_is_adopted(
     assert (await call("knowledge.get", {"source_uri": uri}))["content"] == "Written after heads."
 
 
+async def test_a_citation_of_a_source_no_head_backs_is_checked_where_every_write_is(
+    call: Any, pg_conn: Any, org: str, ns: str
+) -> None:
+    """`knowledge.citations.check` reads its documents without sequential consistency,
+    the head answering for each write. A deleted document is missing, and a live one
+    whose head is gone is still found: its live row is read again where every write
+    is."""
+    quote = "keeps every pinned row"
+    texts = {"docs/a.md": "Retention keeps every pinned row.", "docs/b.md": f"B {quote}."}
+    for uri, text in texts.items():
+        await call("knowledge.add", {"source_uri": uri, "content": text})
+
+    async def verdict(uri: str) -> tuple[str, str]:
+        out = await call(
+            "knowledge.citations.check",
+            {"citations": [{"ref": {"key": uri, "version": 1}, "quote": quote}]},
+        )
+        (answer,) = out["citations"]
+        return answer["verdict"], answer.get("reason", "")
+
+    assert await verdict("docs/a.md") == ("found", "")
+    await call("knowledge.delete", {"source_uri": "docs/a.md"})
+    assert await verdict("docs/a.md") == ("unchecked", "missing")
+
+    await pg_conn.execute(
+        "DELETE FROM loom.knowledge_heads WHERE org = $1 AND namespace = $2 AND source_uri = $3",
+        org,
+        ns,
+        "docs/b.md",
+    )
+    assert await verdict("docs/b.md") == ("found", "")
+
+
 async def test_removal_hides_an_owed_copy_at_its_tombstone(
     pg_conn: Any,
     control_plane_url: str,
