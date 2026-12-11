@@ -25,6 +25,7 @@ from server.memory.domain.graph_quality import (
     identifier_kind,
     identifier_mismatch,
 )
+from server.memory.store.entities import held_entity_spellings
 from server.observability import degradations
 
 _MIN_FUZZY_SCORE = 0.95
@@ -625,11 +626,11 @@ async def lookup_canonical_entities(
     if not ordered:
         return []
     # The other spellings a stored node can have for a name (`entity_spellings`: "repo"
-    # for "repos", "toma" that an older version stored for "Tomas") are looked up as
-    # mentions in the same read: every write maps each entity it names, so a spelling
-    # the namespace holds comes back as its own canonical text (or its alias) and joins
-    # the filter right after the given names. One that no row holds stays out, so it
-    # neither dilutes the entity boost nor costs an entity read.
+    # for "repos", a stored "toma" for "Tomas") are looked up as mentions in the same
+    # read: a write that resolves its entities maps each one, so a spelling the namespace
+    # holds comes back as its own canonical text (or its alias) and joins the filter
+    # right after the given names. One that no row holds stays out, so it neither
+    # dilutes the entity boost nor costs an entity read.
     mentions = sorted({*ordered, *others})
     out = set(ordered)
     try:
@@ -661,6 +662,15 @@ async def lookup_canonical_entities(
         canon = canonical_entity_text(str(row.get("canonical_text") or ""))
         if canon:
             out.add(canon)
+    # The extraction worker sets a row's entities without mapping them, so a spelling
+    # the map does not hold is looked for on the searchable rows themselves.
+    if unmapped := [s for s in dict.fromkeys(others) if s not in out]:
+        try:
+            out |= await held_entity_spellings(
+                ch, org=org, namespaces=namespaces, spellings=unmapped
+            )
+        except Exception as err:  # noqa: BLE001 — a failed spelling read keeps the mapped entities
+            degradations.partial("memory.search", "entity_spellings_dropped", err)
     if len(out) > _MAX_EFFECTIVE_ENTITY_FILTER:
         raise VectorInputTooLargeError("entity alias expansion exceeds 256 names")
     held = [s for s in dict.fromkeys(others) if s in out and s not in ordered]
