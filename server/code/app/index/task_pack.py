@@ -84,16 +84,27 @@ def task_terms(task: str) -> set[str]:
 TITLE_MATCH_WHOLE_CHARS = 500
 
 
+_HEADING_MARK = re.compile(r"^#{1,6}\s+")
+# A first line that opens a body, not a title: an issue form's section or a traceback.
+_NOT_A_TITLE = re.compile(r"^(#{2,6}\s|Traceback\b)")
+
+
+def _first_line(task: str) -> str:
+    return next((ln.strip() for ln in task.splitlines() if ln.strip()), "")
+
+
 def task_title(task: str) -> str:
-    """A task's first non-empty line without Markdown heading marks: a pasted issue's
-    title, a one-line task whole."""
-    lines = (ln.strip().lstrip("#").strip() for ln in task.splitlines())
-    return next((ln for ln in lines if ln), "")[:200]
+    """A task's first non-empty line without its Markdown heading mark: a pasted
+    issue's title, a one-line task whole."""
+    return _HEADING_MARK.sub("", _first_line(task))[:200]
 
 
 def title_match_text(task: str) -> str:
-    """What merged PR titles are matched against."""
-    return task if len(task) <= TITLE_MATCH_WHOLE_CHARS else task_title(task)
+    """What merged PR titles are matched against: a long task's title, or nothing when
+    it has none (no template beats an unrelated one)."""
+    if len(task) <= TITLE_MATCH_WHOLE_CHARS:
+        return task
+    return "" if _NOT_A_TITLE.match(_first_line(task)) else task_title(task)
 
 
 def title_score(task: str, title: str) -> float:
