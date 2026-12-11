@@ -899,7 +899,8 @@ jobs:
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
     # A numbered part's files weigh about 30 minutes in tests/shard_weights.json, before
-    # the setup; a slow runner takes up to a tenth longer.
+    # the setup and, in part 1, the native client steps; a slow runner takes up to a
+    # tenth longer.
     timeout-minutes: 45
     strategy:
       fail-fast: false

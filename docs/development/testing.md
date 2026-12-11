@@ -263,12 +263,11 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   files' weights), and no entry for a file that no longer exists. The job runs after a failed part and
   does not run in a cancelled run. To refresh the weights, download the `shard-weights`
   artifact of a run on `main` in which every part finished and commit its files under
-  `tests/`. When no recent run finished every integration part, merge run by run
-  instead: for each run, oldest first, run the command over the `junit-integration-k`
-  reports of its parts that finished (a part cancelled at its limit can leave a report
-  that stops inside a file), so each file takes the seconds of the newest run that
-  measured it; then over the newest run's `junit-unit-k` reports, from its
-  `coverage-unit-k` artifacts.
+  `tests/`. When no recent run finished every integration part, merge run by run. For
+  each run, oldest first, run the command over the `junit-integration-k` reports of the
+  parts that finished, so each file takes the seconds of the newest run that measured it.
+  A part cancelled at its limit can leave a report that stops inside a file. Then run it
+  over the newest run's `junit-unit-k` reports, in its `coverage-unit-k` artifacts.
 - **Failure diagnostics.** A failing test's report carries its last 25 Loom requests
   (method, URL, status, `X-Request-Id`, latency) with JWTs, bearer tokens and secrets
   redacted, so the matching server log line can be found by request id.
