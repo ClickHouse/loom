@@ -79,9 +79,21 @@ def task_terms(task: str) -> set[str]:
     return out
 
 
+# A task up to this long is matched against merged PR titles whole; a longer one, a
+# pasted issue, by its title: its body shares a word with most titles.
+TITLE_MATCH_WHOLE_CHARS = 500
+
+
 def task_title(task: str) -> str:
-    """A task's first non-empty line: a pasted issue's title, a one-line task whole."""
-    return next((ln.strip() for ln in task.splitlines() if ln.strip()), "")[:200]
+    """A task's first non-empty line without Markdown heading marks: a pasted issue's
+    title, a one-line task whole."""
+    lines = (ln.strip().lstrip("#").strip() for ln in task.splitlines())
+    return next((ln for ln in lines if ln), "")[:200]
+
+
+def title_match_text(task: str) -> str:
+    """What merged PR titles are matched against."""
+    return task if len(task) <= TITLE_MATCH_WHOLE_CHARS else task_title(task)
 
 
 def title_score(task: str, title: str) -> float:
@@ -330,8 +342,7 @@ async def build_task_pack(
                 co.append(c)
     co = co[:CO_CHANGE_CAP]
     all_prs = [pr for _, prs in hist for pr in prs]
-    # The title, not a pasted issue's body: a long text shares a word with most titles.
-    past = past_prs(task_title(task), all_prs, exclude_pr=exclude_pr)
+    past = past_prs(title_match_text(task), all_prs, exclude_pr=exclude_pr)
     test_list = list(dict.fromkeys([*tests, *(c["path"] for c in co if is_test(c["path"]))]))[
         :TESTS_CAP
     ]

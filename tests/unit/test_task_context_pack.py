@@ -116,6 +116,7 @@ _ISSUE = (
 def test_a_pasted_issue_is_titled_by_its_first_line() -> None:
     assert tp.task_title(_ISSUE) == "Query.change_aliases raises an AssertionError"
     assert tp.task_title("\n  add a new tracker op \n") == "add a new tracker op"
+    assert tp.task_title("### Describe the bug\nIt fails.") == "Describe the bug"
     head = tp.render(_ISSUE, [], [], [], [], [], [], 0).splitlines()[0]
     assert head == "# Task briefing: Query.change_aliases raises an AssertionError"
 
@@ -129,6 +130,14 @@ def test_a_pasted_issue_matches_merged_prs_by_its_title_alone() -> None:
         )
     )
     assert "#7" not in text
+    # A task the old 500-character cap took is matched whole, as it was.
+    short = "### Describe the bug\nA new tracker column is not saved."
+    text, _ = asyncio.run(
+        tp.build_task_pack(
+            repo, "o", "n", task=short, hits=[{"path": "a.py", "start_line": 1}], token_budget=0
+        )
+    )
+    assert "#7" in text
 
 
 def test_pr_file_list_puts_source_first_and_counts_the_decision_doc() -> None:
@@ -296,7 +305,8 @@ def test_context_pack_with_a_task_answers_a_briefing(monkeypatch: pytest.MonkeyP
 
 
 def test_context_pack_searches_a_whole_pasted_issue(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A name past the issue's opening still reaches the search."""
+    """A name past the issue's opening still reaches the search; the trace names the
+    task by its title."""
     from server.code.api.models_context import CodeContextPackInput
     from server.code.api.models_search import QUERY_MAX_CHARS
     from server.code.app import context as hc
@@ -304,18 +314,22 @@ def test_context_pack_searches_a_whole_pasted_issue(monkeypatch: pytest.MonkeyPa
 
     _code_settings(monkeypatch)
     seen: list[Any] = []
+    traces: list[dict[str, Any]] = []
 
     async def search(inp):
         seen.append(inp)
-        return _Found([])
+        return _Found([{"path": "server/x.py", "start_line": 1, "end_line": 2}])
+
+    async def build(repo, org, ns, *, task, hits, token_budget, exclude_pr=0):
+        return "# Task briefing", ["server/x.py"]
 
     monkeypatch.setattr(hs, "handle_code_search", search)
-    monkeypatch.setattr(hc, "schedule_code_trace", lambda **k: None)
-    inp = CodeContextPackInput(task=_ISSUE)
-    assert inp.task == _ISSUE
-    assert len(CodeContextPackInput(task="x" * (QUERY_MAX_CHARS + 1)).task) == QUERY_MAX_CHARS
-    asyncio.run(hc._task_briefing(None, "o", "n", inp))
+    monkeypatch.setattr(tp, "build_task_pack", build)
+    monkeypatch.setattr(hc, "schedule_code_trace", lambda **k: traces.append(k))
+    asyncio.run(hc.handle_code_context_pack(CodeContextPackInput(task=_ISSUE)))
     assert "get_session_auth_hash" in seen[0].query
+    assert traces[0]["query"] == "task:Query.change_aliases raises an AssertionError"
+    assert len(CodeContextPackInput(task="x" * (QUERY_MAX_CHARS + 1)).task) == QUERY_MAX_CHARS
 
 
 def test_context_pack_task_with_no_hits_falls_back_to_the_map(
