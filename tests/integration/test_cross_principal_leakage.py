@@ -7746,39 +7746,26 @@ def test_a_save_that_cites_an_unreadable_namespace_answers_as_for_a_missing_row(
     assert dict(stored.result_rows) == {theirs: 1}
 
 
-def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_test_token) -> None:
+async def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_test_token) -> None:
     """Fails when `knowledge.get` or `knowledge.search` with `known_as_of` tells any
     caller anything of a mirrored copy, which keeps no history: a caller the copy's
     access list admits today, one it no longer admits and one it never admitted each
     get the answer an address never written gets. Access is the caller's access now,
     and the present-time read is the control: it serves the copy to the caller the list
     admits, on a server that requires auth, and to nobody once the list is narrowed."""
-    import asyncio
-
-    from server.core import pg
-    from server.core.ch import get_client
     from server.knowledge.domain.access_list import AccessList
     from server.settings import settings
     from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
 
     org, ns = unique_org("leak-mirror-then"), f"team-{uuid.uuid4().hex[:6]}"
     nonce = _canary()
     text = f"{nonce} minutes of the harbour board"
     at = {"org": org, "namespace": ns}
 
-    async def stored(write: typing.Callable[[], typing.Awaitable[Any]]) -> Any:
-        client = get_client()
-        await client.connect()
-        try:
-            return await write()
-        finally:
-            try:
-                await client.disconnect()
-            finally:
-                await pg.close_pool()
-
     admits = AccessList(owner="source-owner")
-    copy = asyncio.run(stored(lambda: _mirrored_copy.install(org, ns, text, admits)))
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(org, ns, text, admits)
     asked = datetime.now(UTC).isoformat()
     owner = mint_test_token(
         org=org,
@@ -7818,7 +7805,8 @@ def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_test_to
     nothing_then(owner, "admitted today")
     nothing_then(outsider, "never admitted")
 
-    asyncio.run(stored(lambda: _mirrored_copy.set_access(copy, AccessList())))
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.set_access(copy, AccessList())
     assert served_today(owner) is False
     nothing_then(owner, "no longer admitted")
     nothing_then(outsider, "never admitted")

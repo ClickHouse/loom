@@ -452,8 +452,8 @@
   "options: -h, --help show this help message and exit --port PORT Loopback port to serve on (default: 7777) --path PATH Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite) --open Open the dashboard in a browser once it is up --restore-cleanup With Lite stopped, after restoring its data directory from a backup: apply this release's migrations, then run `loom restore-cleanup` on it under Lite's settings and key. The cleanup is a dry run unless --apply, and the migrations apply either way; serves nothing --apply With --restore-cleanup: apply the cleanup"
  ],
  "loom migrate": [
-  "usage: loom migrate [-h] [--status] [--dry-run] [--strict] [--target TARGET] [--migrations-dir MIGRATIONS_DIR]",
-  "options: -h, --help show this help message and exit --status Show applied/pending; do not change anything --dry-run List what would apply; do not change anything --strict With --dry-run/--status: exit 1 on a ledger-only file or checksum drift --target TARGET Apply migrations through NNN only --migrations-dir MIGRATIONS_DIR Directory containing NNN_*.sql files"
+  "usage: loom migrate [-h] [--status] [--dry-run] [--strict] [--target TARGET] [--migrations-dir MIGRATIONS_DIR] [--discard-failed-model-change]",
+  "options: -h, --help show this help message and exit --status Show applied/pending; do not change anything --dry-run List what would apply; do not change anything --strict With --dry-run/--status: exit 1 on a ledger-only file or checksum drift --target TARGET Apply migrations through NNN only --migrations-dir MIGRATIONS_DIR Directory containing NNN_*.sql files --discard-failed-model-change Apply the files beside a model change that failed before publication, then discard it"
  ],
  "loom reconcile-status": [
   "usage: loom reconcile-status [-h] --org ORG [--namespace NAMESPACE] [--all-namespaces] [--since-days SINCE_DAYS] [--exclude GLOB] [--limit LIMIT] [--apply | --dry-run]",

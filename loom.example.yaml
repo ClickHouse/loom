@@ -242,8 +242,8 @@ settings:
   # boot_migrate_lease_ttl_s: 300
 
   # Seconds a contender waits for the holder before boot fails (exit 1, the container
-  # restarts); also how long a booting process waits for the provider configuration lock
-  # (a sibling's rebuild step may hold it). [restart]
+  # restarts); also how long a booting process or `loom migrate` waits for the provider
+  # configuration lock (a rebuild step may hold it). [restart]
   # boot_migrate_lease_wait_s: 900.0
 
   # Seconds a migration file waits for the mutations it started (MATERIALIZE, UPDATE, a
@@ -1722,7 +1722,8 @@ settings:
   # code_scip_delta_round_max_nodes: 3000000
 
   # True fails the compiler-tier pass on a document that fails to parse or convert;
-  # false skips and logs it, and its file's compiler rows stay, marked stale. [restart]
+  # false skips and logs it, and its file's compiler rows stay, marked stale. Either way
+  # a document whose path is not UTF-8 is dropped with a warning. [restart]
   # code_scip_stop_on_failed_document: false
 
   # C++ full re-index: seeds an entry the delta has no watermark for, and re-indexes
