@@ -351,15 +351,19 @@ async def _after_retire(org: str, namespace: str, done: Retired) -> None:
         intent_marks.resolve_soon(org, [done.intent])
 
 
-async def _flag(org: str, row: Any, peer: Any) -> bool:
-    from server.memory.app.conflicts import mark_peers_conflicted
-
-    if (
+def _flagged_together(row: Any, peer: Any) -> bool:
+    return (
         row.status == "conflicted"
         and peer.status == "conflicted"
         and str(peer.memory_id) in row.conflict_with
         and str(row.memory_id) in peer.conflict_with
-    ):
+    )
+
+
+async def _flag(org: str, row: Any, peer: Any) -> bool:
+    from server.memory.app.conflicts import mark_peers_conflicted
+
+    if _flagged_together(row, peer):
         # Already on the review queue together; the peer keeps its own mark. The pair
         # still goes in the audit row, where the Review queue reads the verdict.
         return True
@@ -577,7 +581,7 @@ async def _settle_locked_pair(
         done = await _clear(org, row, head)
     if not done:
         return None, None
-    _count_action(counts, action)
+    _count_action(counts, action, row, head)
     taken: dict[str, Any] = {"action": action}
     if captured_update:
         taken["applied_policy"] = "captured_resolver_update"
@@ -591,11 +595,13 @@ async def _settle_locked_pair(
     return taken, retired
 
 
-def _count_action(counts: Counts, action: str) -> None:
+def _count_action(counts: Counts, action: str, row: Any, head: Any) -> None:
     if action == cr.RETIRE:
         counts.retired += 1
     elif action == cr.FLAG:
-        counts.flagged += 1
+        # A pair already flagged together is audited for the Review queue, not flagged anew.
+        if not _flagged_together(row, head):
+            counts.flagged += 1
     else:
         counts.cleared += 1
 

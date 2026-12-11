@@ -121,7 +121,6 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
         "live_rows": 100,
         "entity_rows": 0,
         "conflicted_rows": 0,
-        "conflict_backlog": [],
         "coord_keys": 0,
         "documents": 0,
         "records": 0,
@@ -171,7 +170,6 @@ def _store(usage: list[dict[str, Any]], sessions: int, **facts: Any) -> dict[str
         M_NSROWS: [
             {k: f[k] for k in ("live_rows", "entity_rows", "conflicted_rows", "coord_keys")}
         ],
-        M_CONFLICT_BACKLOG: f["conflict_backlog"],
         M_DOCS: [{"n": f["documents"]}],
         M_RECS: [{"n": f["records"]}],
         M_SHAPES: [
@@ -1289,18 +1287,22 @@ def test_mentor_brief_returns_the_profile_planes_and_adoption(
             "records": 0,
             "entity_rows": 3,
             "conflicted_rows": 0,
-            "conflict_backlog": {
-                "pending_judgement": {"plugin_captured": 0, "caller_written": 1, "unknown": 2},
-                "resolver_judged": {"plugin_captured": 0, "caller_written": 0, "unknown": 3},
-                "cosine_only": {"plugin_captured": 0, "caller_written": 0, "unknown": 4},
-            },
         },
     )
 
     async def _p(*a: Any, **k: Any) -> Any:
         return prof
 
+    async def _backlog(org: str, namespace: str, **kw: Any) -> dict[str, dict[str, int]]:
+        assert (org, namespace, kw["op"]) == ("o", "ns", "mentor.brief")
+        return {
+            "pending_judgement": {"plugin_captured": 0, "caller_written": 1, "unknown": 2},
+            "resolver_judged": {"plugin_captured": 0, "caller_written": 0, "unknown": 3},
+            "cosine_only": {"plugin_captured": 0, "caller_written": 0, "unknown": 4},
+        }
+
     monkeypatch.setattr(m, "mentor_profile", _p)
+    monkeypatch.setattr("server.memory.app.conflicts_ops.conflict_backlog", _backlog)
     ch = _CH(
         {
             "args['out_hint_code'] != ''": [
@@ -1349,7 +1351,7 @@ def test_mentor_brief_returns_the_profile_planes_and_adoption(
 
 
 M_EVIDENCE = "AS returned_hits"
-M_INDEXED = "FROM loom.memory_embeddings FINAL"
+M_INDEXED = "SELECT uniqExact(user_id, session_id, memory_key) AS n"
 M_RETENTION = "FROM loom.namespaces FINAL"
 M_REPORTED = "SELECT uniqExact(k) AS n FROM ("
 M_GRADED = "SELECT count() AS n FROM loom.agent_runs FINAL"

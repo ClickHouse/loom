@@ -2790,6 +2790,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
 async def test_conflict_backlog_counts_a_published_postgres_head_without_a_vector(
     call: Any, org: str
 ) -> None:
+    from server.core.hashing import hash_text
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store import conflicts, lifecycle
 
@@ -2800,7 +2801,12 @@ async def test_conflict_backlog_counts_a_published_postgres_head_without_a_vecto
         await lifecycle.write_versions_by_ids(
             org,
             [mid],
-            lambda row: {"status": "conflicted", "capture_origin": "codex"},
+            # The origin holds for the value it is stamped with.
+            lambda row: {
+                "status": "conflicted",
+                "capture_origin": "codex",
+                "capture_sha256": hash_text(row.content_sha256),
+            },
             namespace=ns,
             exact=True,
         )
