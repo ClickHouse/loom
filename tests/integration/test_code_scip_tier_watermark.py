@@ -257,8 +257,9 @@ async def _upload(repo: CodeRepo, org: str, ns: str, commit: str, path: str) -> 
     await repo.upsert_scip_batch(org, ns, batch, commit_sha=commit, total_parts=1, producer="go")
 
 
-async def _apply_uploads(org: str, monkeypatch: pytest.MonkeyPatch, at: datetime) -> None:
-    """A `code_scip_apply` pass over the batches `org` staged, writing at `at`."""
+async def _apply_uploads(org: str, monkeypatch: pytest.MonkeyPatch, at: datetime | None) -> None:
+    """A `code_scip_apply` pass over the batches `org` staged, writing at `at`, or now
+    when it is None."""
     pending = CodeRepo.pending_scip_batches
 
     async def own(self: CodeRepo, **kw: Any) -> list[Any]:
@@ -267,7 +268,9 @@ async def _apply_uploads(org: str, monkeypatch: pytest.MonkeyPatch, at: datetime
     result = scip_apply.CodeScipApplyResult()
     with monkeypatch.context() as patch:
         patch.setattr(CodeRepo, "pending_scip_batches", own)
-        patch.setattr(store_base, "_now", lambda: at)
+        if at is not None:
+            patch.setattr(store_base, "_now", lambda: at)
+            patch.setattr(scip_apply, "naive_utc_now_seconds", lambda: at)
         await scip_apply._run(result)
     assert not result.errors
 
@@ -326,3 +329,33 @@ async def test_a_go_upload_of_every_module_leaves_no_file_stale(
     assert await repo.get_state(org, ns, "scip_commit_go") == C2
     assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == set()
     assert await repo.scip_stale_marks(org, ns, "go") == set()
+
+
+@pytest.mark.asyncio
+async def test_a_go_file_the_fast_tier_writes_while_a_batch_applies_reads_stale(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`b`'s batch reads which files to mark while `a` is current, and the fast tier then
+    writes `a`'s row before the batch moves the watermark: `a` reads stale, as the
+    watermark holds only to the time before that read."""
+    org, ns = unique_org("scip-go-upload-race"), "code-go-upload-race"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [GO_A, GO_B], _ago(180))
+    await _upload(repo, org, ns, C1, GO_A)
+    await _upload(repo, org, ns, C1, GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    _fast_tier_writes(ch_client, org, ns, [GO_B], _ago(60))
+    await _upload(repo, org, ns, C2, GO_B)
+    read = CodeRepo.paths_written_after
+
+    async def then_a_changes(self: CodeRepo, *args: Any) -> list[str]:
+        written = await read(self, *args)
+        _fast_tier_writes(ch_client, org, ns, [GO_A], _ago(0))
+        return written
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CodeRepo, "paths_written_after", then_a_changes)
+        await _apply_uploads(org, monkeypatch, None)
+    assert await repo.get_state(org, ns, "scip_commit_go") == C2
+    assert await repo.scip_stale_marks(org, ns, "go") == set()
+    assert await repo.scip_stale_paths(org, ns, [GO_A, GO_B]) == {GO_A}

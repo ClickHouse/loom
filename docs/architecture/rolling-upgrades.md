@@ -4188,9 +4188,11 @@ full stop covers it.
      reads the file as it reads every Go file. Neither base build writes such a mark,
      nor ends one when it builds the module without applying the file: a file N marked
      whose change was reverted while the base build ran the module's retry reads stale on
-     N until a delta applies it, and a module the base build moves past is not marked. N's `code_scip_apply` also marks, at the batch's
-     commit, each changed Go file with compiler rows that an uploaded Go batch does not
-     hold, before the batch moves `scip_commit_go`. N-1's apply worker writes none, so on
+     N until a delta applies it, and a module the base build moves past is not marked.
+     N's `code_scip_apply` also marks, at the batch's commit, each changed Go file with
+     compiler rows that an uploaded Go batch does not hold, before the batch moves
+     `scip_commit_go`, and stamps the watermark with the second before it read them.
+     N-1's apply worker writes no mark and stamps the watermark when it writes it, so on
      N a changed file of a module the producer did not upload while N-1 applied the
      batches reads as current until the module's batch applies. A rollback leaves the
      marks, which read stale as above.

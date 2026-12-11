@@ -1648,9 +1648,11 @@ each Go file that holds compiler rows and is not in the batch, if the fast tier 
 the file's row after the watermark's last write (it changed, or the fast tier indexed it
 again): a file of a module the producer could not build, or of one whose batch has not
 applied yet. Such a file already reads stale, and the mark keeps it so after the batch
-moves the watermark. A file an earlier batch of the upload applied, whose row the fast
-tier wrote again since (it indexed the upload's commit after that batch, or healed the
-file), is marked as well and reads stale until its module's next batch. So is a changed
+moves the watermark. The batch stamps the watermark with the second before that read,
+not with the time it writes it, so a file whose row the fast tier writes while the batch
+applies reads stale too. A file an earlier batch of the upload applied, whose row the
+fast tier wrote again since (it indexed the upload's commit after that batch, or healed
+the file), is marked as well and reads stale until its module's next batch. So is a changed
 file that its module's batch leaves out, such as one a build constraint now excludes,
 which keeps its compiler rows: it reads stale until a delta applies it or the file is
 deleted. The mark ends when a delta applies the file, so a module whose dependency

@@ -243,7 +243,7 @@ class _Uploads:
     async def set_states(self, org: str, ns: str, rows: dict[str, str]) -> None:
         self.marks.update(rows)
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+    async def set_state(self, org: str, ns: str, key: str, value: str, **_: object) -> None:
         self.states[key] = value
 
 

@@ -5,6 +5,7 @@ tombstone / move mirrors of a live row.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from server.code.domain.index.state import SCIP_STALE_PREFIX, IndexState, StateEntry
@@ -187,13 +188,24 @@ class CodeRepoBase:
             )
         return out
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+    async def set_state(
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        value: str,
+        detail: str = "",
+        *,
+        updated_at: datetime | None = None,
+    ) -> None:
         """Write the `key` row at a version past that key's newest row, on ClickHouse's
         clock (`next_version`). Workers on several hosts write one namespace's state, and
         a row written on a clock behind its key's newest would neither move
         `state_generation` nor, under FINAL, replace that row. The floor is the key's
         alone: a previous build still writes on its own clock, and another key's row
-        ahead of it must not put this build's rows past that build's next write."""
+        ahead of it must not put this build's rows past that build's next write.
+        `updated_at` stamps a watermark with the time its reads hold to instead of the
+        write's: `scip_stale_paths` reads a file row newer than it stale."""
         version = await next_version(
             self._ch, "loom.code_index_state", {"org": org, "namespace": ns, "state_key": key}
         )
@@ -206,7 +218,7 @@ class CodeRepoBase:
                     "state_key": key,
                     "state_value": value,
                     "detail": detail,
-                    "updated_at": _now(),
+                    "updated_at": updated_at or _now(),
                     "version": version,
                 }
             ],

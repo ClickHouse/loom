@@ -12,12 +12,13 @@ from __future__ import annotations
 import hashlib
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 import pydantic
 
 from server.core import org_registry
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, naive_utc_now_seconds
 from server.core.errors import ValidationError, caller_text
 from server.workers import pass_context
 from server.workers.status import record_pass
@@ -114,8 +115,7 @@ async def _run(result: CodeScipApplyResult) -> None:
             producer = str(batch.get("producer") or "")
             tier = tier_for(producer)
             stats = await apply_delta(repo, org, ns, delta, tier=tier)
-            if tier == "go":
-                await _mark_unlisted(repo, org, ns, delta)
+            holds_to = await _mark_unlisted(repo, org, ns, delta) if tier == "go" else None
             await repo.upsert_scip_batch(
                 org,
                 ns,
@@ -135,7 +135,9 @@ async def _run(result: CodeScipApplyResult) -> None:
             # delta window. "scip_commit" stays the C++ key (the freshness
             # gauge and delta worker read it); python batches advance
             # "scip_commit_py".
-            await repo.set_state(org, ns, watermark_key_for(producer), commit, detail=batch_id)
+            await repo.set_state(
+                org, ns, watermark_key_for(producer), commit, detail=batch_id, updated_at=holds_to
+            )
             result.batches_applied += 1
             result.files += stats.files
             result.symbols_new += stats.symbols_new
@@ -164,20 +166,25 @@ async def _run(result: CodeScipApplyResult) -> None:
                 logger.warning("code_scip_apply: marking %s failed: %s", batch_id, mark_err)
 
 
-async def _mark_unlisted(repo: CodeRepo, org: str, ns: str, delta: ScipDelta) -> None:
+async def _mark_unlisted(repo: CodeRepo, org: str, ns: str, delta: ScipDelta) -> datetime:
     """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
     so the watermark a batch moves vouches only for the files it lists. Before it moves,
     mark stale, at the batch's commit, each Go file with compiler rows that the batch does
     not list and that reads stale by age (`paths_written_after`): a file of a module the
     producer could not build, or of one whose batch has not applied yet. A delta that
     applies the file ends the mark, and a mark in force stands. The reads see what the
-    batches before this one wrote, or they would mark the files those applied. The age
-    test misses a row the fast tier writes between this read and the watermark's write,
-    and marks a file an earlier batch applied that the fast tier wrote again since."""
+    batches before this one wrote, or they would mark the files those applied.
+    Returns the time the reads hold to, the second before they began, which the watermark
+    is stamped with: a row the fast tier writes after they began, in their own second
+    too (`created_at` keeps seconds), reads newer than the watermark, so stale by age.
+    The age test still misses a row the fast tier built before the reads whose insert
+    lands after them, and marks a file an earlier batch applied that the fast tier wrote
+    again since."""
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.domain.index.state import SCIP_STALE_PREFIX
     from server.core.ch import own_write_reads
 
+    holds_to = naive_utc_now_seconds() - timedelta(seconds=1)
     listed = {f.path for f in delta.files} | {*delta.deleted_files, *delta.skipped_files}
     with own_write_reads():
         written = await repo.paths_written_after(org, ns, watermark_key_for("go"), SUFFIXES["go"])
@@ -188,6 +195,7 @@ async def _mark_unlisted(repo: CodeRepo, org: str, ns: str, delta: ScipDelta) ->
     if to_mark:
         marks = {f"{SCIP_STALE_PREFIX}go:{p}": delta.commit for p in sorted(to_mark)}
         await repo.set_states(org, ns, marks)
+    return holds_to
 
 
 def _fixed_str(v: object) -> str:

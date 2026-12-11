@@ -5,6 +5,7 @@ stale until its own delta applies."""
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -41,6 +42,7 @@ class _Uploads:
         self.replicated: dict[str, str] = {}  # marks every read sees
         self.marks: dict[str, str] = {}
         self.writes: list[tuple[str, Any]] = []
+        self.stamps: list[datetime | None] = []  # each watermark's `updated_at`
         self.statuses: list[str] = []
 
     async def pending_scip_batches(self, **kw: object) -> list[dict[str, object]]:
@@ -75,8 +77,18 @@ class _Uploads:
         self.writes.append(("marks", rows))
         self.marks.update(rows)
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+    async def set_state(
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        value: str,
+        detail: str = "",
+        *,
+        updated_at: datetime | None = None,
+    ) -> None:
         self.writes.append((key, value))
+        self.stamps.append(updated_at)
         self.written = []  # no row is newer than the watermark just written
 
 
@@ -150,6 +162,29 @@ async def test_another_tiers_batch_marks_nothing(
     repo.paths_written_after = AsyncMock(side_effect=AssertionError("read"))  # type: ignore[method-assign]
     assert not (await _run(monkeypatch, repo)).errors
     assert [key for key, _ in repo.writes] == [scip_apply.watermark_key_for(producer)]
+    assert repo.stamps == [None]  # stamped when written
+
+
+@pytest.mark.asyncio
+async def test_a_go_batch_stamps_the_watermark_with_the_second_before_its_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fast tier may write a file's row while the batch reads which files to mark: a
+    row written after those reads began, in their own second too, reads newer than the
+    watermark the batch moves, however long the reads and the marks take."""
+    now = [datetime(2026, 12, 1, 12, 0, 5)]
+    monkeypatch.setattr(scip_apply, "naive_utc_now_seconds", lambda: now[0])
+    repo = _Uploads([_module_b()], rows={"a/x.go"})
+    read = repo.paths_written_after
+
+    async def slow_read(*args: Any) -> list[str]:
+        now[0] += timedelta(seconds=3)
+        return await read(*args)
+
+    repo.paths_written_after = slow_read  # type: ignore[method-assign]
+    assert not (await _run(monkeypatch, repo)).errors
+    assert repo.writes[-1] == ("scip_commit_go", C)
+    assert repo.stamps == [datetime(2026, 12, 1, 12, 0, 4)]
 
 
 @pytest.mark.asyncio
