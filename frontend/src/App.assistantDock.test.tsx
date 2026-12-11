@@ -10,7 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Each test boots the whole shell: more than the default 5 s on a loaded runner.
 vi.setConfig({ testTimeout: 20_000 });
 
-vi.mock("./views/registry", () => ({ preloadView: vi.fn(), VIEW_LOADERS: {} }));
+// The views load through the registry's loaders (App.tsx), so the mock keeps them.
+vi.mock("./views/registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./views/registry")>()),
+  preloadView: vi.fn(),
+}));
 vi.mock("./lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 
 import App from "./App";
