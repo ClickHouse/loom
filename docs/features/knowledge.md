@@ -1311,9 +1311,12 @@ starts: after 2026-01-01T00:02:00+00:00
 ```
 
 For a worker source the command adds what becomes of its stored copies ("Stored copies
-are kept."), from the answer's `copies`; with `--accept-absent` it prints "Its next full
-turn retires every copy its listing no longer names." in place of that sentence, unless
-the server did not read the field. A source worker's registration that keeps
+are kept."), from the answer's `copies`; with `--accept-absent` it prints "An assigned
+source's next full turn retires every copy its listing no longer names; a source
+worker's registration keeps its copies." in place of that sentence, unless the server
+did not read the field. The sentence names both kinds because the answer does not say
+which the source is, and a registration holds no retirement. A source worker's
+registration that keeps
 copies takes the request from its owner or a namespace administrator: its next turn in
 the sync worker's pass reads every selected resource once. `loom knowledge source
 update --pause` pauses a registration ("Stored copies are kept and are not served while

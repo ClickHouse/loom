@@ -2786,8 +2786,10 @@ statements and census keys against these, and its tests pin each one:
   fields both builds accept, so it needs no migration. A commit answered by a build
   without the rule retires what it names, as that build does; it ignores `counts.absent`
   and answers no `absent_held`, which the worker reads as nothing held. That build
-  names `accept_absent` in `ignored_args` and records a full request, which the command
-  line reports; an acceptance it leaves in the state row is never read, since the
+  names `accept_absent` in `ignored_args` and takes the request as one without the
+  field: a full one only when `full` is sent with it, and none when a request already
+  waits. The command line sends `full` too and reports that the field was not read. An
+  acceptance that build leaves in the state row is never read, since the
   acceptance is read only as the stamp of the request that wrote it. A worker without
   `counts.absent` is held once its observations pass the share, so it retires at most
   the share in a turn. The observations a turn has carried are counted under the turn's

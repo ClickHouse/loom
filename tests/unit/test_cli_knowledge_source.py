@@ -373,17 +373,20 @@ def test_sync_now_accept_absent_sends_a_full_acceptance(
 ) -> None:
     """Fails when `--accept-absent` sends no acceptance or one that is not a full
     request, when a call without the flag sends the field, when an accepted loss is
-    answered with the sentence that the copies are kept, when a server that did not
-    read the field is not named, or when a source that keeps no copies is told of a
-    retirement."""
+    answered with the sentence that the copies are kept, when the sentence of an
+    accepted request tells a source worker's registration of a retirement, when a
+    server that did not read the field is not named, or when a source that keeps no
+    copies is told of a retirement."""
     kept = {"name": "decks", "enabled": True, "copies": "kept"}
     sent = _answers(monkeypatch, 200, kept)
     assert _run([*SYNC_NOW, "--accept-absent"]) == 0
     assert (sent[-1]["full"], sent[-1]["accept_absent"]) == (True, True)
     printed = capsys.readouterr()
     assert printed.err == ""
+    # `kept` is the answer of an assigned source and of a registration alike.
     assert printed.out.splitlines()[3:] == [
-        "Its next full turn retires every copy its listing no longer names."
+        "An assigned source's next full turn retires every copy its listing no longer "
+        "names; a source worker's registration keeps its copies."
     ]
     assert _run(SYNC_NOW) == 0 and "accept_absent" not in sent[-1]
     assert capsys.readouterr().out.splitlines()[3:] == ["Stored copies are kept."]

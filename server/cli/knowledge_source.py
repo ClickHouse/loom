@@ -737,7 +737,8 @@ def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
     that waits for a pass. A deployment with sync off starts nothing, whatever time it
     answered. A worker source's answer also says what becomes of its stored copies;
     with `accepts`, a request that accepts a held retirement, it says what the accepted
-    turn retires in place of the sentence that the copies are kept."""
+    turn of an assigned source retires, and that a registration keeps its copies, in
+    place of the sentence that the copies are kept."""
     enabled = out.get("enabled") is True
     if not enabled:
         starts = (
@@ -757,10 +758,14 @@ def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
     print(f"starts: {starts}")
     ignored = "accept_absent" in (out.get("ignored_args") or [])
     sentence = _copies_sentence(out)
-    # `kept` is a worker source's answer, the only kind that holds a retirement: a
-    # source the sync worker lists itself answers no word and takes a full request.
+    # `kept` is the answer of both worker sources and does not say which: an assigned
+    # source, which holds a retirement, or a source worker's registration, which holds
+    # none. A source the sync worker lists itself answers no word.
     if accepts and not ignored and out.get("copies") == "kept":
-        sentence = "Its next full turn retires every copy its listing no longer names."
+        sentence = (
+            "An assigned source's next full turn retires every copy its listing no longer "
+            "names; a source worker's registration keeps its copies."
+        )
     if sentence:
         print(sentence)
     if ignored:

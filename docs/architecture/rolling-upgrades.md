@@ -3618,9 +3618,11 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      A commit an N-1 replica answers retires every copy it names: it ignores
      `counts.absent` and answers no `absent_held`, which a worker reads as nothing held,
      so the share holds only once every replica runs N. N-1 ignores `accept_absent` on
-     `knowledge.source.sync_now`, names it in `ignored_args` and records a full
-     request; `loom knowledge source sync-now --accept-absent` prints that the field
-     was not read. The acceptance is read only as the stamp of the request that wrote
+     `knowledge.source.sync_now`, names it in `ignored_args` and takes the request as
+     one without the field: a full one only when `full` is sent with it, and none when
+     a request already waits. `loom knowledge source sync-now --accept-absent` sends
+     `full` too and prints that the field was not read. The acceptance is read only as
+     the stamp of the request that wrote
      it, so one an N-1 replica leaves in the state row when it ends that request
      accepts nothing later. The observations a turn carried are counted under the
      turn's id, so a commit of a later turn that N-1 records leaves no count N reads
