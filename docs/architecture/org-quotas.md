@@ -114,19 +114,19 @@ whose rows were never counted is admitted and its changes applied, with no check
 The `org_usage_recount` worker counts an org's live heads and the sum of its rows at one
 snapshot and adds the difference to shard 0, which marks the org counted; its limit holds
 from then on. It waits until no process of a build that keeps no counts is live or stopped
-within the margin below, then counts first every org whose rows were never counted (one that
-changed what it holds since the upgrade or the authority migration), then each org every
-`LOOM_ORG_USAGE_RECOUNT_INTERVAL_S` (a week), oldest first. An org's first commit writes its
-shard-0 row, so the worker finds what is due from an index on that row. An older build (a
-rolling upgrade, a rollback) changes heads uncounted, so each pass marks not counted every
-org counted before a process of such a build last beat plus a margin of the live window and
-the shutdown drain budget (40 s), since a stopping process still commits as it drains after
-its stop beat: while one is live that is every org, and after a rollback whose older
-processes all stopped before a newer one started (one replica, a `Recreate` rollout) it is
-every org counted before the rollback ended. ClickHouse keeps the newest beat of each schema
-version for good, so the pass finds it however long ago that was. No limit is checked
-against a sum the older build left off, and each org is counted again. A difference after an
-org's first count means a commit skipped its count; it is corrected and counted in
+within a margin of the live window and the shutdown drain budget (40 s), since a stopping
+process still commits as it drains after its stop beat. Then it counts first every org whose
+rows were never counted (one that changed what it holds since the upgrade or the authority
+migration), then each org every `LOOM_ORG_USAGE_RECOUNT_INTERVAL_S` (a week), oldest first.
+An org's first commit writes its shard-0 row, so the worker finds what is due from an index
+on that row. An older build (a rolling upgrade, a rollback) changes heads uncounted, so each
+pass marks not counted every org counted before a process of such a build last beat plus
+that margin: while one is live that is every org, and after a rollback whose older processes
+all stopped before a newer one started (one replica, a `Recreate` rollout) it is every org
+counted before the rollback ended. ClickHouse keeps the newest beat of each schema version
+for good, so the pass finds it however long ago that was. No limit is checked against a sum
+the older build left off, and each org is counted again. A difference after an org's first
+count means a commit skipped its count; it is corrected and counted in
 `loom.org_usage.recount_drift`. One org's count runs at most
 `LOOM_ORG_USAGE_RECOUNT_TIMEOUT_S` (120 s, at most 300), since its snapshot holds back the
 Postgres vacuum horizon; a count stopped there is counted in
