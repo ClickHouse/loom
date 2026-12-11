@@ -103,7 +103,7 @@ describe("Ask about this in the document preview", () => {
       .map((b) => b.getAttribute("aria-label") || b.textContent);
     expect(actions.indexOf("Ask AI about this document")).toBe(actions.indexOf("Download text (.md)") - 1);
     await userEvent.setup().click(ask);
-    await waitFor(() => expect(screen.getByLabelText("Question")).toHaveFocus(), { timeout: 3000 });
+    await waitFor(() => expect(screen.getByLabelText("Question")).toHaveFocus());
     expect(screen.queryByRole("dialog", { name: "Billing notes" })).not.toBeInTheDocument();
     expect(useDock.getState().item).toMatchObject({
       view: "knowledge",

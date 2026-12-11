@@ -116,6 +116,8 @@ npm --prefix frontend run test    # vitest (unit, component, axe)
 npm --prefix frontend run e2e     # Playwright specs in frontend/e2e/
 ```
 
+In a vitest spec a `findBy*` query or a `waitFor` waits up to the deadline `frontend/src/test/setup.ts` sets (`asyncUtilTimeout`), so a test passes no `timeout` of its own unless it needs a shorter or a longer wait.
+
 Open `http://localhost:7777/` and paste a token (`loom mint-token … --save` writes `~/.loom/token`), or use it without one in `single-user` mode.
 
 ## Fake providers
