@@ -587,7 +587,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "path from the repository's root). Rows tagged `constraint` "
         "come first, then pinned, then by confidence; `rendered` is a "
         "prompt-ready block: decisions and constraints whole, the other rows "
-        "cut at token_budget. The Claude Code plugin calls "
+        "cut at token_budget. `include_taken_up=true` adds the rules of the "
+        "namespaces you took up, each line naming its namespace. "
+        "The Claude Code plugin calls "
         "this from its PreToolUse hook on Edit/Write and injects `rendered` as "
         "additional context; call it yourself before changing a file you have "
         "not touched this session."
@@ -2628,7 +2630,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "nearest passage, not an answer: when no hit states the fact, say it is not in the "
         'documents. For the newest documents that mention a word, send `order: "recent"` '
         'with `search_mode: "lexical"`: one hit per document, newest first, unscored; '
-        "send the answer's `next_cursor` back as `cursor` for the next page. "
+        "send the answer's `next_cursor` back as `cursor` for the next page. For an exact "
+        "string (an error code, an id, a quoted line) send it as `contains`; to require "
+        'every word of the query send `match: "all"`. '
         "Memories are searched with memory.search."
     ),
     "knowledge.list": (

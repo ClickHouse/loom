@@ -3624,11 +3624,15 @@ def test_a_prompt_turn_writes_what_a_poll_turn_writes(
         _file("doc1", DOCS, "2026-01-01T00:00:00.000Z"),
         _file("deck1", SLIDES, "2026-01-02T00:00:00.000Z"),
     ]
-    times = {"last_synced_at", "full_listed_at"}
+    # Read off the wall clock, so two turns a second apart differ in them.
+    times = {"last_synced_at", "full_listed_at", "cut_at"}
 
     def _written() -> tuple[Any, ...]:
         docs = [(inp.model_dump(), actor) for inp, actor in world.upserts]
-        state = {k: v for k, v in _detail(world).items() if k not in times}
+        detail = _detail(world)
+        # Either turn stamps its cut reason with the turn's own time (`sync_of`).
+        assert detail["cut_at"] == detail["last_synced_at"]
+        state = {k: v for k, v in detail.items() if k not in times}
         audits = [{k: v for k, v in a.items() if k != "ts"} for a in world.audits]
         return docs, state, world.states["decks"]["state_value"], audits
 

@@ -367,6 +367,17 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.usage_fold",
         "usage_fold_enabled",
         "usage_fold_interval_seconds",
+        behind_interval="usage_fold_behind_interval_seconds",
+    ),
+    # Raises the Postgres usage counter rows the fold passed short of their totals. A tick
+    # every 300 s; a walk starts once a `usage_reconcile_interval_seconds`. Off with the
+    # fold: the counters then freeze, as documented.
+    _Worker(
+        "usage_reconcile",
+        "server.memory.workers.usage_reconcile",
+        "usage_fold_enabled",
+        300,
+        runs_under="postgres",
     ),
     # A tick every 300 s; a namespace's pass is due once a `curator_cadence_seconds`.
     _Worker("curator", "server.memory.workers.curator", "curator_enabled", 300),
@@ -375,8 +386,15 @@ _WORKERS: tuple[_Worker, ...] = (
     _Worker("namespace_reminder", "server.memory.workers.namespace_reminder", None, 3600),
     # Always on: each pass reads the live switch `copy_rule_runs_enabled`, which a row
     # here would read once at boot. A pass with no rule due is two statements: the fleet
-    # read and the due read.
-    _Worker("copy_rule_runs", "server.memory.workers.copy_rule_runs", None, 900),
+    # read and the due read. A pass that left due rules and moved them is followed by
+    # the next one after the behind interval.
+    _Worker(
+        "copy_rule_runs",
+        "server.memory.workers.copy_rule_runs",
+        None,
+        900,
+        behind_interval="copy_rule_runs_behind_interval_seconds",
+    ),
     # Always on: deletes the KeeperMap keys a dead process left behind.
     _Worker(
         "keeper_sweep",
@@ -852,6 +870,13 @@ def enabled_worker_names() -> list[str]:
     return [row.name for row in _WORKERS if _is_enabled(row)]
 
 
+def runs_nowhere_else() -> bool:
+    """Whether a worker this process does not run runs nowhere. True under chDB, whose data
+    directory one process opens (Settings._check_chdb); false on a server, where a workers
+    pod may run what this process does not."""
+    return settings.storage == "chdb"
+
+
 def worker_spec(name: str) -> WorkerSpec:
     """The spec of worker `name`, whether or not this process runs it."""
     return _spec_for(next(row for row in _WORKERS if row.name == name))
@@ -964,6 +989,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.memory.workers.usage_fold._fold_batch",
             "server.memory.workers.usage_fold.acted_pass",
         )
+    ),
+    "usage_reconcile": _picks(
+        "server.memory.workers.usage_reconcile.run_pass",
+        "server.memory.workers.usage_reconcile._step",
     ),
     "curator": _picks(
         "server.memory.store.curator.opted_in", "server.memory.workers.curator._tick"

@@ -545,10 +545,12 @@ A part count that keeps rising almost always means merges are failing. A skip in
 merge cannot build fails every merge of that table until inserts get `TOO_MANY_PARTS`.
 Loom keeps such indexes out of merges with `exclude_materialize_skip_indexes_on_merge`
 (the text indexes `content_text` and `context_text` on `chunks`): inserted parts still
-build the index, merged parts do without it. The `clickhouse_parts` check of `ops.health`
-(`_clickhouse_parts_check`) reads `system.part_log` for failed `MergeParts` events in the
-last quarter hour and reports the error code and this repair; the exception's text
-stays in `system.part_log`. For the same reason
+build the index, merged parts do without it. The text indexes of `code_chunks` and
+`memory_embeddings` build in merges: on a `ReplacingMergeTree` read with `FINAL`, an
+index only unmerged parts carry would serve almost nothing. The `clickhouse_parts`
+check of `ops.health` (`_clickhouse_parts_check`) reads `system.part_log` for failed
+`MergeParts` events in the last quarter hour and reports the error code and this
+repair; the exception's text stays in `system.part_log`. For the same reason
 memory-content tables carry no rows TTL. The runbook is in
 [troubleshooting](../operations/troubleshooting.md).
 
@@ -1284,7 +1286,8 @@ cannot read is no index.
 
 **Which request reads one.** A request with a filter does not: `tags`,
 `since_seconds`, the document's date, `uri_prefix`, `session_ids`, `source_classes`,
-`formats`, `block_types` and the read of shared documents only. ClickHouse applies such
+`formats`, `block_types`, `match: "all"`, `contains` and the read of shared documents
+only. ClickHouse applies such
 a filter to the rows the graph returned, which gives a short page of the wrong rows,
 and a source prefix is a sort-key range, for which it scans the surviving ranges and
 does not open the graph. The set is closed by construction: a request is filtered when
@@ -1519,17 +1522,40 @@ both index tables, which share ClickHouse's index cache.
 
 ## Text indexes and lexical search
 
-| Table         | Index                        | Indexed expression | Tokenizer         |
-| ------------- | ---------------------------- | ------------------ | ----------------- |
-| `chunks`      | `content_text`               | `content_lc`       | `splitByNonAlpha` |
-| `chunks`      | `context_text`               | `context_lc`       | `splitByNonAlpha` |
-| `code_chunks` | `idx_code_chunks_content_ng` | `lower(content)`   | `ngrams(3)`       |
-| `code_chunks` | `idx_code_chunks_lexemes`    | `lexemes`          | `splitByNonAlpha` |
+| Table               | Index                        | Indexed expression      | Tokenizer         |
+| ------------------- | ---------------------------- | ----------------------- | ----------------- |
+| `chunks`            | `content_text`               | `content_lc`            | `splitByNonAlpha` |
+| `chunks`            | `context_text`               | `context_lc`            | `splitByNonAlpha` |
+| `code_chunks`       | `idx_code_chunks_content_ng` | `lower(content)`        | `ngrams(3)`       |
+| `code_chunks`       | `idx_code_chunks_lexemes`    | `lexemes`               | `splitByNonAlpha` |
+| `memory_embeddings` | `content_excerpt_cased_text` | `content_excerpt_cased` | `splitByNonAlpha` |
+| `memory_embeddings` | `content_excerpt_plain_text` | `content_excerpt_plain` | `splitByNonAlpha` |
 
-All four use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
+All six use `GRANULARITY 100000000`: one granule per part, a per-part posting list.
 
-`memory_embeddings` and `memory_evidence` carry no text index: `hasAnyTokens` and
-`hasAllTokens` run on their lowercase columns after the key prefix narrows the read.
+The two `memory_embeddings` indexes serve `memory.search`'s spelling lookup
+(`server/memory/store/query_spellings.py`). Each indexes a `MATERIALIZED` column of the
+row's alphabetic words of four or more letters, lowercased: `content_excerpt_cased` the
+words written with a capital past the first letter (`DataLakeCatalog`, `JSON`), the
+spellings the lookup may pick, and `content_excerpt_plain` the rest, written in lowercase
+or with a leading capital. An identifier part such as `DATA` in `DATA_DIR` is no word of
+its own, so a posting list holds exactly the rows the lookup counts for a word. The lookup
+reads at most 64 rows of a word's identifier spellings, stopping at three eighths of
+`memory_search_spelling_lookup_timeout_s`, and at most one past half that many of its
+plain uses, refused above 65,536 rows. A refused read keeps the word as typed. A stopped
+read can too, and a rewrite it still makes is one the full counts make, though to a
+spelling that can differ from theirs when two identifier spellings of the word compete.
+Exact mode is off on these reads: a key's newer version may sit in a skipped granule, so
+the rows of every spelling that could lead are checked against each key's newest version
+in a read of key columns only, before the best spelling is chosen. The substring test is
+the only `PREWHERE` condition, so a part written before the columns existed computes them
+only for rows that hold the word.
+
+`content_excerpt_lc`, `content_excerpt_stem` and `content_excerpt_lemma` keep no text
+index, and `memory_evidence` none: the lexical legs OR these columns together, with a
+`memory_key` or cosine disjunct, so an index on one of them would keep every granule.
+`hasAnyTokens` and `hasAllTokens` run on the lowercase columns after the key prefix
+narrows the read.
 `memory_embeddings` also has `content_excerpt_stem` (`MATERIALIZED`, `stem(…, 'en')`) and
 `content_excerpt_lemma`, filled by `build_embedding_row` with the query side's lemmatizer,
 so no server-side dictionary is needed. The lexical legs match lowercase, stem and lemma
@@ -1687,13 +1713,40 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   counters and its `memory_usage_totals` sums (`server/core/usage_counters.py`), and the
   usage fold only inserts `memory_reinforcement` rows
   (`server/memory/workers/usage_fold.py`). The totals' `bumped_at` is the time an event
-  reached ClickHouse, so an event that lands late is still folded on the next pass. Every
-  batch retains its boundary second because `bumped_at` has second resolution. A cursor
-  ordered by `bumped_at`, SHA-256 digests of `org` and `namespace`, and `memory_id` pages
-  through ties. Fixed-width digests fit supported identity sizes within the cursor limit.
-  `worker_status` stores the cursor when a pass stops at its time budget, and a complete
-  pass stores its watermark as `(watermark + 1 s, "", "", "")`. A cold start resumes from
-  the saved cursor.
+  reached ClickHouse, so an event that lands late is still folded on the next pass.
+
+  A batch reads about its own memories, not the table. Its cut statement finds the
+  `bumped_at` of the `memory_usage_fold_max_memories_per_pass`-th totals row past the
+  watermark in the `by_bumped` projection (migration 184), which holds each part's identity
+  and stamp sorted by the stamp. The batch picks the memories with a row stamped before the
+  second after that row's from the projection, and sums all of their part rows through the
+  table's key, so the totals stay absolute: a filter on the rows themselves would drop a
+  memory's older unmerged part rows. A memory bumped again past the cut waits for the batch
+  its newest row picks it in. A memory a retraction nets to zero keeps its merged row, since
+  `bumped_at` and `last_recalled_at` are `SimpleAggregateFunction(max)` columns, so the fold
+  still finds it. A batch reads about a granule per part per memory it picks, and the
+  projection costs a second copy of four of the table's nine columns, rebuilt by every merge
+  (`deduplicate_merge_projection_mode = 'rebuild'`). The remaining factor is the table's
+  8,192-row granule, which only a rebuild of the table changes.
+
+  A totals row reaches the fold's read some time after its `bumped_at` was stamped:
+  another replica learns of a part only after its commit, a long insert stamps before it
+  commits, and replica clocks differ. The watermark trails the earliest read of the pass
+  (`now()` in each batch's cut statement, an empty batch's too) by
+  `usage_fold_visibility_lag_seconds`, 120 by default. A row a batch did not see was not
+  visible when it read, so with visibility inside the lag it was stamped after that
+  bound, and the next pass reads it. A lag of 1 keeps only the boundary second
+  (`bumped_at` has second resolution). The window costs a re-read only while the fold is
+  less than the lag behind its reads: a fold further behind keeps its cursor's second.
+
+  A cursor ordered by `bumped_at`, SHA-256 digests of `org` and `namespace`, and
+  `memory_id` pages through ties. Fixed-width digests fit supported identity sizes within
+  the cursor limit. Every cursor a pass saves keeps the window: the cursor itself while
+  the watermark is its boundary second, `(watermark + 1 s, "", "", "")` otherwise, which a
+  complete pass always saves. The supervisor writes it to `worker_status` whether the pass
+  ends, raises, is stopped or is cut at its deadline, and a cold start resumes from it. A
+  pass that stops at its time budget with rows left runs again after
+  `usage_fold_behind_interval_seconds` (10), not the full interval.
 
   The totals are keyed by `memory_id`, so one writer's memories spread over every granule of
   the namespace's totals. A statement that orders or filters one writer's rows by the
@@ -1782,8 +1835,9 @@ with `purge=true`, stale vector caches, runner state, the supersession rows
   grant, finished IdP round trip and session's current refresh token. A value changes
   only by a strict-mode compare-and-set: an `INSERT` for a new key, otherwise an
   `ALTER … UPDATE` conditioned on the value the writer read. Keys carry their
-  credential's expiry, and a sweep every five minutes drops the expired ones with one
-  `ALTER … DELETE`; all are Keeper key operations, not MergeTree mutations.
+  credential's expiry, and a sweep every five minutes deletes the expired ones 500 keys
+  to a strict `ALTER … DELETE`, so a key changed meanwhile delays only its own batch; all
+  are Keeper key operations, not MergeTree mutations.
 - **Grant change and account claims** are leases (`server.core.leases`): keys of
   `loom._migration_lock`. A grant change holds the grant's claim from its read to its
   write, so a concurrent change of the same grant waits for it. Its reads are sequentially
@@ -1989,7 +2043,10 @@ ClickHouse Cloud replicas may lag and the HTTP pool spreads requests over replic
 adds `select_sequential_consistency = 1` where it matters:
 
 - **Point reads after the caller's own write** (working memory, a document, a memory by
-  key, a profile section) run inside `own_write_reads()`.
+  key, a profile section) run inside `own_write_reads()`. A document read that takes
+  `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
+  under the Postgres authority the head answers for the write
+  ([storage authority](storage-authority.md#knowledge-documents)).
 - **Searches of a namespace written recently** (within
   `LOOM_CH_READ_YOUR_WRITES_WINDOW_S`, 20 s) run under `sequential_reads()`. An empty pool,
   or a hit ingested within the window, re-runs the search that way while the wall budget

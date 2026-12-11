@@ -140,6 +140,32 @@ opening a memory reads no check, and one user's or one session's memory and a se
 memory have no such section. See
 [schema checks](../architecture/schema-checks.md#in-the-dashboard).
 
+A search hit that is a definition whose name another live definition holds with different
+text shows a badge: on its row of a ranked search in Memories, beside its suggested use in
+the header search and in the Recall tab, and under **Why this result**. The badge reads
+**Disputed** (nobody decided between the definitions), **Disagreement confirmed** (a
+reviewer confirmed that they disagree), **Alternatives** (each declares another team or
+product) or **Both apply** (an admin recorded that both apply). No badge shows when the
+dispute was not read or when no other definition holds the name. Under **Why this
+result** and in the Recall tab, **Other definitions** opens the list: what this definition
+applies to, then each other definition with its key, its writer, what it applies to and
+its text (or "Its text is not shown." when the search serves none), one line that says
+what the state means, a line that says the list may not be complete when a definition
+or part of its text is left out, and **Open in the Review queue**, which opens the Definitions tab filtered to the name. The list
+marks no definition as the right one. In the Review queue's Definitions tab a name nobody
+decided reads **Disputed** too, and a name an admin allowed reads **Allowed**.
+
+The drawer of a definition the whole namespace shares has **Definitions of this name**:
+the state's badge, then each other definition that holds the name with its term, its key
+(which opens that definition), what it applies to and the first 600 characters of its
+text, and the link to the Definitions tab filtered to the name. It reads
+`memory.definitions.disputes` for the one name when the drawer opens and again when a
+memory changes; a read that fails shows its reason with **Retry**. The section is absent
+for every other memory, for a role that cannot call the read, on a server that refuses or
+does not serve it, and when no other definition holds the name. When the definitions of
+the name were too long to compare, it says so in one line with the same link. See
+[definitions that differ](../concepts/identities-and-namespaces.md#definitions-that-differ).
+
 In the Library, the list is sorted by **Latest upload** (newest write first) or **Newest
 at the source** (newest first by the date of each document at its source, or its write
 time when it has none: `knowledge.list` with `order: "recent"`), both ordered and paged
@@ -329,6 +355,13 @@ ranked their vector leg: **HNSW index**, **Brute force** or both. Where a namesp
 an index was ranked by brute force it says why in words, such as "index building" or
 "filtered search", with the place in a search of several. A search with no vector leg
 names no method.
+
+The panel lists **Live sources** when the person has connected sources that keep no copy
+in the places searched. Up to three can be picked; the next **Find** searches them in the
+same call, and their hits and one line per source (searched, skipped, unavailable, cut
+off or not found, with the reason) show under the passages. A live hit links to its
+source and opens no document. See
+[searching named live sources](knowledge.md#searching-named-live-sources).
 
 The dashboard's text follows the
 [copy rules](../development/dashboard-design.md#rules-a-change-is-checked-against): its
@@ -626,6 +659,8 @@ namespace you write, as a draft there.
   (what a reviewer may want to read) and **Operations it names** (an operation the
   server's build does not hold is marked). The name, the description and the content
   hash the folder declares follow.
+- A finding that has a section on the [skills page](skills.md#check-a-folder) links to
+  it with **What to do**, here and on a skill's **Checks** tab.
 - A folder with no refusal is a package Loom accepts. The check does not say whether the
   folder's text is safe to follow.
 

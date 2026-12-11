@@ -147,7 +147,8 @@ the worker's row, and `GET /v1/admin/workers.status` answers it on the
 ([what the counts are](../architecture/document-sources.md#copies-of-a-connection-nobody-verified)).
 Keep the bound above
 `LOOM_KNOWLEDGE_SOURCE_SYNC_FULL_INTERVAL_SECONDS` plus a turn's bound while a `listed`
-source is not asked for changes.
+source is not asked for changes. The write that lowers the bound names the sources whose
+turns are further apart than the new value, with the command that takes it back.
 
 ## Read the status
 

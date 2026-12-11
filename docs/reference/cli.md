@@ -143,6 +143,15 @@ supported client it finds. See [MCP clients](../features/integrations/mcp-client
 `loom init` saves the token to `~/.loom/token` and the server, org and namespace
 to `~/.loom/config.json`, the file the client commands and the plugin hooks read.
 
+`loom memory-search` prints each hit's key and excerpt. Under a definition whose name
+another live definition of the namespace holds with different text it prints each
+other definition as an item with its own writer, `- [<other key> by=<writer>] <lead> <text>`,
+the text on one line cut at 160 characters. When a disputed definition's dispute object
+reads `incomplete`, the last printed of the definitions that share a key with it ends
+with `(disputed: the definitions of this name may not all be shown in full)`
+([reading the memory section](../features/unified-search.md#reading-the-memory-section));
+`--json-agent` carries each hit's `use_guidance` as served.
+
 ### Re-embed after changing the embedder
 
 ```bash
@@ -277,6 +286,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source worker-unlink` | Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--reader` |
 | `loom knowledge source worker-disconnect` | Disconnect your own worker accounts on a profile; stored copies are kept (knowledge.source.worker_disconnect; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest` |
 | `loom knowledge source live` | Read one selected resource of a worker source now, through your linked account; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--resource`, `--json` |
+| `loom knowledge source search` | Search up to three connected sources now, beside the namespace's documents, and print each source's hits and what happened to it; nothing is stored (knowledge.search). | `<query>`, `--namespace`, `--org`, `--server-url`, `--token`, `--source`, `--top-k`, `--json` |
 | `loom knowledge vector-search` | A namespace's document vector search method, over a running server. |  |
 | `loom knowledge vector-search status` | Print the namespace's method, the state of its index and the measured trade between the two methods (knowledge.vector_search_status). | `--namespace`, `--org`, `--server-url`, `--token`, `--json` |
 | `loom knowledge vector-search set` | Set the namespace's method. | `--namespace`, `--org`, `--server-url`, `--token`, `<method>`, `--apply` |

@@ -3433,7 +3433,7 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      `tests/unit/test_provider_runtime.py` and `tests/unit/test_provider_discard.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-183. **A SQL user whose grant names its views** (migration `183_sql_runs_view.sql`, the
+184. **A SQL user whose grant names its views** (migration `183_sql_runs_view.sql`, the
      view `loom.sql_v1_runs`; the settings profile `loom_sql_surface_views`). N's
      `loom sql-access grant` puts its user on the profile `loom_sql_surface_views` alone
      and gives it `SELECT` on exactly the views its grant names. N-1 tells a SQL user of
@@ -3453,10 +3453,44 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      against a user N created and against one N-1 created that N then granted, and the
      mixed-version gate does not check this rule.
 
+185. **Hint rows for unmarked long literals** (Postgres migration
+     `031_memory_refusals_unmarked.sql`, rows of kind `unmarked` in
+     `loom.memory_refusals`): the migration writes a hint beside every stored literal
+     longer than eight tokens that has no `anchored` mark, before N serves, and N's
+     writer adds one for each such literal it inserts. N-1 (v1.4.2) records every long
+     literal with its mark and writes the table only through that path, so no row it
+     stores needs a hint, and every N-1 statement on the table names the kinds it reads,
+     so it never reads a hint. v1.4.1 and older store long literals without a mark, and
+     the migration does not run again: an upgrade starts from v1.4.2 or later and never
+     rolls back past it ([upgrades](../operations/upgrades.md), step 22). An instance
+     export leaves hints out, and N's import writes them for what it stores.
+     `tests/integration/test_pg_refusal_hints.py` checks N's side, and the
+     mixed-version gate does not check this rule.
+
+186. **Every word and an exact string on a search** (`match` and `contains` on
+     `knowledge.search`; no migration): N keeps the chunks that hold every word of the
+     query (`match: "all"`) or the string of `contains`, and refuses a `match: "all"`
+     query of more than 32 words with 422 `TOO_MANY_TOKENS`. N-1 does not know the
+     fields: it answers as it does without them and names each in `ignored_args`, so a
+     page from an N-1 replica is not filtered and N-1 refuses no query for its length.
+     Sent `order: "recent"` with `contains` and a query that holds no word, a build that
+     orders by date and does not read `contains` refuses the call with 422
+     `ORDER_RECENT_NEEDS_A_WORD`. A client that filters during a rollout reads
+     `ignored_args` on each answer and sends the call again until no answer names the
+     fields; the Python client's `search` and `search_page` raise on such an answer. A
+     cursor's digest holds each of the two fields the request sets, so a build that
+     reads cursors and not these fields refuses with `CURSOR_FILTERS_CHANGED` the cursor
+     N issued for such a request, and N refuses that build's; a request that sets
+     neither pages across both. The change adds no column, no gate holds the rollout,
+     and after a rollback N-1 ignores the fields again.
+     `tests/unit/test_search_match_contains.py` and
+     `tests/unit/test_sdk_knowledge_date_filters.py` check N's side; the mixed-version
+     gate does not check this rule.
+
 ## What checks them
 
-`scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job,
-once with a Keeper and once without) boots the base build on an empty ClickHouse, then
+`scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
+boots the base build on an empty ClickHouse, then
 this build, which applies its migrations, then the base again on the newer schema, and a
 third process of this build with a changed dashboard bundle and one no-op migration more
 (N+1). It checks:
@@ -3482,7 +3516,9 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a `context.pack` with documents and a `memory.ask` that this build serves under a run
   leave a receipt for the document passage each shows, which `run.reliance` lists on
   either build; the same reads served by a base build that writes no passage receipt
-  list the run's memory and no document (`passage_receipts_across`, rule 181);
+  list the run's memory and no document (`passage_receipts_across`, rule 181). Beside a
+  base build without the receipt table this build writes no receipt, so both builds
+  serve the two reads and what a run lists is skipped;
 - a promote by each build, and a demote by the base build, are in the history of shared
   copies: after each, this build states where that history starts and lists no gap of
   the shared copies with a count (`shared_history_across`, rule 158);
@@ -3518,6 +3554,20 @@ It does not check new enum values (rule 3), wire formats (rule 4), signing keys 
 than `default` (rule 5), new revocation keys (rule 18), an `/assistant` history entry
 (rule 46), or a process killed mid-migration. It skips with exit 0 where docker is
 unreachable; CI passes `--require`, which fails there instead.
+
+The CI job runs the gate twice, each on its own empty ClickHouse:
+
+- The first run takes `HEAD~1` as the base build and boots in the order above. It also
+  checks that the base build creates its schema on an empty ClickHouse and restarts on
+  this build's schema.
+- The second run takes a published release as the base build and passes
+  `--schema-from-head`: this build boots first on the empty ClickHouse and applies its
+  migrations, and the published build starts once, on that schema. It checks that the
+  published build serves beside this build on this build's schema. It does not check
+  that the published build creates its schema on an empty ClickHouse, or that this
+  build's migrations apply to a schema the published build created: the migrations of a
+  published build are fixed, and the ClickHouse release under test can refuse a
+  statement of theirs.
 
 ### Analyst event storage cutover
 

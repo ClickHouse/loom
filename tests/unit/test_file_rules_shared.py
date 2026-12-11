@@ -5,6 +5,8 @@ team namespace carries shared file rules.
   else the existing row's;
 * memory.for_file reads `extra_namespaces` (the team namespace) beside the
   caller's, skipping an unreadable one, constraint-first, team rows marked;
+* memory.for_file with `include_taken_up` reads the namespaces the caller took
+  up, in one statement, and prints their rows after the others;
 * a code repo entry names its `team_namespace` and code.repos exposes it.
 """
 
@@ -1062,6 +1064,686 @@ async def test_a_listing_for_another_reader_reads_no_other_namespace(
     asked = _fan_out(monkeypatch, "all_mine", ["records"])
     rows, _ = await mff.listing_rows(_request())
     assert rows == [] and asked == [] and [c.get("ns") for c in ch.calls] == ["session"]
+
+
+# --- the namespaces the caller took up ---------------------------------------
+
+
+class _TakenCH(_OwnCH):
+    """`_OwnCH`, and the one statement over the taken-up namespaces: the rows of `nss`
+    that name the file, each with its namespace. `broken` raises there and `slow` waits
+    there; neither touches another statement."""
+
+    broken = False
+    slow = 0.0
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None):
+        import asyncio
+
+        from server.core.ch import statement_timeout_var
+
+        p = dict(params or {})
+        if "repo_tags" not in p:
+            return await super().query_all(sql, p)
+        self.taken_sql, self.taken_deadline = sql, statement_timeout_var.get()
+        self.calls.append(p)
+        if self.broken:
+            raise RuntimeError("the taken-up read failed")
+        if self.slow:
+            await asyncio.sleep(self.slow)
+        return [
+            dict(r) | {"row_namespace": ns}
+            for ns in p["nss"]
+            for r in self.by_ns.get(ns, [])
+            if r["matched_files"]
+        ]
+
+
+def _take_up(monkeypatch: pytest.MonkeyPatch, namespaces: list[str]) -> list[tuple[str, str]]:
+    """The caller took up `namespaces`, in that order; returns the take-up reads made."""
+    from server.identity.app import namespace_membership
+
+    asked: list[tuple[str, str]] = []
+
+    async def fake(org: str, home: str) -> list[str]:
+        asked.append((org, home))
+        return list(namespaces)
+
+    monkeypatch.setattr(namespace_membership, "taken_up_memory_namespaces", fake)
+    return asked
+
+
+def _taken(ch: _NsCH) -> list[dict[str, Any]]:
+    return [c for c in ch.calls if "repo_tags" in c]
+
+
+def _noted() -> list[str]:
+    """What the lookup noted in the request's `degraded`."""
+    from server.observability import degradations
+
+    return [note for note in degradations.current() if note.startswith("memory.for_file: ")]
+
+
+def _team_rule(key: str = "rules/no-card-data", **over: Any) -> dict[str, Any]:
+    fields = {"tags": ["constraint"], "actor": "human:lee", "updated_at": datetime(2026, 9, 22, 11)}
+    value = over.pop("value", "Payments code never logs card data.")
+    return _row(key, value, **(fields | over))
+
+
+@pytest.mark.asyncio
+async def test_eight_home_rules_do_not_hide_a_taken_up_rule(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the taken-up rows compete inside `top_k`, or when the taken-up line is
+    missing from a block whose budget the home rows fill."""
+    home = [_row(f"note{i}", "A home note of this file. " * 8) for i in range(8)]
+    ch = _TakenCH({"session": home, "team-pay": [_team_rule()]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _take_up(monkeypatch, ["team-pay"])
+    out = await mff.handle_memory_for_file(_request(top_k=8, include_taken_up=True))
+    assert out.total == 9 and len(out.hits) == 9
+    assert [(h.namespace, h.memory_key) for h in out.hits][8] == ("team-pay", "rules/no-card-data")
+    assert out.truncated is True  # the budget left home rows out, and never the team's
+    assert (
+        '- Team rule (namespace "team-pay", by lee, 3 days ago) [constraint]: Payments code '
+        "never logs card data. [id: rules/no-card-data]"
+    ) in out.rendered.splitlines()
+    assert [c["nss"] for c in _taken(ch)] == [["team-pay"]]
+    assert _taken(ch)[0]["lim"] == 8 and ch.taken_deadline == mff._TAKEN_UP_SECONDS
+    assert "LIMIT {lim:UInt32} BY namespace" in ch.taken_sql
+
+
+@pytest.mark.asyncio
+async def test_the_other_rows_print_the_same_with_and_without_taken_up_rows(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when a taken-up row moves, cuts or leaves out a line of the other rows, or a
+    closing line of theirs, in a block at the edge of its `token_budget`."""
+    from server.auth import authz
+
+    rows = {
+        "session": [_row(f"note{i}", f"Home note {i}. " + "x" * 150) for i in range(5)],
+        "code-x": [_row("rule", "Keep the bucket count.", tags=["constraint"])],
+        "team-pay": [_team_rule(), _team_rule("rules/second", tags=[])],
+    }
+    monkeypatch.setattr(authz, "row_in_scope", _allow({"code-x"}))
+    _take_up(monkeypatch, ["team-pay"])
+    request = {"token_budget": 150, "extra_namespaces": ["code-x"]}
+    answers = []
+    for flag in (False, True):
+        monkeypatch.setattr(mff, "get_client", lambda: _TakenCH(rows))
+        answers.append(await mff.handle_memory_for_file(_request(include_taken_up=flag, **request)))
+    plain, flagged = (a.rendered.splitlines() for a in answers)
+    assert answers[0].truncated is True and answers[1].truncated is True
+    more = next(i for i, line in enumerate(plain) if line.startswith("- … "))
+    # The rows and the "… more" line as they were; the two taken-up lines between them.
+    assert flagged[1:more] == plain[1:more] and flagged[more + 2 : -1] == plain[more:-1]
+    assert [line.split(" (")[0] for line in flagged[more : more + 2]] == ["- Team rule"] * 2
+    # The header counts the taken-up lines; the footer names where each team row is.
+    assert plain[0].startswith("Loom: 6 memories") and flagged[0].startswith("Loom: 8 memories")
+    assert 'memory.delete(namespace="code-x", memory_key=<id>)' in plain[-1]
+    assert flagged[-1] == plain[-1].replace(
+        'namespace="code-x"', 'namespace=<the namespace its line names, else "code-x">'
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_taken_up_line_names_its_namespace_and_author_and_is_capped(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when a taken-up constraint prints whole, on more than one line, or without
+    its namespace, its author or its id."""
+    long = _team_rule(value="Never log card data in this file.\n" + "y" * 2000)
+    ch = _TakenCH({"team-pay": [long]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _take_up(monkeypatch, ["team-pay"])
+    out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    [_, line, footer] = out.rendered.splitlines()
+    head = '- Team rule (namespace "team-pay", by lee, 3 days ago) [constraint]: Never log card'
+    assert line.startswith(head) and line.endswith("… [id: rules/no-card-data]")
+    assert len(line) < len(head) + mff._LINE_CHARS + len(" [id: rules/no-card-data]")
+    assert footer.startswith("- A team rule wrong or outdated? ")
+    [printed] = out.printed
+    assert (printed.namespace, printed.line, printed.binding) == ("team-pay", line, True)
+
+
+@pytest.mark.asyncio
+async def test_at_most_two_rows_of_each_taken_up_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a taken-up namespace gives more than two rows, when the rows are not
+    its best two, or when the namespaces are not answered in the take-up order."""
+    ch = _TakenCH(
+        {
+            "team-a": [_team_rule(f"a{i}", confidence=0.9 - i / 10) for i in range(4)],
+            "team-b": [_team_rule("b0"), _team_rule("b0", agent="other"), _team_rule("b1")],
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _take_up(monkeypatch, ["team-b", "team-a"])
+    out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    # One row a key in a namespace, then two of each namespace.
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [
+        ("team-b", "b0"),
+        ("team-b", "b1"),
+        ("team-a", "a0"),
+        ("team-a", "a1"),
+    ]
+    assert out.total == 4 and out.namespaces_skipped == []
+
+
+@pytest.mark.asyncio
+async def test_the_first_three_taken_up_namespaces_are_read_and_the_rest_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a fourth taken-up namespace is read, when a namespace the request reads
+    by name takes one of the three places, or when the unread ones are not named."""
+    from server.auth import authz
+
+    taken = ["code-x", "t1", "session", "t2", "t3", "t4", "t5"]
+    ch = _TakenCH({ns: [_team_rule()] for ns in taken})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    monkeypatch.setattr(authz, "row_in_scope", _allow({"code-x"}))
+    _take_up(monkeypatch, taken)
+    out = await mff.handle_memory_for_file(
+        _request(include_taken_up=True, extra_namespaces=[" code-x"])
+    )
+    assert [c["nss"] for c in _taken(ch)] == [["t1", "t2", "t3"]]
+    assert out.namespaces_skipped == ["t4", "t5"]
+    # The request's `repo:` tags say whose rows are read; its tag filter is not applied.
+    assert (_taken(ch)[0]["repo_tags"], _taken(ch)[0]["tags"]) == (["repo:x"], [])
+    assert [h.namespace for h in out.hits] == ["session", "code-x", "t1", "t2", "t3"]
+
+
+def _printed_with(home: str, *rows: dict[str, Any]) -> list[str]:
+    text, _, _ = mff.render_block("src/a.cpp", list(rows), 300, home=home, now=_NOWFF)
+    return text.splitlines()
+
+
+def test_the_footer_points_at_the_namespace_a_line_names() -> None:
+    """Fails when the removal call names one namespace for a row that is in another."""
+    extra = _row("rule", "Keep the bucket count.", namespace="code-x")
+    taken = _team_rule(namespace="team-pay", taken_up=True)
+    call = "- A team rule wrong or outdated? memory.delete(namespace={}, memory_key=<id>) "
+    assert _printed_with("me", extra)[-1].startswith(call.format('"code-x"'))
+    assert _printed_with("me", taken)[-1].startswith(call.format("<the namespace its line names>"))
+    assert _printed_with("me", extra, taken)[-1].startswith(
+        call.format('<the namespace its line names, else "code-x">')
+    )
+    # Its other words are chosen over the team rows of both kinds.
+    decision = _team_rule("decisions/pci", namespace="team-pay", taken_up=True, tags=["decision"])
+    both = _printed_with("me", extra, decision)
+    assert both[-1].startswith("- A team rule or decision wrong or outdated? ")
+    assert both[2].startswith('- Decision (namespace "team-pay", by lee, 3 days ago): Payments')
+
+
+def test_a_block_of_taken_up_rows_alone_has_its_header() -> None:
+    """Fails when a block that holds only taken-up rows is empty or has no header."""
+    taken = [_team_rule(f"r{i}", namespace="team-pay", taken_up=True) for i in range(2)]
+    shown: list[dict[str, Any]] = []
+    text, tokens, truncated = mff.render_block(
+        "src/a.cpp", taken, 50, home="me", now=_NOWFF, shown=shown
+    )
+    lines = text.splitlines()
+    assert lines[0] == "Loom: 2 memories anchored to src/a.cpp — read before editing:"
+    assert len(lines) == 4 and all(line.startswith("- Team rule (namespace") for line in lines[1:3])
+    assert tokens == (len(text) + 3) // 4 and truncated is False
+    assert [h["line"] for h in shown] == lines[1:3]
+
+
+@pytest.mark.asyncio
+async def test_a_taken_up_row_shows_no_code_state(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when a taken-up row is marked `unlinked`, or the block says what was
+    compared for it: its links to code are not read."""
+    said = "In src/a.cpp the charge path never logs card data."
+    ch = _TakenCH({"session": [_row("mine", said)], "team-pay": [_team_rule(value=said)]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _take_up(monkeypatch, ["team-pay"])
+    out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    mine, team = out.rendered.splitlines()[-3:-1]
+    # The home row names the file with no link to its code, and says so; the team's does not.
+    assert "code_state=unlinked" in mine and mine.startswith("- mine")
+    assert team.startswith("- Team rule (namespace") and "code_state" not in team
+    assert [h.code_state for h in out.hits] == ["", ""]
+
+
+@pytest.mark.asyncio
+async def test_a_narrowed_request_reads_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a request narrowed to one user or session makes the take-up read or
+    reads a taken-up namespace."""
+    from server.identity.app import request_scope
+
+    ch = _TakenCH({"session": [_row("mine", "v")], "team-pay": [_team_rule()]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    asked = _take_up(monkeypatch, ["team-pay"])
+    monkeypatch.setattr(request_scope, "request_narrowed", lambda: True)
+    out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    assert asked == [] and _taken(ch) == []
+    assert [h.memory_key for h in out.hits] == ["mine"] and out.namespaces_skipped == []
+
+
+@pytest.mark.asyncio
+async def test_without_the_flag_no_take_up_read_is_made(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a request without the flag makes the take-up read, reads a taken-up
+    namespace or carries a taken-up row."""
+    ch = _TakenCH({"session": [_row("mine", "v")], "team-pay": [_team_rule()]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    asked = _take_up(monkeypatch, ["team-pay"])
+    out = await mff.handle_memory_for_file(_request())
+    assert asked == [] and [c.get("ns") for c in ch.calls] == ["session"]
+    assert [h.memory_key for h in out.hits] == ["mine"] and "Team rule" not in out.rendered
+
+
+@pytest.mark.asyncio
+async def test_a_failing_taken_up_read_is_dropped_and_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read of the taken-up namespaces loses the home rows or the
+    rows of a named namespace, or when `degraded` does not say the taken-up rows are
+    missing."""
+    from server.auth import authz
+    from server.observability import degradations
+
+    ch = _TakenCH(
+        {
+            "session": [_row("mine", "v")],
+            "code-x": [_row("rule", "Keep the bucket count.")],
+            "team-pay": [_team_rule()],
+        }
+    )
+    ch.broken = True
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    monkeypatch.setattr(authz, "row_in_scope", _allow({"code-x"}))
+    _take_up(monkeypatch, ["team-pay", "team-ops"])
+    degradations.begin()
+    out = await mff.handle_memory_for_file(
+        _request(include_taken_up=True, extra_namespaces=["code-x"])
+    )
+    assert sorted(h.memory_key for h in out.hits) == ["mine", "rule"]
+    assert [c["nss"] for c in _taken(ch)] == [["team-pay", "team-ops"]]  # one statement
+    assert _noted() == ["memory.for_file: taken_up_dropped (RuntimeError)"]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_taken_up_read_is_dropped_inside_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read of the taken-up namespaces that runs past its bound holds the
+    answer, loses the home rows or is not reported."""
+    import asyncio
+
+    from server.observability import degradations
+
+    ch = _TakenCH({"session": [_row("mine", "v")], "team-pay": [_team_rule()]})
+    ch.slow = 30.0
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    monkeypatch.setattr(mff, "_TAKEN_UP_SECONDS", 0.05)
+    _take_up(monkeypatch, ["team-pay"])
+    degradations.begin()
+    async with asyncio.timeout(5):
+        out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    assert [h.memory_key for h in out.hits] == ["mine"]
+    assert ch.taken_deadline == 0.05  # the statement ends on ClickHouse at the same bound
+    assert _noted() == ["memory.for_file: taken_up_dropped (TimeoutError)"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_take_up_read_answers_the_home_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a take-up read that raises fails the lookup, reads a namespace anyway
+    or is not reported."""
+    from server.identity.app import namespace_membership
+    from server.observability import degradations
+
+    async def broken(org: str, home: str) -> list[str]:
+        raise RuntimeError("the grants did not answer")
+
+    ch = _TakenCH({"session": [_row("mine", "v")], "team-pay": [_team_rule()]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    monkeypatch.setattr(namespace_membership, "taken_up_memory_namespaces", broken)
+    degradations.begin()
+    out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    assert [h.memory_key for h in out.hits] == ["mine"] and _taken(ch) == []
+    assert out.namespaces_skipped == []
+    assert _noted() == ["memory.for_file: taken_up_unread (RuntimeError)"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_the_caller_wrote_in_a_taken_up_namespace_is_read_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row the caller wrote in a taken-up namespace is answered twice, or as
+    a team rule and not as the caller's own row, or when another writer's row of that
+    namespace is lost with it."""
+    ch = _TakenCH(
+        {
+            "records": [_row("lesson", "`run` retries on code 115.", actor=_ME)],
+            "team-pay": [_team_rule(actor=_ME), _team_rule("rules/theirs", confidence=0.5)],
+        }
+    )
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["records", "team-pay"])
+    _take_up(monkeypatch, ["team-pay"])
+    out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    # The caller's other namespaces are read as without the flag, a taken-up one included.
+    own = [c for c in ch.calls if "any_actor" in c]
+    assert {tuple(c["nss"]) for c in own} == {("records", "team-pay")}
+    assert [(h.namespace, h.memory_key) for h in out.hits] == [
+        ("team-pay", "rules/no-card-data"),
+        ("records", "lesson"),
+        ("team-pay", "rules/theirs"),
+    ]
+    mine, lesson, theirs = out.rendered.splitlines()[1:4]
+    assert mine.startswith('- rules/no-card-data (namespace "team-pay") [constraint]: Payments')
+    assert lesson.startswith('- lesson (namespace "records"): ')
+    assert theirs.startswith('- Team rule (namespace "team-pay", by lee, ')
+    assert out.rendered.count("rules/no-card-data") == 1
+
+
+@pytest.mark.asyncio
+async def test_the_callers_own_rows_in_a_taken_up_namespace_print_the_same_with_the_flag(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the flag takes a namespace of the caller out of the read of their own
+    rows: a third row of it is lost, or its rows print as team rules and become binding."""
+    mine = [_row(f"lesson{i}", f"Lesson {i} of this file.", actor=_ME) for i in range(3)]
+    _fan_out(monkeypatch, "all_mine", ["records"])
+    _take_up(monkeypatch, ["records"])
+    answers = []
+    for flag in (False, True):
+        monkeypatch.setattr(mff, "get_client", lambda: _TakenCH({"records": mine}))
+        answers.append(await mff.handle_memory_for_file(_request(include_taken_up=flag)))
+    plain, flagged = answers
+    assert [h.memory_key for h in plain.hits] == ["lesson0", "lesson1", "lesson2"]
+    assert (
+        plain.rendered.splitlines()[1] == '- lesson0 (namespace "records"): Lesson 0 of this file.'
+    )
+    assert flagged.hits == plain.hits and flagged.total == 3
+    assert flagged.rendered == plain.rendered and flagged.truncated is plain.truncated
+    assert flagged.printed == plain.printed
+    assert [p.binding for p in flagged.printed] == [False, False, False]
+
+
+def _pay_rule(key: str, hour: int, links: list[str], **over: Any) -> dict[str, Any]:
+    """A rule of `team-pay` written at `hour`, cross-linked to the rules `links` name."""
+    fields = {
+        "conflict_with": [f"id-{k}" for k in links],
+        "updated_at": datetime(2026, 9, 25, hour),
+    }
+    return _team_rule(key, value=over.pop("value", f"What {key} says."), **(fields | over))
+
+
+async def _pay_answer(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], **request: Any):
+    """`memory.for_file` with the flag for a caller who took up `team-pay`, which holds
+    `rows` (newest first, as the statement answers them), beside four home rows."""
+    home = [_row(f"note{i}", "A home note of this file. " * 8) for i in range(4)]
+    ch = _TakenCH({"session": home, "team-pay": rows})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    _fan_out(monkeypatch, "all_mine", ["team-pay"])
+    _take_up(monkeypatch, ["team-pay"])
+    out = await mff.handle_memory_for_file(_request(include_taken_up=True, **request))
+    assert [h.memory_key for h in out.hits][:4] == [f"note{i}" for i in range(4)]
+    lines = {p.memory_key: p.line for p in out.printed if p.namespace == "team-pay"}
+    return out, lines
+
+
+_TEAM_HEAD = '- Team rule (namespace "team-pay", by lee, '
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token_budget", [50, 2000])
+async def test_a_taken_up_rule_the_callers_row_supersedes_says_so_on_its_line(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None, token_budget: int
+) -> None:
+    """Fails when the block shows a superseded rule of a taken-up namespace as current: its
+    line does not name the caller's newer row, which `token_budget` can leave out, or that
+    row's hit and line do not say what it supersedes. The read of the caller's own rows
+    never sees the older row, so only the dropped taken-up copy carried the pair."""
+    value = "Never retry on code 115: " + "the reason at length " * 7 + "ends."
+    new = _pay_rule("rules/new", 10, ["rules/old"], actor=_ME, value=value)
+    old = _pay_rule("rules/old", 9, ["rules/new"], value="Retry on code 115.")
+    out, lines = await _pay_answer(monkeypatch, [new, old], token_budget=token_budget)
+    # Both reads select the caller's row: it is answered once, as their own row.
+    tail = [(h.memory_key, h.supersedes_key, h.supersedes, h.supersedes_kind) for h in out.hits]
+    assert tail[4:] == [("rules/new", "rules/old", "lee", "rule"), ("rules/old", "", "", "")]
+    assert lines.pop("rules/old") == (
+        f"{_TEAM_HEAD}3 hours ago; superseded by rules/new, by sa:ci) [constraint]: "
+        "Retry on code 115. [id: rules/old]"
+    )
+    mine = f'- rules/new (namespace "team-pay") [constraint]: {value}'
+    assert lines == ({"rules/new": mine} if token_budget == 2000 else {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token_budget", [50, 2000])
+async def test_the_callers_older_row_stays_under_their_newer_one_beside_a_taken_up_rule(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None, token_budget: int
+) -> None:
+    """Fails when the caller's newer row, which supersedes their older row and another
+    writer's rule, leaves the caller's rows: the older one then prints as current. Fails
+    too when the other writer's rule does not name the row that supersedes it."""
+    value = "Never retry on code 115: " + "the reason at length " * 7 + "ends."
+    new = _pay_rule("rules/n", 11, ["rules/o", "rules/c"], actor=_ME, value=value)
+    theirs = _pay_rule("rules/o", 10, ["rules/n"])
+    first = _pay_rule("rules/c", 9, ["rules/n"], actor=_ME)
+    out, lines = await _pay_answer(monkeypatch, [new, theirs, first], token_budget=token_budget)
+    assert [(h.memory_key, h.supersedes_key) for h in out.hits][4:] == [
+        ("rules/n", "rules/c"),
+        ("rules/c", ""),
+        ("rules/o", ""),
+    ]
+    assert lines.pop("rules/o") == (
+        f"{_TEAM_HEAD}2 hours ago; superseded by rules/n, by sa:ci) [constraint]: "
+        "What rules/o says. [id: rules/o]"
+    )
+    # With no room for the newer row, the caller's older row leaves the block with it.
+    assert list(lines.items()) == (
+        [
+            (
+                "rules/n",
+                f'- rules/n (namespace "team-pay") [constraint]: {value}',
+            ),
+            ("rules/c", '- rules/c (namespace "team-pay") [constraint]: What rules/c says.'),
+        ]
+        if token_budget == 2000
+        else []
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_callers_row_a_taken_up_rule_supersedes_says_so_on_its_line(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the caller's row prints as current above the taken-up rule of another
+    writer that supersedes it."""
+    theirs = _pay_rule("rules/w", 10, ["rules/c"])
+    mine = _pay_rule("rules/c", 9, ["rules/w"], actor=_ME)
+    out, lines = await _pay_answer(monkeypatch, [theirs, mine], token_budget=2000)
+    assert [(h.memory_key, h.supersedes_key, h.supersedes) for h in out.hits][4:] == [
+        ("rules/c", "", ""),
+        ("rules/w", "rules/c", "sa:ci"),
+    ]
+    assert lines == {
+        "rules/c": '- rules/c (namespace "team-pay") [constraint] (superseded by rules/w): '
+        "What rules/c says.",
+        "rules/w": f"{_TEAM_HEAD}2 hours ago; supersedes rule by sa:ci) [constraint]: "
+        "What rules/w says. [id: rules/w]",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_chain_across_the_callers_rows_and_a_taken_up_rule_names_each_superseder(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when a row in the middle or at the end of a chain reads as current: the
+    caller's newest row supersedes another writer's rule, which supersedes the caller's
+    oldest row, and no pair of them is in one section of the block."""
+    newest = _pay_rule("rules/a", 11, ["rules/b"], actor=_ME)
+    theirs = _pay_rule("rules/b", 10, ["rules/a", "rules/c"])
+    oldest = _pay_rule("rules/c", 9, ["rules/b"], actor=_ME)
+    out, lines = await _pay_answer(monkeypatch, [newest, theirs, oldest], token_budget=2000)
+    assert [(h.memory_key, h.supersedes_key, h.supersedes) for h in out.hits][4:] == [
+        ("rules/a", "rules/b", "lee"),
+        ("rules/c", "", ""),
+        ("rules/b", "rules/c", "sa:ci"),
+    ]
+    assert lines == {
+        "rules/a": '- rules/a (namespace "team-pay") [constraint]: What rules/a says.',
+        "rules/c": '- rules/c (namespace "team-pay") [constraint] (superseded by rules/b): '
+        "What rules/c says.",
+        "rules/b": f"{_TEAM_HEAD}2 hours ago; supersedes rule by sa:ci; superseded by rules/a, "
+        "by sa:ci) [constraint]: What rules/b says. [id: rules/b]",
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_taken_up_rule_names_the_callers_row_that_only_a_code_link_reaches(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when a pair is tied only where the taken-up read selects the caller's row
+    too: this row's `files` do not name the file, so only the read of the caller's own
+    rows reaches it, by its link to code in the file."""
+    from server.memory.app import code_link_reads as app_reads
+    from server.memory.store import code_links as store_links
+
+    async def links(org: str, trunks: list[str], paths: list[str], **kw: Any) -> list[Any]:
+        link = {"memory_id": "id-rules/new", "code_namespace": "code-x", "state": "changed"}
+        return (
+            [link | {"anchored_commit": "0123456789ab"}] if "team-pay" in kw["namespaces"] else []
+        )
+
+    async def current(org: str, held: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return held
+
+    async def readable(org: str, nss: set[str]) -> set[str]:
+        return set(nss)
+
+    monkeypatch.setattr(store_links, "for_paths", links)
+    monkeypatch.setattr(app_reads, "current_links", current)
+    monkeypatch.setattr(app_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(
+        "server.code.app.memory_links.namespace_for_tags", lambda org, tags: "code-x"
+    )
+    new = _pay_rule("rules/new", 10, ["rules/old"], actor=_ME, matched_files=[])
+    old = _pay_rule("rules/old", 9, ["rules/new"])
+    out, lines = await _pay_answer(monkeypatch, [new, old], token_budget=2000)
+    assert [(h.memory_key, h.supersedes_key, h.code_state) for h in out.hits][4:] == [
+        ("rules/new", "rules/old", "changed"),
+        ("rules/old", "", ""),
+    ]
+    assert lines["rules/old"] == (
+        f"{_TEAM_HEAD}3 hours ago; superseded by rules/new, by sa:ci) [constraint]: "
+        "What rules/old says. [id: rules/old]"
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_callers_hit_names_no_rule_the_two_row_cap_left_out(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the caller's row says it supersedes a taken-up rule the answer does not
+    carry: the namespace's two rows are another writer's rule and the caller's row, and
+    the older rule is its third."""
+    top = _pay_rule("rules/top", 11, [])
+    new = _pay_rule("rules/new", 10, ["rules/old"], actor=_ME)
+    old = _pay_rule("rules/old", 9, ["rules/new"])
+    out, lines = await _pay_answer(monkeypatch, [top, new, old], token_budget=2000)
+    assert [(h.memory_key, h.supersedes_key, h.supersedes) for h in out.hits][4:] == [
+        ("rules/new", "", ""),
+        ("rules/top", "", ""),
+    ]
+    assert lines == {
+        "rules/new": '- rules/new (namespace "team-pay") [constraint]: What rules/new says.',
+        "rules/top": f"{_TEAM_HEAD}1 hour ago) [constraint]: What rules/top says. [id: rules/top]",
+    }
+
+
+def test_a_taken_up_line_stays_capped_with_the_row_that_supersedes_it() -> None:
+    """Fails when the key of the row that supersedes a taken-up rule prints uncut."""
+    new = _row("k" * 500, "never retry", namespace="team-pay", own=True, actor=_ME)
+    old = _team_rule("rules/old", namespace="team-pay", taken_up=True, value="y" * 2000)
+    printed = _printed_with("session", new | {"supersedes_ids": ["id-rules/old"]}, old)
+    [line] = [ln for ln in printed if ln.endswith("[id: rules/old]")]
+    head, _, rest = line.partition(") [constraint]: ")
+    assert head.endswith("; superseded by " + "k" * (mff._NAMED_KEY_CHARS - 1) + "…, by sa:ci")
+    assert len(rest) == mff._LINE_CHARS + len(" [id: rules/old]")
+
+
+@pytest.mark.asyncio
+async def test_a_failing_taken_up_read_leaves_the_callers_superseding_row_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the caller's row that supersedes a taken-up rule changes its hit or its
+    line though the taken-up rows are not read."""
+    from server.observability import degradations
+
+    new = _pay_rule("rules/new", 10, ["rules/old"], actor=_ME)
+    old = _pay_rule("rules/old", 9, ["rules/new"])
+    monkeypatch.setattr(_TakenCH, "broken", True)
+    degradations.begin()
+    out, lines = await _pay_answer(monkeypatch, [new, old], token_budget=2000)
+    assert [(h.memory_key, h.supersedes_key) for h in out.hits][4:] == [("rules/new", "")]
+    assert lines == {
+        "rules/new": '- rules/new (namespace "team-pay") [constraint]: What rules/new says.'
+    }
+    assert _noted() == ["memory.for_file: taken_up_dropped (RuntimeError)"]
+
+
+@pytest.mark.asyncio
+async def test_a_pair_the_caller_wrote_in_a_taken_up_namespace_prints_the_same_with_the_flag(
+    monkeypatch: pytest.MonkeyPatch, fixed_now: None
+) -> None:
+    """Fails when the flag moves the newer row of a pair the caller wrote to a taken-up
+    line: the read of their own rows pairs the two, and leaves them out together."""
+    old = _row("old", "retry on 115", actor=_ME, conflict_with=["id-new"])
+    later = datetime(2026, 9, 25, 10, 0)
+    new = _row("new", "never retry", actor=_ME, conflict_with=["id-old"], updated_at=later)
+    _fan_out(monkeypatch, "all_mine", ["records"])
+    _take_up(monkeypatch, ["records"])
+    answers = []
+    for flag in (False, True):
+        monkeypatch.setattr(mff, "get_client", lambda: _TakenCH({"records": [old, new]}))
+        answers.append(await mff.handle_memory_for_file(_request(include_taken_up=flag)))
+    plain, flagged = answers
+    assert [(h.memory_key, h.supersedes_key) for h in plain.hits] == [("new", "old"), ("old", "")]
+    assert flagged.hits == plain.hits and flagged.rendered == plain.rendered
+    assert flagged.printed == plain.printed
+
+
+@pytest.mark.asyncio
+async def test_a_slow_take_up_read_answers_the_home_rows(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a take-up read that does not answer holds the lookup, loses the home
+    rows or is not reported, or when the cut at its bound is logged as a failure."""
+    import asyncio
+    import logging
+
+    from server.identity.app import namespace_membership
+    from server.observability import degradations
+
+    async def slow(org: str, home: str) -> list[str]:
+        await asyncio.sleep(30)
+        return ["team-pay"]
+
+    ch = _TakenCH({"session": [_row("mine", "v")], "team-pay": [_team_rule()]})
+    monkeypatch.setattr(mff, "get_client", lambda: ch)
+    monkeypatch.setattr(namespace_membership, "taken_up_memory_namespaces", slow)
+    monkeypatch.setattr(mff, "_TAKEN_UP_SECONDS", 0.05)
+    degradations.begin()
+    with caplog.at_level(logging.DEBUG, logger=mff.log.name):
+        async with asyncio.timeout(5):
+            out = await mff.handle_memory_for_file(_request(include_taken_up=True))
+    assert [h.memory_key for h in out.hits] == ["mine"] and _taken(ch) == []
+    assert out.namespaces_skipped == []
+    assert _noted() == ["memory.for_file: taken_up_unread (TimeoutError)"]
+    # A bound the lookup sets for itself is not a failure: one debug line, as the file's
+    # other bounds log.
+    logged = [(r.levelno, r.getMessage()) for r in caplog.records if r.name == mff.log.name]
+    assert logged == [(logging.DEBUG, "memory.for_file: the take-up read ran past its bound")]
 
 
 def test_extra_namespaces_is_bounded() -> None:

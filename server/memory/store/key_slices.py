@@ -27,21 +27,39 @@ def _compare_by_column(columns: Sequence[str], names: Sequence[str], op: str) ->
     return f"({column} {op[0]} {{{name}:String}} OR ({column} = {{{name}:String}} AND {rest}))"
 
 
+def key_range_where(
+    columns: Sequence[str],
+    org: str,
+    after: Sequence[str] | None,
+    upto: Sequence[str] | None,
+    params: dict[str, Any],
+    *,
+    alias: str = "",
+) -> str:
+    """` AND ...` for the rows of `org` whose key `columns` (the sort key after its org) are
+    above `after` and up to and including `upto` (None: open on that side), its values
+    added to `params`. A UUID column compared with its String value compares as a UUID,
+    in the key's own order."""
+    names = [f"{alias}{c}" for c in columns]
+    sql = f" AND {alias}org = {{slice_org:String}}"
+    params["slice_org"] = org
+    for side, bound, op in (("after", after, ">"), ("upto", upto, "<=")):
+        if bound is None:
+            continue
+        values = [f"slice_{side}_{i}" for i in range(len(names))]
+        params.update(zip(values, bound, strict=True))
+        sql += f" AND {_compare_by_column(names, values, op)}"
+    return sql
+
+
 def slice_where(key_slice: KeySlice, params: dict[str, Any], *, alias: str = "") -> str:
     """` AND ...` for the rows of `key_slice` (its org, above `after`, up to `upto`), its
     values added to `params`. It also bounds `loom.memory_embeddings`, which sorts scope
     and model between the session and the memory key: the index prunes a slice's edge
     groups by the memory key within each scope and model."""
-    columns = [f"{alias}{c}" for c in SLICE_COLUMNS]
-    sql = f" AND {alias}org = {{slice_org:String}}"
-    params["slice_org"] = key_slice.org
-    for side, bound, op in (("after", key_slice.after, ">"), ("upto", key_slice.upto, "<=")):
-        if bound is None:
-            continue
-        names = [f"slice_{side}_{i}" for i in range(len(columns))]
-        params.update(zip(names, bound, strict=True))
-        sql += f" AND {_compare_by_column(columns, names, op)}"
-    return sql
+    return key_range_where(
+        SLICE_COLUMNS, key_slice.org, key_slice.after, key_slice.upto, params, alias=alias
+    )
 
 
 async def next_memory_org(

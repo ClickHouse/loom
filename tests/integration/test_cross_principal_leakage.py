@@ -284,6 +284,7 @@ _CORE = {
     "run.list",
     "run.reliance",
     "run.revision_runs",
+    "run.compare_revisions",
     "working_memory.get",
     "working_memory.render",
     "learnings.list",
@@ -520,6 +521,9 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
         # The canary memory tenant A put under stewardship.
         "target_kind": "memory",
         "target_key": seed.keys[0],
+        # Two versions of the canary memory, as decimal text.
+        "baseline": "1",
+        "compared": "2",
     }
     if "since" in model.model_fields and model.model_fields["since"].is_required():
         # A window that opens an hour before the call: the walk reaches an op that needs one.
@@ -3369,6 +3373,80 @@ def test_revision_runs_names_no_run_of_an_unreadable_namespace(
     )
     assert refused.status_code == 403, refused.text[:300]
     assert label not in refused.text and "revisions" not in refused.text
+
+
+def test_a_comparison_names_no_run_of_an_unreadable_namespace(
+    control_plane_url, ch_client, mint_test_token
+) -> None:
+    """A run that read one of two compared revisions can be stored in a namespace the
+    item's reader cannot read. Fails when any byte of the reader's answer differs with
+    and without that run's row, graded and with a model and a duration, or when the
+    answer holds the run's id, grade, model or namespace."""
+    org = unique_org("compare-revisions-leak")
+    nonce = _canary()
+    home, secret = f"home-{nonce}", f"secret-{nonce}"
+    ann = mint_test_token(org=org, namespaces=[home], roles=["writer"], subject=f"ann-{nonce}")
+    bob = mint_test_token(org=org, namespaces=[secret], roles=["writer"], subject=f"bob-{nonce}")
+    label = f"run-{nonce}"
+    now = datetime.now(UTC).replace(microsecond=0)
+    reader = [f"sa:other-{nonce}", f"jti-{nonce}", f"user-{nonce}", f"session-{nonce}"]
+    served = [now - timedelta(seconds=60), org, home, "memory", "own-key"]
+    ch_client.insert(
+        "loom.read_receipts",
+        [
+            [*served, 1, "memory.get", label, *reader],
+            [*served, 2, "memory.get", "run-of-the-other-revision", *reader],
+        ],
+        column_names=_RELIANCE_RECEIPT,
+    )
+    # A fixed window, so the two answers print the same bounds.
+    asked = {
+        "org": org,
+        "namespace": home,
+        "key": "own-key",
+        "baseline": "1",
+        "compared": "2",
+        "since": (now - timedelta(hours=1)).isoformat(),
+        "until": (now - timedelta(seconds=10)).isoformat(),
+    }
+
+    def answer() -> str:
+        r = _post(control_plane_url, ann, "run.compare_revisions", asked)
+        assert r.status_code == 200, r.text[:300]
+        return r.text
+
+    before = answer()
+    assert json.loads(before)["baseline"]["runs_elsewhere"] == 1
+
+    theirs = {"org": org, "namespace": secret, "run_id": label}
+    for op, body in (
+        ("run.begin", {"agent": "a", "goal": f"goal-{nonce}", "model": f"model-{nonce}"}),
+        ("run.complete", {"status": "failed", "memories_used": ["own-key"]}),
+        ("run.grade", {"grade": "fail", "source": f"grader-{nonce}"}),
+    ):
+        r = _post(control_plane_url, bob, op, {**theirs, **body})
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+    stored = ch_client.query(
+        "SELECT count() FROM loom.agent_runs FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND run_id = {run:String} AND grade = 'fail'"
+        " AND model != '' AND duration_ms > 0",
+        parameters={"org": org, "ns": secret, "run": label},
+    ).result_rows
+    assert stored == [(1,)]
+
+    after = answer()
+    assert after == before
+    side = json.loads(after)["baseline"]
+    assert (side["runs"], side["runs_examined"], side["runs_elsewhere"]) == (0, 1, 1)
+    assert side["grades"] == {"pass": 0, "fail": 0, "ungraded": 0}
+    assert (side["pass_share"], side["duration_ms_p50"]) == (None, None)
+    assert side["values"]["model"] == {"top": [], "other": 0}
+    assert nonce not in after
+    refused = _post(
+        control_plane_url, ann, "run.compare_revisions", {**asked, "run_namespaces": [secret]}
+    )
+    assert refused.status_code == 403, refused.text[:300]
+    assert label not in refused.text and "baseline" not in refused.text
 
 
 _REPORTED_RECEIPT = [

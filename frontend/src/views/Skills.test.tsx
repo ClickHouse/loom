@@ -386,7 +386,9 @@ describe("Skills", () => {
     await userEvent.click(screen.getByRole("button", { name: "New skill" }));
     const dialog = await screen.findByRole("dialog", { name: "New skill" });
     const listed = await within(dialog).findByRole("list", { name: "Worth a look" });
-    expect(within(listed).getByRole("listitem").textContent).toBe(`${finding.message} literal_namespace`);
+    expect(within(listed).getByRole("listitem").textContent).toBe(
+      `${finding.message} literal_namespace What to do (opens in a new tab)`,
+    );
     // A finding refuses nothing: the list of what blocks a save stays empty.
     expect(within(dialog).getByText("No package rule refuses it.")).toBeInTheDocument();
   });

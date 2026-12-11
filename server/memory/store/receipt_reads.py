@@ -5,14 +5,15 @@ the dashboard included. A count of what an item was served to leaves those looks
 through these fragments, so every such count agrees on who read and which reads count.
 `revision_pairs` and `revision_counts` are the two reads of one item's served receipts,
 and `run_tally` joins the run labels of those receipts to the run rows of the namespaces
-it is given; `broad_readers` counts the readers of every memory key of a namespace. `readers_by_key`
+it is given, as `run_comparison` does for two revisions, by the set of them each label
+was served; `broad_readers` counts the readers of every memory key of a namespace. `readers_by_key`
 names the readers of some memory keys at one content each for a copy rule's `served_to`
 condition, which counts every reader, whichever client made the read.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -20,8 +21,14 @@ from server.core.ch import caller_shaped, statement_ceilings, statement_timeout
 from server.core.ch_params import chunks_multi, rendered_width
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.copy_rules import MAX_SERVED_READERS
-from server.memory.domain.read_receipts import RevisionCounts, RunTally, ServedPair
+from server.memory.domain.read_receipts import (
+    ComparedRuns,
+    RevisionCounts,
+    RunTally,
+    ServedPair,
+)
 from server.observability.consumer import INSPECTOR_CONSUMERS
+from server.tasks.domain.revision_comparison import TASK_SET_FIELDS
 from server.tasks.domain.revision_outcomes import RUNS_NARROW
 from server.tasks.domain.session_runs import SESSION_RUN_ID_SQL
 
@@ -89,6 +96,94 @@ _RUN_TALLY_SQL = """
     ) AS stored USING (run_id)
     GROUP BY rev
 """.replace("{run_labelled}", _RUN_LABELLED)
+
+
+def _each_field(fragment: str, between: str) -> str:
+    """`fragment` once for each run field a comparison reads, the field's name in place
+    of `{f}`, joined by `between`."""
+    return between.join(fragment.replace("{f}", field) for field in TASK_SET_FIELDS)
+
+
+# The run labels of two revisions' receipts by the set of them each label was served (1
+# the first alone, 2 the second alone, 3 both), joined to the run rows that hold them in
+# the namespaces read as `_RUN_TALLY_SQL` joins them. A side is the labels one row holds
+# inside the task set: an empty list of a field takes every value, and an empty string in
+# one takes the rows that hold none. Each field's values are counted whole, so the listed
+# counts are exact and two sides' sets of values compare as sets.
+_RUN_COMPARISON_SQL = (
+    """
+    SELECT served, labels, elsewhere, ambiguous, outside, runs, passed, failed, ungraded,
+           reported, retrieved_only, reliance_unknown, untimed, durations,
+           {listed_values}
+    FROM (
+        SELECT served,
+               count() AS labels,
+               countIf(held = 0) AS elsewhere,
+               countIf(held > 1) AS ambiguous,
+               countIf(held = 1 AND NOT in_task_set) AS outside,
+               countIf(side) AS runs,
+               countIf(side AND grade = 'pass') AS passed,
+               countIf(side AND grade = 'fail') AS failed,
+               countIf(side AND grade NOT IN ('pass', 'fail')) AS ungraded,
+               countIf(side AND run_ns = {ns:String} AND names_key) AS reported,
+               countIf(side AND run_ns = {ns:String} AND NOT names_key) AS retrieved_only,
+               countIf(side AND run_ns != {ns:String}) AS reliance_unknown,
+               countIf(side AND duration_ms = 0) AS untimed,
+               quantilesExactIf(0.5, 0.9)(duration_ms, side AND duration_ms > 0) AS durations,
+               {value_counts}
+        FROM (
+            SELECT served, held, run_ns, grade, names_key, duration_ms, {fields},
+                   {in_task_set} AS in_task_set,
+                   held = 1 AND in_task_set AS side
+            FROM (
+                SELECT run_id, groupBitOr(rev) AS served
+                FROM (
+                    SELECT run_id,
+                           {revs:Array(UInt16)}[indexOf({pairs:Array(Tuple(UInt64, String))},
+                                                        (version, content_sha256))] AS rev
+                    FROM loom.read_receipts
+                    WHERE {run_labelled}
+                )
+                GROUP BY run_id
+            ) AS labelled
+            LEFT JOIN (
+                SELECT run_id, count() AS held, any(namespace) AS run_ns, any(grade) AS grade,
+                       any(has(memories_used, {key:String})) AS names_key,
+                       any(duration_ms) AS duration_ms,
+                       {stored_fields}
+                FROM loom.agent_runs FINAL
+                WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+                  AND run_id IN (SELECT run_id FROM loom.read_receipts WHERE {run_labelled})
+                GROUP BY run_id
+            ) AS stored USING (run_id)
+        )
+        GROUP BY served
+    )
+    """.replace(
+        "{listed_values}",
+        _each_field(
+            "arraySlice(arraySort(v -> (-toInt64(v.2), v.1),"
+            " arrayZip({f}_counts.1, {f}_counts.2)), 1, {listed:UInt32}) AS {f}_top,\n"
+            "           runs - arraySum(v -> v.2, {f}_top) AS {f}_other,\n"
+            "           anyIf({f}_counts.1, served = 1) OVER ()"
+            " != anyIf({f}_counts.1, served = 2) OVER () AS {f}_differs",
+            ",\n           ",
+        ),
+    )
+    .replace(
+        "{value_counts}",
+        _each_field("sumMapIf([{f}], [toUInt64(1)], side) AS {f}_counts", ",\n               "),
+    )
+    .replace("{fields}", _each_field("{f}", ", "))
+    .replace(
+        "{in_task_set}",
+        _each_field(
+            "(empty({set_{f}:Array(String)}) OR has({set_{f}:Array(String)}, {f}))", " AND "
+        ),
+    )
+    .replace("{stored_fields}", _each_field("any(toString({f})) AS {f}", ", "))
+    .replace("{run_labelled}", _RUN_LABELLED)
+)
 
 # The bounds of `broad_readers`, which reads every memory receipt a namespace wrote in
 # the months of its window. A read past either is refused.
@@ -298,6 +393,66 @@ async def run_tally(
             int(r["retrieved_only"]),
             int(r["reliance_unknown"]),
             tuple(str(run) for run in r["listed"]),
+        )
+        for r in rows
+    ]
+
+
+async def run_comparison(
+    ch: Any,
+    org: str,
+    ns: str,
+    kind: str,
+    key: str,
+    *,
+    since: datetime,
+    until: datetime,
+    groups: Sequence[Sequence[tuple[int, str]]],
+    run_namespaces: Sequence[str],
+    task_set: Mapping[str, Sequence[str]],
+    listed: int,
+) -> list[ComparedRuns]:
+    """The run labels the item's served receipts carried in [`since`, `until`) for the
+    two `groups` of (version, content hash) pairs, by the set of the groups each label
+    was served, counted by the run rows `run_namespaces` hold for them. A run is counted
+    when one row holds its label and `task_set` takes the row: for each field of
+    `TASK_SET_FIELDS` the values taken, an empty list taking any. `listed` is the number
+    of values each field lists. A set no label was served has no row. The run rows are
+    read in `run_namespaces` alone."""
+    with caller_shaped(RUNS_NARROW):
+        rows = await ch.query_all(
+            _RUN_COMPARISON_SQL,
+            params={
+                **_item_params(org, ns, kind, key, since, until),
+                **_group_params(groups),
+                "nss": list(run_namespaces),
+                "listed": listed,
+                **{f"set_{field}": list(task_set[field]) for field in TASK_SET_FIELDS},
+            },
+        )
+    return [
+        ComparedRuns(
+            int(r["served"]),
+            int(r["labels"]),
+            int(r["elsewhere"]),
+            int(r["ambiguous"]),
+            int(r["outside"]),
+            int(r["runs"]),
+            int(r["passed"]),
+            int(r["failed"]),
+            int(r["ungraded"]),
+            int(r["reported"]),
+            int(r["retrieved_only"]),
+            int(r["reliance_unknown"]),
+            int(r["untimed"]),
+            duration_p50=int(r["durations"][0]),
+            duration_p90=int(r["durations"][1]),
+            top={
+                field: tuple((str(value), int(runs)) for value, runs in r[f"{field}_top"])
+                for field in TASK_SET_FIELDS
+            },
+            other={field: int(r[f"{field}_other"]) for field in TASK_SET_FIELDS},
+            differing=tuple(field for field in TASK_SET_FIELDS if r[f"{field}_differs"]),
         )
         for r in rows
     ]

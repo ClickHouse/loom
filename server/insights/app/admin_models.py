@@ -443,10 +443,37 @@ class CellSettingsHistoryOutput(BaseModel):
     changes: list[CellSettingChange]
 
 
+class SettingWarningSource(BaseModel):
+    org: str
+    namespace: str
+    name: str
+    # Seconds between the source's last two turns that ended without an error.
+    gap_seconds: int
+
+
+class SettingWarning(BaseModel):
+    """What a stored change means for sources already there. `bound_shorter_than_turns`:
+    a copy bound is now shorter than the time between the turns of `sources` and of
+    `more` others, so their copies are withheld or deleted between turns.
+    `interval_reaches_bound`: the full sync interval is now at or above a copy bound.
+    `advice_unavailable`: the change is stored and the sources could not be checked."""
+
+    code: Literal["bound_shorter_than_turns", "interval_reaches_bound", "advice_unavailable"]
+    setting: str
+    # The value before the change and where it came from: undo by setting it back when
+    # `previous_source` is `override`, by a reset when it is another source.
+    previous: Any = None
+    previous_source: str | None = None
+    sources: list[SettingWarningSource] = []
+    # Sources outside the bound beyond the ones named.
+    more: int = 0
+
+
 class SettingSetOutput(BaseModel):
     ok: bool
     # None after clearing the override of a setting this build does not have.
     setting: SettingRow | None
+    warnings: list[SettingWarning] = []
 
 
 class FleetCostRow(BaseModel):

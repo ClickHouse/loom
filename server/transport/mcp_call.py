@@ -12,7 +12,7 @@ import logging
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +29,7 @@ from server.core.errors import (
     ORG_REFUSED,
     BackendUnavailableError,
     LoomServerError,
+    RateLimitedError,
     SessionProtectionRequiredError,
     UnknownBranchError,
     WrongCellError,
@@ -374,14 +375,15 @@ async def _call_tool(
 ) -> dict[str, Any]:
     """One MCP `tools/call`, in phases (each below this function, in order):
     resolve the tool → session-content admission → bind the caller's identity →
-    stamp the session run's id → argument refusal + validation → authorization →
-    admission (traffic class, namespace rate tier, audit row and registration, read
-    scope, policy) → the session run begins → stamp admitted trace identity →
-    idempotency replay (only for an admitted caller) → capture consent (so a replay
-    skips its lookup) → the handler → success telemetry → the response. The early rate
-    charge and the org's in-flight slot come before all of these (`mcp._charged_call`).
-    Every phase that can end the call returns its response and this function returns it
-    at once, so no gate runs after a refusal and none runs after the handler."""
+    stamp the session run's id → argument refusal + validation → authorization → the
+    org's slot for a call whose token names no org → admission (traffic class,
+    namespace rate tier, audit row and registration, read scope, policy) → the session
+    run begins → stamp admitted trace identity → idempotency replay (only for an
+    admitted caller) → capture consent (so a replay skips its lookup) → the handler →
+    success telemetry → the response. The early rate charge and an org token's
+    in-flight slot come before all of these (`mcp._charged_call`). Every phase that can
+    end the call returns its response and this function returns it at once, so no gate
+    runs after a refusal and none runs after the handler."""
     name, arguments = params.get("name"), params.get("arguments") or {}
 
     if not name or not isinstance(name, str):
@@ -463,87 +465,111 @@ async def _call_tool(
         target,
         stamped_run,
     )
-    refused = await _admission_refusal(call)
-    if refused is not None:
-        return refused  # RATE_LIMITED, AUTH_INSUFFICIENT (read scope) or POLICY_FORBIDDEN
+    with ExitStack() as slots:
+        refused = _hold_tenant_slot(call, slots) or await _admission_refusal(call)
+        if refused is not None:
+            # RATE_LIMITED (org slot or namespace tier), AUTH_INSUFFICIENT (read scope) or
+            # POLICY_FORBIDDEN
+            return refused
 
-    await _bind_session_run(op, defaults, mcp_session_id, run_caller)
-    # Names the user a scoped read binds, and a stamped run its handler can read.
-    input_obj = await _input_with_readable_run(call)
+        await _bind_session_run(op, defaults, mcp_session_id, run_caller)
+        # Names the user a scoped read binds, and a stamped run its handler can read.
+        input_obj = await _input_with_readable_run(call)
 
-    # Set before the replay gate and the handler: a replay's span needs the
-    # tenant's tags for erasure, and the handler's provider spans read this identity.
-    try:
-        span_identity = _span_identity(
-            op, input_obj, auth, request_id, mcp_session_id, arguments, org=rl_org, namespace=rl_ns
-        )
-        otel.set_loom_attributes(**span_identity, capture_level="off")
-    except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
-        # The identity could not be built: capture nothing, and name the op so its
-        # spans stay findable. Its model calls name no org, so they skip the model
-        # caches and refuse.
-        span_identity = None
-        genai.set_identity(operation=op.name, capture_level="off")
-
-    # The replay cache is read only for an admitted caller.
-    replay, idem_scope, idem_body_hash = await _idempotency_gate(call, name, client_idem_key)
-    if replay is not None:
-        return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
-
-    if span_identity is not None:
-        genai.set_capture_level(await _capture_level(op, span_identity))
-
-    with required_call_exit(
-        op_name=op.name,
-        identity=ledger_identity(arguments),
-        request_id=request_id,
-        run_id=run_id_of(arguments, op.input_model.model_fields),
-        **sli_columns(op.name, "mcp"),
-    ):
-        start = time.perf_counter()
+        # Set before the replay gate and the handler: a replay's span needs the
+        # tenant's tags for erasure, and the handler's provider spans read this identity.
         try:
-            with (
-                _handler_slot(auth, target, op, input_obj),
-                llm_free.serving(op),
-                hint_naming(toolset, schema_profile) as namer,
-            ):
-                result = await op.handler(input_obj)
-        except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
-            return _handler_failed(
-                await gates.handler_refusal(op, e, auth),
-                req_id,
-                name,
+            span_identity = _span_identity(
                 op,
-                arguments,
                 input_obj,
                 auth,
                 request_id,
                 mcp_session_id,
-                rl_ns=rl_ns,
-                rl_org=rl_org,
-                elapsed_ms=int((time.perf_counter() - start) * 1000),
+                arguments,
+                org=rl_org,
+                namespace=rl_ns,
             )
-        elapsed_ms = int((time.perf_counter() - start) * 1000)
-        mentor_hint = _emit_success(
-            op, arguments, elapsed_ms, request_id, result, mcp_session_id, namer
-        )
+            otel.set_loom_attributes(**span_identity, capture_level="off")
+        except Exception:  # noqa: BLE001 — identity stamping must not fail a tool call
+            # The identity could not be built: capture nothing, and name the op so its
+            # spans stay findable. Its model calls name no org, so they skip the model
+            # caches and refuse.
+            span_identity = None
+            genai.set_identity(operation=op.name, capture_level="off")
 
-        _record_success_telemetry(call, result)
+        # The replay cache is read only for an admitted caller.
+        replay, idem_scope, idem_body_hash = await _idempotency_gate(call, name, client_idem_key)
+        if replay is not None:
+            return replay  # IDEMPOTENT_CONFLICT refusal, or the cached result replayed
 
-        return await _success_response(
-            call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint, toolset=toolset
-        )
+        if span_identity is not None:
+            genai.set_capture_level(await _capture_level(op, span_identity))
+
+        with required_call_exit(
+            op_name=op.name,
+            identity=ledger_identity(arguments),
+            request_id=request_id,
+            run_id=run_id_of(arguments, op.input_model.model_fields),
+            **sli_columns(op.name, "mcp"),
+        ):
+            start = time.perf_counter()
+            try:
+                with (
+                    _handler_starts(op, input_obj),
+                    llm_free.serving(op),
+                    hint_naming(toolset, schema_profile) as namer,
+                ):
+                    result = await op.handler(input_obj)
+            except Exception as e:  # noqa: BLE001 — any handler error becomes a refusal or RPC error
+                return _handler_failed(
+                    await gates.handler_refusal(op, e, auth),
+                    req_id,
+                    name,
+                    op,
+                    arguments,
+                    input_obj,
+                    auth,
+                    request_id,
+                    mcp_session_id,
+                    rl_ns=rl_ns,
+                    rl_org=rl_org,
+                    elapsed_ms=int((time.perf_counter() - start) * 1000),
+                )
+            elapsed_ms = int((time.perf_counter() - start) * 1000)
+            mentor_hint = _emit_success(
+                op, arguments, elapsed_ms, request_id, result, mcp_session_id, namer
+            )
+
+            _record_success_telemetry(call, result)
+
+            return await _success_response(
+                call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint, toolset=toolset
+            )
+
+
+def _hold_tenant_slot(call: _AdmittedCall, slots: ExitStack) -> dict[str, Any] | None:
+    """A call whose token names no org (a wildcard-org token's, or one with no token) takes
+    its org's slot once the target is authorized, as HTTP does; an org token's came with the
+    early charge (`mcp._charged_call`). Held in `slots` until the call ends. The refusal
+    when the org's share is all in use, or None."""
+    if ratelimit.caller_org(call.auth):
+        return None
+    try:
+        slots.enter_context(gates.tenant_slot(call.auth, call.target))
+    except RateLimitedError as e:
+        _emit_refused(call.op.name, call.arguments, error_code=e.code, request_id=call.request_id)
+        return _ok(call.req_id, refusal_result(e))
+    return None
 
 
 @contextmanager
-def _handler_slot(auth: Any, target: Any, op: Operation, input_obj: Any) -> Iterator[None]:
-    """The handler runs, so the early charge is spent. The org's slot was taken with that
-    charge (`mcp._charged_call`); a wildcard-org token's is its target org's, known once
-    authorized. A long-poll moves to the held pools once the org's slot is held."""
-    with nullcontext() if ratelimit.caller_org(auth) else gates.tenant_slot(auth, target):
-        tenant_slots.hold_long_poll(op, input_obj)
-        ratelimit.keep_charge()
-        yield
+def _handler_starts(op: Operation, input_obj: Any) -> Iterator[None]:
+    """The handler runs, so the early charge is spent. The org's slot is already held
+    (`mcp._charged_call`, `_hold_tenant_slot`), so a long-poll that moves to the held
+    pools counts against its org's held share."""
+    tenant_slots.hold_long_poll(op, input_obj)
+    ratelimit.keep_charge()
+    yield
 
 
 async def _session_content_refusal(req_id: Any, op: Operation, auth: Any) -> dict[str, Any] | None:

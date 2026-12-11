@@ -235,7 +235,10 @@ Each op declares `required_role`.
   it only to a subject whose org's owner claim it redeemed, at sign-in and while its
   `loom.org_admins` row is live, on a cell and with no router alike
   ([owner claims](cells.md#owner-claims)). Removing it ends that org's `org_admin` tokens of
-  the subject, never the same name's tokens in another org.
+  the subject, never the same name's tokens in another org. No new account takes a name
+  holding a live `loom.org_admins` row: self-signup refuses it as a taken name and JIT
+  sign-in passes to the next name, so a row a failed redeem left live makes nobody an org
+  admin.
 - Self-signup and agent sign-up make the name the account's subject, so they refuse a
   trusted caller's subject, a platform-admin handle and any subject holding an unrevoked
   grant (a pending join request included), a namespace, an unrevoked token, a task inbox's
@@ -1447,7 +1450,11 @@ downloads everything else, PDF and SVG included.
 class) and per (org, credential, op class), plus an optional per-actor tier
 (`LOOM_RATELIMIT_ACTOR_FRACTION`). If any bucket refuses, none is decremented. The org and
 credential buckets are drawn from the verified token before authorization reads anything,
-so a caller that earns only refusals still spends its own credential's budget.
+so a caller that earns only refusals still spends its own credential's budget. For the two
+worker classes an agent's call (`sa:<trust>:<agent>`, a service account's token) also draws
+its trust domain's bucket per (org, trust, op class), sized as the org's limit divided by
+the trust domains of the org active in the last minute, so one trust's fleet cannot take
+the part of the org's worker budget that another's draws.
 
 | Op class (`op_class_for`)   | Covers                                                                                                                                                                                                                                                                                                                                                       |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

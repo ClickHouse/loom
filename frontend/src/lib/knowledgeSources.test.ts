@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   accessRuleWords,
   copiesWithheld,
+  outsideBound,
   withheldSourcesWords,
   copiesExpired,
   detailsHidden,
@@ -833,5 +834,21 @@ describe("evidenceWords", () => {
         expect(words).toEqual({ badge: "", text: "Not known. Open the source again in a moment." });
         expect(words?.text).not.toContain(code.trim());
       }
+  });
+});
+
+describe("outsideBound", () => {
+  // Fails when a flag has another sentence than its own, or the empty word, a missing
+  // field or a word of a newer server prints anything.
+  it("each flag has its sentence", () => {
+    expect(outsideBound({ outside_bound: "withhold" })).toBe(
+      "Turns arrive less often than the bound: its copies will be withheld between turns.",
+    );
+    expect(outsideBound({ outside_bound: "delete" })).toBe(
+      "Turns arrive less often than the bound: its copies will be deleted between turns.",
+    );
+    expect(outsideBound({ outside_bound: "" })).toBe("");
+    expect(outsideBound({})).toBe("");
+    expect(outsideBound({ outside_bound: "archive" })).toBe("");
   });
 });

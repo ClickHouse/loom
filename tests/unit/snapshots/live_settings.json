@@ -81,6 +81,8 @@
  "conversation_search_excerpt_chars",
  "conversation_search_min_similarity",
  "copy_rule_runs_enabled",
+ "copy_rule_runs_max_runs_per_pass",
+ "copy_rule_runs_pass_seconds",
  "cost_budget_alert_share",
  "curator_cadence_seconds",
  "curator_cap_share",
@@ -395,6 +397,8 @@
  "org_registry_required",
  "org_reserved_names",
  "otel_invariants_orgs_per_pass",
+ "otel_trust_surge_agents",
+ "otel_trust_surge_window_s",
  "pg_acquire_wait_ms",
  "pg_erasure_page_rows",
  "pg_payload_restore_horizon_minutes",
@@ -450,8 +454,12 @@
  "tracker_snapshot_ttl_s",
  "tracker_source_check_timeout_s",
  "tracker_test_candidates_timeout_s",
+ "usage_fold_visibility_lag_seconds",
  "usage_meter_flush_interval_s",
+ "usage_reconcile_interval_seconds",
+ "usage_reconcile_slice_rows",
  "worker_backoff_base_s",
  "worker_backoff_cap_s",
- "worker_partial_retry_s"
+ "worker_partial_retry_s",
+ "working_memory_lease_wait_s"
 ]

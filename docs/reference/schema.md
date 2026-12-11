@@ -282,7 +282,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `memory_copy_rules` | `ReplacingMergeTree(version)` | `(org, namespace, rule_id)` |  |  |  |
 | `memory_doc_stats` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key)` |  |  |  |
 | `memory_drops` | `MergeTree` | `(org, namespace, stage, reason, ts)` |  | `ts + toIntervalDay(30)` |  |
-| `memory_embeddings` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key)` | `toYYYYMM(created_at)` |  | 12 skip index (bloom_filter, minmax, ngrambf_v1, set) |
+| `memory_embeddings` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, scope, embedding_model, memory_key)` | `toYYYYMM(created_at)` |  | 14 skip index (bloom_filter, minmax, ngrambf_v1, set, text) |
 | `memory_evidence` | `ReplacingMergeTree(created_at)` | `(org, namespace, agent, user_id, session_id, observed_at, evidence_id)` | `toYYYYMM(created_at)` |  |  |
 | `memory_exposure_breadth_hourly` | `AggregatingMergeTree` | `(org, namespace, actor, agent, hour)` | `toYYYYMM(hour)` | `hour + toIntervalDay(180)` |  |
 | `memory_exposures` | `MergeTree` | `(org, namespace, actor, ts)` | `toYYYYMM(ts)` | `ts + toIntervalDay(180)` |  |
@@ -299,7 +299,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `memory_served_daily` | `SummingMergeTree` | `(org, namespace, memory_id, agent, day)` | `toYYYYMM(day)` |  |  |
 | `memory_term_freq` | `AggregatingMergeTree` | `(org, namespace, term)` | `toYYYYMM(df_added_at)` |  |  |
 | `memory_usage_events` | `MergeTree` | `(org, namespace, memory_id, ts)` | `toYYYYMM(ts)` |  | 3 skip index (bloom_filter, minmax) |
-| `memory_usage_totals` | `SummingMergeTree` | `(org, namespace, memory_id)` |  |  |  |
+| `memory_usage_totals` | `SummingMergeTree` | `(org, namespace, memory_id)` |  |  | 1 projection |
 | `memory_vector_state` | `ReplacingMergeTree(written_at)` | `(org, namespace, slot)` |  |  |  |
 | `memory_vectors` | `MergeTree` | `(org, namespace, embedding_model, scope, agent, user_id, session_id, memory_key, version)` | `(org, namespace, embedding_model, scope)` |  | 1 skip index (vector_similarity) |
 | `memory_versions` | `ReplacingMergeTree` | `(org, namespace, agent, user_id, session_id, memory_key, version)` | `toYYYYMM(created_at)` |  | 2 skip index (bloom_filter); 1 projection |
