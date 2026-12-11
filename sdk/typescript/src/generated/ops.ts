@@ -13979,6 +13979,7 @@ export interface StewardshipItem {
   problem?: "unassigned" | "steward_revoked" | "steward_no_grant" | "group_inactive" | null;
   next_review_at?: string | null;
   last_review?: StewardshipReview | null;
+  rewritten_since_review?: boolean;
 }
 
 export interface StewardshipReview {
@@ -13987,6 +13988,7 @@ export interface StewardshipReview {
   result: "confirmed" | "correction_requested" | "needs_evidence";
   target_version: number;
   target_version_text: string;
+  target_revision?: number | null;
 }
 
 export interface StewardshipAssignOutput {
@@ -14008,6 +14010,7 @@ export interface StewardshipReviewRow {
   result: "confirmed" | "correction_requested" | "needs_evidence";
   target_version: number;
   target_version_text: string;
+  target_revision?: number | null;
   of_current_content: boolean;
 }
 

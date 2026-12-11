@@ -427,3 +427,129 @@ describe("the item dialog of a document", () => {
     expect(assignRefusal(gone).text).toMatch(/^This memory is not live any more/);
   });
 });
+
+describe("a document whose text was stored again since its review", () => {
+  const MARK = "Text stored again since the review";
+  const WHY =
+    "This document's text was stored again after the review and its content hash is the same: the words are the same, and at most spacing, line breaks or Unicode form differ. The review stands.";
+  const reviewed = (state: string, flag?: boolean): StewardshipItem =>
+    item({
+      target_key: `handbook/${state}.md`,
+      state,
+      last_review: { reviewed_by: "human:ana@example.com", reviewed_at: "2026-01-05T10:00:00Z", result: "confirmed" },
+      ...(flag === undefined ? {} : { rewritten_since_review: flag }),
+    });
+  const list = (items: StewardshipItem[]): StewardshipList => ({
+    items,
+    truncated: false,
+    counts: { total: items.length, by_state: {}, by_problem: {} },
+    fallback_steward: "",
+    fallback_problem: null,
+  });
+  const CARRIES: Array<[string, string]> = [
+    ["current", "Up to date"],
+    ["due", "Due soon"],
+    ["overdue", "Overdue"],
+    ["correction_requested", "Correction requested"],
+    ["needs_evidence", "Needs evidence"],
+  ];
+
+  // Fails when the mark takes the place of the state's badge, when a state that can carry
+  // it draws none, when its help or its link is missing, or when the link opens another
+  // address than the document's.
+  it("the mark renders beside each state that can carry it and never replaces the state's label", async () => {
+    vi.mocked(listStewardship).mockResolvedValue(list(CARRIES.map(([state]) => reviewed(state, true))));
+    const navigate = vi.fn();
+    const real = useStore.getState().navigate;
+    seed("viewer");
+    act(() => useStore.setState({ navigate }));
+    try {
+      render(<StewardshipPanel />);
+      const table = await screen.findByRole("table", { name: "Stewardship" });
+      for (const [state, label] of CARRIES) {
+        const row = within(table).getByRole("row", { name: new RegExp(`handbook/${state}\\.md`) });
+        // The State cell holds the state's own badge, then the mark. The Last review cell
+        // repeats a result's words, so the state's label is looked for in its own cell.
+        const cell = within(row).getByText(MARK).closest("td") as HTMLElement;
+        expect(within(cell).getByText(label)).toBeVisible();
+        expect(within(cell).getByRole("button", { name: "Open the document" })).toBeVisible();
+      }
+      const current = within(table).getByRole("row", { name: /handbook\/current\.md/ });
+      await userEvent.hover(within(current).getByText(MARK));
+      expect((await screen.findAllByText(WHY))[0]).toBeVisible();
+      await userEvent.click(within(current).getByRole("button", { name: "Open the document" }));
+      expect(navigate).toHaveBeenCalledWith("knowledge", { query: { doc: "handbook/current.md" } });
+    } finally {
+      act(() => useStore.setState({ navigate: real }));
+    }
+  });
+
+  // Fails when an absent field, or a false one, draws the mark: a server one release
+  // behind sends no field, and an item nobody rewrote sends false.
+  it("a server that sends no flag draws no mark", async () => {
+    vi.mocked(listStewardship).mockResolvedValue(list([reviewed("current"), reviewed("due", false)]));
+    seed("viewer");
+    render(<StewardshipPanel />);
+    const table = await screen.findByRole("table", { name: "Stewardship" });
+    expect(within(table).getByText("Up to date")).toBeVisible();
+    expect(within(table).getByText("Due soon")).toBeVisible();
+    expect(within(table).queryByText(MARK)).toBeNull();
+    expect(within(table).queryByRole("button", { name: "Open the document" })).toBeNull();
+  });
+
+  // Fails when the tab's list names `fields`: a server one release behind refuses a field
+  // name it does not know with 422, and the tab would show an error in front of it.
+  it("the list read sends no fields", async () => {
+    const real = await vi.importActual<typeof import("../../api/stewardship")>("../../api/stewardship");
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({}));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await real.listStewardship(SCOPE, { mine: false, problemsOnly: false, states: [], limit: 500 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const [[url, init]] = fetchMock.mock.calls;
+    expect(url).toMatch(/\/v1\/stewardship\.list$/);
+    expect(JSON.parse(String(init?.body))).not.toHaveProperty("fields");
+  });
+
+  // Fails when the dialog of a rewritten document shows its state alone, drops the help or
+  // the link, links to another address, or draws the mark for an item that carries no flag.
+  it("the dialog of a document draws the mark and links to the document", async () => {
+    vi.mocked(getStewardship).mockResolvedValue({
+      found: true,
+      item: item({ state: "current", rewritten_since_review: true }),
+      reviews: [],
+    });
+    const navigate = vi.fn();
+    const real = useStore.getState().navigate;
+    seed("viewer");
+    act(() => useStore.setState({ navigate }));
+    const onClose = vi.fn();
+    try {
+      const view = render(
+        <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={onClose} />,
+      );
+      const box = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+      expect(await within(box).findByText("Up to date")).toBeVisible();
+      expect(within(box).getByText(MARK)).toBeVisible();
+      await userEvent.hover(within(box).getByText(MARK));
+      expect((await screen.findAllByText(WHY))[0]).toBeVisible();
+      await userEvent.click(within(box).getByRole("button", { name: "Open the document" }));
+      expect(navigate).toHaveBeenCalledWith("knowledge", { query: { doc: URI } });
+      // The dialog closes: opened from the Library, it would cover the document.
+      expect(onClose).toHaveBeenCalledTimes(1);
+      view.unmount();
+
+      vi.mocked(getStewardship).mockResolvedValue({ found: true, item: item({ state: "current" }), reviews: [] });
+      render(
+        <StewardshipDialog org="acme" namespace="team" target={{ kind: "document", uri: URI }} onClose={() => {}} />,
+      );
+      const plain = await screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+      expect(await within(plain).findByText("Up to date")).toBeVisible();
+      expect(within(plain).queryByText(MARK)).toBeNull();
+    } finally {
+      act(() => useStore.setState({ navigate: real }));
+    }
+  });
+});

@@ -5,6 +5,7 @@ import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import { listGrants } from "../api";
 import { assignStewardship, getStewardship, type StewardTarget, type StewardshipRead } from "../api/stewardship";
+import { RewrittenSinceMark } from "../components/RewrittenSinceMark";
 import { Alert, Loading } from "../components/ui";
 import { fieldError } from "../components/ui/fieldError";
 import { ListTime } from "../components/ui/ListTime";
@@ -192,6 +193,10 @@ export function StewardshipDialog({
                       <dd className="m-0 flex flex-wrap items-center gap-2">
                         every {item.review_every_days} days
                         {item.state && <Badge text={stateLabel(item.state)} state="neutral" size="sm" />}
+                        {/* The link leaves the dialog: over the Library it would cover the document. */}
+                        {item.rewritten_since_review && target.kind === "document" && (
+                          <RewrittenSinceMark uri={target.uri} onOpen={onClose} />
+                        )}
                       </dd>
                     </>
                   )}

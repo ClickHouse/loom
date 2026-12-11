@@ -3609,6 +3609,21 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
      checks the gate, the constant against the migration's file name and the read of a
      row N-1 wrote, and the mixed-version gate does not check this rule
      ([regression suites](regression-suites.md#rolling-upgrades)).
+193. **The revision a document review read** (migration
+     `190_stewardship_target_revision.sql`, the column `target_revision` of
+     `loom.stewardship_events`, default -1). N writes the document's revision on a
+     document's `review` row, reads the column in both statements of the table and
+     serves `rewritten_since_review` on an item and `target_revision` on a review. N-1
+     names the column in no insert and no read: a review it records holds -1, which N
+     reads as no stored revision, so that review never carries the flag and the item
+     reads as it does on N-1. N-1 serves an item without the two fields, which a client
+     reads as false and null. No write is held while the fleet is mixed, and a rollback
+     needs no step: the reviews N recorded keep their revision and carry the flag again
+     once N serves. The dashboard's Stewardship tab sends no `fields` on its list, so it
+     names no field an older replica refuses. `tests/unit/test_stewardship_state.py`
+     checks that a review without a stored revision is never flagged, and the
+     mixed-version gate does not check this rule
+     ([stewardship](stewardship.md#rolling-upgrades)).
 
 ## What checks them
 

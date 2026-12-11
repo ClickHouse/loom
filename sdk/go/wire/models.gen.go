@@ -15810,18 +15810,19 @@ type StewardshipGetOutput struct {
 
 // StewardshipItem is a model used by Loom operations.
 type StewardshipItem struct {
-	TargetKind      *string                     `json:"target_kind,omitempty"`
-	TargetKey       *string                     `json:"target_key,omitempty"`
-	Agent           *string                     `json:"agent,omitempty"`
-	Steward         *string                     `json:"steward,omitempty"`
-	Responsible     *string                     `json:"responsible,omitempty"`
-	ReviewEveryDays *int64                      `json:"review_every_days,omitempty"`
-	AssignedBy      *string                     `json:"assigned_by,omitempty"`
-	AssignedAt      Optional[string]            `json:"assigned_at,omitempty"`
-	State           Optional[string]            `json:"state,omitempty"`
-	Problem         Optional[string]            `json:"problem,omitempty"`
-	NextReviewAt    Optional[string]            `json:"next_review_at,omitempty"`
-	LastReview      Optional[StewardshipReview] `json:"last_review,omitempty"`
+	TargetKind           *string                     `json:"target_kind,omitempty"`
+	TargetKey            *string                     `json:"target_key,omitempty"`
+	Agent                *string                     `json:"agent,omitempty"`
+	Steward              *string                     `json:"steward,omitempty"`
+	Responsible          *string                     `json:"responsible,omitempty"`
+	ReviewEveryDays      *int64                      `json:"review_every_days,omitempty"`
+	AssignedBy           *string                     `json:"assigned_by,omitempty"`
+	AssignedAt           Optional[string]            `json:"assigned_at,omitempty"`
+	State                Optional[string]            `json:"state,omitempty"`
+	Problem              Optional[string]            `json:"problem,omitempty"`
+	NextReviewAt         Optional[string]            `json:"next_review_at,omitempty"`
+	LastReview           Optional[StewardshipReview] `json:"last_review,omitempty"`
+	RewrittenSinceReview *bool                       `json:"rewritten_since_review,omitempty"`
 }
 
 // StewardshipListInput is the request to stewardship.list.
@@ -15850,11 +15851,12 @@ type StewardshipListOutput struct {
 
 // StewardshipReview is a model used by Loom operations.
 type StewardshipReview struct {
-	ReviewedBy        string `json:"reviewed_by"`
-	ReviewedAt        string `json:"reviewed_at"`
-	Result            string `json:"result"`
-	TargetVersion     int64  `json:"target_version"`
-	TargetVersionText string `json:"target_version_text"`
+	ReviewedBy        string          `json:"reviewed_by"`
+	ReviewedAt        string          `json:"reviewed_at"`
+	Result            string          `json:"result"`
+	TargetVersion     int64           `json:"target_version"`
+	TargetVersionText string          `json:"target_version_text"`
+	TargetRevision    Optional[int64] `json:"target_revision,omitempty"`
 }
 
 // StewardshipReviewInput is the request to stewardship.review.
@@ -15879,12 +15881,13 @@ type StewardshipReviewOutput struct {
 
 // StewardshipReviewRow is a model used by Loom operations.
 type StewardshipReviewRow struct {
-	ReviewedBy        string `json:"reviewed_by"`
-	ReviewedAt        string `json:"reviewed_at"`
-	Result            string `json:"result"`
-	TargetVersion     int64  `json:"target_version"`
-	TargetVersionText string `json:"target_version_text"`
-	OfCurrentContent  bool   `json:"of_current_content"`
+	ReviewedBy        string          `json:"reviewed_by"`
+	ReviewedAt        string          `json:"reviewed_at"`
+	Result            string          `json:"result"`
+	TargetVersion     int64           `json:"target_version"`
+	TargetVersionText string          `json:"target_version_text"`
+	TargetRevision    Optional[int64] `json:"target_revision,omitempty"`
+	OfCurrentContent  bool            `json:"of_current_content"`
 }
 
 // StoredFindingCode is a model used by Loom operations.
