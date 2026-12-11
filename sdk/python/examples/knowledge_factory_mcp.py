@@ -164,7 +164,11 @@ class Session:
 
     async def must(self, op: str, /, **arguments: Any) -> dict[str, Any]:
         """`call`, for a call that must succeed."""
-        return accepted(self.run, await self.call(op, **arguments), self.sent_as(op))
+        return self.accepted(await self.call(op, **arguments), op)
+
+    def accepted(self, answer: Any, op: str) -> dict[str, Any]:
+        """The body of the session's answer to `op` that must be a success."""
+        return accepted(self.run, answer, self.sent_as(op))
 
     def sent_as(self, op: str) -> str:
         """How a message names a call of the session."""
