@@ -105,6 +105,32 @@ def test_past_prs_rank_by_title_match_then_newest_and_skip_the_excluded() -> Non
     assert [p["pr_number"] for p in tp.past_prs("add a new tracker op", prs, exclude_pr=12)] == [10]
 
 
+_ISSUE = (
+    "Query.change_aliases raises an AssertionError\n"
+    "Description\n\n"
+    + "Reproduced on two versions; the tracker op docs feature a new column. " * 30
+    + "\nThe hash comes from get_session_auth_hash."
+)
+
+
+def test_a_pasted_issue_is_titled_by_its_first_line() -> None:
+    assert tp.task_title(_ISSUE) == "Query.change_aliases raises an AssertionError"
+    assert tp.task_title("\n  add a new tracker op \n") == "add a new tracker op"
+    head = tp.render(_ISSUE, [], [], [], [], [], [], 0).splitlines()[0]
+    assert head == "# Task briefing: Query.change_aliases raises an AssertionError"
+
+
+def test_a_pasted_issue_matches_merged_prs_by_its_title_alone() -> None:
+    """The body shares a word with most titles; only the title says what the change is."""
+    repo = _PackRepo({"a.py": [_pr(7, "feat(tracker): a new column", ["a.py"])]}, {})
+    text, _ = asyncio.run(
+        tp.build_task_pack(
+            repo, "o", "n", task=_ISSUE, hits=[{"path": "a.py", "start_line": 1}], token_budget=0
+        )
+    )
+    assert "#7" not in text
+
+
 def test_pr_file_list_puts_source_first_and_counts_the_decision_doc() -> None:
     files = ["docs/decisions/9-x.md", "tests/unit/test_x.py", "docs/mcp.md", "server/x.py"]
     assert (
@@ -267,6 +293,29 @@ def test_context_pack_with_a_task_answers_a_briefing(monkeypatch: pytest.MonkeyP
     assert out.source == "task" and out.context == "# Task briefing: add a new tracker op"
     assert out._paths == ["server/x.py"]  # the briefing's files: what its `lessons` read
     assert seen[0].query == "add a new tracker op" and seen[0].bodies == "none"
+
+
+def test_context_pack_searches_a_whole_pasted_issue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name past the issue's opening still reaches the search."""
+    from server.code.api.models_context import CodeContextPackInput
+    from server.code.api.models_search import QUERY_MAX_CHARS
+    from server.code.app import context as hc
+    from server.code.app.search import handler as hs
+
+    _code_settings(monkeypatch)
+    seen: list[Any] = []
+
+    async def search(inp):
+        seen.append(inp)
+        return _Found([])
+
+    monkeypatch.setattr(hs, "handle_code_search", search)
+    monkeypatch.setattr(hc, "schedule_code_trace", lambda **k: None)
+    inp = CodeContextPackInput(task=_ISSUE)
+    assert inp.task == _ISSUE
+    assert len(CodeContextPackInput(task="x" * (QUERY_MAX_CHARS + 1)).task) == QUERY_MAX_CHARS
+    asyncio.run(hc._task_briefing(None, "o", "n", inp))
+    assert "get_session_auth_hash" in seen[0].query
 
 
 def test_context_pack_task_with_no_hits_falls_back_to_the_map(

@@ -79,6 +79,11 @@ def task_terms(task: str) -> set[str]:
     return out
 
 
+def task_title(task: str) -> str:
+    """A task's first non-empty line: a pasted issue's title, a one-line task whole."""
+    return next((ln.strip() for ln in task.splitlines() if ln.strip()), "")[:200]
+
+
 def title_score(task: str, title: str) -> float:
     """How much a merged PR's title looks like the task: shared content words,
     plus half a point when both add something (a `feat` PR for an "add" task)."""
@@ -217,7 +222,7 @@ def render(
     from server.code.app.index.packs import estimate_tokens, fit_pack_budget
 
     lines = [
-        f"# Task briefing: {task.strip()[:200]}",
+        f"# Task briefing: {task_title(task)}",
         "Leads from the index (search, co-change, merged PRs) — verify before relying on one.",
     ]
     if code:
@@ -325,7 +330,8 @@ async def build_task_pack(
                 co.append(c)
     co = co[:CO_CHANGE_CAP]
     all_prs = [pr for _, prs in hist for pr in prs]
-    past = past_prs(task, all_prs, exclude_pr=exclude_pr)
+    # The title, not a pasted issue's body: a long text shares a word with most titles.
+    past = past_prs(task_title(task), all_prs, exclude_pr=exclude_pr)
     test_list = list(dict.fromkeys([*tests, *(c["path"] for c in co if is_test(c["path"]))]))[
         :TESTS_CAP
     ]
