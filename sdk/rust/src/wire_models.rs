@@ -45428,6 +45428,8 @@ pub struct DefinitionClaim {
     pub body: Option<String>,
     #[serde(default = "default_definition_claim_applies_to")]
     pub applies_to: std::collections::HashMap<String, String>,
+    #[serde(default = "default_definition_claim_applies_to_invalid")]
+    pub applies_to_invalid: bool,
     #[serde(default = "default_definition_claim_actor")]
     pub actor: String,
     #[serde(default = "default_definition_claim_source_class")]
@@ -84732,6 +84734,9 @@ fn default_definition_claim_body() -> Option<String> {
 }
 fn default_definition_claim_applies_to() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")
+}
+fn default_definition_claim_applies_to_invalid() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_definition_claim_actor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
