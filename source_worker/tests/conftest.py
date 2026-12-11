@@ -73,7 +73,9 @@ class NotifyingUpstream(httpx.AsyncBaseTransport):
         return self.methods.count(method)
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        assert request.headers["authorization"] == "Bearer " + self.token
+        if request.headers["authorization"] != "Bearer " + self.token:
+            # A token the server does not accept, such as one the account replaced.
+            return httpx.Response(401)
         if request.method == "GET":
             self.http.append("GET")
             if self.stream_gate is not None:

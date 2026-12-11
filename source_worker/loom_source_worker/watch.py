@@ -98,9 +98,13 @@ class WatchRegistry:
         """Watch `ids` for the grant's source and answer what its session heard since
         the source's last call, which the source then forgets."""
         binding = grant.binding
-        if not self._cap or self._unwatched.get(binding.profile_digest, 0.0) > self._clock():
+        if not self._cap:
             return Watched(watching=False)
         while True:
+            # Read again after each wait: a call that waited for a session may find that
+            # the session's own call learned the server sends no notice.
+            if self._unwatched.get(binding.profile_digest, 0.0) > self._clock():
+                return Watched(watching=False)
             session = self._sessions.get(binding.connection_id)
             if session is None:
                 if len(self._sessions) >= self._cap:
@@ -130,6 +134,7 @@ class WatchRegistry:
         if session.binding != binding:
             raise ReadFailure("denied")
         client = session.client
+        opened = client is None
         if client is None:
             try:
                 client = open_client(session.notice)
@@ -160,7 +165,12 @@ class WatchRegistry:
             await self._unsubscribe(session, deadline)
         except MCPSourceError:
             await self._end(session)
-            raise
+            if opened:
+                raise
+            # A session an earlier call opened can fail where this call's would not, as
+            # with a token the connection has since replaced: start over on a session
+            # opened with the credential this call resolved.
+            return None
         changed = tuple(uri for uri in source.ids if uri in source.notified)
         answer = Watched(
             watching=True, resumed=resumed, changed=changed, list_changed=source.list_changed

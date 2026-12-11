@@ -11,6 +11,7 @@ import ipaddress
 import json
 import time
 from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -79,7 +80,6 @@ class _World:
         upstream: Any,
         *,
         sessions: int = 32,
-        timeout: float = 5,
         **config: Any,
     ) -> None:
         async def pin(host: str) -> ipaddress.IPv6Address:
@@ -121,7 +121,7 @@ class _World:
         self.limits = ReadLimits(
             concurrent=4,
             concurrent_per_org=4,
-            timeout_seconds=timeout,
+            timeout_seconds=5,
             content_bytes=2048,
             watch_sessions=sessions,
         )
@@ -130,12 +130,17 @@ class _World:
     def start(self) -> None:
         """Start the process: an empty registry and the application over it."""
         self.watches = WatchRegistry(self.limits.watch_sessions, clock=self.clock)
+        self.serve(self.limits.timeout_seconds)
+
+    def serve(self, timeout: float) -> None:
+        """The application over the process's registry, with `timeout` seconds a call:
+        a test shortens it for the one call a deadline must cut."""
         self.service = ReadService(
             worker_id=self.worker_id,
             issuer="loom",
             verifier=self.key.public_key(),
             backend=DirectBackend(self, (self.profile,), self.watches),
-            limits=self.limits,
+            limits=replace(self.limits, timeout_seconds=timeout),
         )
         authorization = AuthorizationService(
             worker_id=self.worker_id,
@@ -483,6 +488,41 @@ async def test_a_server_without_subscriptions_is_not_watched(world: Callable[...
     assert worker.upstream.count("initialize") == 2
 
 
+async def test_calls_at_the_same_time_ask_a_server_without_subscriptions_once(
+    world: Callable[..., _World],
+) -> None:
+    worker = world()
+    worker.upstream.capabilities = {"resources": {"listChanged": True}}
+    account = worker.connect()
+    answers = await asyncio.gather(*(worker.watch(account, uuid4(), [_A]) for _ in range(4)))
+    # The calls that waited for the first one's session open none of their own.
+    assert answers == [_OFF] * 4
+    assert worker.upstream.count("initialize") == 1 and len(worker.clients) == 1
+
+
+async def test_a_token_the_connection_replaced_opens_a_new_session(
+    world: Callable[..., _World],
+) -> None:
+    worker = world()
+    account, source = worker.connect(), uuid4()
+    assert await worker.watch(account, source, [_A]) == _NEW
+    # The connection's record gets another token and the server stops accepting the
+    # first one, which the open session still sends.
+    newer = "synthetic-newer-token"
+    record = worker.records[account.connection_id]
+    worker.records[account.connection_id] = record.model_copy(update={"token": SecretStr(newer)})
+    worker.upstream.token = newer
+    # A call that subscribes is refused on that session and starts over on one opened
+    # with the token the call resolved.
+    assert await worker.watch(account, source, [_A, _B]) == _NEW
+    assert worker.clients[0].failure is not None and worker.clients[1].failure is None
+    assert worker.upstream.count("initialize") == 2
+    # A refusal of the token the call itself resolved is the call's answer.
+    worker.upstream.token = "synthetic-other-token"
+    _refused(await worker.call(account, source, [_A, _B, _C]), 409, "reconnect")
+    assert worker.watches._sessions == {}
+
+
 async def test_a_profile_that_reads_by_a_tool_is_not_watched(world: Callable[..., _World]) -> None:
     worker = world(read=_MAPPED)
     assert await worker.watch(worker.connect(), uuid4(), ["doc-1"]) == _OFF
@@ -511,14 +551,16 @@ async def test_a_server_that_refuses_the_notification_stream_is_not_watched(
 
 
 async def test_an_opening_the_deadline_cuts_leaves_no_session(world: Callable[..., _World]) -> None:
-    worker = world(timeout=0.3)
+    worker = world()
     account, source = worker.connect(), uuid4()
     # The server never answers the stream's GET, so the session cannot open.
     worker.upstream.stream_gate = asyncio.Event()
+    worker.serve(0.3)
     _refused(await worker.call(account, source, [_A]), 504, "timeout")
     assert worker.clients[0].failure is not None and worker.watches._sessions == {}
     assert worker.upstream.subscriptions == []
     worker.upstream.stream_gate = None
+    worker.serve(5)
     assert await worker.watch(account, source, [_A]) == _NEW
 
 
@@ -774,20 +816,22 @@ async def test_a_subscribe_the_server_refuses_leaves_the_rest_watched(
 async def test_a_call_the_deadline_cuts_keeps_its_subscriptions_and_the_next_call_finishes(
     world: Callable[..., _World],
 ) -> None:
-    timeout = 0.3
-    worker = world(timeout=timeout)
+    timeout = 1.0
+    worker = world()
     account, source = worker.connect(), uuid4()
     dropped = "urn:fixture:dropped"
     await worker.watch(account, source, [_A, dropped])
     worker.upstream.notify(dropped)
     await worker.heard(1)
     release = worker.upstream.held[_B] = asyncio.Event()
+    worker.serve(timeout)
     call = asyncio.create_task(worker.call(account, source, [_A, _B, _C]))
     await _requested(worker.upstream, ["+" + _A, "+" + dropped, "+" + _B])
     # The call's deadline was set before its first request: it has passed after this.
     await asyncio.sleep(timeout)
     release.set()
     _refused(await call, 504, "timeout")
+    worker.serve(5)
     # The request in flight at the deadline finished; the one after it was not sent.
     assert worker.upstream.subscriptions[2:] == ["+" + _B]
     assert worker.clients[0].failure is None

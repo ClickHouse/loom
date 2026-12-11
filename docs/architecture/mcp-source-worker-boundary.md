@@ -653,7 +653,10 @@ connection generation; when the worker's revoke route names the connection, befo
 revocation reads the credential; when the server refuses the notification stream; on any
 failure of the session or a spent request or wire budget; an hour after it opened; and
 when the worker stops. The next call for the connection opens a new session and answers
-`resumed: false`.
+`resumed: false`. A call whose request fails on a session an earlier call opened starts
+over on a session opened with the credential the call itself resolved, so a token the
+connection has since replaced answers no `reconnect`; a failure on the call's own
+session is the call's answer.
 
 **Capacity.** A call holds one read slot of the worker while it runs, and the session it
 leaves open holds none. The worker keeps at most `watch_sessions` sessions (32 by

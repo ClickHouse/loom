@@ -710,7 +710,11 @@ everything it remembered:
 - when the worker stops.
 
 The next call for the connection then opens a new session and answers
-`resumed: false`. A call whose binding differs from the session's in anything
+`resumed: false`. A call whose request fails on a session an earlier call
+opened ends that session and starts over on one opened with the credential the
+call itself resolved: a token the connection has since replaced costs a late
+hint, not a `reconnect`. A failure on the call's own session is the call's
+answer. A call whose binding differs from the session's in anything
 but the connection generation, such as another namespace, is `denied` while
 that session lives.
 
