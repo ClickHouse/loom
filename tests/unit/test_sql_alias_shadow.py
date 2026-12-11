@@ -12,8 +12,8 @@ green unit tests — the stub client cannot see what ClickHouse resolves.
 This test walks every string constant under server/ that looks like SQL
 and fails when an expression alias `AS name` (an alias whose left side is
 not the bare column `name`) co-occurs with `name` used as a filter operand
-at the same SELECT level and UNION side; a leading WITH counts on every side,
-as ClickHouse applies it to each. Aliases that merely rename an aggregate over the
+at the same SELECT level and UNION side; a leading WITH counts on every unbracketed
+side, as ClickHouse applies it to each. Aliases that merely rename an aggregate over the
 same column (`sum(x) AS x`) are exempt: the aggregate's inner identifier
 resolves to the column and the alias is never a filter operand.
 """
@@ -99,14 +99,18 @@ def _filter_operand(where: str, name: str) -> bool:
 _BRACKET_UNION_OR_SELECT = re.compile(
     r"[()]|\bUNION\s+(?:ALL|DISTINCT)\b|\bSELECT\b", re.IGNORECASE
 )
-_COMMENT_OR_LITERAL = re.compile(r"--[^\n]*|#[^\n]*|/\*.*?\*/|'(?:[^'\\]|\\.)*'", re.DOTALL)
+# Comments, then strings and quoted identifiers; a block comment is read unnested.
+_COMMENT_OR_LITERAL = re.compile(
+    r"--[^\n]*|#[^\n]*|/\*.*?\*/|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\"(?:[^\"\\]|\\.)*\"",
+    re.DOTALL,
+)
 
 
 def _blank(text: str, *, literals: bool) -> str:
-    """`text` with its comments, and with `literals` its strings too, blanked at the same
-    length."""
+    """`text` with its comments, and with `literals` its strings and quoted identifiers
+    too, blanked at the same length."""
     return _COMMENT_OR_LITERAL.sub(
-        lambda m: m.group(0) if m.group(0)[0] == "'" and not literals else " " * len(m.group(0)),
+        lambda m: m.group(0) if m.group(0)[0] in "'`\"" and not literals else " " * len(m.group(0)),
         text,
     )
 
@@ -245,7 +249,7 @@ _BRACKETED = (
             "WITH spend AS (WITH 1 AS one SELECT v FROM t), 'x' AS scope SELECT v FROM spend "
             "UNION ALL SELECT v FROM t WHERE scope = 'n'",
             ["scope"],
-            id="with-holding-a-query",
+            id="cte-before-the-carried-alias",
         ),
         pytest.param(
             "WITH 'SELECT' AS label, 0 AS units SELECT units FROM t "
@@ -272,6 +276,15 @@ _BRACKETED = (
             ["v"],
             id="shadow-in-a-with-bracket",
         ),
+    ],
+)
+def test_detector_reads_each_side_of_a_union_alone(sql: str, shadowed: list[str]) -> None:
+    assert shadowed_aliases(sql) == shadowed
+
+
+@pytest.mark.parametrize(
+    ("sql", "shadowed"),
+    [
         # A comment is no SQL: it carries no alias and ends no statement.
         pytest.param(
             "-- 'x' AS scope\nSELECT v FROM t UNION ALL SELECT v FROM t WHERE scope = 'n'",
@@ -284,7 +297,9 @@ _BRACKETED = (
             id="alias-in-a-block-comment",
         ),
         pytest.param(
-            "-- the rollup; the ledger's tail\n" + _SPEND_SHAPE, [], id="semicolon-in-a-comment"
+            "-- the rollup; the ledger's tail\n" + _SPEND_SHAPE,
+            [],
+            id="semicolon-and-quote-in-a-comment",
         ),
         pytest.param(
             _OPENED.replace(
@@ -300,9 +315,21 @@ _BRACKETED = (
             ["id"],
             id="escaped-quote",
         ),
+        pytest.param(
+            "SELECT ';' AS c, toString(id) AS id FROM t WHERE id = 'a'",
+            ["id"],
+            id="semicolon-in-a-string",
+        ),
+        pytest.param(
+            "SELECT v AS `a--b`, toString(v) AS scope FROM t WHERE scope = 'n'",
+            ["scope"],
+            id="comment-marker-in-a-quoted-identifier",
+        ),
     ],
 )
-def test_detector_reads_each_side_of_a_union_alone(sql: str, shadowed: list[str]) -> None:
+def test_detector_reads_comments_strings_and_identifiers_as_text(
+    sql: str, shadowed: list[str]
+) -> None:
     assert shadowed_aliases(sql) == shadowed
 
 
