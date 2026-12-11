@@ -1191,6 +1191,58 @@ async def test_each_list_is_cut_at_the_limit_with_its_total(world) -> None:
     assert (out.files_added_total, out.files_removed_total, out.files_changed_total) == (1, 1, 1)
 
 
+def _only_grow_changes(fake: FakeRepo) -> None:
+    """On `lib.py` alone, FEATURE, OTHER and THIRD each change `grow` and nothing else, so
+    each list of the answer holds one entry and a limit of one cuts none of the diff's own."""
+    trunk = fake.symbols[TRUNK]["lib.py"]
+
+    def grown(end: int) -> list[dict]:
+        return [
+            sym("lib.py", "grow", 7, end) if s["qualified_name"] == "grow" else s for s in trunk
+        ]
+
+    fake.symbols[FEATURE]["lib.py"] = grown(16)
+    fake.symbols[OTHER]["lib.py"] = grown(30)
+    fake.files[THIRD]["lib.py"] = blob("lib3")
+    fake.symbols[THIRD]["lib.py"] = grown(31)
+
+
+@pytest.mark.asyncio
+async def test_the_overlaps_are_cut_at_the_limit_and_say_so(world) -> None:
+    """Two siblings that each share one definition with the diff, at a limit of one: the
+    answer lists one overlap and is truncated. Its own lists hold one entry each, so only
+    the overlaps can say so."""
+    fake, _ = world
+    _only_grow_changes(fake)
+    both = await branch_diff.handle_code_branch_diff(
+        call(overlaps=True, path_prefix="lib.py", limit=2)
+    )
+    assert [o.namespace for o in both.overlaps] == [OTHER, THIRD] and not both.truncated
+    out = await branch_diff.handle_code_branch_diff(
+        call(overlaps=True, path_prefix="lib.py", limit=1)
+    )
+    assert out.definitions_total == 1 and len(out.definitions) == 1
+    assert [o.namespace for o in out.overlaps] == [OTHER]
+    assert out.truncated
+
+
+@pytest.mark.asyncio
+async def test_the_skipped_siblings_are_cut_at_the_limit_and_say_so(world) -> None:
+    fake, readable = world
+    _only_grow_changes(fake)
+    readable.difference_update({OTHER, THIRD})
+    full = await branch_diff.handle_code_branch_diff(
+        call(overlaps=True, path_prefix="lib.py", limit=2)
+    )
+    assert [s["namespace"] for s in full.overlaps_skipped] == [OTHER, THIRD]
+    assert not full.truncated
+    out = await branch_diff.handle_code_branch_diff(
+        call(overlaps=True, path_prefix="lib.py", limit=1)
+    )
+    assert [s["namespace"] for s in out.overlaps_skipped] == [OTHER]
+    assert out.truncated
+
+
 @pytest.mark.asyncio
 async def test_the_definition_read_stops_at_its_path_cap_and_says_so(world, monkeypatch) -> None:
     monkeypatch.setattr(settings, "code_branch_diff_max_definition_paths", 1)

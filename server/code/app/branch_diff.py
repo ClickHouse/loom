@@ -172,9 +172,9 @@ async def handle_code_branch_diff(input: CodeBranchDiffInput) -> CodeBranchDiffO
         definitions_total=len(changes),
         definitions_moved=moved,
         definitions_complete=len(paths) <= settings.code_branch_diff_max_definition_paths,
-        truncated=_truncated(files, len(changes), limit, overlaps),
-        overlaps=overlaps,
-        overlaps_skipped=skipped,
+        truncated=_truncated(files, len(changes), limit, overlaps, skipped),
+        overlaps=overlaps[:limit],
+        overlaps_skipped=skipped[:limit],
         as_of=await _as_of(repo, org, ns, head_commit),
         against_as_of=await _as_of(repo, org, against, base_commit),
     )
@@ -467,10 +467,21 @@ async def _as_of(repo: CodeRepo, org: str, ns: str, commit: str) -> dict[str, An
 
 
 def _truncated(
-    files: FileDiff, definitions: int, limit: int, overlaps: list[BranchDiffOverlap]
+    files: FileDiff,
+    definitions: int,
+    limit: int,
+    overlaps: list[BranchDiffOverlap],
+    skipped: list[dict[str, str]],
 ) -> bool:
+    """Whether any list of the answer is cut at `limit`: the files, the definitions, the
+    overlaps, each overlap's own definitions and the skipped siblings."""
     return max(
-        len(files.added), len(files.removed), len(files.changed), definitions
+        len(files.added),
+        len(files.removed),
+        len(files.changed),
+        definitions,
+        len(overlaps),
+        len(skipped),
     ) > limit or any(o.definitions_total > limit for o in overlaps)
 
 
