@@ -373,10 +373,16 @@ def _maybe_refresh() -> None:
 
 
 def _start_refresh(*, since: float) -> asyncio.Task[Any]:
-    """The latest probe when it started at or after `since` (in flight, done or
-    failed), else a new one."""
+    """The latest probe when it started at or after `since` on this loop (in flight,
+    done or failed), else a new one. A probe of another loop is never handed out: a
+    loop that closed cancelled it, and awaiting it would cancel the caller."""
     refresh = _state.refresh
-    if refresh is None or _state.refresh_started is None or _state.refresh_started < since:
+    if (
+        refresh is None
+        or refresh.get_loop() is not asyncio.get_running_loop()
+        or _state.refresh_started is None
+        or _state.refresh_started < since
+    ):
         from server.core.background import detached_task, register_deferred_task
 
         _state.refresh_started = time.monotonic()

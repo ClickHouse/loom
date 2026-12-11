@@ -359,6 +359,32 @@ async def test_concurrent_refusals_share_one_reread(monkeypatch: pytest.MonkeyPa
     assert len(ch.calls) - n == 1
 
 
+def test_a_probe_left_by_a_closed_loop_is_not_awaited(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A process that runs one event loop after another (a CLI command, a test) keeps this
+    state between them: the loop that started a background probe cancels it as it closes,
+    and a write on the next loop is judged on a probe of its own."""
+    ch = _FakeCH(coded=[("chunks", "embedding")], patches={}, width=1024)
+    asyncio.run(vector_codes_state.probe(ch))
+    _age_reading(monkeypatch)
+    answered = ch.query_all
+
+    async def unanswered(sql: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        await asyncio.Event().wait()
+        return []
+
+    async def statement_then_close() -> None:
+        vector_codes_state.codes_apply("loom.chunks")  # starts the probe in the background
+
+    ch.query_all = unanswered  # type: ignore[method-assign]
+    asyncio.run(statement_then_close())
+    assert vector_codes_state._state.refresh is not None
+    assert vector_codes_state._state.refresh.cancelled()
+    ch.query_all = answered  # type: ignore[method-assign]
+    ch.width = 3072  # rebuilt outside Loom
+    asyncio.run(vector_codes_state.refuse_width("chunks", 3072))
+    assert vector_codes_state.stored_width("chunks", "embedding") == 3072
+
+
 @pytest.mark.asyncio
 async def test_connect_probes_once_per_process(monkeypatch: pytest.MonkeyPatch) -> None:
     """A bench importing the services must build chunk reads with the flag,
