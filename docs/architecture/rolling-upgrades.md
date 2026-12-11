@@ -3627,7 +3627,7 @@ provider identities, sealed credentials and source history still need canonical-
 cleanup and its census. Namespace or end-user erasure cannot substitute for that exact
 owner key. `loom reconcile --apply` ends connection authority before publication for
 either restored store. On a ClickHouse-only deployment, stop all serving processes,
-restore the configured stores, then run `python dev/restore_connected_accounts.py` first
+restore the configured stores, then run `loom restore-cleanup` first
 without flags and then with `--apply`. It refuses recent worker activity and never
 remaps a scratch restore target into the deployment client. Both paths fence all
 historical connection keys and verify physical owner-history deletion. Complete the

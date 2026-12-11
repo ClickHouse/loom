@@ -14,6 +14,8 @@ overrides (`loom.runtime_overrides`). These sit outside ClickHouse:
   `LOOM_DOCUMENT_OBJECT_STORE=s3` (switching back keeps them there); ClickHouse keeps
   each object's location.
 
+Loom Lite keeps all of it in one data directory: [Loom Lite](#loom-lite).
+
 ## Choosing a backup
 
 | Method                                                                  | Covers                                                    | Consistent snapshot          | Use for                                                                                                      |
@@ -183,11 +185,12 @@ Stop every server and worker before restoring a deployment. Under the Postgres a
 documents, for either restored store; a cleanup failure leaves publication held. Its
 live override does not skip the connected-account offline check.
 
-For a ClickHouse-only deployment, restore the configured stores and run:
+For a ClickHouse-only deployment, restore the configured stores and run the following
+(Loom Lite runs it as `loom lite --restore-cleanup`, [below](#loom-lite)):
 
 ```bash
-python dev/restore_connected_accounts.py
-python dev/restore_connected_accounts.py --apply
+loom restore-cleanup
+loom restore-cleanup --apply
 ```
 
 Use the deployment's normal configuration. This maintenance entry accepts no arbitrary
@@ -199,7 +202,7 @@ keep the deployment stopped and rerun after resolving the cause. Owners establis
 connections again. Remote revocation is bounded and best effort after all local cleanup.
 
 A deployment holding any source worker history refuses `loom reconcile`, dry run or
-`--apply`, before it holds anything, and the script above, dry run included, and no
+`--apply`, before it holds anything, and `loom restore-cleanup`, dry run included, and no
 rerun clears the refusal: an owner's erasure of their worker sources after the restore
 point is not in the erasure ledger, and this cleanup removes no worker row, so it would
 bring erased rows back ([document sources](../architecture/document-sources.md)). A
@@ -654,6 +657,183 @@ Bounded exceptions:
   [physically quiescent lifecycle recovery](../architecture/cells.md#participant-lifecycle-baseline).
 - Rate-limit bucket fill is per host. It refills in seconds, so a new host starts with
   full buckets.
+
+## Loom Lite
+
+Loom Lite keeps everything in one data directory (`--path`, else `LOOM_CHDB_PATH`, else
+`~/.loom/lite`): the engine's tables with its Keeper's log and snapshots, the document
+originals while `LOOM_DOCUMENT_OBJECT_STORE` keeps its default, and `loom.key`, the root
+secret that signs Lite's tokens and seals the provider keys saved in the dashboard. A
+backup is a copy of the whole directory taken with Lite stopped: the tables alone lose
+the Keeper's rows, and a directory without its key opens none of the saved keys.
+
+The settings Lite starts with belong to the backup when they live outside the directory:
+the settings file it reads (`<dir>/loom.env`, or the file `LOOM_ENV_FILE` names in its
+place) and the `LOOM_*` variables of the shell or application that starts it. A set
+`LOOM_JWT_SECRET` is the root secret, and Lite then writes no `loom.key`. A restore
+needs the embedding model and width of the stored vectors, the document store that holds
+the originals and the root secret that sealed the keys. With
+`LOOM_DOCUMENT_OBJECT_STORE=s3`, the bucket belongs to the backup as on a server. The
+local embedding model in `~/.loom/models` does not: a start fetches it again.
+
+### Backing up Lite
+
+1. Stop Lite: Ctrl-C in the terminal that runs `loom lite`, or, for a Lite an
+   application started with `loom.lite.start`, SIGTERM to the `pid` in
+   `<dir>/lite.json`. Wait for `lite.json` to go: Lite removes it once its server and
+   extractor have exited.
+2. Check that no process holds the directory: `lsof +D ~/.loom/lite` prints nothing. The
+   engine keeps its files open while it runs, so this also finds a server still
+   starting, which has no `lite.json` yet, and one that a killed `loom lite` left
+   running. Stop any process it lists and check again. `loom lite --path <dir>` is not
+   that check: it waits for a start in progress, and on a free directory it starts Lite,
+   which writes to it.
+3. Copy the directory with its modes, and the settings with it, to storage off the
+   machine:
+
+   ```bash
+   cp -a ~/.loom/lite ~/loom-lite-backup-$(date +%F)
+   ```
+
+   `lite.json`, `lite.lock`, the logs and `tmp/` may come along: a start ignores a
+   `lite.json` that names no running server and empties `tmp/`. `var/code_repos` is a
+   cache of the remotes the tables record, as on a server, and may be left out.
+
+A directory copy is Lite's whole-state backup; the ClickHouse methods
+[above](#choosing-a-backup) need a server. `namespace.snapshot` copies one namespace
+through the API, and `loom instance export` and `import`, run with Lite stopped, move
+its orgs into a server or another Lite ([moving orgs](consolidation.md)).
+
+### Restoring Lite
+
+A copy holds the state of its time. Restored, it brings back what was deleted, erased,
+refused or revoked after it was taken, and the connections and crawl sources an owner
+removed since. The restore ends both before any client reaches it:
+
+1. While the current directory still starts, record what to issue again. For each org it
+   holds (the sign-up org, `LOOM_SELF_SIGNUP_ORG`, `dev` by default, and any org an
+   import brought in), list its namespaces (`namespace.list`, every page) and read in
+   each the refusals (`blacklist.list`) and the grants (`grants.list`, every page); then
+   read the org's erasures (`erasure.list`) and its audit since the backup (`audit.list`
+   with `since`, every page). Read as the caller that sees the whole org: with sign-in
+   off, any caller; with it on, an org admin whose namespace claim is `*`. Another
+   member sees only its own namespaces, and a restricted namespace the admin holds no
+   grant for is not listed: its own admin reads it by name. The audit names the
+   memories and documents an op removed, but it keeps a refusal's pattern and an
+   erasure's scope value only as digests, and its rows are written best effort, so the
+   values come from the current state and from the writer's own record of what it
+   removed; the audit is a cross-check. When the current directory is lost, the writer's
+   record is all there is.
+2. Stop Lite and check that no process holds the directory, as for a backup. With sign-in
+   on, record the token revocations, the signing keys and the bots too:
+   `loom revoke-token --list --json` prints every unexpired revocation,
+   `loom signing-key list` every key with its `retired_at` and `loom bot list` every bot,
+   active or disabled, run on the directory with the settings file Lite reads (a
+   `LOOM_ENV_FILE` you set in place of `loom.env`); none needs the root secret. The `loom`
+   command comes with Lite, and uvx runs it as
+   `uvx --python 3.13 --from clickhouse-loom-lite loom`:
+
+   ```bash
+   export LOOM_STORAGE=chdb LOOM_CHDB_PATH=~/.loom/lite LOOM_ENV_FILE=~/.loom/lite/loom.env
+   loom revoke-token --list --json
+   loom signing-key list
+   loom bot list
+   ```
+
+   Move the directory aside, copy the backup to its path with `cp -a`, and put its
+   settings back.
+
+3. With Lite still stopped, run the restore cleanup, then the same with `--apply`. The
+   `loom lite` command takes the same flags:
+
+   ```bash
+   clickhouse-loom-lite --path ~/.loom/lite --restore-cleanup
+   clickhouse-loom-lite --path ~/.loom/lite --restore-cleanup --apply
+   ```
+
+   It migrates the copy to this release first, dry run included, as a start would, then runs
+   [the ClickHouse-only cleanup](#connected-account-authority-after-a-restore) under
+   Lite's settings and `loom.key`: the connections and crawl sources that came back stop
+   working, and their owners connect and register them again. It refuses while another
+   `loom lite` holds the directory, and on a directory with no `loom.key` when no
+   `LOOM_JWT_SECRET` is set. Just after a stop it refuses while a worker's last pass is
+   within two lease terms (a minute by default): run it again. A directory with source
+   worker history is refused and no rerun clears it, as on a server, so this procedure
+   cannot restore it. A Lite that turned mirrored sources on follows the [mirror restore
+   procedure](../architecture/document-sources.md#rolling-upgrades) before serving.
+
+   Then, with sign-in on, issue again under the same settings each revocation step 2
+   recorded whose `revoked_at` is later than the backup (the list also holds the rows
+   the copy has), each by its `kind` ([revoke and
+   rotate](../guides/tokens-and-grants.md#revoke-and-rotate)):
+
+   - `revocation`: `loom revoke-token` with its jti or subject, its `issued_before` when
+     it has one, and its `expires_at` unless that reads 2105-12-31, the date of a
+     revocation for good, which takes no `--expires-at`.
+   - `cutoff`: written by a bot disable or replace, an SSO adopt, or an admin revoke up to
+     an instant, as its `reason` says. Never issue it with `loom revoke-token`, which writes
+     the subject's own row and would replace it. The copy holds each bot as it was at the
+     backup: compare its `loom bot list` with the one step 2 recorded. For a `sa:<name>` row
+     with reason `bot disabled`, run `loom bot disable --name <name>` when the copy holds
+     that bot; a bot it does not hold needs no disable. With reason `bot replaced`, run
+     again, from your own record, the exact `loom bot create` command that last saved the
+     bot, with `--replace` added when it had none, every flag included, and
+     `--public-key <its public key PEM file>` in place of `--generate-key`
+     (`openssl pkey -in <its private key> -pubout` prints that key). A flag left out takes
+     its default, and without the replace the key or trust it replaced proves again. Each
+     writes its own cutoff. A bot active in the recorded list that the copy does not hold
+     was created after the backup: register it again the same way, with the last command
+     that created or replaced it. A platform admin sends every other cutoff again in the
+     next step.
+   - `scim`: a SCIM deactivation. The identity provider's SCIM connection points at the live
+     URL, so until the copy serves there it holds the user active. A platform admin ends the
+     user's tokens in the next step; once the copy serves on its URL, an admin pushes that
+     user from the identity provider again, or reactivates and then deactivates the user
+     there, so the provider sends the deactivation again and the copy holds the `scim` row.
+   - `org_admin`: an org admin removal, issued again in the next step.
+
+   Then, for each key the copy holds whose `retired_at` is later than the backup,
+   `default` included, run `loom signing-key retire <kid>`, or every token it signed
+   verifies again. It needs the root secret: when the settings set no `LOOM_JWT_SECRET`,
+   pass `LOOM_JWT_SECRET="$(cat ~/.loom/lite/loom.key)"`. A retire that would leave the
+   copy no key to sign with is refused: `loom signing-key rotate` first, and retire once
+   the new key signs (after `--activate-in`, five minutes by default). A key rotated in
+   after the backup is not in the copy: the tokens it signed stop verifying, and their
+   holders get new ones.
+
+4. Start the copy with its workers off, on a port no client is configured for, and issue
+   again every delete, erasure, refusal and grant revocation recorded in step 1: the same
+   delete, an `erasure.request` with the same scope, a `blacklist.add` with the same
+   pattern, a `grants.revoke`. A platform admin, a handle in `LOOM_PLATFORM_ADMINS` or a
+   token from `loom mint-token --platform-admin` ([platform
+   admins](sso.md#platform-admins)), sends each other `cutoff` row of step 2 again with
+   `POST /v1/admin/revoke_subject`, its subject, `org` an org the subject signs in to, and
+   `issued_before` six seconds before the recorded one: the route adds six seconds for clock
+   skew, so this writes the recorded cutoff beside the subject's own row. For each `scim`
+   row it sends the same route with its subject, `org` an org the user signs in to, and
+   `issued_before` set to now, which ends every token the user holds on a cutoff that a
+   later SCIM reactivation does not lift. For each `org_admin` row it reads the org's
+   `version` with `org.get`, then calls `org.update` with that `version` and the same
+   `remove_org_admin`.
+
+   ```bash
+   LOOM_BACKGROUND_WORKERS=off clickhouse-loom-lite --path ~/.loom/lite --port 7799
+   ```
+
+   With the workers off, none acts on a restored row before its removal is issued again
+   (a scheduled copy rule would copy a memory deleted after the backup); an erasure runs
+   within its request. Keep stopped any application that starts Lite with
+   `loom.lite.start` on this directory: it returns the server `lite.json` names,
+   whatever its port. Run the release that wrote the backup or a newer one, which
+   migrates the copy; with no down-migrations, the directory keeps the newer schema. The
+   refusal and erasure rows of the [table above](#what-is-and-is-not-recoverable) hold
+   for a restored copy only once its removals are issued again.
+
+5. Stop it as for a backup, and start Lite as usual.
+
+Loom never reaches a copy outside its directory: an erasure's
+[receipt](../features/memory/retention-and-erasure.md#the-receipt) does not cover
+backups, so a copy keeps what was later erased until it is deleted.
 
 ## Related
 
