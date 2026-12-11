@@ -507,7 +507,7 @@ async def copies_under(
     range of the sort key, and no document text is read."""
     rows = await (ch or _default_client()).query_all(
         "SELECT source_uri, actor, "
-        "JSONExtractString(metadata, 'source_revision') AS revision, "
+        "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "source_link AS link, "
         "JSONExtractString(metadata, 'repo_commit') AS commit "
         "FROM loom.documents FINAL "
@@ -521,7 +521,7 @@ async def copies_under(
         StoredCopy(
             source_uri=str(r["source_uri"]),
             actor=str(r.get("actor") or ""),
-            revision=str(r.get("revision") or ""),
+            revision=str(r.get("source_revision") or ""),
             link=str(r.get("link") or ""),
             commit=str(r.get("commit") or ""),
         )

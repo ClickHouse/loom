@@ -9,6 +9,7 @@ repository the test creates; skips without LOOM_CH_HOST (house rule).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -263,6 +264,86 @@ async def test_a_search_scoped_to_the_repository_returns_the_file_with_its_link(
     await env.run_leg(gone)
     assert await env.document(docs.address(rid, "README.md")) is None
     assert await address_copies.page(ORG, env.trunk, docs.address_prefix(rid), "", 10) == []
+
+
+async def test_a_path_the_entrys_deny_rules_refuse_is_not_a_document(env: Any) -> None:
+    """Fails when a Markdown file under a line of the repository's ignore file, or under
+    an `exclude` glob of its entry, is stored as a document or found by a search."""
+    from server.code.domain.index import repo_documents as docs
+    from server.code.domain.index.repos import set_registry_repos
+    from server.knowledge.app import address_copies
+
+    rid = docs.repo_id(REMOTE, "acme/handbook")
+    env.cfg = dataclasses.replace(env.cfg, exclude=("vendor/",))
+    set_registry_repos([env.cfg], frozenset())
+    head = env.repository.commit(
+        {
+            "README.md": README,
+            ".loomignore": "drafts/\n",
+            "drafts/idea.md": "# Idea\n\nA quorum of ferrets votes on each merge.\n",
+            "vendor/lib/README.md": "# Vendored\n\nA quorum of ferrets ships this library.\n",
+        }
+    )
+    await env.set_documents(enabled=True)
+    await env.run_leg(head)
+
+    page = await address_copies.page(ORG, env.trunk, docs.address_prefix(rid), "", 10)
+    assert [c.source_uri for c in page] == [docs.address(rid, "README.md")]
+    brought = await env.brought()
+    assert (brought.head, brought.count, brought.left_out) == (head, 1, 0)
+    hits = await env.search("a quorum of ferrets", env.trunk, [])
+    assert all("ferrets" not in h.content for h in hits)
+
+
+async def test_a_writers_resave_of_a_file_document_cannot_change_its_link(env: Any) -> None:
+    """Fails when a writer's `knowledge.upsert` of a file document's own text, which
+    keeps the leg as the row's author, stores the writer's link on it."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.code.app.index import repo_documents as leg
+    from server.code.domain.index import repo_documents as docs
+    from server.core.errors import ValidationError
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app.writes import handle_knowledge_upsert
+    from server.operations.base import Role
+
+    uri = docs.address(docs.repo_id(REMOTE, "acme/handbook"), "docs/runbook.md")
+    head = env.repository.commit({"docs/runbook.md": RUNBOOK})
+    await env.set_documents(enabled=True, link_template=TEMPLATE)
+    await env.run_leg(head)
+    before = await env.document(uri)
+    assert before is not None and before.actor == leg.ACTOR
+
+    set_current_auth(
+        AuthInfo(
+            subject="writer@example.com",
+            org=ORG,
+            namespaces=(env.trunk,),
+            roles=(Role.WRITER,),
+            is_service_account=False,
+        )
+    )
+    try:
+        with pytest.raises(ValidationError) as refused:
+            await handle_knowledge_upsert(
+                KnowledgeUpsertInput(
+                    org=ORG,
+                    namespace=env.trunk,
+                    source_uri=uri,
+                    title="Runbook",
+                    content=RUNBOOK,
+                    source_link="https://elsewhere.example.com/x",
+                )
+            )
+    finally:
+        set_current_auth(None)
+    assert refused.value.to_detail()["code"] == "SOURCE_METADATA_LOCKED"
+    after = await env.document(uri)
+    assert (after.version, after.actor, after.metadata) == (
+        before.version,
+        leg.ACTOR,
+        before.metadata,
+    )
 
 
 async def test_one_search_ranks_a_repository_document_beside_a_collection_document(

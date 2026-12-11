@@ -5,8 +5,9 @@ rules of the documents leg of the code ingest pass
 The option is the `repo_documents` state row of the repository's trunk code namespace
 (`detail`: `{enabled, paths, link_template}`). `repo_documents_head` holds the commit the
 documents were brought to, and in its `detail` what that pass left: the count of
-documents, the count of paths left out over the cap, and the digest of the option it
-ran under, so a changed option repeats the comparison at an unchanged commit.
+documents, the count of paths left out over the cap, and the digest of the option and
+the entry's deny rules it ran under, so a change of either repeats the comparison at an
+unchanged commit.
 """
 
 from __future__ import annotations
@@ -54,9 +55,10 @@ class Options:
             sort_keys=True,
         )
 
-    def digest(self) -> str:
-        """What the head row records of the option a pass ran under."""
-        return hashlib.sha256(self.detail().encode()).hexdigest()[:16]
+    def digest(self, entry_rules: str = "") -> str:
+        """What the head row records of what a pass ran under: the option and
+        `entry_rules`, the entry's path deny rules."""
+        return hashlib.sha256((self.detail() + entry_rules).encode()).hexdigest()[:16]
 
 
 def parse(detail: str | None) -> Options | None:
@@ -128,9 +130,7 @@ def address(rid: str, path: str) -> str:
 
 
 def glob_problem(paths: Sequence[str]) -> str:
-    """Why `paths` is not a list of globs the option stores; '' when it is."""
-    if not 1 <= len(paths) <= MAX_PATHS:
-        return f"paths holds between 1 and {MAX_PATHS} globs"
+    """Why a glob of `paths` is not one the option stores; '' when each is."""
     for glob in paths:
         if not glob or len(glob) > MAX_GLOB_CHARS:
             return f"each glob of paths holds between 1 and {MAX_GLOB_CHARS} characters"

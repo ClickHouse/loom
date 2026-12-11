@@ -168,7 +168,8 @@ class CodeRepoSummary(ProjectedRow):
     # said to a reader.
     bound_trackers: list[str] | None = None
     # The repository's Markdown files as documents (`code.repo.set_documents`), the same
-    # on every branch row; None (absent) on a row the caller may not read.
+    # on every branch row; None (absent) on a row the caller may not read, and on a
+    # branch row whose trunk the caller may not read.
     documents: CodeRepoDocuments | None = None
     # Set only when the call named `repos` candidates. `candidate` = the row's
     # repository is one of them; `fork_of` = a candidate is a GitHub fork of the row's
@@ -393,10 +394,13 @@ class CodeRepoSetDocumentsInput(BaseModel):
 
     org: str
     namespace: str
+    # True keeps one document for each selected Markdown file; false retires the
+    # documents the pass wrote.
     enabled: bool
-    # Globs relative to the repository root, at most 20; [] (the default) is
-    # `**/*.md`. `**/` matches any run of directories, `*` and `?` stay inside one path
-    # segment. Only Markdown files (`.md`, `.markdown`) become documents.
+    # Globs relative to the repository root, at most 20; [] (the default) selects every
+    # Markdown file. That default is the glob `**/*.md`: `**/` matches any run of
+    # directories, `*` and `?` stay inside one path segment. Only Markdown files (`.md`,
+    # `.markdown`) become documents.
     paths: list[str] = Field(default_factory=list, max_length=20)
     # The template of each document's link to the code host, an https URL with
     # `{branch}`, `{path}` and `{commit}` (the commit the file was read at), such as
@@ -409,11 +413,15 @@ class CodeRepoSetDocumentsOutput(BaseModel):
     namespace: str
     # The option as written.
     enabled: bool
+    # The globs as stored.
     paths: list[str] = Field(default_factory=list)
+    # The link template as stored; '' for none.
     link_template: str = ""
     # The option before this call; the defaults when it was never set.
     previous_enabled: bool = False
+    # The globs before this call; the default when the option was never set.
     previous_paths: list[str] = Field(default_factory=list)
+    # The link template before this call; '' when the option was never set.
     previous_link_template: str = ""
 
 

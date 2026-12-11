@@ -301,8 +301,11 @@ flowchart LR
    same budget; an entry that never set the option is not in the step, so a pass the
    budget cut before it names only the entries that hold one. The option is the `repo_documents` row
    of the trunk namespace's `code_index_state`; `repo_documents_head` holds the commit
-   the documents were brought to, and the digest of the option that pass ran under. At
-   that commit and option nothing is read. Otherwise the pass lists the tree once,
+   the documents were brought to, and the digest of the option and of the entry's deny
+   rules that pass ran under. At that commit, option and rules nothing is read.
+   Otherwise the pass lists the tree once, drops the paths the entry's deny rules refuse
+   (`denylist.Denylist.reason`: its `exclude` globs, its ignore file, the
+   `.gitattributes` patterns; not its path prefixes),
    reads the documents stored under `repo-doc:<repo id>:` in keyset pages of the
    documents table's sort key, writes only the files whose blob id or link differs
    through `knowledge.upsert`'s handler, and retires the documents of files that left.

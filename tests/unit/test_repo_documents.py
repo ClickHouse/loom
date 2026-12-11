@@ -9,6 +9,7 @@ actor, class, link and date the stored row would.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -157,6 +158,10 @@ class World:
             "detail": options.detail(),
         }
 
+    def digest(self, options: docs.Options) -> str:
+        """What the head row records of a pass under `options` and the entry's rules."""
+        return options.digest(leg._entry_rules(self.cfg))
+
     @property
     def brought(self) -> docs.Brought:
         row = self.state.get(docs.HEAD_KEY) or {}
@@ -269,7 +274,7 @@ async def test_an_unchanged_head_reads_nothing(world: World) -> None:
     await world.run()
     assert sorted(world.docs) == sorted(_uri(p) for p in _TREE if p.endswith(".md"))
     assert world.brought == docs.Brought(
-        head=world.head, count=3, left_out=0, digest=docs.Options(enabled=True).digest()
+        head=world.head, count=3, left_out=0, digest=world.digest(docs.Options(enabled=True))
     )
 
     await world.run()
@@ -360,6 +365,48 @@ async def test_a_file_gone_from_the_tree_is_retired_only_if_the_leg_wrote_it(
     await world.run()
     assert world.retired == [_uri("README.md")]
     assert sorted(world.docs) == [_uri("docs/design/storage.md"), _uri("notes/kept.md")]
+
+
+async def test_a_path_the_entrys_deny_rules_refuse_is_not_a_document(world: World) -> None:
+    """Fails when a selected Markdown file under a line of the entry's ignore file or
+    under one of its `exclude` globs becomes or stays a document, when an `exclude` glob
+    added at an unchanged commit waits for the next commit, or when the entry's path
+    prefixes keep a file outside them from being a document."""
+    world.cfg = world.members[0] = dataclasses.replace(world.cfg, path_prefixes=("src/",))
+    world.commit(
+        {
+            **_TREE,
+            "drafts/idea.md": "# Idea\n\nNot ready.\n",
+            "vendor/lib/README.md": "# A vendored library\n\nText.\n",
+        }
+    )
+    world.option()
+    await world.run()
+    everything = sorted(_uri(p) for p in (*_TREE, "drafts/idea.md", "vendor/lib/README.md"))
+    assert sorted(world.docs) == [u for u in everything if u.endswith(".md")]
+    assert world.calls["show_file"] == 5  # no ignore file in the tree: none is read
+
+    # The repository's own lever: a line of its ignore file at the commit.
+    world.commit({".loomignore": "# not for readers\ndrafts/\n"})
+    await world.run()
+    assert world.retired == [_uri("drafts/idea.md")] and not world.written
+    assert world.brought.count == 4
+
+    # The operator's lever: an `exclude` glob of the entry, at the same commit.
+    world.cfg = world.members[0] = dataclasses.replace(world.cfg, exclude=("vendor/",))
+    await world.run()
+    assert world.retired == [_uri("vendor/lib/README.md")] and not world.written
+    assert sorted(world.docs) == sorted(_uri(p) for p in _TREE if p.endswith(".md"))
+    assert world.brought == docs.Brought(
+        head=world.head, count=3, digest=world.digest(docs.Options(enabled=True))
+    )
+    await world.run()
+    assert not world.calls
+
+    # A refused path is never written, and is not one of the paths left out.
+    world.commit({"vendor/lib/CHANGES.md": "# Changes\n\nText.\n", "drafts/b.md": "# B\n"})
+    await world.run()
+    assert not world.written and not world.retired and world.brought.left_out == 0
 
 
 async def test_the_link_comes_from_the_template_with_encoded_segments_and_is_dropped_when_not_https(
@@ -478,7 +525,7 @@ async def test_turning_it_off_retires_the_legs_documents(world: World) -> None:
     await world.run()
     assert not world.docs and len(world.retired) == 3
     assert world.calls["ls_tree_blobs"] == 0 and world.calls["show_file"] == 0
-    assert world.brought == docs.Brought(digest=docs.Options(enabled=False).digest())
+    assert world.brought == docs.Brought(digest=world.digest(docs.Options(enabled=False)))
 
     await world.run()
     assert not world.calls
@@ -787,8 +834,9 @@ async def test_the_pass_gives_the_leg_the_entries_that_hold_the_option(
         return True
 
     class _Repo:
-        async def get_state(self, org: str, ns: str, key: str) -> str:
-            return (world.state.get(key) or {}).get("value", "")
+        async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
+            assert keys == ["git_head", docs.STATE_KEY]  # one statement reads both rows
+            return {k: world.state[k]["value"] for k in keys if k in world.state}
 
     monkeypatch.setattr(registry, "ensure_registered", nothing)
     monkeypatch.setattr(bootstrap, "restrict_if_restricted", nothing)

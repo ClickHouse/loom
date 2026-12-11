@@ -458,10 +458,18 @@ async def _run_repo(
     await _publish_clone_head(repo, org, ns, head, cfg.git_branch)
     # Each watermark is counted against the tip just fetched, and again in `_post_steps`.
     await tier_lags.publish(repo, cfg, head)
-    watermark = await repo.get_state(org, ns, "git_head")
+    state = await repo.get_states(org, ns, ["git_head", REPO_DOCUMENTS_KEY])
+    watermark = state.get("git_head", "")
     result.head = head
-    plan = RepoPass(cfg, repo, head, watermark, self_service, walk=bool(watermark))
-    plan.documents = bool(await repo.get_state(org, ns, REPO_DOCUMENTS_KEY))
+    plan = RepoPass(
+        cfg,
+        repo,
+        head,
+        watermark,
+        self_service,
+        walk=bool(watermark),
+        documents=bool(state.get(REPO_DOCUMENTS_KEY)),
+    )
     if not watermark:
         if self_service:
             # The first index is built a slice per pass, with a

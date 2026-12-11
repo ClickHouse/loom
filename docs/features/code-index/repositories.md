@@ -211,19 +211,29 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
        "link_template":"https://github.com/acme/widgets/blob/{commit}/{path}"}'
 ```
 
-| Field           | Meaning                                                                                                                                                                                                            |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `namespace`     | the repository's trunk code namespace, which `code.repos` names in `documents.namespace`; a branch namespace is refused                                                                                            |
-| `enabled`       | `true` keeps the documents; `false` retires the ones the pass wrote                                                                                                                                                |
-| `paths`         | at most 20 globs relative to the repository root, default `**/*.md`; `**/` matches any run of directories, `*` and `?` stay inside one path segment, and matching is case-sensitive                                |
-| `link_template` | an https URL with `{branch}`, `{path}` and `{commit}` (the commit the file was read at), each path segment percent-encoded; empty, or a value that is not an https link with a host, writes documents with no link |
+| Field           | Meaning                                                                                                                                                                                                                                                                                                                                              |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`     | the repository's trunk code namespace, which `code.repos` names in `documents.namespace`; a branch namespace is refused                                                                                                                                                                                                                              |
+| `enabled`       | `true` keeps the documents; `false` retires the ones the pass wrote                                                                                                                                                                                                                                                                                  |
+| `paths`         | at most 20 globs relative to the repository root, default `**/*.md`; `**/` matches any run of directories, `*` and `?` stay inside one path segment, and matching is case-sensitive                                                                                                                                                                  |
+| `link_template` | an https URL with `{branch}`, `{path}` and `{commit}` (the commit the file was read at), each path segment percent-encoded; a template that does not start with `https://` is refused; an empty one, or one whose filled value is not a link a document stores (no host, a user name, a space, over 2,048 characters), writes documents with no link |
 
 What the pass does with the option:
 
 - A document's address is `repo-doc:<repo id>:<path>`, where `<repo id>` is the id of
   the repository's `repo:<id>` tag. It is tagged `source-kind:repo_file` and
   `repo:<id>`, has the provenance class `imported`, and is written by the pass's own
-  actor, `worker:code-repo-documents`, which no token writes as.
+  actor, `worker:code-repo-documents`, which no token writes as. A writer's re-save of
+  such a document's text keeps the pass as its author and cannot change the `source_*`
+  keys of its metadata, its link among them (`SOURCE_METADATA_LOCKED`).
+- A path the entry's
+  [exclusions](../../operations/code-index-operations.md#configure-the-entry) keep out of
+  the code index is not a document, whatever the globs select: its `exclude` globs, a
+  line of its `.loomignore`, a `.gitattributes` `linguist-generated` or
+  `linguist-vendored` pattern, and the built-in rules when
+  `LOOM_CODE_INGEST_DENYLIST_BUILTIN` is on. A changed `exclude` list retires the
+  documents it refuses at the next pass. The entry's path prefixes do not narrow the
+  selection: a README and a docs folder sit outside a source scope.
 - At a commit and option it already brought over, the pass reads nothing. Otherwise it
   lists the tree once, compares the selected files with the stored documents, and reads
   and writes only the files whose content or link changed. A pass that runs out of time

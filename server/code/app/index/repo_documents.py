@@ -8,15 +8,19 @@ with a link to the code host from the option's template and the date of the comm
 last changed the path. The pass already holds the tree, so the leg reads no second
 clone and no credential.
 
-One comparison brings the tree over. When the head and the option are the ones
-`repo_documents_head` records, nothing is read. Otherwise: one `ls_tree_blobs` at the
-head, the paths the globs select, the stored documents under the address prefix in
-keyset pages, and only the files whose blob id or link differs from the stored one are
-read and written; a document of this actor whose path left the tree or the selection is
-retired. A document another writer holds at such an address is never overwritten or
-retired. The head row is written once the tree is brought over, so a pass its budget
-cut repeats the comparison and writes nothing twice; the mirror is a cache, and a
-replica that cloned it again compares with the same stored documents.
+One comparison brings the tree over. When the head, the option and the entry's deny
+rules are the ones `repo_documents_head` records, nothing is read. Otherwise: one
+`ls_tree_blobs` at the head, the paths the globs select, the stored documents under the
+address prefix in keyset pages, and only the files whose blob id or link differs from
+the stored one are read and written; a document of this actor whose path left the tree
+or the selection is retired. A path the entry's deny rules refuse (its `exclude` globs,
+its ignore file, the `.gitattributes` patterns: `denylist.Denylist.reason`) is not
+selected, whatever the globs say; the entry's path prefixes do not narrow the selection,
+since a README and a docs folder sit outside a source scope. A document another writer
+holds at such an address is never overwritten or retired. The head row is written once
+the tree is brought over, so a pass its budget cut repeats the comparison and writes
+nothing twice; the mirror is a cache, and a replica that cloned it again compares with
+the same stored documents.
 
 Off, or on an entry that is no longer the repository's trunk, the same comparison runs
 with nothing selected: it retires the documents the leg wrote.
@@ -27,12 +31,13 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
 from server.auth.context import current_auth_var
 from server.code.app.index import gitrepo
+from server.code.app.index.denylist import denylist_for, load_denylist
 from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index.repos import repo_members
@@ -41,17 +46,13 @@ from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import address_copies, writes
 from server.knowledge.domain import convert
+from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR as ACTOR
 from server.memory.domain.provenance import pipeline_actor
 from server.observability import audit
 from server.settings import settings
 from server.workers import pass_context
 
 logger = logging.getLogger("loom.workers.code_ingest")
-
-# The actor the leg writes a repository's file documents as. Its kind is neither `human`
-# nor `process`, the only kinds a token maps to, so no token writes as it: a document
-# under the address prefix with another actor is some other writer's.
-ACTOR = "worker:code-repo-documents"
 
 # Stored documents one comparison page reads.
 COPIES_PAGE = 1000  # not a setting: a page; any size compares the same documents
@@ -72,6 +73,35 @@ def _as_pipeline() -> Iterator[None]:
 def _is_trunk(cfg: Any) -> bool:
     members = repo_members(cfg.org, cfg.repo)
     return bool(members) and members[0].namespace == cfg.namespace
+
+
+def _entry_rules(cfg: Any) -> str:
+    """The entry's own path deny rules, which the head row's digest covers beside the
+    option: a change of either repeats the comparison at an unchanged commit. The ignore
+    file's lines and the `.gitattributes` patterns change only with the commit."""
+    deny = denylist_for(cfg)
+    return json.dumps(
+        [
+            list(deny.patterns),
+            deny.builtin,
+            deny.include_contrib,
+            list(deny.contrib_paths),
+            cfg.ignore_file,
+        ]
+    )
+
+
+async def _refusal(cfg: Any, head: str, tree: Mapping[str, str]) -> Callable[[str], str]:
+    """Why the entry's deny rules keep a path out of the code index at `head`, '' when
+    they take it. The ignore file and `.gitattributes` are read only when the tree
+    holds them."""
+
+    async def show(git_dir: str, sha: str, name: str, *, max_bytes: int) -> bytes | None:
+        if name not in tree:
+            return None
+        return await gitrepo.show_file(git_dir, sha, name, max_bytes=max_bytes)
+
+    return (await load_denylist(cfg, head, show)).reason
 
 
 def _current(
@@ -109,7 +139,8 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
     was = docs.brought(row.get("value"), row.get("detail"))
     on = options.enabled and _is_trunk(cfg)
     target = head if on else ""
-    if was.head == target and was.digest == options.digest():
+    digest = options.digest(_entry_rules(cfg))
+    if was.head == target and was.digest == digest:
         return
     rid = docs.repo_id(cfg.git_remote, cfg.repo)
     if not rid:
@@ -118,8 +149,11 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
     left_out = 0
     if on:
         tree = await gitrepo.ls_tree_blobs(cfg.git_dir, head)
+        refused = await _refusal(cfg, head, tree)
         wanted, left_out = docs.selected(
-            tree, options.paths, settings.knowledge_source_max_documents
+            {path: blob for path, blob in tree.items() if not refused(path)},
+            options.paths,
+            settings.knowledge_source_max_documents,
         )
     compared = await _compare(cfg, rid, options, wanted, budget)
     if compared is None:
@@ -144,9 +178,7 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
         # A page read now would miss the commit that waits: the head stays, and the
         # next pass compares again.
         return
-    now = docs.Brought(
-        head=target, count=kept + written, left_out=left_out, digest=options.digest()
-    )
+    now = docs.Brought(head=target, count=kept + written, left_out=left_out, digest=digest)
     await repo.set_state(cfg.org, cfg.namespace, docs.HEAD_KEY, now.head, detail=now.detail())
     logger.info(
         "code_ingest: documents of %s at %s: %d written, %d retired, %d unchanged, %d left out",
