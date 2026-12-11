@@ -1649,7 +1649,7 @@ describe("Recent search under Verified by another person", () => {
     await pickStatus("reviewed");
     await userEvent.type(screen.getByLabelText("Search memories"), "pref");
 
-    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
     expect(lastSearch()).toMatchObject({ reviewed_only: true, top_k: 50, explain: true, legs: ["memory"] });
     // The ranked hit is the list; the row that only holds the word is not read or shown.
     expect(await screen.findByText("coffee_pref")).toBeInTheDocument();
@@ -1663,7 +1663,7 @@ describe("Recent search under Verified by another person", () => {
     render(<Recent />);
     await screen.findByText("coffee_pref");
     await userEvent.type(screen.getByLabelText("Search memories"), "pref");
-    await waitFor(() => expect(toolbar()).toHaveTextContent("match"), { timeout: 3000 });
+    await waitFor(() => expect(toolbar()).toHaveTextContent("match"));
     // The filtered search is held: neither the unfiltered search's count nor the browse
     // range stands for a list that shows no row yet.
     let release: (value: never) => void = () => {};
@@ -1674,7 +1674,7 @@ describe("Recent search under Verified by another person", () => {
         }),
     );
     await pickStatus("reviewed");
-    await waitFor(() => expect(lastSearch()).toMatchObject({ reviewed_only: true }), { timeout: 3000 });
+    await waitFor(() => expect(lastSearch()).toMatchObject({ reviewed_only: true }));
     expect(toolbar()).not.toHaveTextContent(/match| of \d/);
     release(answer());
     await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"));
@@ -1687,7 +1687,7 @@ describe("Recent search under Verified by another person", () => {
     await pickStatus("reviewed");
     await userEvent.type(screen.getByLabelText("Search memories"), "pref");
 
-    const notice = await screen.findByText("This server did not apply the filter.", undefined, { timeout: 3000 });
+    const notice = await screen.findByText("This server did not apply the filter.");
     expect(notice.closest("[role=status]")).toHaveTextContent(
       'Its search does not know "Verified by another person" yet.',
     );
@@ -1708,9 +1708,7 @@ describe("Recent search under Verified by another person", () => {
     await pickStatus("reviewed");
     await userEvent.type(screen.getByLabelText("Search memories"), "pref");
 
-    const said = await screen.findByText("Reviews could not be checked, so no memory is shown.", undefined, {
-      timeout: 3000,
-    });
+    const said = await screen.findByText("Reviews could not be checked, so no memory is shown.");
     expect(screen.queryByText("coffee_pref")).toBeNull();
     let release: (value: never) => void = () => {};
     vi.mocked(searchMemory).mockImplementationOnce(
@@ -1721,7 +1719,7 @@ describe("Recent search under Verified by another person", () => {
     );
     const calls = vi.mocked(searchMemory).mock.calls.length;
     await userEvent.click(within(must(said.parentElement, "notice")).getByRole("button", { name: "Retry" }));
-    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(calls + 1), { timeout: 3000 });
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(calls + 1));
     expect(lastSearch()).toMatchObject({ reviewed_only: true });
     // The retry is held: the browse range from before the choice does not stand over a
     // list that shows no row.
@@ -1739,14 +1737,14 @@ describe("Recent search under Verified by another person", () => {
     await pickStatus("reviewed");
     await userEvent.type(screen.getByLabelText("Search memories"), "pref");
 
-    const said = await screen.findByText(/^Search failed/, undefined, { timeout: 3000 });
+    const said = await screen.findByText(/^Search failed/);
     expect(screen.queryByText("coffee_pref")).toBeNull();
     // The count reads as it does for a failed search without the choice.
     expect(toolbar()).toHaveTextContent("0 matches");
     const calls = vi.mocked(searchMemory).mock.calls.length;
     await userEvent.click(within(said).getByRole("button", { name: "Retry" }));
     // Retry runs the filtered search again; its answer's row shows.
-    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(calls + 1), { timeout: 3000 });
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(calls + 1));
     expect(lastSearch()).toMatchObject({ reviewed_only: true });
     expect(await screen.findByText("coffee_pref")).toBeInTheDocument();
     expect(screen.queryByText(/^Search failed/)).toBeNull();
@@ -1759,9 +1757,7 @@ describe("Recent search under Verified by another person", () => {
     await pickStatus("reviewed");
     await userEvent.type(screen.getByLabelText("Search memories"), "pref");
 
-    expect(
-      await screen.findByText("No memory here was verified by another person", undefined, { timeout: 3000 }),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("No memory here was verified by another person")).toBeInTheDocument();
     expect(screen.queryByText("coffee_pref")).toBeNull();
     // A filtered answer with no hit is an answer: it is counted.
     expect(toolbar()).toHaveTextContent("0 matches");
@@ -1784,14 +1780,14 @@ describe("Recent search under Verified by another person", () => {
     render(<Recent />);
     await screen.findByText("coffee_pref");
     await userEvent.type(screen.getByLabelText("Search memories"), "pref");
-    await waitFor(() => expect(toolbar()).toHaveTextContent("2 matches"), { timeout: 3000 });
+    await waitFor(() => expect(toolbar()).toHaveTextContent("2 matches"));
     expect(lastSearch()).not.toHaveProperty("reviewed_only");
     const before = vi.mocked(searchMemory).mock.calls.length;
 
     await pickStatus("reviewed");
     // The unfiltered answer's rows leave at once, before the filtered search answers.
     expect(screen.queryByText("tea_pref")).toBeNull();
-    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(before + 1), { timeout: 3000 });
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(before + 1));
     expect(lastSearch()).toMatchObject({ reviewed_only: true });
     await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"));
     expect(screen.getByText("coffee_pref")).toBeInTheDocument();
@@ -1799,7 +1795,7 @@ describe("Recent search under Verified by another person", () => {
 
     // And back: the filtered answer is not reused for the unfiltered list.
     await pickStatus("live");
-    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(before + 2), { timeout: 3000 });
+    await waitFor(() => expect(vi.mocked(searchMemory).mock.calls.length).toBe(before + 2));
     expect(lastSearch()).not.toHaveProperty("reviewed_only");
     await waitFor(() => expect(toolbar()).toHaveTextContent("2 matches"));
   });
@@ -1827,7 +1823,7 @@ describe("Recent search under Verified by another person", () => {
     await pickStatus("reviewed");
     await userEvent.type(screen.getByLabelText("Search memories"), "pref");
 
-    await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"), { timeout: 3000 });
+    await waitFor(() => expect(toolbar()).toHaveTextContent("1 match"));
     expect(screen.getByText("the reviewed value")).toBeInTheDocument();
     expect(screen.queryByText("the unreviewed value")).toBeNull();
     // A hit that names no writer could only be matched by its key: it is not shown.
@@ -1839,7 +1835,7 @@ describe("Recent search under Verified by another person", () => {
     render(<Recent />);
     await screen.findByText("coffee_pref");
     await userEvent.type(screen.getByLabelText("Search memories"), "pref");
-    await waitFor(() => expect(searchMemory).toHaveBeenCalled(), { timeout: 3000 });
+    await waitFor(() => expect(searchMemory).toHaveBeenCalled());
     expect(lastSearch()).not.toHaveProperty("reviewed_only");
     // The keyword half runs as it does for any search.
     await waitFor(() => expect(keywordReads().length).toBeGreaterThan(0));
