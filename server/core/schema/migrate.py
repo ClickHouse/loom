@@ -987,7 +987,7 @@ def main(
     argv: list[str] | None = None,
     *,
     check_server: bool = True,
-    fence: Callable[[Callable[[], int]], int] | None = None,
+    fence: Callable[[Callable[[], int]], int] = _unfenced,
 ) -> int:
     """The `loom migrate` command. `check_server=False` for the server's boot,
     which ran the ClickHouse preflight before its first connect. `fence` runs the
@@ -1094,7 +1094,7 @@ def main(
     # The apply path is serialised across containers by the KeeperMap lock; the file lock in
     # server/main.py stays the intra-container fast path.
     try:
-        return (fence or _unfenced)(lambda: _apply_under_lease(ch, files, to_apply))
+        return fence(lambda: _apply_under_lease(ch, files, to_apply))
     except KeeperRequired as e:
         print(f"  ✗ {e}", file=sys.stderr)
         return 1
