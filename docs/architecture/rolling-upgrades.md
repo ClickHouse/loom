@@ -154,8 +154,14 @@ See the [participant lifecycle baseline](cells.md#participant-lifecycle-baseline
    repair: it clears the same state before it writes `git_head`
    (`bootstrap.finish_first_index`, by the `seeded` its caller states), so a crash cannot leave the
    watermark published with the seed still armed; `seed_from` stays as the record of the base. An
-   add asks the fleet nothing: where it lands on N-1 the build is full, and where it lands on N it
-   seeds from the base the view names. The mixed-version gate does not check this rule.
+   add asks the fleet nothing, but the copy does: it runs only while every live replica carries
+   migration 191 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the first build that refuses a
+   read of a namespace being seeded (`gates.refuse_unpublished`). A build without it never sees
+   copied rows, because none are copied while it serves; where the fleet is below the migration the
+   branch takes the full build, and where it is at it the branch seeds from the base the view
+   names. The check runs at the copy and before every later step a resume can start at, finish
+   included, so a rollback during a seed discards the copy at the next step (`seed._give_up`).
+   The mixed-version gate does not check this rule.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.

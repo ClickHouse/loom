@@ -83,6 +83,11 @@ _RETIRED = "retired"
 # The base is between a commit's slices and its `git_head` write (`pass_stream.SLICE_KEY`):
 # a copy taken now would take one commit's rows under another's head.
 MID_COMMIT = "it is mid-commit"
+# The first schema version whose builds refuse a read of a namespace being seeded
+# (`gates.refuse_unpublished`); tests/unit/test_code_seed_gate_migration.py ties it to
+# the file. The copy lands in the live tables, so it runs only while every live replica
+# is at or past it (rolling-upgrades rule 4).
+SEED_GATE_MIGRATION = 191
 
 
 def _value(state: Any, key: str) -> str:
@@ -217,8 +222,9 @@ async def build_step(
         phase, detail = COPY, {"base": base}
     base_ns = str(detail.get("base") or _value(state, FROM_KEY))
     # Before the copy and before every step a resume can start at, finish included: the
-    # readers of either namespace may have changed since the choice or the copy.
-    if why := await _access_refusal(cfg, base_ns):
+    # readers may have changed since the choice or the copy, and a replica may have joined
+    # or rolled back that does not hold the rows back.
+    if why := await _barred(cfg, base_ns):
         await _give_up(repo, cfg, why)
         return None
     if phase in (EDGES, DEPENDENTS) and str(detail.get("head") or "") != head:
@@ -244,6 +250,18 @@ async def build_step(
         if queued:
             return await _progress(repo, cfg, DEPENDENTS, base_ns, partial=True, owed=queued)
     return await _finish(repo, cfg, head, base_ns)
+
+
+async def _barred(cfg: Any, base_ns: str) -> str:
+    """Why the build may not hold copied rows now; '' when it may. Either a live replica
+    is below `SEED_GATE_MIGRATION`: it would serve the copied rows before they are
+    reconciled; or the base no longer may seed the branch (`_access_refusal`)."""
+    from server.auth import machines
+    from server.core.ch import get_client
+
+    if not await machines.fleet_at(get_client(), SEED_GATE_MIGRATION):
+        return "a replica that does not gate unpublished namespaces is serving"
+    return await _access_refusal(cfg, base_ns)
 
 
 async def _access_refusal(cfg: Any, base_ns: str) -> str:

@@ -1,0 +1,6 @@
+-- No statement: this file raises the build's schema version past the first build that
+-- refuses a read of a code namespace being built from a base (`gates.refuse_unpublished`).
+-- A branch is copied from its base into the live tables, so the copy runs only while
+-- every live replica reports this version or later (`seed.SEED_GATE_MIGRATION`,
+-- `machines.fleet_at`): a build without the refusal would serve the copied rows, base-only
+-- paths included, before the branch has reconciled them.

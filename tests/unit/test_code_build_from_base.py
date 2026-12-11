@@ -31,6 +31,24 @@ def _same_readers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(seed, "access_refusal", same)
 
 
+class _Fleet:
+    """The lowest schema version a live replica runs, as `machines.fleet_at` reads it."""
+
+    def __init__(self) -> None:
+        self.version = seed.SEED_GATE_MIGRATION
+
+    async def at(self, ch: Any, migration: int) -> bool:
+        return self.version >= migration
+
+
+@pytest.fixture(autouse=True)
+def _fleet(monkeypatch: pytest.MonkeyPatch) -> _Fleet:
+    """Every live replica gates unpublished namespaces, unless a test lowers it."""
+    fleet = _Fleet()
+    monkeypatch.setattr("server.auth.machines.fleet_at", fleet.at)
+    return fleet
+
+
 _ORG = "o"
 
 
@@ -986,3 +1004,100 @@ async def test_readers_that_change_between_the_choice_and_the_copy_give_up_befor
     assert out is None
     assert copied == []
     assert ("code-feat", "seed_cursor", "") == repo.written[-1][:3]
+
+
+def _resume(phase: str) -> _Repo:
+    detail = json.dumps({"base": "code-main"})
+    return _Repo({"code-feat": {"seed_cursor": {"value": phase, "detail": detail}}})
+
+
+async def test_nothing_is_copied_while_a_replica_that_does_not_gate_is_serving(
+    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet
+) -> None:
+    """A read on the previous build could return the base's rows before the branch has
+    reconciled them: with one replica below the migration the copy does not run, and the
+    branch takes the full build. With every replica at it, the copy runs."""
+    repos = importlib.import_module("server.code.domain.index.repos")
+    copied: list[str] = []
+
+    async def choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str:
+        await repo.set_state(
+            cfg.org,
+            cfg.namespace,
+            "seed_cursor",
+            seed.COPY,
+            detail=json.dumps({"base": "code-main"}),
+        )
+        return "code-main"
+
+    async def copy_phase(repo: Any, cfg: Any, base_ns: str) -> dict[str, Any]:
+        copied.append(base_ns)
+        return {"done": 0, "total": 0, "stage": "indexing"}
+
+    def choosing() -> _Repo:
+        detail = json.dumps({"candidates": ["code-main"]})
+        return _Repo({"code-feat": {"seed_cursor": {"value": seed.CHOOSE, "detail": detail}}})
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    monkeypatch.setattr(seed, "_choose", choose)
+    monkeypatch.setattr(seed, "_copy_phase", copy_phase)
+
+    _fleet.version = seed.SEED_GATE_MIGRATION - 1
+    repo = choosing()
+    assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
+    assert copied == []
+    last = repo.state["code-feat"]["seed_cursor"]
+    assert last["value"] == "" and "does not gate" in json.loads(last["detail"])["full"]
+
+    _fleet.version = seed.SEED_GATE_MIGRATION
+    assert await seed.build_step(_cfg(), choosing(), "b" * 40, result=None) is not None
+    assert copied == ["code-main"]
+
+
+async def test_a_fleet_that_drops_below_the_migration_after_the_copy_discards_it(
+    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet
+) -> None:
+    """A rollback during a seed: the step after it gives the build up, and what the copy
+    left is discarded before anything more is written or published."""
+    repos = importlib.import_module("server.code.domain.index.repos")
+    healed: list[str] = []
+
+    async def heal(repo: Any, cfg: Any, head: str, *args: Any) -> list[str]:
+        healed.append(head)
+        return ["src/a.py"]
+
+    async def progress(repo: Any, cfg: Any, phase: str, base_ns: str, **kw: Any) -> dict[str, Any]:
+        return {"done": 0, "total": 1, "stage": "indexing"}
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    monkeypatch.setattr(seed, "_heal_phase", heal)
+    monkeypatch.setattr(seed, "_progress", progress)
+    repo = _resume(seed.HEAL)
+
+    assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is not None
+    assert healed == ["b" * 40] and repo.discarded == []
+
+    _fleet.version = seed.SEED_GATE_MIGRATION - 1  # an N-1 replica is back in the fleet
+    assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
+    assert healed == ["b" * 40]
+    assert repo.discarded == ["code-feat"]
+    assert ("code-feat", "seed_cursor", "") == repo.written[-1][:3]
+
+
+async def test_a_resume_at_finish_publishes_nothing_while_a_replica_does_not_gate(
+    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet
+) -> None:
+    repos = importlib.import_module("server.code.domain.index.repos")
+    finished: list[str] = []
+
+    async def finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any]:
+        finished.append(head)
+        return {}
+
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
+    monkeypatch.setattr(seed, "_finish", finish)
+    _fleet.version = seed.SEED_GATE_MIGRATION - 1
+    repo = _resume(seed.FINISH)
+    assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
+    assert finished == [] and repo.discarded == ["code-feat"]
+    assert not [w for w in repo.written if w[1] == "git_head"]
