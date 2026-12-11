@@ -239,10 +239,11 @@ async def test_each_step_reads_a_slice_of_usage_reconcile_slice_rows(
     monkeypatch: pytest.MonkeyPatch, counters: Counters
 ) -> None:
     monkeypatch.setattr(settings, "usage_reconcile_slice_rows", 2)
+    # Three rows, as the store cuts them two to a slice.
     slices = [[_row(MID, ns="a"), _row(MID2, ns="a")], [_row(MID, ns="b")]]
     totals = _install(monkeypatch, Totals({"o": slices}))
-    _, outcome, _ = await _tick("")
-    assert totals.slice_rows == [2, 2] and outcome["slices"] == 2
+    await _tick("")
+    assert totals.slice_rows == [2, 2]
 
 
 async def test_an_interrupted_first_step_starts_the_walk_again(

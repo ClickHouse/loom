@@ -219,7 +219,7 @@ async def test_audit_verify_span_windows_caps_the_windows_one_span_walks(
     _seed(log, v.Progress(through=LAST - 2 * L))
     with pass_context.ensure_pass("audit_verifier"):
         # The window at LAST is the last one closed: it ended the default grace ago.
-        res = await mod.run_pass(mod._config_from_settings(), now=LAST + L + 600)
+        res = await mod.run_pass(now=LAST + L + 600)
     assert [span for span, _ in log.pages] == [(LAST - 2 * L, LAST), (LAST, LAST + L)]
     assert res.windows_closed == 3
 
