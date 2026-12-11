@@ -33,8 +33,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("loom.workers.code_scip_apply")
 
-# How far a Go batch's bounds sit before its own clock's second: `created_at` keeps whole
-# seconds, and another host's clock may be up to a second behind this one.
+# How far a Go batch's watermark stamp sits before its own clock's second: `created_at`
+# keeps whole seconds, and another host's clock may be up to a second behind this one.
 CLOCK_MARGIN = timedelta(seconds=2)
 
 

@@ -23,7 +23,7 @@ from server.code.store.index.rows import (
 from server.core.ch import own_write_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now as _now
-from server.core.errors import BackendUnavailableError
+from server.core.errors import BackendUnavailableError, caller_text
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
 
@@ -104,12 +104,13 @@ class CodeRepoBase:
     async def _insert_go_file_rows(self, rows: list[dict[str, Any]]) -> None:
         """`rows` hold a live Go file's row: each such row is stamped, and the rows
         inserted, inside the Go-rows fence of each namespace they name (`go_rows_fence`),
-        which a Go upload's batch holds from the second its watermark holds to until it
-        moves the watermark. So a Go row lands before the batch's last read of the files to
-        mark, or is stamped after that second, however long ago the fast tier built it. An
-        insert the server has not answered (`claim_writes`: cut off, or cancelled) leaves
-        the fence to expire, after the time it could still land; one the server answered,
-        or that never left, releases it."""
+        which a Go upload's batch holds from the second it takes it until it moves the
+        watermark, stamped `CLOCK_MARGIN` before that second (`scip_apply`). So a Go row
+        lands before the batch's last read of the files to mark, or is stamped after the
+        watermark while the hosts' clocks agree within a second, however long ago the fast
+        tier built it. An insert the server has not answered (`claim_writes`: cut off, or
+        cancelled) leaves the fence to expire, after the time it could still land; one the
+        server answered, or that never left, releases it."""
         from server.core import rmt_carry
         from server.core.lease_writes import FenceUnavailableError
         from server.core.leases import LeaseUnavailable
@@ -119,7 +120,9 @@ class CodeRepoBase:
             try:
                 uncertain = await stack.enter_async_context(go_rows_fence(sorted(go), ch=self._ch))
             except (FenceUnavailableError, LeaseUnavailable) as e:
-                raise GoRowsHeld(f"the Go-rows fence of {sorted(go)} is held: {e}") from e
+                raise GoRowsHeld(
+                    f"the Go-rows fence of {sorted(go)} is held: {caller_text(e)}"
+                ) from e
             now = _now()
             rows = [{**r, "created_at": now} if _is_live_go(r) else r for r in rows]
             # no deadline of its own: the fence's bounds the send
