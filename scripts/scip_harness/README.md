@@ -118,14 +118,15 @@ feature in the delta; the server records it in `code_index_state` and `code.call
 stops labelling a constructor's empty answer `ctor_edges_absent` for that
 namespace. Every full C++ conversion (`--full`, or no `--changed-files`) also carries
 the `full` feature, so a full run that makes no claim, uploaded or applied by a worker,
-withdraws the recorded one, and the label stays until a full run skips no document: the
-document its constructor scan skipped may lie outside the files it converts, where no
-stale mark names it. Each server process caches the claim for up to an hour, so a claim
-or its withdrawal reaches answers within that hour.
+withdraws the recorded one, and the label stays until a full run with source skips no
+document: the document its constructor scan skipped may lie outside the files it
+converts, where no stale mark names it. The next answer reads the withdrawal; a new
+claim reaches answers within the hour each server process caches its absence.
 While a C++ (`clang` tier) file is marked stale (a run skipped its document),
 `code.callers` gives the label back, since that file may hold the only factory call;
-the label lifts once a delta converts the file. Per-merge deltas emit the edges for
-their files but make no namespace-wide claim — run `--full` once to make it.
+once a delta converts the file, the label lifts if the last full run made the claim.
+Per-merge deltas emit the edges for their files but make no namespace-wide claim — run
+`--full` once to make it.
 
 ## Go
 

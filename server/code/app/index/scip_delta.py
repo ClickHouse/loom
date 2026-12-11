@@ -76,12 +76,12 @@ class ScipFile(BaseModel):
 
 
 # Producer capabilities a delta may declare. `ctor_calls`: a FULL index converted with
-# its source, so every file's constructor calls through factories are in the delta; the
-# apply records it in code_index_state (`scip_ctor_calls`) and the read side stops
-# labelling a constructor's empty answer `ctor_edges_absent` for scip-covered seeds.
-# `full`: an index converted whole. The C++ tier's speaks for the namespace's constructor
-# calls whether it claims them or not: without `ctor_calls` its apply records "0", which
-# withdraws an earlier claim.
+# its source, so every file's constructor calls through factories are in the delta; a
+# `clang`-tier apply records it in code_index_state (`scip_ctor_calls`) and the read side
+# stops labelling a constructor's empty answer `ctor_edges_absent` for scip-covered seeds.
+# `full`: a C++ index converted whole. Such a delta speaks for the namespace's
+# constructor calls whether it claims them or not: without `ctor_calls` its `clang`-tier
+# apply records "0", which withdraws an earlier claim.
 FEATURE_CTOR_CALLS = "ctor_calls"
 FEATURE_FULL = "full"
 STATE_SCIP_CTOR_CALLS = "scip_ctor_calls"
@@ -278,11 +278,14 @@ async def apply_delta(
         # defined, so a key diff against it would tombstone those rows. They stay.
         return path not in skipped_paths
 
-    claims = FEATURE_CTOR_CALLS in delta.features
-    if tier == "clang" and FEATURE_FULL in delta.features and not claims:
-        # Its constructor scan may have missed a document outside the files it converts,
-        # which no stale mark names. Withdrawn before the rounds, as a claim is recorded
-        # after them: a run that stops partway leaves no claim over what it wrote.
+    cxx = tier == "clang"  # only scip-clang's converter speaks for constructor calls
+    claims = cxx and FEATURE_CTOR_CALLS in delta.features
+    if cxx and FEATURE_FULL in delta.features and not claims:
+        # A full run that withholds the claim, for any reason, withdraws it. No source, or a
+        # document the scan missed outside its files, leaves no stale mark to stand in; a
+        # skipped document leaves marks, but the claim waits, as the converter's does, for a
+        # full run that skips none. Before the rounds, as a claim is recorded after them: a
+        # run without the claim that stops partway leaves no claim over what it wrote.
         await _record_ctor_calls(repo, org, ns, delta.commit, "0")
         stats.ctor_calls_withdrawn = True
     rounds = delta.rounds(APPLY_ROUND_FILES, keep)

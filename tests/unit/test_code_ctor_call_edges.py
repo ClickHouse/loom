@@ -549,6 +549,9 @@ class _StateApplyRepo(_ApplyRepo):
     async def all_state(self, org, ns):
         return {k: {"value": v, "detail": d, "updated_at": None} for k, v, d in self.state}
 
+    async def get_state(self, org, ns, key):
+        return next((v for k, v, _ in reversed(self.state) if k == key), "")
+
     async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
         return set()  # no mark: `set_states`, which would write one, is not here
 
@@ -615,7 +618,7 @@ async def test_a_full_run_without_the_claim_withdraws_the_one_a_clean_full_run_m
     skipped file, so no stale mark speaks for what it missed, and makes no claim: src/foo.h,
     outside the files it converts, fails to decode, or the run has no source and converts
     src/a.cpp without its factory edge. However the delta reaches the apply, the claim is
-    withdrawn."""
+    withdrawn, and the reader that cached it reads the withdrawal."""
     from server.code.app.symbol.coverage import _ctor_edge_coverage
     from tests.unit.test_scip_to_delta_skip import _converter, _overload_index
 
@@ -634,13 +637,13 @@ async def test_a_full_run_without_the_claim_withdraws_the_one_a_clean_full_run_m
     assert ctor_edges(clean)
     if cause == "no source":
         unclaimed = convert(good, {"src/a.cpp", "src/ok.cpp"}, "")
-        assert not ctor_edges(unclaimed)  # the apply retires the edge the clean run wrote
+        assert not ctor_edges(unclaimed)  # the edge the clean run wrote is not in it
     else:
         unclaimed = convert(bad, {"src/ok.cpp"}, str(root))
     for delta, carried in ((clean, True), (unclaimed, False)):
         assert delta["skipped_files"] == []
         await run(repo, delta, tmp_path, monkeypatch)
-        clear_all()  # the probe caches the bit an hour
+        # no cache is cleared between the runs: the probe the first read cached serves both
         assert (await _ctor_edge_coverage(repo, "o", "n"))[0] is carried  # type: ignore[arg-type]
 
 
@@ -650,8 +653,9 @@ async def test_a_full_run_without_the_claim_withdraws_the_one_a_clean_full_run_m
     [
         (["full"], "clang", ["0"]),
         (["ctor_calls", "full"], "clang", ["1"]),
-        # another tier's full run says nothing of C++ constructor calls
+        # another tier's full run says nothing of C++ constructor calls either way
         (["full"], "python", []),
+        (["ctor_calls", "full"], "python", []),
     ],
 )
 async def test_a_full_delta_records_the_claim_or_withdraws_it(
@@ -741,6 +745,7 @@ class _ReadRepo:
         self._scip_paths = scip_paths
         self._edges = edges or []
         self.state_reads = 0
+        self.key_reads: list[str] = []
         self.stale_marks: set[str] = set()
 
     async def symbols_by_name(self, org, ns, name, *, limit=50):
@@ -770,6 +775,10 @@ class _ReadRepo:
     async def all_state(self, org, ns):
         self.state_reads += 1
         return {k: {"value": v, "detail": "", "updated_at": None} for k, v in self._state.items()}
+
+    async def get_state(self, org, ns, key):
+        self.key_reads.append(key)
+        return self._state.get(key, "")
 
     async def symbols_fuzzy(self, org, ns, name):
         return []
@@ -895,6 +904,47 @@ async def test_a_mark_written_after_the_probe_is_cached_withdraws_exact(intel) -
     assert repo.state_reads == 1  # all three answers went through the one cached probe
 
 
+async def test_a_withdrawal_written_after_the_probe_is_cached_withdraws_exact(intel) -> None:
+    """A reader answers while a clean full run's claim is recorded, and its probe is
+    cached. A separate writer then applies a full C++ delta that makes no claim and lists
+    no skipped file, so no stale mark speaks for what it missed. The reader's next answer,
+    with no cache clear, is a lower bound; the next clean full run makes it exact again."""
+    from server.code.api.models_symbol import CodeCallersInput
+
+    reader = _ReadRepo(state={}, scip_paths={"src/A.cpp"})
+
+    class _Writer(_ApplyRepo):
+        async def set_state(self, org, ns, key, value, detail=""):
+            reader._state[key] = value  # the store both read
+
+    async def full_run(features: list[str]) -> None:
+        delta = scip_delta.ScipDelta(commit="c" * 40, features=features)
+        with patch("server.code.app.index.scip_delta._indexable_prefixes", return_value=()):
+            await scip_delta.apply_delta(_Writer(), "o", "n", delta, tier="clang")  # type: ignore[arg-type]
+
+    async def callers() -> Any:
+        with (
+            patch.object(intel, "CodeRepo", return_value=reader),
+            patch.object(dispatch, "_namespace_has_override_edges", return_value=True),
+        ):
+            return await intel.handle_code_callers(
+                CodeCallersInput(
+                    org="o", namespace="n", name="DB::ConcurrentHashJoin::ConcurrentHashJoin"
+                )
+            )
+
+    await full_run(["ctor_calls", "full"])
+    assert (await callers()).epistemic == "exact"
+    await full_run(["full"])
+    out = await callers()
+    assert out.edges == [] and out.epistemic == "lower_bound"
+    assert out.causes == [ep.CAUSE_CTOR]
+    await full_run(["ctor_calls", "full"])
+    assert (await callers()).epistemic == "exact"
+    # the namespace's state is read once; each answer reads the claim's key
+    assert reader.state_reads == 1 and reader.key_reads == ["scip_ctor_calls"] * 3
+
+
 async def test_parser_only_seed_needs_the_edge_stage_at_the_running_stamp(intel) -> None:
     from server.code.api.models_symbol import CodeCallersInput
     from server.code.domain.extract.extractor_stamp import stage_stamps
@@ -913,8 +963,11 @@ async def test_parser_only_seed_needs_the_edge_stage_at_the_running_stamp(intel)
         )
     assert out.causes == [ep.CAUSE_TREESITTER, ep.CAUSE_CTOR]
     clear_all()
+    # the compiler tier's claim is recorded, but it covers no seed: its rows go unread
     current = _ReadRepo(
-        state={"extractor_stamp_edge": stage_stamps()["edge"]}, scip_paths=set(), tier="treesitter"
+        state={"extractor_stamp_edge": stage_stamps()["edge"], "scip_ctor_calls": "1"},
+        scip_paths=set(),
+        tier="treesitter",
     )
     with (
         patch.object(intel, "CodeRepo", return_value=current),
@@ -926,6 +979,7 @@ async def test_parser_only_seed_needs_the_edge_stage_at_the_running_stamp(intel)
             )
         )
     assert out.causes == [ep.CAUSE_TREESITTER]  # the parser tier carries the edges
+    assert current.key_reads == []
 
 
 async def test_non_constructor_seeds_never_get_the_cause(intel) -> None:

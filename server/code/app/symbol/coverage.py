@@ -236,33 +236,39 @@ _CTOR_CACHE: TtlCache[tuple[str, str], tuple[bool, bool, str]] = TtlCache(
 
 async def _ctor_edge_coverage(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
     """(compiler tier, parser tier): does each carry constructor calls through factories?
-    The compiler tier says so when a full index converted with its source was applied
-    (`scip_ctor_calls`, which a later C++ full run without the claim withdraws; cached an
-    hour, so a withdrawal shows within it) and no C++ file is marked stale (the `clang`
-    tier's marks: the constructor scan is the C++ converter's), since a file whose
-    document a run skipped may hold the only factory call and has no edge to show it.
-    The marks are read on every call the bit is set, outside the cache: a delta may mark
-    a file at any time, and a cached yes would outlive the mark. Both reads are every
-    request's, so they run outside a best-effort block, as `_ctor_state` does: a full
-    lane would otherwise refuse the marks read and report incomplete coverage for a
-    namespace with no mark. A failed marks read says no, for that call only, and is
-    named in `degraded`; a failed state read says no to both and is named in `degraded`
-    on every answer that serves it."""
-    scip_bit, ts_ok = await _ctor_state(repo, org, ns)
-    if not scip_bit:
+    The compiler tier says so while a full index converted with its source claims it
+    (`scip_ctor_calls`, which a later C++ full run without the claim withdraws) and no
+    C++ file is marked stale (the `clang` tier's marks: the constructor scan is the C++
+    converter's), since a file whose document a run skipped may hold the only factory
+    call and has no edge to show it.
+    When the cached probe saw the claim, the claim's row and then the marks are read on
+    every call, outside the cache: a full run may withdraw the claim and a delta may mark
+    a file at any time, and a cached yes would outlive either. A cached no only lowers an
+    answer, so it is kept the hour. Both reads are every request's, so they run outside a
+    best-effort block, as `_ctor_state` does: a full lane would otherwise refuse them and
+    report incomplete coverage for a namespace that claims it. A failed read of either
+    says no, for that call only, and is named in `degraded`; a failed state read in
+    `_ctor_state` says no to both and is named in `degraded` on every answer that serves
+    it."""
+    from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
+
+    cached_claim, ts_ok = await _ctor_state(repo, org, ns)
+    if not cached_claim:
         return False, ts_ok
     try:
         with shared_work():
+            if await repo.get_state(org, ns, STATE_SCIP_CTOR_CALLS) != "1":
+                return False, ts_ok  # withdrawn since the probe was cached
             marked = await repo.scip_stale_sample(org, ns, "clang", limit=1)
     except Exception as e:  # noqa: BLE001 — fail closed: an error can only lower an answer
-        logger.debug("scip stale-marks read skipped: %s", e)
+        logger.debug("constructor claim or scip stale-marks read skipped: %s", e)
         degradations.partial("code_index", "constructor_coverage_unread", e)
         return False, ts_ok
     return not marked, ts_ok
 
 
 async def _ctor_state(repo: CodeRepo, org: str, ns: str) -> tuple[bool, bool]:
-    """(`scip_ctor_calls` set, parser tier carries constructor calls): one
+    """(`scip_ctor_calls` is "1", parser tier carries constructor calls): one
     code_index_state read, cached 1 h per namespace like the `overrides` probe. The
     parser tier carries them when the namespace's edge stage has converged on the
     running extractor stamp (or was indexed by it). Fail closed to (False, False): an
@@ -299,13 +305,16 @@ async def _ctor_edges_absent(
 ) -> bool:
     """For the tier that answers for these seed paths (the compiler tier where it covers
     them, the parser tier otherwise), are constructor calls through factories missing
-    from the index? Mixed coverage needs both."""
-    scip_ok, ts_ok = await _ctor_edge_coverage(repo, org, ns)
+    from the index? Mixed coverage needs both. When the compiler tier covers none of
+    the seed paths, only the cached parser-tier probe is read, not the compiler tier's
+    claim and marks."""
     covered = [p in scip_paths for p in seed_paths if p]
+    if covered and not any(covered):
+        _, ts_ok = await _ctor_state(repo, org, ns)
+        return not ts_ok
+    scip_ok, ts_ok = await _ctor_edge_coverage(repo, org, ns)
     if covered and all(covered):
         return not scip_ok
-    if covered and not any(covered):
-        return not ts_ok
     return not (scip_ok and ts_ok)
 
 
