@@ -301,7 +301,7 @@ class FactsPathOutput(BaseModel):
     entity_a: str  # canonical form searched
     # Canonical form searched for the other end.
     entity_b: str
-    # True when a path within `max_hops` exists; also True when both ends share a spelling.
+    # True when a path within `max_hops` exists; also True when both ends canonicalise alike.
     found: bool
     path: list[str]  # the stored nodes from entity_a to entity_b when found; [] otherwise
     edges: list[_PathEdge]  # len(path) - 1 when found

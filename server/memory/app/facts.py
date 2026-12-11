@@ -774,14 +774,15 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
     side starts from every spelling a stored node can have for its name
     (`entity_spellings`): "repos" leaves from "repo" too, "Tomas" from an older "toma".
     `path` names the stored nodes, so it can start or end in such a spelling. Two names
-    that share a spelling are one entity: the path is that entity alone.
+    with one canonical form are one entity, a zero-hop path; two that only offer each
+    other as a spelling ("Mars", "Mar") are two, each searched from its own form.
     """
     from server.memory.domain import graph_path as gp
 
     a_spellings = entity_spellings(input.entity_a) or [input.entity_a.strip().lower()]
     b_spellings = entity_spellings(input.entity_b) or [input.entity_b.strip().lower()]
     a_text, b_text = a_spellings[0], b_spellings[0]
-    if not set(a_spellings).isdisjoint(b_spellings):
+    if a_text == b_text:
         return FactsPathOutput(
             entity_a=a_text,
             entity_b=b_text,
@@ -849,8 +850,10 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
     ORDER BY src, rn
     """
 
-    a = gp.Side(root=a_text, spellings=tuple(a_spellings[1:]))
-    b = gp.Side(root=b_text, spellings=tuple(b_spellings[1:]))
+    # A spelling both names can have ("mars" and "mar" each offer the other) belongs to
+    # neither side: the ends are two entities, and only the stored edges can join them.
+    a = gp.Side(root=a_text, spellings=tuple(s for s in a_spellings[1:] if s not in b_spellings))
+    b = gp.Side(root=b_text, spellings=tuple(s for s in b_spellings[1:] if s not in a_spellings))
     trimmed = False
     hops_explored = 0
     while a.depth + b.depth < int(input.max_hops):

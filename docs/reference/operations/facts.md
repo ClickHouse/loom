@@ -77,7 +77,7 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 | --- | --- | --- |
 | `entity_a` | `str` | canonical form searched |
 | `entity_b` | `str` | Canonical form searched for the other end. |
-| `found` | `bool` | True when a path within `max_hops` exists; also True when both ends share a spelling. |
+| `found` | `bool` | True when a path within `max_hops` exists; also True when both ends canonicalise alike. |
 | `path` | `list[str]` | the stored nodes from entity_a to entity_b when found; [] otherwise |
 | `edges` | `list[_PathEdge]` | len(path) - 1 when found |
 | `hops` | `int` | len(edges) when found; hops explored when not |

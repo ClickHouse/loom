@@ -246,16 +246,24 @@ async def test_a_path_reaches_the_node_an_older_rule_stored(
 
 
 @pytest.mark.asyncio
-async def test_two_names_that_share_a_spelling_are_one_entity(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("entity_a, entity_b", [("Mars", "Mar"), ("repo", "Repos")])
+async def test_two_names_that_offer_each_other_as_a_spelling_are_two_entities(
+    monkeypatch: pytest.MonkeyPatch, entity_a: str, entity_b: str
 ) -> None:
+    # Each name's other number is the other name; neither is a path until an edge joins them.
     from server.memory.app import facts as facts_handlers
 
-    ch = StubCH([])
+    a, b = entity_a.lower(), entity_b.lower()
+    ch = StubCH([[]])
     monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
-    out = await facts_handlers.handle_facts_path(_input(entity_a="repo", entity_b="Repos"))
-    assert out.found and out.path == ["repo"] and out.hops == 0 and out.edges == []
-    assert ch.calls == []
+    out = await facts_handlers.handle_facts_path(_input(entity_a=entity_a, entity_b=entity_b))
+    assert not out.found and out.path == [] and (out.entity_a, out.entity_b) == (a, b)
+    assert [p["frontier"] for _, p in ch.calls] == [[a]]
+
+    ch = StubCH([[_row(a, b, 2)]])
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    out = await facts_handlers.handle_facts_path(_input(entity_a=entity_a, entity_b=entity_b))
+    assert out.found and out.path == [a, b] and out.hops == 1
 
 
 def test_a_side_starts_from_every_spelling_and_a_chain_ends_at_the_one_it_reached() -> None:
