@@ -339,7 +339,11 @@ async def _vectors_for(
     so one poison text cannot fail its neighbours; `(vectors, failures)` by
     index. An empty text is never sent: one would fail the whole batch. A
     refused call or an unread switch (`customer.HOLDS`) is not a text's failure
-    and propagates."""
+    and propagates, nor is a provider's refusal of the deployment's credentials
+    (`refused_credentials`): charging every row an attempt for it would mark them
+    all failed before an operator fixes the key."""
+    from server.clients._http_errors import refused_credentials
+
     failures: dict[int, str] = {i: EMPTY_TEXT for i, t in enumerate(texts) if not t.strip()}
     todo = [i for i in range(len(texts)) if i not in failures]
     if not todo:
@@ -352,7 +356,9 @@ async def _vectors_for(
                 return dict(zip(todo, got, strict=True)), failures
         except customer.HOLDS:
             raise
-        except Exception as e:  # noqa: BLE001 — fall back per-text
+        except Exception as e:  # a text's failure: fall back per-text
+            if refused_credentials(e):
+                raise
             logger.warning("code_embed_recovery: batch failed (%s), per-text", e)
     from server.code.app.index.embed_text import embed_shrinking
 
@@ -362,7 +368,9 @@ async def _vectors_for(
             vectors[i] = await embed_shrinking(embedder, texts[i])
         except customer.HOLDS:
             raise
-        except Exception as e:  # noqa: BLE001 — one failing chunk must not fail its group
+        except Exception as e:  # one failing chunk must not fail its group
+            if refused_credentials(e):
+                raise
             failures[i] = str(e)[:300]
     return vectors, failures
 
