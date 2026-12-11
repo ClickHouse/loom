@@ -4985,8 +4985,11 @@ def _sign_in_enforced(base: str) -> bool:
 
 
 async def _registered_sources(*found: Any) -> None:
-    """Write each of `found` as a registry row, the way a registration leaves it."""
+    """Write each of `found` as a registry row, the way a registration leaves it: a
+    connected one without a connection id gets one minted as an account's is, the only
+    kind the connected-account cleanup of `loom reconcile` accepts."""
     from server.core.ch import get_client, set_query_tag
+    from server.knowledge.app import connected_accounts as accounts
     from server.knowledge.store import sources
 
     ch = get_client()
@@ -4994,6 +4997,8 @@ async def _registered_sources(*found: Any) -> None:
     try:
         await ch.connect()
         for src in found:
+            if src.credential_mode == "connected" and not src.connection_id:
+                src = dataclasses.replace(src, connection_id=accounts._next_connection())
             await sources.insert_source(src)
     finally:
         await ch.disconnect()
@@ -5031,7 +5036,6 @@ async def test_a_sources_owner_is_named_to_the_collections_administrators_only(
             access="mirrored",
             credential_mode="connected",
             owner_subject=owner,
-            connection_id="c" * 32,
             created_by=owner,
             active=True,
         )
@@ -5108,7 +5112,6 @@ async def test_another_organizations_administrator_gets_the_missing_collection_a
             access="mirrored",
             credential_mode="connected",
             owner_subject=owner,
-            connection_id="c" * 32,
             created_by=owner,
             active=True,
         )

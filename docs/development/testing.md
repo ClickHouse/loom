@@ -278,7 +278,10 @@ LOOM_BASE_URL=http://localhost:7777 make test-integration
   `LOOM_IT_KEEP_ROWS=1` keeps the rows for debugging. A test that writes a source
   registry row for a source worker names its org to the `worker_source_org` fixture, which
   deletes those rows when the test ends: `loom reconcile` refuses a deployment that holds
-  one, and the restore drills run before the purge.
+  one, and the restore drills run before the purge. A connected source row a test writes
+  by hand carries a connection id of its own, minted as an account's is
+  (`connected_accounts._next_connection`): the reconcile's connected-account cleanup stops
+  on any other.
 
 ### Against Loom Lite
 
